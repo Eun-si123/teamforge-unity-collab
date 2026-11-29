@@ -12,6 +12,7 @@ namespace EunSung.TeamForge
         Pass,
         Warning,
         Fail,
+        Info,
     }
 
     public sealed class TeamForgeDoctorResult
@@ -40,8 +41,11 @@ namespace EunSung.TeamForge
             CheckConnectionSettings(results);
             CheckAuthentication(results);
             CheckProjectPath(results);
-            CheckConnection(results);
-            CheckProjectTransfer(results);
+            var connectionState = TeamForgeConnectionService.State;
+            var transferExpected = TeamForgeProjectService.InvitationRequiresSidecarSignatureVerification;
+            CheckConnection(results, connectionState, transferExpected);
+            results.Add(CaptureProjectBootstrap(TeamForgeProjectService.State, connectionState, transferExpected,
+                TeamForgeProjectService.DescriptorError, TeamForgeProjectService.SyncReason));
             CheckTestLab(results);
             return results;
         }
@@ -74,8 +78,8 @@ namespace EunSung.TeamForge
         {
             Count(results, out var failures, out var warnings);
             if (failures > 0) return $"{failures} problem(s), {warnings} warning(s)";
-            if (warnings > 0) return $"Ready with {warnings} warning(s)";
-            return "All checks look good";
+            if (warnings > 0) return $"Checks complete · {warnings} warning(s) to review";
+            return "Checks complete";
         }
 
         public static bool TryAutoFixSafeIssues(out string summary)
@@ -266,14 +270,15 @@ namespace EunSung.TeamForge
                     : root));
         }
 
-        private static void CheckConnection(List<TeamForgeDoctorResult> results)
+        private static void CheckConnection(List<TeamForgeDoctorResult> results,
+            TeamForgeConnectionState state, bool transferExpected)
         {
-            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected)
+            if (state != TeamForgeConnectionState.Connected)
             {
                 results.Add(new TeamForgeDoctorResult(
                     "Realtime",
-                    TeamForgeDoctorLevel.Warning,
-                    $"{TeamForgeConnectionService.State} · connect when you are ready to collaborate."));
+                    IsStandalone(state, transferExpected) ? TeamForgeDoctorLevel.Info : TeamForgeDoctorLevel.Warning,
+                    $"{state} · connect when you are ready to collaborate."));
                 return;
             }
 
@@ -291,28 +296,34 @@ namespace EunSung.TeamForge
                 capabilities));
         }
 
-        private static void CheckProjectTransfer(List<TeamForgeDoctorResult> results)
+        private static bool IsStandalone(TeamForgeConnectionState state, bool transferExpected)
         {
-            var state = TeamForgeProjectService.State;
-            var problem = state == TeamForgeProjectBootstrapState.DescriptorInvalid ||
-                          state == TeamForgeProjectBootstrapState.ProjectUuidMismatch ||
-                          state == TeamForgeProjectBootstrapState.InvitationMismatch;
-            if (problem)
-            {
-                var detail = string.IsNullOrWhiteSpace(TeamForgeProjectService.LastError)
-                    ? state.ToString()
-                    : TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeProjectService.LastError);
-                results.Add(new TeamForgeDoctorResult(
-                    "Project Bootstrap",
-                    TeamForgeDoctorLevel.Warning,
-                    detail));
-                return;
-            }
+            return !transferExpected &&
+                (state == TeamForgeConnectionState.Disconnected || state == TeamForgeConnectionState.Disconnecting);
+        }
 
-            results.Add(new TeamForgeDoctorResult(
-                "Project Bootstrap",
-                TeamForgeDoctorLevel.Pass,
-                state.ToString()));
+        internal static TeamForgeDoctorResult CaptureProjectBootstrap(TeamForgeProjectBootstrapState state,
+            TeamForgeConnectionState connectionState, bool transferExpected, string descriptorError = "", string syncReason = "")
+        {
+            var optionalTransfer = transferExpected ? TeamForgeDoctorLevel.Warning : TeamForgeDoctorLevel.Info;
+            var level = state switch
+            {
+                TeamForgeProjectBootstrapState.Ready => TeamForgeDoctorLevel.Pass,
+                TeamForgeProjectBootstrapState.Offline => IsStandalone(connectionState, transferExpected)
+                    ? TeamForgeDoctorLevel.Info : TeamForgeDoctorLevel.Warning,
+                TeamForgeProjectBootstrapState.CapabilityUnavailable => optionalTransfer,
+                TeamForgeProjectBootstrapState.BaselineUnavailable => optionalTransfer,
+                TeamForgeProjectBootstrapState.BaselineAvailableNoSeed => optionalTransfer,
+                TeamForgeProjectBootstrapState.DescriptorInvalid => TeamForgeDoctorLevel.Fail,
+                TeamForgeProjectBootstrapState.ProjectUuidMismatch => TeamForgeDoctorLevel.Fail,
+                TeamForgeProjectBootstrapState.InvitationMismatch => TeamForgeDoctorLevel.Fail,
+                _ => TeamForgeDoctorLevel.Warning,
+            };
+            var detail = state == TeamForgeProjectBootstrapState.DescriptorInvalid &&
+                !string.IsNullOrWhiteSpace(descriptorError)
+                ? TeamForgeQuickStartUtility.FriendlyConnectionError(descriptorError)
+                : TeamForgeQuickStartUtility.ProjectBootstrapSummary(state, syncReason);
+            return new TeamForgeDoctorResult("Project Bootstrap", level, detail);
         }
 
         private static void CheckTestLab(List<TeamForgeDoctorResult> results)

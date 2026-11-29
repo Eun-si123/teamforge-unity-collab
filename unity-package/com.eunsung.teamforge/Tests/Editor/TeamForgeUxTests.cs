@@ -679,6 +679,57 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeDoctor.Summary(results), Is.EqualTo("1 problem(s), 1 warning(s)"));
         }
 
+        [TestCase(TeamForgeProjectBootstrapState.CapabilityUnavailable, TeamForgeDoctorLevel.Warning, "no Project Transfer")]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineUnavailable, TeamForgeDoctorLevel.Warning, "No verified baseline")]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineAvailableNoSeed, TeamForgeDoctorLevel.Warning, "no direct Seed")]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorMissing, TeamForgeDoctorLevel.Warning, "open a verified Project copy")]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorInvalid, TeamForgeDoctorLevel.Fail, "descriptor rejected")]
+        [TestCase(TeamForgeProjectBootstrapState.WaitingForRegistry, TeamForgeDoctorLevel.Warning, "Waiting for Project registry")]
+        [TestCase(TeamForgeProjectBootstrapState.Ready, TeamForgeDoctorLevel.Pass, "a direct Seed is advertised")]
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, TeamForgeDoctorLevel.Warning, "Managed staging sync required")]
+        [TestCase(TeamForgeProjectBootstrapState.ProjectUuidMismatch, TeamForgeDoctorLevel.Fail, "open the correct Project copy")]
+        [TestCase(TeamForgeProjectBootstrapState.InvitationMismatch, TeamForgeDoctorLevel.Fail, "activation are blocked")]
+        public void DoctorExplainsEachConnectedProjectTransferState(TeamForgeProjectBootstrapState state,
+            TeamForgeDoctorLevel expectedLevel, string messageFragment)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, true);
+            Assert.That(result.Level, Is.EqualTo(expectedLevel));
+            Assert.That(result.Message, Does.Contain(messageFragment));
+        }
+
+        [TestCase(TeamForgeConnectionState.Disconnected, false, TeamForgeDoctorLevel.Info)]
+        [TestCase(TeamForgeConnectionState.Disconnected, true, TeamForgeDoctorLevel.Warning)]
+        [TestCase(TeamForgeConnectionState.Reconnecting, false, TeamForgeDoctorLevel.Warning)]
+        [TestCase(TeamForgeConnectionState.Faulted, false, TeamForgeDoctorLevel.Warning)]
+        public void DoctorDistinguishesOfflineUseFromConnectionProblems(TeamForgeConnectionState connection,
+            bool transferExpected, TeamForgeDoctorLevel expectedLevel)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.Offline,
+                connection, transferExpected);
+            Assert.That(result.Level, Is.EqualTo(expectedLevel));
+            Assert.That(result.Message, Does.Contain("connect to check the Project baseline"));
+        }
+
+        [TestCase(TeamForgeProjectBootstrapState.CapabilityUnavailable)]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineUnavailable)]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineAvailableNoSeed)]
+        public void DoctorTreatsProjectTransferAsOptionalWithoutAProjectInvite(TeamForgeProjectBootstrapState state)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, false);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Info));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Is.EqualTo("Checks complete"));
+            Assert.That(TeamForgeDoctor.BuildReport(new[] { result }), Does.Contain("[Info] Project Bootstrap"));
+        }
+
+        [Test]
+        public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.SyncRequired,
+                TeamForgeConnectionState.Connected, true, syncReason: "baseline_outdated");
+            Assert.That(result.Message, Does.Contain("baseline_outdated"));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Is.EqualTo("Checks complete · 1 warning(s) to review"));
+        }
+
         [Test]
         public void HostFlowExposesExplicitReviewReadyAndOwnedStopStates()
         {
