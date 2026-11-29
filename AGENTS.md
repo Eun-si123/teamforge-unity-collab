@@ -11,7 +11,7 @@
 
 - Owner `Eun-si123` (ID `267835237`) is a `User` bypass actor (`pull_request`) for **Require external review** (ruleset `23691928`). On an explicit owner merge request, `REVIEW_REQUIRED` or `BLOCKED` alone is not grounds to stop or repeatedly request approval.
 - The separate **Protect main** ruleset (ID `20962478`) has **no bypass actor** and requires CI statuses, including server, peer, launcher, and Dependency Review. Before merging, re-read current PR head SHA, mergeability, branch freshness, failing/pending CI, and current rules. Wait for required tests, do not disable any protections, and use a normal GitHub merge with an expected PR head SHA. If the API refuses, report the *actual* blocker rather than assuming review is required.
-- An owner's **explicit instruction to merge** is authorization for that merge and its **existing** `main`-push CI side effects. The pre-existing GitHub Pages workflow can redeploy the existing TeamForge website on `main` pushes; mention this succinctly, **do not obstruct an otherwise valid owner-requested merge by repeatedly asking for the same consent**. This is **not** general permission to create a new site, publish new releases, expose private data, modify billing, or perform unrelated deployments.
+- An **explicit owner merge request** authorizes that merge and existing `main`-push CI (including Pages redeployment; mention it, don't re-ask). It **does not** authorize a new site, new releases, private-data exposure, billing changes or unrelated deployments.
 - This is a checked repository-specific rule, not a blanket GitHub policy. Reverify GitHub rulesets if settings change. Keep normal code review, tests and risk assessment in place.
 
 **Agent discovery, overlap preflight, independent PR checklist and receipts:** `docs/AGENT_OPERATIONS.md` (supplementary; no autonomous coding service).
@@ -30,7 +30,7 @@ Default mutation loop: **read → decide → write → verify → report**. For 
 
 **Interruption-safe work:** For substantial tasks, record secret-free branch/HEAD, saved/unsaved changes, tests, blockers and next step before risky work and at milestones. Reverify on resume; `docs/AGENT_GOVERNANCE.md`.
 
-**Optional perspective scan:** At a useful milestone or after delivery, offer a bounded wider product/UX/engineering review only if useful. Ask before extra time/tokens unless already opted in; never block delivery or infer permission to edit. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
+**Optional perspective scan:** Offer useful bounded wider review at a milestone or after delivery. Ask before extra time/tokens unless opted in; never block delivery or infer edit permission. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
 
 ## Route the task before editing
 
