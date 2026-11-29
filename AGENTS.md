@@ -9,12 +9,12 @@
 
 ## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
 
-- The repository owner `Eun-si123` (GitHub user ID `267835237`) is an explicit `User` bypass actor, mode `pull_request`, for the **Require external review** ruleset (ID `23691928`). When the owner explicitly requests a PR merge, `reviewDecision: REVIEW_REQUIRED` or `mergeStateStatus: BLOCKED` **by itself is not grounds to stop or repeatedly request an extra reviewer/approval**. Previous owner-requested squash merges #324, #325 and #326 succeeded through GitHub.
+- Owner `Eun-si123` (ID `267835237`) is a `User` bypass actor (`pull_request`) for **Require external review** (ruleset `23691928`). On an explicit owner merge request, `REVIEW_REQUIRED` or `BLOCKED` alone is not grounds to stop or repeatedly request approval.
 - The separate **Protect main** ruleset (ID `20962478`) has **no bypass actor** and requires CI statuses, including server, peer, launcher, and Dependency Review. Before merging, re-read current PR head SHA, mergeability, branch freshness, failing/pending CI, and current rules. Wait for required tests, do not disable any protections, and use a normal GitHub merge with an expected PR head SHA. If the API refuses, report the *actual* blocker rather than assuming review is required.
 - An owner's **explicit instruction to merge** is authorization for that merge and its **existing** `main`-push CI side effects. The pre-existing GitHub Pages workflow can redeploy the existing TeamForge website on `main` pushes; mention this succinctly, **do not obstruct an otherwise valid owner-requested merge by repeatedly asking for the same consent**. This is **not** general permission to create a new site, publish new releases, expose private data, modify billing, or perform unrelated deployments.
 - This is a checked repository-specific rule, not a blanket GitHub policy. Reverify GitHub rulesets if settings change. Keep normal code review, tests and risk assessment in place.
 
-**Agent discovery, overlap preflight, independent PR checklist and inspection receipts:** see `docs/AGENT_OPERATIONS.md` (supplementary to this file; no autonomous coding service).
+**Agent discovery, overlap preflight, independent PR checklist and receipts:** `docs/AGENT_OPERATIONS.md` (supplementary; no autonomous coding service).
 
 
 **Read only the specialist guide(s) required for the current task**; do not preload the entire documentation tree. Shared skills: `docs/SHARED_SKILLS.md`.
@@ -28,7 +28,7 @@
 
 Default mutation loop: **read → decide → write → verify → report**. For substantial changes, perform the bounded blindspot pass described in the relevant specialist guide.
 
-**Interruption-safe work:** For substantial tasks, save secret-free checkpoints before risky work and at milestones: branch/HEAD, saved and unsaved changes, actual tests, blockers, next step. Reverify live state before resuming; see `docs/AGENT_GOVERNANCE.md`.
+**Interruption-safe work:** For substantial tasks, record secret-free branch/HEAD, saved/unsaved changes, tests, blockers and next step before risky work and at milestones. Reverify on resume; `docs/AGENT_GOVERNANCE.md`.
 
 **Optional perspective scan:** At a useful milestone or after delivery, offer a bounded wider product/UX/engineering review only if useful. Ask before extra time/tokens unless already opted in; never block delivery or infer permission to edit. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
 
@@ -76,7 +76,7 @@ Before meaningful GitHub metadata writes, read `docs/AGENT_GOVERNANCE.md`. Befor
 - Source validation: `npm run validate`; server/peer checks: relevant tests or `npm test`
 - Unity/release/field: use environment-specific tests; `npm run validate:release` requires a staged tree. Physical two-PC results stay separate.
 
-For read-only issue/work selection, use `npm run agent:queue -- plan` and inspect a candidate with `npm run agent:queue -- check --issue N`; these commands never grant an exclusive lease.
+Read-only work selection: `npm run agent:queue -- plan` and `npm run agent:queue -- check --issue N`; neither grants an exclusive lease.
 
 ## Completion report
 
