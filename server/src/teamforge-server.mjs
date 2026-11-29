@@ -302,15 +302,24 @@ export function createTeamForgeServer(options = {}) {
     tail.finally(() => { if (connection.durableOrderTail === tail) connection.durableOrderTail = null; });
   }
 
-  function inConnectionOrder(connection, task) {
-    if (durable && connection.durableOrderTail) chainInConnectionOrder(connection, task);
-    else task();
+  function isLiveRealtimeConnection(socket, connection) {
+    return !durableFaulted && !stopping && socket.readyState === WebSocket.OPEN &&
+      authority.activeSession(connection) !== null;
+  }
+
+  function inConnectionOrder(socket, connection, message, task) {
+    if (!durable || !connection.durableOrderTail) return task();
+    chainInConnectionOrder(connection, () => {
+      if (isLiveRealtimeConnection(socket, connection) && admitRealtimeRequest(socket, connection, message))
+        return task();
+    });
   }
 
   function withDurableSource(socket, connection, message, dispatch) {
     if (!durable) { dispatch(); return; }
-    const admit = approved => {
-      if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN || !authority.activeSession(connection)) return;
+    const admit = (approved, waited = false) => {
+      if (!isLiveRealtimeConnection(socket, connection) ||
+          (waited && !admitRealtimeRequest(socket, connection, message))) return;
       if (coordinator.projects.get(connection.projectId)?.baseline?.descriptorHash !== approved.descriptorHash) {
         safeSend(socket,errorMessage("durable_source_required","The current approved Project changed. Reconnect to recover its state.",message.requestId ?? ""));
         return;
@@ -330,8 +339,35 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
     // The baseline is read when this request's turn comes, not when queued.
-    chainInConnectionOrder(connection, () => durable.approveProject(connection.projectId,
-      coordinator.projects.get(connection.projectId)?.baseline).then(admit, refuse));
+    chainInConnectionOrder(connection, () => {
+      if (!isLiveRealtimeConnection(socket, connection)) return;
+      return durable.approveProject(connection.projectId, coordinator.projects.get(connection.projectId)?.baseline)
+        .then(approved => admit(approved, true), refuse);
+    });
+  }
+
+  function admitRealtimeRequest(socket, state, message) {
+    if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
+        (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
+          message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
+      safeSend(socket,errorMessage("authority_epoch_mismatch","Reconnect and review local work against the current durable Session.",message.requestId ?? ""));
+      return false;
+    }
+    if (!REALTIME_MUTATION_TYPES.has(message.type)) return true;
+    const blocked = coordinator.realtimeWriteBlockReason(state);
+    if (!blocked) return true;
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    safeSend(socket, message.type.startsWith("component_")
+      ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
+        operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
+        sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
+        epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
+        error:"project_sync_required",
+        reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
+        repair:"resnapshot_required"}
+      : errorMessage("project_sync_required",
+        `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
+    return false;
   }
 
   function identifyClientRole(state, role) {
@@ -603,8 +639,8 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleLockRequest(_socket, state, message) {
-    inConnectionOrder(state, () => executeAuthorityCommand({
+  function handleLockRequest(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_request",
       connection: state,
       message,
@@ -613,8 +649,8 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleLockRelease(_socket, state, message) {
-    inConnectionOrder(state, () => executeAuthorityCommand({
+  function handleLockRelease(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_release",
       connection: state,
       message,
@@ -963,12 +999,7 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
-          (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
-            message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
-        safeSend(socket,errorMessage("authority_epoch_mismatch","Reconnect and review local work against the current durable Session.",message.requestId ?? ""));
-        return;
-      }
+      if (!admitRealtimeRequest(socket, state, message)) return;
 
       if (message.type === "ping") {
         const validationError = validateText(message.requestId, "requestId", 128);
@@ -993,24 +1024,6 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (REALTIME_MUTATION_TYPES.has(message.type)) {
-        const blocked = coordinator.realtimeWriteBlockReason(state);
-        if (blocked) {
-          const requestId = typeof message.requestId === "string" ? message.requestId : "";
-          safeSend(socket, message.type.startsWith("component_")
-            ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
-              operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-              sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-              epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
-              error:"project_sync_required",
-              reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
-              repair:"resnapshot_required"}
-            : errorMessage("project_sync_required",
-              `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
-          return;
-        }
-      }
-
       if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
         const rejectComponent = result => {
           const live = authority.activeSession(state)?.session;
@@ -1027,7 +1040,7 @@ export function createTeamForgeServer(options = {}) {
           return;
         }
         const deliverComponent = result => {
-          if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN || !authority.activeSession(state)) return;
+          if (!isLiveRealtimeConnection(socket, state)) return;
           if (result.error) { rejectComponent(result); return; }
           if (message.type === "component_scene_join") {
             const current = authority.activeSession(state)?.session;
@@ -1056,10 +1069,12 @@ export function createTeamForgeServer(options = {}) {
           } else safeSend(socket,result);
         };
         if (message.type === "component_scene_join") {
-          withDurableSource(socket,state,message,() => componentCollaboration.join(state,message).then(deliverComponent).catch(() => {
-            rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
-          }));
-        } else inConnectionOrder(state, () => {
+          withDurableSource(socket, state, message, () => componentCollaboration
+            .join(state, message, () => isLiveRealtimeConnection(socket, state))
+            .then(deliverComponent).catch(() => {
+              rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
+            }));
+        } else inConnectionOrder(socket, state, message, () => {
           if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
           const result = message.type === "component_property_set"
             ? componentCollaboration.commit(state,message,Date.now())
