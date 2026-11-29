@@ -460,6 +460,7 @@ async function main() {
         projectId: settings.projectId,
         source,
         coordinatorBaseline: snapshot.baseline,
+        readCoordinatorBaseline: () => coordinator.snapshot?.baseline,
       });
       print({ repaired: repaired.repaired, projectId: repaired.projectId, destination: repaired.destination });
     } finally {

@@ -24,7 +24,7 @@ const UNITY_META_ASSET_DIRECTORY_NAMES = new Set([
   "crash", "crashes", "memorycaptures", "recordings", "artifacts",
 ]);
 const EXCLUDED_FILE_NAMES = new Set([
-  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json",
+  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json", "teamforgeproject.json.lock",
 ]);
 const EXCLUDED_FILE_PATTERNS = [
   /^\.env(?:\..*)?$/i,
