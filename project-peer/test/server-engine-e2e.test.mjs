@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
 import path from "node:path";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
@@ -101,11 +102,12 @@ test("real TeamForge Server accepts publish+announce fields, excludes Sidecar Pr
   }
 });
 
-test("long-running Seed reconnects and re-advertises after Coordinator restart", async () => {
+test("Seed re-verifies after restart and replaces an unacknowledged registration (#666)", { timeout: 15_000 }, async (t) => {
   const root = await temporaryRoot();
   let firstServer = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
   let secondServer;
   let seed;
+  let observer;
   try {
     const firstEndpoint = await firstServer.start();
     const serverAddress = `http://127.0.0.1:${firstEndpoint.port}`;
@@ -129,6 +131,9 @@ test("long-running Seed reconnects and re-advertises after Coordinator restart",
     assert.equal(firstServer.projectPeerCount, 1);
     await firstServer.stop();
     firstServer = null;
+    const { hash, size } = publication.manifest.files.find((file) => file.chunks.length > 0).chunks[0];
+    const original = await publication.store.read(hash, size);
+    await rm(publication.store.pathForHash(hash));
 
     secondServer = createTeamForgeServer({
       host: "127.0.0.1", port: firstEndpoint.port, logger: silentLogger,
@@ -144,7 +149,35 @@ test("long-running Seed reconnects and re-advertises after Coordinator restart",
     assert.equal(secondServer.presenceMemberCount, 0);
     assert.equal(seed.reconnectState.attempts, 0);
     assert.equal(seed.reconnectState.lastError, "");
+    observer = new CoordinatorClient(connection(serverAddress, firstEndpoint.wsPath, projectId, "observer"));
+    const recovered = await observer.connect();
+    assert.equal(recovered.baseline.descriptorHash, publication.descriptor.descriptorHash);
+    const [peer] = recovered.peers;
+    assert.equal(peer.completeBaseline, false);
+    assert.equal(peer.availableChunkCount, peer.totalChunkCount - 1);
+    const [events] = await Promise.all([
+      once(observer, "project_peer_updated", { signal: AbortSignal.timeout(5_000) }),
+      publication.store.put(original, hash),
+    ]);
+    assert.equal(events[0].peer.completeBaseline, true);
+    assert.equal(events[0].peer.connectionId, peer.connectionId);
+
+    // Simulate an update that never reached the Coordinator. The stale complete
+    // peer must leave and the reconnect must register verified partial inventory.
+    t.mock.method(seed.coordinator, "announce", async () => {
+      throw new Error("Injected loss of the Seed availability update");
+    });
+    const [departed, rejoined] = await Promise.all([
+      once(observer, "project_peer_left", { signal: AbortSignal.timeout(8_000) }),
+      once(observer, "project_peer_joined", { signal: AbortSignal.timeout(8_000) }),
+      rm(publication.store.pathForHash(hash)),
+    ]);
+    assert.equal(departed[0].peer.connectionId, peer.connectionId);
+    assert.notEqual(rejoined[0].peer.connectionId, peer.connectionId);
+    assert.equal(rejoined[0].peer.completeBaseline, false);
+    assert.equal(rejoined[0].peer.availableChunkCount, peer.totalChunkCount - 1);
   } finally {
+    observer?.close();
     await seed?.stop();
     await firstServer?.stop();
     await secondServer?.stop();

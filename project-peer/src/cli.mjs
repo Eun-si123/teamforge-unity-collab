@@ -569,6 +569,7 @@ async function main() {
       stopRequest = await waitForSignal(seedIdentity, () => ({
         coordinatorConnected: running.coordinatorReady,
         reconnectAttempts: running.reconnectState.attempts,
+        seedAvailability: running.seedAvailability,
       }));
     }
     await running.stop();
@@ -630,6 +631,7 @@ async function main() {
       stopRequest = await waitForSignal(seedIdentity, () => ({
         coordinatorConnected: running.coordinatorReady,
         reconnectAttempts: running.reconnectState.attempts,
+        seedAvailability: running.seedAvailability,
       }));
     }
     await running.stop();

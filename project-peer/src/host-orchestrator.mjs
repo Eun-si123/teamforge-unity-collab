@@ -253,9 +253,14 @@ function exactDirectPeerMatches(peer, expectedIdentity, seedHandle) {
     peer.baselineRevision === expectedIdentity.baselineRevision &&
     peer.manifestHash === expectedIdentity.manifestHash &&
     peer.endpoint === seedHandle.identity.endpoint &&
-    peer.completeBaseline === true &&
-    Number.isInteger(peer.seedRank) && peer.seedRank < 99 &&
     transferTokenFingerprint === seedHandle.identity.transferTokenFingerprint;
+}
+
+function rejectIncompleteSeed() {
+  throw new TeamForgePeerError(
+    "baseline_unavailable",
+    "The owned Seed cannot verify all approved Baseline chunks. Restore the exact signed chunks or use another complete Seed.",
+  );
 }
 
 async function assertExactDirectPeerRegistered(
@@ -281,7 +286,8 @@ async function assertExactDirectPeerRegistered(
   const peer = Array.isArray(snapshot.peers)
     ? snapshot.peers.find((candidate) => exactDirectPeerMatches(candidate, expectedIdentity, seedHandle))
     : null;
-  if (!peer) {
+  if (peer?.completeBaseline === false) rejectIncompleteSeed();
+  if (!peer || peer.completeBaseline !== true || !Number.isInteger(peer.seedRank) || peer.seedRank >= 99) {
     throw new TeamForgePeerError(
       "host_direct_peer_unavailable",
       "Coordinator does not currently advertise the exact owned Direct Seed.",
@@ -729,15 +735,23 @@ export class TeamForgeHostOrchestrator {
           "Owned Direct Seed is not currently connected to the Coordinator.",
         );
       }
-      // A registered complete Seed is only Ready while every required chunk is
-      // still present locally (#666). This is a bounded presence and size
-      // check per health tick; content is verified on every read already.
-      for (const chunk of this.healthContext.requiredChunks) {
-        if (!(await this.healthContext.chunkStore.has(chunk.hash, chunk.size))) {
-          throw new TeamForgePeerError(
-            "baseline_unavailable",
-            "A required chunk of the approved Baseline is missing locally, so this Host cannot serve a complete Project.",
-          );
+      const { seedAvailability } = seedStatus;
+      const { requiredChunks, chunkStore } = this.healthContext;
+      if (seedAvailability !== undefined) {
+        if (seedAvailability?.totalChunkCount !== requiredChunks.length ||
+            seedAvailability.availableChunkCount !== requiredChunks.length) {
+          rejectIncompleteSeed();
+        }
+      } else {
+        // Older Seed processes only report connection state. Preserve their
+        // existing presence and size check until they are restarted.
+        for (const chunk of requiredChunks) {
+          if (!(await chunkStore.has(chunk.hash, chunk.size))) {
+            throw new TeamForgePeerError(
+              "baseline_unavailable",
+              "A required chunk of the approved Baseline is missing locally, so this Host cannot serve a complete Project.",
+            );
+          }
         }
       }
       await assertExactDirectPeerRegistered(

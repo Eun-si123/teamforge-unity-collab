@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,9 @@ import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
 import { TeamForgeProcessLifecycleManager } from "../src/process-lifecycle.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
 import { validateLaunchSettings } from "../src/launch-settings.mjs";
-import { endpointWithAdvertisedHost } from "../src/project-peer.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
+import { CoordinatorClient } from "../src/coordinator-client.mjs";
+import { endpointWithAdvertisedHost, ProjectPeerEngine } from "../src/project-peer.mjs";
 import { validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { validateInvite } from "../src/invite.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
@@ -889,10 +891,11 @@ test("failed Host startup stops owned children it holds no handle for, and Stop 
   }
 });
 
-test("Host health stops reporting Ready when a required chunk of the approved Baseline disappears (#666)", { timeout: 60_000 }, async () => {
-  const { rm } = await import("node:fs/promises");
+test("Host and Coordinator reflect verified owned Seed loss, corruption, and repair (#666)", { timeout: 60_000 }, async () => {
   const root = await temporaryRoot("teamforge-host-health-chunk-loss-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  let backup;
+  let observer;
   try {
     const fixture = await hostFixture(root);
     const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
@@ -903,13 +906,62 @@ test("Host health stops reporting Ready when a required chunk of the approved Ba
     assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
     assert.equal((await orchestrator.health()).state, "host_ready");
 
-    // Disposable fixture only: remove one required chunk after Ready.
     const { chunkStore, requiredChunks } = orchestrator.healthContext;
-    await rm(chunkStore.pathForHash(requiredChunks[0].hash));
-    const degraded = await orchestrator.health();
-    assert.equal(degraded.state, "needs_action");
-    assert.equal(degraded.failure.rawCode, "baseline_unavailable");
+    const managedRoot = path.join(fixture.projectRoot, "TeamForgeProjects");
+    const engine = new ProjectPeerEngine({ managedRoot });
+    const publication = await engine.loadPublication({ projectId: fixture.projectId, requireApproved: true });
+    const backupStore = new ChunkStore(path.join(root, "backup-chunks"));
+    for (const { hash, size } of requiredChunks) await backupStore.put(await chunkStore.read(hash, size), hash);
+    const connection = {
+      serverAddress: `http://127.0.0.1:${fixture.serverPort}`, projectId: fixture.projectId,
+      sessionId: fixture.sessionId, authenticationToken: String(process.env.TEAMFORGE_AUTH_TOKEN ?? ""),
+    };
+    backup = await engine.startSeed({ publication: { ...publication, store: backupStore },
+      coordinatorOptions: { ...connection, userId: "backup", userName: "Backup" } });
+    observer = new CoordinatorClient({ ...connection, userId: "observer", userName: "Observer" });
+    const initial = await observer.connect();
+    const ownedPeer = initial.peers.find((peer) => peer.endpoint === orchestrator.seedHandle.identity.endpoint);
+    assert.equal(ownedPeer.completeBaseline, true);
+    assert.equal(initial.peers.find((peer) => peer.endpoint === backup.endpoint).completeBaseline, true);
+    const { hash, size } = requiredChunks.find((chunk) => chunk.size > 0);
+    const original = await chunkStore.read(hash, size);
+    const corrupted = Buffer.from(original);
+    corrupted[0] ^= 1;
+    const chunkPath = chunkStore.pathForHash(hash);
+    const observeUpdate = async (change) => {
+      const [events] = await Promise.all([
+        once(observer, "project_peer_updated", { signal: AbortSignal.timeout(8_000) }),
+        change(),
+      ]);
+      return events[0].peer;
+    };
+
+    for (const damage of [() => writeFile(chunkPath, corrupted), () => rm(chunkPath)]) {
+      const partial = await observeUpdate(damage);
+      assert.equal(partial.endpoint, ownedPeer.endpoint);
+      assert.equal(partial.connectionId, ownedPeer.connectionId);
+      assert.equal(partial.ownerProofVerified, ownedPeer.ownerProofVerified);
+      assert.equal(partial.manifestHash, ownedPeer.manifestHash);
+      assert.equal(partial.completeBaseline, false);
+      assert.equal(partial.availableChunkCount, requiredChunks.length - 1);
+      const degraded = await orchestrator.health();
+      assert.equal(degraded.state, "needs_action");
+      assert.equal(degraded.failure.rawCode, "baseline_unavailable");
+
+      // Repair with the original signed content, independent of the Unity source.
+      const restored = await observeUpdate(() => chunkStore.put(original, hash));
+      assert.equal(restored.connectionId, ownedPeer.connectionId);
+      assert.equal(restored.availableChunkCount, requiredChunks.length);
+      assert.equal(restored.completeBaseline, true);
+      assert.equal((await orchestrator.health()).state, "host_ready");
+    }
+    observer.close();
+    const final = await observer.connect();
+    assert.equal(final.baseline.descriptorHash, initial.baseline.descriptorHash);
+    assert.equal(final.peers.find((peer) => peer.endpoint === backup.endpoint).completeBaseline, true);
   } finally {
+    observer?.close();
+    await backup?.stop();
     await orchestrator.stop().catch(() => {});
     await cleanup(root);
   }
