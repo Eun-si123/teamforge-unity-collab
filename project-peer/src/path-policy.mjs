@@ -2,6 +2,7 @@ import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fail } from "./errors.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -469,9 +470,9 @@ async function embeddedPackageRoots(projectRoot) {
   return result;
 }
 
-export async function discoverProjectContent(projectRoot) {
+async function scanProjectContent(projectRoot, expectedFiles = null) {
   const absoluteRoot = path.resolve(projectRoot);
-  const rootInfo = await lstat(absoluteRoot).catch((error) => {
+  const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
     fail("project_root_unavailable", `Project root is unavailable: ${error.message}`);
   });
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
@@ -577,7 +578,14 @@ export async function discoverProjectContent(projectRoot) {
     if (info.size < 0n || info.size > BigInt(Number.MAX_SAFE_INTEGER)) {
       fail("source_changed", "Source file exceeds the supported manifest size.");
     }
-    await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    if (expectedFiles) {
+      const expected = expectedFiles.get(relative);
+      if (!expected || !sameSourceIdentity(expected.sourceIdentity, info)) {
+        fail("source_changed", "Transfer source changed after content discovery.");
+      }
+    } else {
+      await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    }
     const folded = relative.toLowerCase();
     const collision = caseFolded.get(folded);
     if (collision && collision !== relative) {
@@ -692,7 +700,27 @@ export async function discoverProjectContent(projectRoot) {
       );
     }
   }
-  return { files, embeddedPackages, canonicalRoot };
+  return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
+}
+
+export function discoverProjectContent(projectRoot) {
+  return scanProjectContent(projectRoot);
+}
+
+// Reuse the exact include/exclude rules once after hashing. Identical file
+// identities already passed Owner-file checks during discovery.
+export async function assertProjectContentUnchanged(projectRoot, discovery) {
+  const expectedFiles = new Map(discovery.files.map(file => [file.path, file]));
+  const checked = await scanProjectContent(projectRoot, expectedFiles).catch(() => {
+    fail("source_changed", "Publish source changed or could not be verified after hashing. Review the saved Project again.");
+  });
+  if (path.relative(checked.canonicalRoot, discovery.canonicalRoot) !== "" ||
+      !isDeepStrictEqual(checked.rootIdentity, discovery.rootIdentity) ||
+      !isDeepStrictEqual(checked.embeddedPackages, discovery.embeddedPackages) ||
+      checked.files.length !== expectedFiles.size ||
+      checked.files.some(file => file.kind !== expectedFiles.get(file.path).kind)) {
+    fail("source_changed", "Publish source changed after hashing. Review the saved Project again.");
+  }
 }
 
 export async function discoverProjectFiles(projectRoot) {

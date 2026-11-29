@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -529,6 +529,45 @@ test("WP4 separates listen and advertised LAN endpoints, requires auth, and pres
   });
   assert.equal(localOnly.host, "127.0.0.1");
   assert.equal(localOnly.advertisedHost, "127.0.0.1");
+});
+
+test("Host requests a fresh review when the saved source changes during capture (#659)", async (t) => {
+  const root = await temporaryRoot("teamforge-host-capture-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const metadata = engine.metadataRoot(fixture.projectUuid);
+    const put = ChunkStore.prototype.put;
+    let changed = false;
+    t.mock.method(ChunkStore.prototype, "put", async function (bytes, hash) {
+      if (!changed && this.root === path.join(metadata, "chunks") &&
+          bytes.toString("utf8") === "m_EditorVersion: 6000.3.21f1\n") {
+        changed = true;
+        await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "new saved host contents\n");
+      }
+      return put.call(this, bytes, hash);
+    });
+    const result = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(changed, true);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.kind, "source_changed");
+    assert.equal(result.failure.action, "review_source_and_replan");
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+    const writtenManifests = await readdir(path.join(metadata, "manifests")).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    assert.deepEqual(writtenManifests, []);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.match(retry.reviewFingerprint, /^[a-f0-9]{64}$/u);
+    assert.equal(orchestrator.coordinatorHandle, null);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
 });
 
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {

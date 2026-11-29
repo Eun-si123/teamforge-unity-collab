@@ -12,7 +12,9 @@ import {
 } from "./constants.mjs";
 import { canonicalJson } from "./canonical-json.mjs";
 import { sha256 } from "./hash.mjs";
-import { discoverProjectContent, normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
+import {
+  assertProjectContentUnchanged, discoverProjectContent, normalizeRelativePath, sameSourceIdentity,
+} from "./path-policy.mjs";
 import { fail } from "./errors.mjs";
 
 function validateChunkSize(chunkSize) {
@@ -188,6 +190,7 @@ export async function buildManifest({
   }
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   await assertEmbeddedPackageCoverage(projectRoot, files);
+  await assertProjectContentUnchanged(projectRoot, discovery);
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const totalChunks = files.reduce((sum, file) => sum + file.chunks.length, 0);
   const base = {
