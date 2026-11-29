@@ -119,6 +119,80 @@ test("an ENOSPC pointer write leaves the source intact and the exact remote appr
     source: f.source, projectId: f.projectId })).baselineRevision, 1);
 });
 
+test("repair distinguishes a lost connection before Publish from an unobserved approval (#660)", async (t) => {
+  for (const approved of [false, true]) {
+    await t.test(approved ? "server accepted before client observed the acknowledgement" : "disconnected before send", async (t) => {
+      const f = await publicationFixture(t);
+      const publish = CoordinatorClient.prototype.publishBaseline;
+      const mocked = t.mock.method(CoordinatorClient.prototype, "publishBaseline", function (descriptor) {
+        if (approved) {
+          // The server has accepted the signed Baseline when its reply arrives.
+          // Close before the client's normal acknowledgement listener runs.
+          this.socket.prependListener("message", (bytes) => {
+            if (JSON.parse(bytes.toString("utf8")).type === "project_baseline_changed") this.close();
+          });
+        } else {
+          this.close();
+        }
+        return publish.call(this, descriptor);
+      });
+      try {
+        await assert.rejects(f.engine.startSeed({ publication: f.publication, publish: true,
+          coordinatorOptions: f.coordinatorOptions }), { code: approved ? "coordinator_closed" : "coordinator_not_connected" });
+      } finally {
+        mocked.mock.restore();
+      }
+      assert.equal(await f.engine.publishedBaseline(f.projectUuid), null);
+      await assert.rejects(lstat(f.sourcePath), { code: "ENOENT" });
+      f.observer.close();
+      const { baseline, peers } = await f.observer.connect();
+      assert.deepEqual(peers, []);
+      if (approved) {
+        assert.equal(baseline.descriptorHash, f.publication.descriptor.descriptorHash);
+        assert.equal((await f.engine.repairSourceDescriptor({ coordinatorBaseline: baseline,
+          source: f.source, projectId: f.projectId })).baselineRevision, 1);
+      } else {
+        assert.equal(baseline, null);
+        await assert.rejects(f.engine.repairSourceDescriptor({ coordinatorBaseline: baseline,
+          source: f.source, projectId: f.projectId }), { code: "descriptor_repair_unavailable" });
+      }
+    });
+  }
+});
+
+test("a competing signed Publisher cannot overtake an in-flight approval on the same managed Project (#660)", async (t) => {
+  const f = await publicationFixture(t);
+  const localEdit = path.join(f.projectRoot, "Assets", "Work.txt");
+  await writeFile(localEdit, "later local edit\n");
+  const competing = await f.engine.preparePublication({ projectId: f.projectId,
+    projectRoot: f.projectRoot, baselineRevision: 1 });
+  assert.notEqual(competing.descriptor.descriptorHash, f.publication.descriptor.descriptorHash);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const publish = CoordinatorClient.prototype.publishBaseline;
+  t.mock.method(CoordinatorClient.prototype, "publishBaseline", async function (descriptor) {
+    entered.resolve(descriptor.descriptorHash);
+    await resume.promise;
+    return publish.call(this, descriptor);
+  });
+  const first = f.engine.startSeed({ publication: f.publication, publish: true, coordinatorOptions: f.coordinatorOptions });
+  try {
+    assert.equal(await Promise.race([entered.promise, first.then(() => assert.fail("first Publish skipped approval"))]),
+      f.publication.descriptor.descriptorHash);
+    await assert.rejects(f.engine.startSeed({ publication: competing, publish: true, coordinatorOptions: {
+      ...f.coordinatorOptions, userId: "competing-publisher",
+    } }), { code: "published_pointer_busy" });
+    f.observer.close();
+    assert.equal((await f.observer.connect()).baseline, null);
+  } finally {
+    resume.resolve();
+    await (await first)?.stop();
+  }
+  assert.equal(f.observer.snapshot.baseline.descriptorHash, f.publication.descriptor.descriptorHash);
+  assert.equal((await f.engine.publishedBaseline(f.projectUuid)).descriptorHash, f.publication.descriptor.descriptorHash);
+  assert.equal(await readFile(localEdit, "utf8"), "later local edit\n");
+});
+
 async function killBeforeRename(f, destination) {
   const input = path.join(f.root, "publish-child.json");
   await writeFile(input, JSON.stringify({ destination, managedRoot: f.managedRoot, projectRoot: f.projectRoot,
