@@ -88,3 +88,7 @@ State changed files and intended outcome, checks actually run, checks not run, r
 - Validate untrusted data at each trust boundary and carry validated values/types internally; avoid repeating equivalent null/format checks. Revalidate changed state, permissions, and new trust boundaries where needed.
 - Preserve concrete security, integrity, concurrency, network, lifecycle, recovery, and resource-limit safeguards. Use `try/catch` where handling, cleanup, translation, or diagnostics add value; never silently swallow failures.
 - Choose focused tests proportional to regression risk. Never remove meaningful guards, failure tests, or quality gates just to shorten code.
+
+## Instruction consistency
+
+When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
