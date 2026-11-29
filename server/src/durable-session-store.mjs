@@ -330,9 +330,14 @@ export function openDurableSessionStore(options = {}) {
         const operationId = identity(input.operationId, 'operation ID');
         const userId = identity(input.userId, 'user ID');
         const fingerprint = identity(input.fingerprint, 'operation fingerprint', 32768);
-        decodeCheckpoint(checkpointRow(scope));
         const row = operationRow(scope, epoch, operationId);
+        // A live runtime already owns the exact admitted checkpoint. On a
+        // miss the subsequent commit validates it, so skip another full read.
+        if (!row && input.skipCheckpointOnMiss === true) return null;
+        const checkpoint = decodeCheckpoint(checkpointRow(scope));
         const result = decodeOperation(row);
+        if (result && (!checkpoint || result.revision > checkpoint.revision))
+          refuse('INTEGRITY_ERROR', 'Stored operation is ahead of its checkpoint.');
         if (result && (result.userId !== userId || result.fingerprint !== fingerprint))
           refuse('OPERATION_CONFLICT', 'The operation identity has a different durable outcome.');
         return result;

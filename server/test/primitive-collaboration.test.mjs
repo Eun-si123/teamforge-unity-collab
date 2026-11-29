@@ -141,7 +141,8 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
   `--- !u!1 &10\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: 30}\n` +
   `--- !u!4 &30\nTransform:\n${prefabFields}  m_GameObject: {fileID: 10}\n` + signedExtraOwner);
 
-async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536, enabled = true, maximumTombstones = 4096, durable = false, subprocess = false } = {}) {
+async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
+  enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096, durable = false, subprocess = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
   const storedSceneBytes = empty ? emptyScene : Buffer.concat([sceneBytes, Buffer.from(extraOwner)]);
   const seedComponents = empty ? [] : components;
@@ -178,8 +179,8 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   const databasePath = path.join(root, "sessions.sqlite");
   const serverOptions = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true,
-    enableComponentStructureSync: true, enablePrimitiveTemplateSync: enabled,
-    componentProjectManagedRoot: managedRoot, maxRecentOperations: 4096,
+    enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
+    componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
     logger: { info() {}, warn() {}, error() {} },
@@ -1284,6 +1285,138 @@ test("M4 a full durable Session store refuses only the new Session and keeps unr
   } finally {
     stored.close();
   }
+});
+
+test("evicted durable Transform and Hierarchy receipts cannot reapply or fault a live Session (#655)", async t => {
+  const f = await fixture(t, { durable: true, maxRecentOperations: 1 });
+  const editor = await f.connect("receipt-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("receipt-peer");
+  const objectId = gid(10);
+  const epoch = editor.ack.authorityEpoch;
+  await f.lock(editor, objectId);
+  const move = (baseRevision, x) => envelope("transform_update", {
+    userId: editor.userId, authorityEpoch: epoch, sceneId, objectId, operationId: `receipt-move-${++sequence}`,
+    baseRevision, localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 },
+  });
+  const original = move(0, 1);
+  assert.equal((await editor.request(original)).type, "transform_applied");
+  const rename = envelope("hierarchy_operation", {
+    userId: editor.userId, authorityEpoch: epoch, sceneId, objectId, operationId: `receipt-name-${++sequence}`,
+    baseRevision: 1, kind: "rename_object", name: "Confirmed name",
+  });
+  assert.equal((await editor.request(rename)).type, "hierarchy_applied");
+  assert.equal((await editor.request(move(2, 9))).serverRevision, 3);
+
+  const replay = (client, saved, overrides = {}) => {
+    const message = { ...saved, requestId: `receipt-retry-${++sequence}`, ...overrides };
+    const response = client.next((frame) => frame.requestId === message.requestId || frame.code === "durable_storage_unavailable");
+    client.send(message);
+    return response;
+  };
+  for (const originalRequest of [original, rename]) {
+    const repeated = await replay(editor, originalRequest);
+    assert.equal(repeated.code, "operation_already_recorded", JSON.stringify(repeated));
+    assert.equal(Object.hasOwn(repeated, "localPosition"), false);
+    assert.equal(Object.hasOwn(repeated, "changedObjects"), false);
+  }
+  assertRefused(await replay(editor, original, { localPosition: { x: 99, y: 0, z: 0 } }), /operation_id_conflict/);
+  assertRefused(await replay(peer, original, { userId: peer.userId }), /operation_id_conflict/);
+  assertRefused(await replay(editor, { ...rename, operationId: original.operationId }), /operation_id_conflict/);
+
+  const other = await f.connect(editor.userId, { sessionId: "independent-receipt-scope" });
+  await f.lock(other, objectId);
+  const separate = await other.request({ ...original, authorityEpoch: other.ack.authorityEpoch });
+  assert.equal(separate.type, "transform_applied");
+  assert.equal(separate.serverRevision, 1);
+
+  await f.release(editor, objectId);
+  await f.lock(peer, objectId);
+  const next = await peer.request({ ...move(3, 12), userId: peer.userId });
+  assert.equal(next.type, "transform_applied");
+  assert.equal(next.serverRevision, 4);
+  assert.equal(peer.frames.some((frame) => frame.code === "durable_storage_unavailable"), false);
+  assert.equal(peer.frames.filter((frame) => frame.operationId === original.operationId).length, 1);
+  await f.restart();
+  const restored = await f.connect(editor.userId);
+  assertRefused(await replay(restored, original), /authority_epoch_mismatch/);
+  const transforms = await restored.next((frame) => frame.type === "transform_snapshot");
+  const hierarchy = await restored.next((frame) => frame.type === "hierarchy_snapshot");
+  assert.equal(transforms.serverRevision, 4);
+  assert.equal(hierarchy.serverRevision, 4);
+  assert.equal(transforms.transforms.find((row) => row.objectId === objectId).localPosition.x, 12);
+  assert.equal(hierarchy.objects.find((row) => row.objectId === objectId).name, "Confirmed name");
+});
+
+for (const enableStructure of [true, false]) {
+  test(`evicted durable Collider receipts require refresh (${enableStructure ? "structure-capable" : "properties-only"}) (#655)`, async t => {
+    const f = await fixture(t, { durable: true, enabled: false, enableStructure, maxRecentOperations: 1 });
+    const editor = await f.connect("collider-receipt-owner");
+    await f.bootstrap(editor);
+    const admitted = await f.join(editor);
+    assert.equal(admitted.type, "component_snapshot", JSON.stringify(admitted));
+    await f.lock(editor);
+    const property = f.set(admitted, gid(20), "m_Size", { x: 4, y: 5, z: 6 });
+    assert.equal((await editor.request(property)).type, "component_property_applied");
+    let current = await f.snapshot(editor, admitted);
+    const previous = [property];
+    if (enableStructure) {
+      const structure = f.structure(current);
+      assert.equal((await editor.request(structure)).type, "component_structure_applied");
+      previous.push(structure);
+      current = await f.snapshot(editor, admitted);
+    }
+    const latestValue = { x: 7, y: 8, z: 9 };
+    assert.equal((await editor.request(f.set(current, gid(20), "m_Size", latestValue))).type, "component_property_applied");
+    const prior = await f.snapshot(editor, admitted);
+    for (const request of previous) {
+      const repeat = await editor.request({ ...request, requestId: `collider-retry-${++sequence}` });
+      assertRejected(repeat, /^operation_already_recorded$/u);
+      assert.equal(repeat.repair, "resnapshot_required");
+      assert.equal(repeat.serverRevision, prior.serverRevision);
+      assert.equal(Object.hasOwn(repeat, "properties"), false);
+    }
+    const conflict = f.set(prior, gid(20), "m_Size", { x: 9, y: 8, z: 7 }, { operationId: property.operationId });
+    assertRejected(await editor.request(conflict), /^operation_id_conflict$/u);
+    const after = await f.snapshot(editor, admitted);
+    assert.equal(after.serverRevision, prior.serverRevision);
+    assert.equal(after.snapshotHash, prior.snapshotHash);
+    assert.deepEqual(after.properties.find((row) => row.componentId === gid(20) && row.propertyPath === "m_Size").value, latestValue);
+  });
+}
+
+test("a failed receipt read faults closed before another shared mutation (#655)", async t => {
+  const f = await fixture(t, { durable: true });
+  const editor = await f.connect("receipt-io-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("receipt-io-peer");
+  await f.lock(editor);
+  const move = (baseRevision, x) => envelope("transform_update", {
+    userId: editor.userId, authorityEpoch: editor.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `receipt-io-${++sequence}`, baseRevision,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+  });
+  assert.equal((await editor.request(move(0, 1))).type, "transform_applied");
+  const mocked = t.mock.method(DurableSessionRuntime.prototype, "inspectOperation", () => {
+    throw Object.assign(new Error("Injected receipt read failure"), { code: "STORAGE_ERROR" });
+  });
+  try {
+    const request = move(1, 2);
+    const outcomes = [editor, peer].map((client) => client.next((frame) => frame.code === "durable_storage_unavailable"));
+    editor.send(request);
+    await Promise.all(outcomes);
+    assert.equal(peer.frames.some((frame) => frame.operationId === request.operationId), false);
+  } finally {
+    mocked.mock.restore();
+  }
+  await f.stop();
+  const stored = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const { revision, checkpoint } = stored.load({ projectId, projectUuid, sessionId: "m3-wire-session" });
+    assert.equal(revision, 1);
+    assert.equal(checkpoint.realtime.transforms[0].localPosition.x, 1);
+  } finally { stored.close(); }
 });
 
 for (const durable of [false, true]) {
