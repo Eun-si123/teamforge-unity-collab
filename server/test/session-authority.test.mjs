@@ -157,6 +157,47 @@ test("Session Authority preserves stale Transform acceptance, revision, and oper
   assert.equal(authority.sessions.get(editor.sessionKey).revision, 2);
 });
 
+test("memory-only authority refuses an evicted Transform at the default receipt limit (#655)", () => {
+  const authority = createSessionAuthority(config);
+  const editor = connection({ supportsHierarchySync: false });
+  register(authority, editor);
+  const target = { userId: editor.userId, sceneId: "receipt-scene", objectId: "receipt-object" };
+  authority.dispatch({ type: "lock_request", connection: editor,
+    message: { ...target, requestId: "receipt-lock" }, nowUnixMs: 2_000 });
+  const apply = (message) => authority.dispatch({
+    type: "transform_update", connection: editor, message, nowUnixMs: 3_000,
+  });
+  const operation = (index) => ({ ...target, ...transformState(), requestId: `transform-${index}`,
+    operationId: `operation-${index}`, baseRevision: index - 1 });
+  const first = operation(1);
+  assert.equal(apply(first).effects[0].message.serverRevision, 1);
+  const second = { ...operation(2), baseRevision: 0, localPosition: { x: 2, y: 0, z: 0 } };
+  assert.equal(apply(second).effects[0].message.serverRevision, 2);
+  const lastRevision = config.maxRecentOperations + 1;
+  for (let revision = 3; revision <= lastRevision; revision += 1) {
+    const applied = apply({ ...operation(revision), localPosition: { x: 9, y: 0, z: 0 } });
+    assert.equal(applied.effects[0].message.serverRevision, revision);
+  }
+  const session = authority.sessions.get(editor.sessionKey);
+  assert.equal(session.operations.size, config.maxRecentOperations);
+  assert.equal(session.operations.has(first.operationId), false);
+  const stateBefore = structuredClone(session);
+
+  const evicted = apply({ ...first, requestId: "evicted-retry" });
+  assert.equal(evicted.effects.length, 1);
+  assert.equal(evicted.effects[0].type, AUTHORITY_EFFECTS.SEND);
+  assert.equal(evicted.effects[0].message.code, "transform_refresh_required");
+  const cached = apply({ ...second, requestId: "cached-retry" });
+  assert.equal(cached.effects[0].type, AUTHORITY_EFFECTS.SEND);
+  assert.equal(cached.effects[0].message.serverRevision, 2);
+  assert.deepEqual(session, stateBefore);
+
+  const atFloor = apply({ ...operation(lastRevision + 1), baseRevision: 1 });
+  assert.equal(atFloor.effects[0].message.serverRevision, lastRevision + 1);
+  const refreshed = apply(operation(lastRevision + 2));
+  assert.equal(refreshed.effects[0].message.serverRevision, lastRevision + 2);
+});
+
 test("Session Authority rejects ambiguous and logical baseline identities without mutating existing state", () => {
   const authority = createSessionAuthority(config);
   const editor = connection();

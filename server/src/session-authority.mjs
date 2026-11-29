@@ -1249,6 +1249,20 @@ export class SessionAuthority {
     if (retained) {
       return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
     }
+    if (!session.durableEpoch) {
+      // Memory-only Sessions retain receipts in commit order. A request that
+      // observed less than the last evicted revision could be a delayed
+      // duplicate. A genuine edit can still proceed from any retained base.
+      const oldest = session.operations.values().next().value;
+      const minimumBaseRevision = (oldest?.applied.serverRevision ?? 1) - 1;
+      if (message.baseRevision < minimumBaseRevision) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "transform_refresh_required",
+          "This Transform predates the retained operation history. Refresh shared state and review local work before retrying.",
+          message.requestId,
+        ))] };
+      }
+    }
     const effects = this.#expireSessionLocks(session, timestamp);
     const lockState = session.locks.get(objectKey);
     if (!lockState || lockState.ownerConnectionId !== connection.connectionId) {
