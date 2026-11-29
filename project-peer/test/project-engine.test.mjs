@@ -70,6 +70,9 @@ async function acceptingCoordinator(projectId, projectUuid) {
             manifestHash: message.manifestHash,
             endpoint: message.endpoint,
             transferToken: message.transferToken,
+            completeBaseline: message.completeBaseline,
+            availableChunkCount: message.availableChunkCount,
+            totalChunkCount: message.totalChunkCount,
           },
           serverTimestampUnixMs: Date.now(),
         }));

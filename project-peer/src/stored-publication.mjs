@@ -79,13 +79,13 @@ export async function loadStoredPublication({
   validateManifest(manifest, { expectedProjectUuid: project.projectUuid, expectedManifestHash: selectedHash });
   const selectedPointer = selectedHash === current?.manifestHash
     ? current : selectedHash === published?.manifestHash ? published : null;
-  const selectedDescriptorHash = selectedPointer
-    ? requireSha256(selectedPointer.descriptorHash, "descriptorHash") : "";
-  if (descriptorHash && selectedDescriptorHash && descriptorHash !== selectedDescriptorHash)
-    fail("descriptor_hash_mismatch", "The requested Descriptor differs from the approved signed pointer.");
-  const expectedDescriptorHash = descriptorHash ?? selectedDescriptorHash;
-  // Approved/current state selects one canonical file. Unrelated drafts,
-  // interrupted leftovers or corrupt entries cannot block that exact read.
+  if (requireApproved && descriptorHash !== undefined && descriptorHash !== selectedPointer?.descriptorHash) {
+    fail("baseline_not_approved", "Requested Descriptor does not match the Active or approved Baseline.");
+  }
+  const expectedDescriptorHash = descriptorHash ?? (selectedPointer
+    ? requireSha256(selectedPointer.descriptorHash, "descriptorHash") : "");
+  // An approval pointer or explicit Coordinator descriptor hash selects one
+  // canonical file, independent of unrelated drafts or interrupted leftovers.
   const descriptorFiles = expectedDescriptorHash
     ? [`${expectedDescriptorHash}.json`]
     : (await (async () => {

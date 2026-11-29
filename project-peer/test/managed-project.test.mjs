@@ -264,8 +264,14 @@ test("Guest uncertain filesystem result after Active move is never mislabeled Re
     assert.equal(status.state,"Activating");
     assert.equal(status.recoveryRequired,true);
     assert.equal(status.code,"EIO");
-    await assert.rejects(managed.activate({...next,trustApproval:async()=>true}),{code:"active_revision_exists"});
-    assert.equal((await managed.current()).activePath,first.activePath);
+    const retry=await managed.activate({...next,trustApproval:async summary=>{
+      assert.equal(summary.manifestHash,next.manifest.manifestHash);
+      assert.deepEqual(await readFile(managed.currentPath),before);
+      return true;
+    }});
+    assert.equal(retry.state,"Complete");
+    assert.equal((await managed.current()).activePath,retry.activePath);
+    assert.equal(await readFile(path.join(first.activePath,"Assets","Test.txt"),"utf8"),"hello teamforge\n");
   } finally {await cleanup(root);}
 });
 

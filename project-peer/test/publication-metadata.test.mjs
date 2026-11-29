@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
+import { createDescriptor } from "../src/descriptor.mjs";
+import { generateIdentity } from "../src/identity.mjs";
+import { ProjectPeerEngine } from "../src/project-peer.mjs";
+import { writePublicationMetadata } from "../src/publication-metadata.mjs";
+import { HOST_RECOVERY_FENCE_NAME } from "../src/published-pointer-lock.mjs";
+import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
+
+async function draftFixture(t) {
+  const root = await temporaryRoot("teamforge-draft-metadata-");
+  t.after(() => cleanup(root));
+  const projectRoot = path.join(root, "source");
+  const managedRoot = path.join(root, "managed");
+  const projectId = "interrupted-draft";
+  await createUnityProject(projectRoot, { assetFiles: { "Assets/Work.txt": "recorded work\n" } });
+  const engine = new ProjectPeerEngine({ managedRoot });
+  const prepare = (baselineRevision = 1) => engine.preparePublication({ projectRoot, projectId, baselineRevision });
+  const draft = await prepare();
+  const metadataRoot = engine.metadataRoot(draft.project.projectUuid);
+  return { root, projectRoot, managedRoot, projectId, engine, prepare, draft,
+    manifestPath: path.join(metadataRoot, "manifests", `${draft.manifest.manifestHash}.json`),
+    descriptorPath: path.join(metadataRoot, "descriptors", `${draft.descriptor.descriptorHash}.json`) };
+}
+
+test("same-hash draft retries accept equivalent JSON and preserve a conflicting record (#660)", async (t) => {
+  const f = await draftFixture(t);
+  const compact = JSON.stringify(f.draft.manifest);
+  await writeFile(f.manifestPath, compact);
+  const reversed = JSON.stringify(Object.fromEntries(Object.entries(f.draft.descriptor).reverse()));
+  await writeFile(f.descriptorPath, reversed);
+  await f.prepare();
+  assert.equal(await readFile(f.manifestPath, "utf8"), compact);
+  assert.equal(await readFile(f.descriptorPath, "utf8"), reversed);
+
+  const conflicting = JSON.stringify({ ...f.draft.manifest, totalBytes: f.draft.manifest.totalBytes + 1 });
+  await writeFile(f.manifestPath, conflicting);
+  await assert.rejects(f.prepare(), { code: "metadata_hash_collision" });
+  assert.equal(await readFile(f.manifestPath, "utf8"), conflicting);
+});
+
+test("retry rebuilds a torn draft and retains the earlier bytes without approving it (#660)", async (t) => {
+  const f = await draftFixture(t);
+  const torn = '{"unfinished":';
+  for (const destination of [f.manifestPath, f.descriptorPath]) await writeFile(destination, torn);
+
+  const rebuilt = await f.prepare();
+  assert.equal(rebuilt.descriptor.descriptorHash, f.draft.descriptor.descriptorHash);
+  for (const [destination, expected] of [[f.manifestPath, f.draft.manifest], [f.descriptorPath, f.draft.descriptor]]) {
+    assert.deepEqual(JSON.parse(await readFile(destination, "utf8")), expected);
+    const entry = (await readdir(path.dirname(destination))).find((name) => name.endsWith(".interrupted"));
+    assert.ok(entry);
+    assert.equal(await readFile(path.join(path.dirname(destination), entry), "utf8"), torn);
+  }
+  assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+});
+
+test("a pending Host transition preserves torn draft metadata until recovery finishes", async (t) => {
+  const f = await draftFixture(t);
+  const fence = path.join(f.engine.metadataRoot(f.draft.project.projectUuid), HOST_RECOVERY_FENCE_NAME);
+  const interrupted = '{"unfinished":';
+  await writeFile(f.manifestPath, interrupted);
+  await writeFile(fence, interrupted, { flag: "wx" });
+
+  await assert.rejects(f.prepare(), { code: "host_transition_recovery_required" });
+  assert.equal(await readFile(f.manifestPath, "utf8"), interrupted);
+  assert.equal(await readFile(fence, "utf8"), interrupted);
+  assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+
+  await rm(fence);
+  assert.equal((await f.prepare()).manifest.manifestHash, f.draft.manifest.manifestHash);
+  assert.deepEqual(JSON.parse(await readFile(f.manifestPath, "utf8")), f.draft.manifest);
+});
+
+test("unverified draft evidence without an Owner key prevents creating a replacement Owner (#660)", async (t) => {
+  const f = await draftFixture(t);
+  await writeFile(f.descriptorPath, '{"unfinished":');
+  const keyPath = f.engine.ownerKeyPath(f.draft.project.projectUuid);
+  await rm(keyPath);
+  await assert.rejects(f.prepare(), { code: "owner_key_missing" });
+  await assert.rejects(readFile(keyPath), { code: "ENOENT" });
+  await rm(f.descriptorPath);
+  await assert.rejects(f.prepare(), { code: "owner_key_missing" });
+  await assert.rejects(readFile(keyPath), { code: "ENOENT" });
+});
+
+test("conflicting signed draft Owners cannot become authority by filename order (#660)", async (t) => {
+  const f = await draftFixture(t);
+  const other = createDescriptor({
+    ...f.draft.descriptor,
+    ownerIdentity: generateIdentity("Conflicting test draft Owner"),
+  });
+  const otherPath = path.join(path.dirname(f.descriptorPath), `${other.descriptorHash}.json`);
+  await writeFile(otherPath, JSON.stringify(other));
+  const keyPath = f.engine.ownerKeyPath(f.draft.project.projectUuid);
+  const priorKey = await readFile(keyPath);
+  await assert.rejects(f.prepare(), { code: "owner_key_conflict" });
+  assert.deepEqual(await readFile(keyPath), priorKey);
+});
+
+test("approved Owner evidence isolates an unrelated torn draft and protects the approved record (#660)", async (t) => {
+  const f = await draftFixture(t);
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  t.after(() => server.stop());
+  const address = await server.start();
+  const running = await f.engine.startSeed({ publication: f.draft, publish: true, coordinatorOptions: {
+    serverAddress: `http://127.0.0.1:${address.port}`, realtimePath: address.wsPath,
+    projectId: f.projectId, sessionId: "editor-session", userId: "owner", userName: "Owner",
+  } });
+  await running.stop();
+  const unrelated = path.join(path.dirname(f.descriptorPath), `${"0".repeat(64)}.json`);
+  const torn = '{"unrelated":';
+  await writeFile(unrelated, torn, { flag: "wx" });
+  await writeFile(path.join(f.projectRoot, "Assets", "Work.txt"), "next local edit\n");
+  const next = await f.prepare(2);
+  assert.equal(next.descriptor.ownerKeyId, f.draft.descriptor.ownerKeyId);
+  assert.equal(await readFile(unrelated, "utf8"), torn);
+  assert.equal((await f.engine.publishedBaseline(f.draft.project.projectUuid)).baselineRevision, 1);
+
+  await writeFile(path.join(f.projectRoot, "Assets", "Work.txt"), "recorded work\n");
+  await writeFile(f.manifestPath, torn);
+  await assert.rejects(f.prepare(), { code: "metadata_hash_collision" });
+  assert.equal(await readFile(f.manifestPath, "utf8"), torn);
+});
+
+async function killDraftWriter(f, boundary) {
+  const input = path.join(f.root, "draft-child.json");
+  await writeFile(input, JSON.stringify({ boundary, manifestPath: f.manifestPath, managedRoot: f.managedRoot,
+    projectRoot: f.projectRoot, projectId: f.projectId }));
+  const engineUrl = new URL("../src/project-peer.mjs", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const input = JSON.parse(await fs.readFile(process.argv[1], 'utf8'));
+    const fsWrite = fs.writeFile;
+    const fsRename = fs.rename;
+    const waitForKill = async () => {
+      process.send('at_metadata_boundary');
+      await new Promise(() => setInterval(() => {}, 1000));
+    };
+    fs.writeFile = async (destination, bytes, options) => {
+      if (input.boundary === 'temporary write' && String(destination).startsWith(input.manifestPath + '.') &&
+          String(destination).endsWith('.tmp')) {
+        await fsWrite(destination, bytes.slice(0, 16), options);
+        return waitForKill();
+      }
+      return fsWrite(destination, bytes, options);
+    };
+    fs.rename = async (source, destination) => {
+      if (input.boundary === 'legacy draft replacement' && destination === input.manifestPath) return waitForKill();
+      return fsRename(source, destination);
+    };
+    syncBuiltinESMExports();
+    const { ProjectPeerEngine } = await import(${JSON.stringify(engineUrl)});
+    const engine = new ProjectPeerEngine({ managedRoot: input.managedRoot });
+    await engine.preparePublication({ projectRoot: input.projectRoot, projectId: input.projectId, baselineRevision: 1 });
+  `, input], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const exited = once(child, "exit");
+  try {
+    const [message] = await Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(12_000) }),
+      exited.then(([code, signal]) => assert.fail(`Writer exited before metadata boundary (${code}, ${signal})`)),
+    ]);
+    assert.equal(message, "at_metadata_boundary");
+    assert.equal(child.kill("SIGKILL"), true);
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+  }
+}
+
+test("a killed draft writer leaves canonical metadata retryable (#660)", {
+  skip: !["linux", "win32"].includes(process.platform) && "no crash-released lock on this platform",
+}, async (t) => {
+  for (const boundary of ["temporary write", "legacy draft replacement"]) {
+    await t.test(boundary, async (t) => {
+      const f = await draftFixture(t);
+      const torn = '{"old":';
+      if (boundary === "temporary write") await rm(f.manifestPath);
+      else await writeFile(f.manifestPath, torn);
+      await killDraftWriter(f, boundary);
+      if (boundary === "temporary write") {
+        await assert.rejects(readFile(f.manifestPath), { code: "ENOENT" });
+      } else {
+        assert.equal(await readFile(f.manifestPath, "utf8"), torn);
+        const archives = (await readdir(path.dirname(f.manifestPath))).filter((name) => name.endsWith(".interrupted"));
+        assert.equal(archives.length, 1);
+        assert.equal(await readFile(path.join(path.dirname(f.manifestPath), archives[0]), "utf8"), torn);
+      }
+      const retry = await f.prepare();
+      assert.deepEqual(JSON.parse(await readFile(f.manifestPath, "utf8")), retry.manifest);
+      assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+    });
+  }
+});
+
+test("concurrent same-hash metadata writers install the same immutable bytes (#660)", async (t) => {
+  const f = await draftFixture(t);
+  await rm(f.manifestPath);
+  await rm(f.descriptorPath);
+  for (const [destination, value] of [[f.manifestPath, f.draft.manifest], [f.descriptorPath, f.draft.descriptor]]) {
+    await Promise.all([writePublicationMetadata(destination, value), writePublicationMetadata(destination, value)]);
+    assert.deepEqual(JSON.parse(await readFile(destination, "utf8")), value);
+    assert.deepEqual(await readdir(path.dirname(destination)), [path.basename(destination)]);
+  }
+  assert.equal((await f.prepare()).descriptor.descriptorHash, f.draft.descriptor.descriptorHash);
+});

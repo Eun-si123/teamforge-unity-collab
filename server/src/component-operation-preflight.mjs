@@ -126,7 +126,7 @@ function propertyValue(intent) {
     : intent.value;
 }
 
-function propertyFingerprint(intent, operationId, authenticatedUserId) {
+export function componentPropertyFingerprint(intent, operationId, authenticatedUserId) {
   return JSON.stringify({
     messageType: "component_property_operation",
     operationId,
@@ -170,7 +170,7 @@ export function classifyComponentPropertyReplay(session, intent, operationId, au
     return reject("invalid_component_property", validationError);
   }
 
-  const currentFingerprint = propertyFingerprint(intent, operationId, authenticatedUserId);
+  const currentFingerprint = componentPropertyFingerprint(intent, operationId, authenticatedUserId);
   const prior = inspectPriorRecord(session, operationId, currentFingerprint, applied =>
     isMatchingAppliedProperty(applied, intent, operationId, authenticatedUserId, session.revision));
   if (prior) return prior;

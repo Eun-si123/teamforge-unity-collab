@@ -444,7 +444,7 @@ export function activateComponentStructureRuntime(session, savedOwnerIds) {
   tx.primitiveOwners = new Map();
   return true;
 }
-function runtimeAuthority(session, tx, intent, operationId, connection, now, fingerprint) {
+function runtimeAuthority(session, tx, intent, operationId, connection, now, fingerprint, inspectDurableOperation) {
   if (!(session?.members instanceof Map) || !(session?.locks instanceof Map) || !(session?.operations instanceof Map))
     return rejected("component_authority_context_invalid","A server-owned Session is required.",session);
   const member = session.members.get(connection?.userId);
@@ -459,6 +459,8 @@ function runtimeAuthority(session, tx, intent, operationId, connection, now, fin
       return rejected("operation_id_conflict","This operation ID belongs to a different request.",session);
     return {status:"replayed",applied:prior.applied,serverRevision:session.revision};
   }
+  const retained = inspectDurableOperation?.(connection, session, operationId, fingerprint);
+  if (retained) return rejected(retained.error, retained.reason, session, "resnapshot_required");
   if (intent.baseRevision !== session.revision)
     return rejected("component_property_stale_revision","Observe the latest shared Session revision.",session,"resnapshot_required");
   if (intent.sceneId !== tx.sceneId || !session.hierarchySceneIds.has(intent.sceneId) ||
@@ -482,11 +484,15 @@ function publishRuntime(session, tx, nextLedger, applied, fingerprint) {
   for (const id of tx.committed.keys()) if (!session.operations.has(id)) tx.committed.delete(id);
   for (const id of tx.structureReceipts.keys()) if (!session.operations.has(id)) tx.structureReceipts.delete(id);
 }
+export function runtimeComponentPropertyFingerprint(intent, userId) {
+  return JSON.stringify(["m2-property", userId, intent]);
+}
+
 function commitRuntimeProperty(session, tx, intent, operationId, connection, now) {
   const invalid = validateComponentPropertyCandidate(intent,{allowLogicalComponentId:true});
   if (invalid) return rejected("invalid_component_property",invalid,session);
   const row = tx.ledger.get(keyFor(intent));
-  const fp = JSON.stringify(["m2-property",connection?.userId,intent]);
+  const fp = runtimeComponentPropertyFingerprint(intent, connection?.userId);
   const authority = runtimeAuthority(session,tx,intent,operationId,connection,now,fp);
   if (authority) return authority;
   if (!row || row.valueKind !== intent.valueKind) return rejected("component_property_target_missing","The exact property must exist in the runtime catalog.",session);
@@ -507,7 +513,7 @@ function initialRows(intent, revision) {
     .map(([propertyPath,valueKind,value])=>ledgerRecord({...intent,propertyPath,valueKind,value},revision));
 }
 export function commitComponentStructureTransaction(session, intent, operationId, connection, now,
-  inspectProjection = () => null) {
+  inspectProjection = () => null, inspectDurableOperation) {
   const tx = transactions.get(session);
   if (!inertExact(intent,STRUCTURE_FIELDS) || !["add_component","remove_component"].includes(intent.kind) ||
       typeof intent.sceneId !== "string" || !/^(?!0{32}$)[0-9a-f]{32}$/u.test(intent.sceneId) ||
@@ -519,7 +525,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
       (!isLogicalComponentId(intent.componentId) && !isSavedComponentId(intent.componentId)))
     return rejected("component_structure_invalid","An exact typed bounded structural intent is required.",session);
   const fp = JSON.stringify(["m2-structure",connection?.userId,intent]);
-  const auth = runtimeAuthority(session,tx,intent,operationId,connection,now,fp);
+  const auth = runtimeAuthority(session,tx,intent,operationId,connection,now,fp,inspectDurableOperation);
   if (auth) return auth;
   const existing = tx.catalog.get(intent.componentId), tombstone = tx.tombstones.get(intent.componentId);
   const prior = intent.compensatesOperationId ? tx.structureReceipts.get(intent.compensatesOperationId) : null;

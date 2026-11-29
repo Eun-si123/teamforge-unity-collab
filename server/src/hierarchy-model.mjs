@@ -359,15 +359,20 @@ export function hierarchySnapshotByteLength(session) {
   return Buffer.byteLength(JSON.stringify(hierarchySnapshotMessage(session)));
 }
 
-// A snapshot is measured with an empty requestId, but it is delivered with
-// the requesting client's requestId (<=128 validated characters, <=3 UTF-8
-// bytes each). Admission must leave that room so every accepted state can
-// still be sent to a late joiner (#672). Restoring stored state does not
-// apply this margin, so checkpoints admitted before it stay loadable.
-export const SNAPSHOT_REQUEST_ID_HEADROOM_BYTES = 3 * 128;
+// Some valid request IDs contain code units JSON.stringify escapes as six
+// ASCII bytes. Leave room for the largest wire envelope, even after a later
+// edit in another subsystem grows the shared revision. Disk restore has its
+// own checks so checkpoints written with the previous margin stay loadable.
+export const SNAPSHOT_REQUEST_ID_HEADROOM_BYTES = 6 * 128;
 
-export function exceedsSnapshotAdmission(bytes, maximumBytes) {
-  return bytes + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES > maximumBytes;
+export function exceedsSnapshotAdmission(snapshot, maximumBytes) {
+  const envelope = {
+    ...snapshot,
+    requestId: "",
+    serverRevision: Number.MAX_SAFE_INTEGER,
+    serverTimestampUnixMs: Number.MAX_SAFE_INTEGER,
+  };
+  return Buffer.byteLength(JSON.stringify(envelope)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES > maximumBytes;
 }
 
 // Disk recovery loads a server-produced snapshot, including runtime logical
@@ -486,7 +491,7 @@ function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
   return null;
 }
 
-export function prepareHierarchySeed(session, message, config) {
+export function prepareHierarchySeed(session, message, config, timestamp = Date.now()) {
   if (message.baseRevision !== session.revision) {
     return {
       error: "hierarchy_seed_revision_conflict",
@@ -521,6 +526,22 @@ export function prepareHierarchySeed(session, message, config) {
   // objects of this Scene before any Hierarchy existed. The first seed must
   // not roll that back: confirmed authority state wins over the seeding
   // Editor's snapshot, so Hierarchy and Transform snapshots agree (#671).
+  for (const [key, confirmed] of session.transforms ?? []) {
+    if (confirmed.sceneId === sceneId && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits an object with a confirmed Transform. Reconcile the Scene before retrying.",
+      };
+    }
+  }
+  for (const [key, lock] of session.locks ?? []) {
+    if (lock.sceneId === sceneId && lock.expiresAtUnixMs > timestamp && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits a locked object. Release its lock or include it before retrying.",
+      };
+    }
+  }
   let reconciledCount = 0;
   for (const [key, record] of incoming) {
     const confirmed = session.transforms?.get(key);
@@ -548,7 +569,7 @@ export function prepareHierarchySeed(session, message, config) {
     hierarchyObjects: nextObjects,
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotByteLength(shadow), config.maxHierarchySnapshotBytes)) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
     return {
       error: "hierarchy_snapshot_size_limit",
       reason: "The Hierarchy seed would exceed the configured snapshot safety limit.",
@@ -810,7 +831,7 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotByteLength(shadow), config.maxHierarchySnapshotBytes)) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
       reason: "This edit would make the Hierarchy snapshot exceed its safety limit.",

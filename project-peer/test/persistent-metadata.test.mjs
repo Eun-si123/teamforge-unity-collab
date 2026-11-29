@@ -4,7 +4,8 @@ import {mkdtemp,readFile,readdir,rm,stat,symlink,writeFile} from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import {writeJsonAtomic,writeJsonContentAddressed,writeJsonExclusive} from "../src/persistent-metadata.mjs";
+import {writeJsonAtomic,writeJsonExclusive} from "../src/persistent-metadata.mjs";
+import {writePublicationMetadata} from "../src/publication-metadata.mjs";
 
 async function fixture(t) {
   const directory=await mkdtemp(path.join(os.tmpdir(),"teamforge-persistent-metadata-"));
@@ -18,11 +19,11 @@ const serialized = value => `${JSON.stringify(value,null,2)}\n`;
 test("signed content-addressed metadata installs complete flushed JSON and keeps a stable immutable destination",async t=>{
   const f=await fixture(t);
   const metadata={schemaVersion:1,manifestHash:"a".repeat(64),files:[{path:"Assets/Example.unity"}]};
-  await writeJsonContentAddressed(f.file,metadata);
+  await writePublicationMetadata(f.file,metadata);
   const original=await stat(f.file,{bigint:true});
   assert.equal(await readFile(f.file,"utf8"),serialized(metadata));
   assert.equal(original.size,BigInt(Buffer.byteLength(serialized(metadata))));
-  await Promise.all(Array.from({length:8},()=>writeJsonContentAddressed(f.file,metadata)));
+  await Promise.all(Array.from({length:8},()=>writePublicationMetadata(f.file,metadata)));
   const after=await stat(f.file,{bigint:true});
   assert.equal(after.ino,original.ino,"identical concurrent writers must not replace a signed artifact");
   assert.equal(after.nlink,1n);
@@ -35,10 +36,10 @@ test("existing corrupt, truncated and mutated content-addressed metadata fail cl
   const source={manifestHash:"a".repeat(64),files:[{path:"Assets/One.prefab"}]};
   const corrupt=serialized({...source,manifestHash:"b".repeat(64)});
   await writeFile(f.file,corrupt);
-  await assert.rejects(writeJsonContentAddressed(f.file,source),{code:"metadata_hash_collision"});
+  await assert.rejects(writePublicationMetadata(f.file,source),{code:"metadata_hash_collision"});
   assert.equal(await readFile(f.file,"utf8"),corrupt);
   await writeFile(f.file,"{\"partial\":");
-  await assert.rejects(writeJsonContentAddressed(f.file,source),{code:"metadata_hash_collision"});
+  await assert.rejects(writePublicationMetadata(f.file,source),{code:"metadata_hash_collision"});
   assert.equal(await readFile(f.file,"utf8"),"{\"partial\":");
   assert.deepEqual(await readdir(f.directory),["metadata.json"]);
 });
@@ -52,7 +53,7 @@ test("a matching symlink never substitutes for a canonical signed metadata artif
     if(process.platform==="win32" && ["EPERM","EACCES"].includes(error.code)) return;
     throw error;
   }
-  await assert.rejects(writeJsonContentAddressed(f.file,source),{code:"metadata_hash_collision"});
+  await assert.rejects(writePublicationMetadata(f.file,source),{code:"metadata_hash_collision"});
   assert.equal(await readFile(outside,"utf8"),serialized(source));
 });
 
@@ -81,7 +82,7 @@ test("approved pointer replace keeps valid full JSON; orphaned partial temp neve
   await writeJsonAtomic(f.file,next);
   assert.deepEqual(JSON.parse(await readFile(f.file,"utf8")),next);
   assert.equal(await readFile(`${f.file}.orphaned.tmp`,"utf8"),"{\"partial\":");
-  await writeJsonContentAddressed(path.join(f.directory,"other-signed.json"),first);
+  await writePublicationMetadata(path.join(f.directory,"other-signed.json"),first);
   assert.deepEqual((await readdir(f.directory)).sort(),["metadata.json","metadata.json.orphaned.tmp","other-signed.json"]);
 });
 
@@ -89,8 +90,10 @@ test("child SIGKILL after durable signed metadata commit reopens complete JSON a
   const f=await fixture(t);
   const expected={schemaVersion:1,baselineRevision:1,descriptorHash:"e".repeat(64)};
   const moduleUrl=new URL("../src/persistent-metadata.mjs",import.meta.url).href;
-  const source=`import {writeJsonContentAddressed,writeJsonAtomic} from ${JSON.stringify(moduleUrl)};
-    await writeJsonContentAddressed(process.argv[1],JSON.parse(process.argv[2]));
+  const publicationUrl=new URL("../src/publication-metadata.mjs",import.meta.url).href;
+  const source=`import {writeJsonAtomic} from ${JSON.stringify(moduleUrl)};
+    import {writePublicationMetadata} from ${JSON.stringify(publicationUrl)};
+    await writePublicationMetadata(process.argv[1],JSON.parse(process.argv[2]));
     await writeJsonAtomic(process.argv[3],JSON.parse(process.argv[2]));
     process.send({phase:'metadata-committed'});setInterval(()=>{},1000);`;
   const pointer=path.join(f.directory,"approved.json");
@@ -117,12 +120,12 @@ test("child SIGKILL after durable signed metadata commit reopens complete JSON a
 
 test("attempting an unreadable oversized signed descriptor is refused before creating canonical or temporary files",async t=>{
   const f=await fixture(t);
-  await assert.rejects(writeJsonContentAddressed(f.file,{note:"x".repeat(2048)},1024),
+  await assert.rejects(writePublicationMetadata(f.file,{note:"x".repeat(2048)},{maximumBytes:1024}),
     {code:"stored_metadata_size_limit"});
   assert.deepEqual(await readdir(f.directory),[]);
   const normal={schemaVersion:1,descriptorHash:"a".repeat(64)};
-  await writeJsonContentAddressed(f.file,normal,1024);
-  await assert.rejects(writeJsonContentAddressed(f.file,{note:"x".repeat(2048)},1024),
+  await writePublicationMetadata(f.file,normal,{maximumBytes:1024});
+  await assert.rejects(writePublicationMetadata(f.file,{note:"x".repeat(2048)},{maximumBytes:1024}),
     {code:"stored_metadata_size_limit"});
   assert.equal(await readFile(f.file,"utf8"),serialized(normal));
 });
