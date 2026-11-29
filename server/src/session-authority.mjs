@@ -826,6 +826,10 @@ export class SessionAuthority {
         ...(reviewedRecovery ? { replayed: true } : {}),
       })] };
     }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
+    }
 
     const effects = this.#expireSessionLocks(session, timestamp);
     const objectId = message.objectId.trim();
@@ -1240,6 +1244,10 @@ export class SessionAuthority {
             )
           : { ...duplicate.applied, requestId: message.requestId },
       )] };
+    }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
     }
     const effects = this.#expireSessionLocks(session, timestamp);
     const lockState = session.locks.get(objectKey);

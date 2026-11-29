@@ -259,6 +259,20 @@ export function createTeamForgeServer(options = {}) {
     }
   }
 
+  if (durableSessionDatabasePath) authority.inspectDurableOperation = (connection, session, operationId, fingerprint) => {
+    if (!operationId.isWellFormed()) {
+      return { error: "invalid_operation_identity", reason: "The operation ID must contain valid Unicode text." };
+    }
+    try {
+      if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
+      if (session.operations.has(operationId)) return null;
+      return durable.inspectOperation(connection, session, operationId, fingerprint);
+    } catch (error) {
+      faultDurableStorage(error);
+      return { error: "durable_storage_unavailable", reason: "The confirmed Session was retained on disk." };
+    }
+  };
+
   function persistDurableResult(connection, session, operationId = null, response = null) {
     try {
       if (durableFaulted || !durable || !session) throw new Error("Durable storage is unavailable.");
