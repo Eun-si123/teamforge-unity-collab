@@ -39,12 +39,13 @@ export async function readPublishedBaseline({managedRoot,projectUuid}) {
 // Active/published pointers, manifest and descriptor retain the Engine's exact
 // approval and cryptographic checks; signed Scene/chunk verification follows.
 export async function loadStoredPublication({
-  managedRoot,projectId,projectUuid,manifestHash=undefined,requireApproved=false,
+  managedRoot,projectId,projectUuid,manifestHash=undefined,descriptorHash=undefined,requireApproved=false,
 }) {
   if (typeof projectId !== "string" || !projectId.trim() || projectId.length > 128 ||
       /[\u0000-\u001f\u007f]/u.test(projectId))
     fail("invalid_project_id", "Project ID is invalid.");
   if (manifestHash !== undefined) requireSha256(manifestHash,"manifestHash");
+  if (descriptorHash !== undefined) requireSha256(descriptorHash,"descriptorHash");
   const metadataRoot = metadataRootForProject(managedRoot,projectUuid);
   const project = JSON.parse(await readFile(path.join(metadataRoot,"project.json"),"utf8"));
   if (!project || project.schemaVersion !== 1 || project.productVersion !== PRODUCT_VERSION ||
@@ -73,10 +74,13 @@ export async function loadStoredPublication({
   validateManifest(manifest, { expectedProjectUuid: project.projectUuid, expectedManifestHash: selectedHash });
   const selectedPointer = selectedHash === current?.manifestHash
     ? current : selectedHash === published?.manifestHash ? published : null;
-  const expectedDescriptorHash = selectedPointer
-    ? requireSha256(selectedPointer.descriptorHash, "descriptorHash") : "";
-  // Approved/current state selects one canonical file. Unrelated drafts,
-  // interrupted leftovers or corrupt entries cannot block that exact read.
+  if (requireApproved && descriptorHash !== undefined && descriptorHash !== selectedPointer?.descriptorHash) {
+    fail("baseline_not_approved", "Requested Descriptor does not match the Active or approved Baseline.");
+  }
+  const expectedDescriptorHash = descriptorHash ?? (selectedPointer
+    ? requireSha256(selectedPointer.descriptorHash, "descriptorHash") : "");
+  // An approval pointer or explicit Coordinator descriptor hash selects one
+  // canonical file, independent of unrelated drafts or interrupted leftovers.
   const descriptorFiles = expectedDescriptorHash
     ? [`${expectedDescriptorHash}.json`]
     : (await readdir(path.join(metadataRoot, "descriptors")))

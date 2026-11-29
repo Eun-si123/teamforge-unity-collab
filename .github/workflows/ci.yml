@@ -361,6 +361,9 @@ jobs:
       - name: Verify bounded owned Seed availability and repair on Windows
         run: node --test --test-reporter=spec --test-name-pattern='#666' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
 
+      - name: Verify publication approval and crash recovery on Windows
+        run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs
+
       - name: Verify failed Chunk write cleanup on Windows
         run: node --test --test-reporter=spec project-peer/test/content-store.test.mjs
 
