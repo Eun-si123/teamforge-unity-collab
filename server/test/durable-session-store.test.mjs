@@ -792,7 +792,15 @@ function recoveredRotation(state) {
 test('M4 startup atomically rotates ALL restored Session epochs across Projects without altering source, edits or old receipts',async t=>{
   const f=await fixture(t);const store=f.open();const state=seedProjectSessions(store);
   const rotation=recoveredRotation(state);
-  assert.deepEqual(store.rotateRecoveredEpochs(rotation),{sessionCount:3,revisionsPreserved:true});
+  const rotated=store.rotateRecoveredEpochs(rotation);
+  assert.equal(rotated.sessionCount,3);
+  assert.equal(rotated.revisionsPreserved,true);
+  assert.deepEqual(rotated.checkpoints,rotation.sessions.map(({scope})=>{
+    const {revision,checksum}=store.load(scope);
+    return {scope,revision,checksum};
+  }));
+  assert.deepEqual(store.loadAll(scope.projectId).map(record=>record.scope),
+    [scope,state.otherScope].sort((a,b)=>a.sessionId.localeCompare(b.sessionId)));
   for(const [item,before] of rotation.sessions.map((item,index)=>
     [item,[state.first,state.second,state.foreign][index]])) {
     const restored=store.load(item.scope);

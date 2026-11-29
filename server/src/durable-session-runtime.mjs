@@ -108,12 +108,14 @@ export class DurableSessionRuntime {
     // checkpoint has passed validation. A crash or SQLite failure cannot
     // leave only some Sessions re-epoch'd. Expose recovered authority only
     // after the single durable transaction commits successfully.
-    this.store.rotateRecoveredEpochs({sessions:recovered.map(({scope,session,record}) => ({
+    const rotated = this.store.rotateRecoveredEpochs({sessions:recovered.map(({scope,session,record}) => ({
       scope, previousEpoch:record.epoch, nextEpoch:session.durableEpoch,
       revision:record.revision, expectedChecksum:record.checksum,
     }))});
-    for (const {key, scope, session, record} of recovered) {
-      this.checkpoints.set(key, {scope, revision:record.revision});
+    for (const cursor of rotated.checkpoints) {
+      this.checkpoints.set(makeSessionKey(cursor.scope.projectId,cursor.scope.sessionId),cursor);
+    }
+    for (const {key, session} of recovered) {
       this.authority.sessions.set(key, session);
     }
     // Original publication attribution is historical. Registration still
@@ -158,6 +160,40 @@ export class DurableSessionRuntime {
     }
   }
 
+  // Compare the live authority's last acknowledged checksums with a verified
+  // read of SQLite. A valid row with the same revision can still contain
+  // different state. These observations only support transition preflight.
+  inspectTransitionCheckpoints(projectId, descriptorHash) {
+    const approved = this.approvedProjects.get(projectId);
+    if (!this.ready || !approved || approved.descriptorHash !== descriptorHash ||
+        this.coordinator.projects.get(projectId)?.baseline?.descriptorHash !== descriptorHash)
+      return {error:"project_transition_plan_checkpoint_conflict"};
+
+    const retained = new Map([...this.checkpoints].filter(([,cursor]) => cursor.scope.projectId === projectId));
+    try {
+      if (this.store.listProjectTransitionJournals().length)
+        return {error:"project_transition_recovery_required"};
+      const rows = this.store.loadAll(projectId);
+      if (rows.length !== retained.size)
+        return {error:"project_transition_plan_checkpoint_conflict"};
+      if (!rows.length) return {error:"project_transition_plan_session_set_invalid"};
+      for (const row of rows) {
+        const key = makeSessionKey(projectId,row.scope.sessionId);
+        const cursor = retained.get(key);
+        const session = this.authority.sessions.get(key);
+        if (!cursor || !session?.durableRetained || row.scope.projectUuid !== approved.projectUuid ||
+            row.revision !== cursor.revision || row.revision !== session.revision ||
+            row.epoch !== session.durableEpoch || row.checksum !== cursor.checksum ||
+            row.checkpoint.lineageId !== session.durableLineageId)
+          return {error:"project_transition_plan_checkpoint_conflict"};
+        retained.delete(key);
+      }
+      return {status:"verified",sessionCount:rows.length};
+    } catch {
+      return {error:"project_transition_plan_storage_unavailable"};
+    }
+  }
+
   commit(connection, session, operation = null) {
     const descriptor = this.approvedProjects.get(connection.projectId);
     const liveDescriptor = this.coordinator.projects.get(connection.projectId)?.baseline;
@@ -172,7 +208,7 @@ export class DurableSessionRuntime {
       realtime:captureRealtimeCheckpoint(session), components:this.components?.captureCheckpoint(session) ?? null};
     const saved = this.store.commit({scope, epoch:session.durableEpoch, baseRevision:prior?.revision ?? 0,
       revision:session.revision, checkpoint, operation});
-    this.checkpoints.set(key, {scope, revision:saved.revision});
+    this.checkpoints.set(key, {scope, revision:saved.revision, checksum:saved.checksum});
     session.durableRetained = true;
     return saved;
   }

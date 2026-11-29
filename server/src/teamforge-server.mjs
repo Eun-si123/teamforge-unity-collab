@@ -1732,15 +1732,18 @@ export function createTeamForgeServer(options = {}) {
         onlineSourceObservations.get(projectId)===attested &&
         publisherProofs.matchesReceipt({ticket:attested.ticket,receipt,
           candidateDescriptorHash:attested.descriptorHash});
-      if (!stillTrusted) {
+      const checkpointPreflight = stillTrusted
+        ? durable.inspectTransitionCheckpoints(projectId,attested.ticket.descriptorHash) : null;
+      const expiresAtUnixMs = Math.min(receipt.expiresAtUnixMs,now?.expiresAtUnixMs ?? 0);
+      if (!stillTrusted || checkpointPreflight?.error || Date.now() > expiresAtUnixMs) {
         publisherProofs.revoke(attested.ticket);
         if (onlineSourceObservations.get(projectId)===attested)
           onlineSourceObservations.delete(projectId);
-        return {error:"project_transition_source_or_publisher_stale",commitPermitted:false};
+        return {error:checkpointPreflight?.error ?? "project_transition_source_or_publisher_stale",commitPermitted:false};
       }
       return {verified:true,sourceVerified:true,commitPermitted:false,
         pauseId,candidateDescriptorHash:attested.descriptorHash,
-        expiresAtUnixMs:Math.min(receipt.expiresAtUnixMs,now.expiresAtUnixMs)};
+        checkpointPreflight,expiresAtUnixMs};
     },
     // Trusted in-process read-only audit. This is not a WebSocket handler,
     // and no returned source report can authorize a Baseline commit.

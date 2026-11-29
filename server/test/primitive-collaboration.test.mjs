@@ -1900,11 +1900,7 @@ test("M4->M5 cancelling the exact online pause while source scan is in flight in
   assert.equal((await a.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
 });
 
-test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fresh signature, and never commits",async t=>{
-  const f=await fixture(t,{empty:true,durable:true});
-  const a=await f.connect("online-sign-a",{editPause:true});
-  await f.bootstrap(a);
-  const b=await f.connect("online-sign-b",{editPause:true});
+async function stageOnlineTransitionCandidate(f) {
   const root=f.publication.projectRoot;
   const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
   await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
@@ -1918,11 +1914,40 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     ownerIdentity:f.publication.owner});
   await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
   await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  return candidate;
+}
+
+test("M4->M5 online Publisher proof verifies every retained checkpoint after restart without committing",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const sessionA={sessionId:"online-sign-session-a",editPause:true};
+  const sessionB={sessionId:"online-sign-session-b",editPause:true};
+  const beforeA=await f.connect("online-sign-a",sessionA);
+  await f.bootstrap(beforeA);
+  assertSnapshot(await f.join(beforeA),{count:0});
+  await f.lock(beforeA);
+  const savedEdit=await beforeA.request(envelope("transform_update",{
+    userId:beforeA.userId,sceneId,objectId:gid(10),operationId:"online-sign-saved-transform",
+    baseRevision:0,authorityEpoch:beforeA.ack.authorityEpoch,
+    localPosition:{x:2,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1},
+  }));
+  assert.equal(savedEdit.type,"transform_applied",JSON.stringify(savedEdit));
+  const beforeB=await f.connect("online-sign-b",sessionB);
+  await f.bootstrap(beforeB);
+  const offline=await f.connect("retained-offline",{sessionId:"retained-offline-session"});
+  await f.bootstrap(offline);
+  await f.restart();
+  const a=await f.connect("online-sign-a",sessionA);
+  const b=await f.connect("online-sign-b",sessionB);
+  assert.notEqual(a.ack.authorityEpoch,beforeA.ack.authorityEpoch);
+  assert.notEqual(b.ack.authorityEpoch,beforeB.ack.authorityEpoch);
+  const candidate=await stageOnlineTransitionCandidate(f);
 
   const opened=f.server.tryBeginOnlineProjectPause(projectId);
   assert.ok(opened.pauseId,JSON.stringify(opened));
   const r1=await a.next(v=>v.type==="project_edit_pause_request");
   const r2=await b.next(v=>v.type==="project_edit_pause_request");
+  assert.equal(r1.serverRevision,savedEdit.serverRevision);
+  assert.equal(r2.serverRevision,0);
   const noSource=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
   assert.equal(noSource().error,"project_transition_source_attestation_required");
   const ack=r=>envelope("project_edit_pause_ack",{
@@ -1960,6 +1985,7 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     fresh.challengeId,signText(f.publication.owner,fresh.payload));
   assert.equal(result.verified,true,JSON.stringify(result));
   assert.equal(result.sourceVerified,true);
+  assert.deepEqual(result.checkpointPreflight,{status:"verified",sessionCount:3});
   assert.equal(result.commitPermitted,false);
   assert.ok(result.expiresAtUnixMs<=opened.expiresAtUnixMs);
   assert.equal((await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
@@ -1972,23 +1998,52 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     "The verified online Publisher did not overwrite the current M4 Baseline.");
 });
 
+test("M4->M5 online Publisher preparation rejects changed SQLite bytes at the same Session revision",async t=>{
+  let runtime;
+  const approvedFor=DurableSessionRuntime.prototype.approvedFor;
+  t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function (...args) {
+    runtime=this;
+    return approvedFor.apply(this,args);
+  });
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("checkpoint-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const audited=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(audited.status,"verified_source_only");
+  const challenge=f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  assert.ok(challenge.challengeId);
+
+  // Change only the fixture's actual SQLite checkpoint. The retained runtime
+  // cursor, signed baseline, epoch and revision all still match the pause.
+  const [before]=runtime.store.loadAll();
+  const changed=structuredClone(before.checkpoint);
+  changed.realtime.hierarchy.objects[0].name="different saved value";
+  const saved=runtime.store.commit({scope:before.scope,epoch:before.epoch,
+    baseRevision:before.revision,revision:before.revision,checkpoint:changed});
+  assert.notEqual(saved.checksum,before.checksum);
+
+  const result=await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  assert.equal(result.error,"project_transition_plan_checkpoint_conflict",JSON.stringify(result));
+  assert.equal(result.commitPermitted,false);
+  assert.equal(f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate).error,
+    "project_transition_source_attestation_required");
+  assert.equal(runtime.store.load(before.scope).checksum,saved.checksum);
+  assert.deepEqual(runtime.store.listProjectTransitionJournals(),[]);
+});
+
 test("M4->M5 cancelled online Publisher preparation revokes pending signature and stale audit results",async t=>{
   const f=await fixture(t,{empty:true,durable:true});
   const a=await f.connect("online-uncertain",{editPause:true});
   await f.bootstrap(a);
-  const root=f.publication.projectRoot;
-  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
-  await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
-  await writeFile(path.join(root,"Assets/Imported/Safe.mat"),"mat bytes");
-  await writeFile(path.join(root,"Assets/Imported/Safe.mat.meta"),
-    "fileFormatVersion: 2\nguid: 4571688490814676b5435b822e1bd4f0\n");
-  const {manifest}=await buildManifest({projectRoot:root,projectUuid,
-    baselineRevision:2,chunkSize:65536,store:f.store});
-  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
-    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
-    ownerIdentity:f.publication.owner});
-  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
-  await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  const candidate=await stageOnlineTransitionCandidate(f);
   const opened=f.server.tryBeginOnlineProjectPause(projectId);
   assert.ok(opened.pauseId);
   const request=await a.next(v=>v.type==="project_edit_pause_request");
