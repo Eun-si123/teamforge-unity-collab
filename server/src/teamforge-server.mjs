@@ -1722,7 +1722,7 @@ export function createTeamForgeServer(options = {}) {
         report=await inspectPausedSignedSources({projectId,pauseId,candidateDescriptor,
           quiescence:projectQuiescence,coordinator,authority,durable,
           components:componentCollaboration,managedRoot:componentProjectManagedRoot,
-          stopping:()=>stopping || durableFaulted});
+          stopping:()=>stopping || durableFaulted,includeCheckpointPreflight:true});
       } finally {
         activePausedSourceAudits.delete(projectId);
       }
@@ -1732,14 +1732,16 @@ export function createTeamForgeServer(options = {}) {
         onlineSourceObservations.get(projectId)===attested &&
         publisherProofs.matchesReceipt({ticket:attested.ticket,receipt,
           candidateDescriptorHash:attested.descriptorHash});
-      const checkpointPreflight = stillTrusted
-        ? durable.inspectTransitionCheckpoints(projectId,attested.ticket.descriptorHash) : null;
+      const checkpointPreflight = report?.checkpointPreflight;
       const expiresAtUnixMs = Math.min(receipt.expiresAtUnixMs,now?.expiresAtUnixMs ?? 0);
-      if (!stillTrusted || checkpointPreflight?.error || Date.now() > expiresAtUnixMs) {
+      if (!stillTrusted || checkpointPreflight?.status !== "verified" || Date.now() > expiresAtUnixMs) {
         publisherProofs.revoke(attested.ticket);
         if (onlineSourceObservations.get(projectId)===attested)
           onlineSourceObservations.delete(projectId);
-        return {error:checkpointPreflight?.error ?? "project_transition_source_or_publisher_stale",commitPermitted:false};
+        const hostBlock = report?.error === "host_transition_recovery_required" || report?.error === "published_pointer_busy"
+          ? report.error : undefined;
+        return {error:hostBlock ?? checkpointPreflight?.error ?? "project_transition_source_or_publisher_stale",
+          commitPermitted:false};
       }
       return {verified:true,sourceVerified:true,commitPermitted:false,
         pauseId,candidateDescriptorHash:attested.descriptorHash,

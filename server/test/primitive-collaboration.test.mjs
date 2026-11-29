@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
@@ -18,6 +19,7 @@ import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { generateIdentity, signText } from "../../project-peer/src/identity.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { CoordinatorClient } from "../../project-peer/src/coordinator-client.mjs";
+import { HOST_RECOVERY_FENCE_NAME, withPublishedPointerLock } from "../../project-peer/src/published-pointer-lock.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
 const sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1916,6 +1918,91 @@ async function stageOnlineTransitionCandidate(f) {
   await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
   return candidate;
 }
+
+async function prepareOnlineHostReview(t) {
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("host-boundary-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  const audit=()=>f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  const issue=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  const verify=challenge=>f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  return {f,metadata,audit,issue,verify};
+}
+
+test("M4->M5 Host recovery marker blocks an initial online source audit",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted";
+  await writeFile(fence,bytes,{flag:"wx"});
+  const blocked=await review.audit();
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Host recovery starting during the Publisher audit revokes that proof",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  const gate=holdSignedSceneRead(t,review.f);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted during audit";
+  const pending=review.verify(challenge);
+  try {
+    await gate.wait();
+    // The Host can acquire its real publication lock during the long chunk scan.
+    await withPublishedPointerLock(review.metadata,()=>writeFile(fence,bytes,{flag:"wx"}));
+  } finally {gate.release();}
+  const blocked=await pending;
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Publisher recheck and SQLite comparison use the same Host publication lock",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const lockPath=path.join(review.metadata,"published.lock");
+  const pointerPath=path.join(review.metadata,"published.json");
+  const pointer=await readFile(pointerPath);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  await withPublishedPointerLock(review.metadata,async ()=>{
+    const owner=await readFile(lockPath);
+    const blocked=await review.verify(challenge);
+    assert.equal(blocked.error,"published_pointer_busy",JSON.stringify(blocked));
+    assert.equal(blocked.commitPermitted,false);
+    assert.deepEqual(await readFile(lockPath),owner);
+  });
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const inspect=DurableSessionRuntime.prototype.inspectTransitionCheckpoints;
+  const guarded=t.mock.method(DurableSessionRuntime.prototype,"inspectTransitionCheckpoints",function (...args) {
+    assert.equal(existsSync(lockPath),true,"The Host lock must still protect the SQLite comparison.");
+    return inspect.apply(this,args);
+  });
+  const renewed=review.issue();
+  assert.ok(renewed.challengeId && renewed.challengeId!==challenge.challengeId);
+  const prepared=await review.verify(renewed);
+  assert.equal(prepared.verified,true,JSON.stringify(prepared));
+  assert.equal(prepared.commitPermitted,false);
+  assert.equal(guarded.mock.callCount(),1);
+  assert.equal(existsSync(lockPath),false);
+  assert.deepEqual(await readFile(pointerPath),pointer);
+});
 
 test("M4->M5 online Publisher proof verifies every retained checkpoint after restart without committing",async t=>{
   const f=await fixture(t,{empty:true,durable:true});

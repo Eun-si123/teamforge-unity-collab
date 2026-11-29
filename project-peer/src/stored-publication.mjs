@@ -16,7 +16,7 @@ import { readStoredMetadataJson,
   STORED_DESCRIPTOR_MAX_BYTES, STORED_MANIFEST_MAX_BYTES,
   STORED_POINTER_MAX_BYTES, STORED_PROJECT_MAX_BYTES } from "./stored-metadata-reader.mjs";
 
-function metadataRootForProject(managedRoot, projectUuid) {
+export function metadataRootForProject(managedRoot, projectUuid) {
   if (typeof managedRoot !== "string" || managedRoot.trim().length === 0)
     fail("invalid_managed_root", "Managed project root is required.");
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase())
