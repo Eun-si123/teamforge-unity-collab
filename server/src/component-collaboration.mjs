@@ -211,7 +211,7 @@ export class ComponentCollaboration {
     session.componentPropertyConnections = new Set();
   }
 
-  async join(connection, message) {
+  async join(connection, message, isConnectionLive) {
     const fields = [...envelope, "sceneId", "scenePath", "sceneFileSha256", "sceneMetaSha256",
       "baseRevision", "components", "properties"];
     if (connection.supportsDurableSessionRecovery) fields.push("authorityEpoch");
@@ -303,7 +303,7 @@ export class ComponentCollaboration {
       if (witness.error) return witness;
       const after = this.context(connection,message.sceneId);
       if (after.error) return after;
-      if (after.session !== session || after.state || session.revision !== initialRevision ||
+      if (!isConnectionLive() || after.session !== session || after.state || session.revision !== initialRevision ||
           !samePin(pin,after.pin))
         return denied("component_admission_changed", "Project, membership or Session revision changed during signed source verification.");
       // Other Sessions may have consumed the remaining capacity while this
