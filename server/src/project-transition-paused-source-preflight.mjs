@@ -7,8 +7,10 @@ import { isDeepStrictEqual } from "node:util";
 import { descriptorIsCompatible, verifyProjectDescriptor } from "./project-coordinator.mjs";
 import { captureProjectTransitionSessions, sameProjectTransitionSessions }
   from "./project-transition-preflight.mjs";
-import { loadStoredPublication, readPublishedBaseline }
+import { loadStoredPublication, metadataRootForProject, readPublishedBaseline }
   from "../../project-peer/src/stored-publication.mjs";
+import { assertNoPendingHostRecovery, withPublishedPointerLock }
+  from "../../project-peer/src/published-pointer-lock.mjs";
 import { auditSignedCandidateContents }
   from "../../project-peer/src/signed-candidate-content-audit.mjs";
 import { auditSignedAssetGuids }
@@ -20,7 +22,7 @@ const refused = error => ({error,commitPermitted:false});
 
 export async function inspectPausedSignedSources({
   projectId, pauseId, candidateDescriptor, quiescence, coordinator, authority,
-  durable, components, managedRoot, stopping = () => false, signal,
+  durable, components, managedRoot, stopping = () => false, signal, includeCheckpointPreflight = false,
 } = {}) {
   const initial = quiescence?.onlineStatus(projectId,pauseId);
   if (!initial?.ready || !initial.ticket || stopping())
@@ -50,6 +52,8 @@ export async function inspectPausedSignedSources({
 
   try {
     signal?.throwIfAborted();
+    const metadataRoot = metadataRootForProject(managedRoot,ticket.projectUuid);
+    await assertNoPendingHostRecovery(metadataRoot);
     const [current,candidate] = await Promise.all([
       loadStoredPublication({managedRoot,projectId,projectUuid:ticket.projectUuid,
         manifestHash:ticket.manifestHash,descriptorHash:ticket.descriptorHash,
@@ -72,46 +76,51 @@ export async function inspectPausedSignedSources({
     const review = previewRetainedM4SourceChanges(current.manifest,candidate.manifest,
       delta,missingChangedAssetMetadata(candidate.manifest,delta),metadataAudit);
 
-    // A source reader never owns the editor pause. A disconnect, expired ACK,
-    // Publisher pin change, M4 Session revision or external Host pointer edit
-    // invalidates the entire report even after successful chunk hashes.
-    const [pointer, rereadCandidate] = await Promise.all([
-      readPublishedBaseline({managedRoot,projectUuid:ticket.projectUuid}),
-      loadStoredPublication({managedRoot,projectId,projectUuid:ticket.projectUuid,
-        manifestHash:candidateDescriptor.manifestHash,
-        descriptorHash:candidateDescriptor.descriptorHash,requireApproved:false}),
-    ]);
-    const final = quiescence.onlineStatus(projectId,pauseId);
-    const after = captureProjectTransitionSessions({authority,durable,components,
-      projectId,projectUuid:ticket.projectUuid,baseline:old});
-    if (!final?.ready || final.ticket !== ticket || stopping() ||
-        !sameProjectTransitionSessions(before,after) ||
-        coordinator.projects.get(projectId) !== record || record.baseline !== old ||
-        durable.approvedProjects.get(projectId)?.descriptorHash !== ticket.descriptorHash ||
-        pointer?.manifestHash !== ticket.manifestHash ||
-        pointer?.descriptorHash !== ticket.descriptorHash ||
-        rereadCandidate.descriptor.descriptorHash !== candidateDescriptor.descriptorHash ||
-        !isDeepStrictEqual(rereadCandidate.manifest,candidate.manifest))
-      return refused("project_transition_source_stale");
+    // Keep long chunk reads outside the Host's lock. Recheck the approval
+    // and recovery marker together with the paused Sessions while holding it.
+    return await withPublishedPointerLock(metadataRoot,async()=>{
+      await assertNoPendingHostRecovery(metadataRoot);
+      const [pointer, rereadCandidate] = await Promise.all([
+        readPublishedBaseline({managedRoot,projectUuid:ticket.projectUuid}),
+        loadStoredPublication({managedRoot,projectId,projectUuid:ticket.projectUuid,
+          manifestHash:candidateDescriptor.manifestHash,
+          descriptorHash:candidateDescriptor.descriptorHash,requireApproved:false}),
+      ]);
+      signal?.throwIfAborted();
+      const final = quiescence.onlineStatus(projectId,pauseId);
+      const after = captureProjectTransitionSessions({authority,durable,components,
+        projectId,projectUuid:ticket.projectUuid,baseline:old});
+      if (!final?.ready || final.ticket !== ticket || stopping() ||
+          !sameProjectTransitionSessions(before,after) ||
+          coordinator.projects.get(projectId) !== record || record.baseline !== old ||
+          durable.approvedProjects.get(projectId)?.descriptorHash !== ticket.descriptorHash ||
+          !pointer || pointer.manifestHash !== ticket.manifestHash ||
+          pointer.descriptorHash !== ticket.descriptorHash ||
+          pointer.baselineRevision !== ticket.baselineRevision || pointer.ownerKeyId !== ticket.ownerKeyId ||
+          rereadCandidate.descriptor.descriptorHash !== candidateDescriptor.descriptorHash ||
+          !isDeepStrictEqual(rereadCandidate.manifest,candidate.manifest))
+        return refused("project_transition_source_stale");
 
-    const contentVerified = oldContent.status === "verified" &&
-      newContent.status === "verified" && metadataAudit.status === "verified";
-    return Object.freeze({
-      status:contentVerified && review.blockerCount === 0
-        ? "verified_source_only" : "source_reconciliation_required",
-      oldSignedContentStatus:oldContent.status,
-      candidateSignedContentStatus:newContent.status,
-      metadataAuditStatus:metadataAudit.status,
-      candidateVerifiedFiles:newContent.verifiedFiles,
-      candidateVerifiedBytes:newContent.verifiedBytes,
-      candidateVerifiedChunks:newContent.verifiedChunks,
-      blockerCount:review.blockerCount,
-      blockersPreview:review.blockersPreview,
-      // Both ACK and source verification are necessary but INSUFFICIENT for
-      // Host+SQLite+Guest atomic promotion. This is intentionally NEVER true.
-      commitPermitted:false,
+      const verified = oldContent.status === "verified" && newContent.status === "verified" &&
+        metadataAudit.status === "verified" && review.blockerCount === 0;
+      return Object.freeze({
+        status:verified ? "verified_source_only" : "source_reconciliation_required",
+        oldSignedContentStatus:oldContent.status,
+        candidateSignedContentStatus:newContent.status,
+        metadataAuditStatus:metadataAudit.status,
+        candidateVerifiedFiles:newContent.verifiedFiles,
+        candidateVerifiedBytes:newContent.verifiedBytes,
+        candidateVerifiedChunks:newContent.verifiedChunks,
+        blockerCount:review.blockerCount,
+        blockersPreview:review.blockersPreview,
+        ...(verified && includeCheckpointPreflight ? {
+          checkpointPreflight:durable.inspectTransitionCheckpoints(projectId,ticket.descriptorHash),
+        } : {}),
+        commitPermitted:false,
+      });
     });
-  } catch {
-    return refused("project_transition_source_unavailable");
+  } catch (error) {
+    return refused(error?.code === "host_transition_recovery_required" || error?.code === "published_pointer_busy"
+      ? error.code : "project_transition_source_unavailable");
   }
 }

@@ -14,8 +14,9 @@ import { inspectCompleteSavedColliderObservation, seedCompleteSavedColliderTrans
 import { activateComponentPropertyRuntime, commitComponentPropertyTransaction,
   readComponentPropertyTransaction, retireComponentPropertyTransaction, activateComponentStructureRuntime,
   commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity,
-  captureColliderCheckpoint, restoreColliderCheckpoint }
+  captureColliderCheckpoint, restoreColliderCheckpoint, runtimeComponentPropertyFingerprint }
   from "./component-property-transaction.mjs";
+import { componentPropertyFingerprint } from "./component-operation-preflight.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
@@ -210,7 +211,7 @@ export class ComponentCollaboration {
     session.componentPropertyConnections = new Set();
   }
 
-  async join(connection, message) {
+  async join(connection, message, isConnectionLive) {
     const fields = [...envelope, "sceneId", "scenePath", "sceneFileSha256", "sceneMetaSha256",
       "baseRevision", "components", "properties"];
     if (connection.supportsDurableSessionRecovery) fields.push("authorityEpoch");
@@ -302,7 +303,7 @@ export class ComponentCollaboration {
       if (witness.error) return witness;
       const after = this.context(connection,message.sceneId);
       if (after.error) return after;
-      if (after.session !== session || after.state || session.revision !== initialRevision ||
+      if (!isConnectionLive() || after.session !== session || after.state || session.revision !== initialRevision ||
           !samePin(pin,after.pin))
         return denied("component_admission_changed", "Project, membership or Session revision changed during signed source verification.");
       // Other Sessions may have consumed the remaining capacity while this
@@ -392,6 +393,10 @@ export class ComponentCollaboration {
       message.expectedRevision,message.valueKind === "vector3"
         ? [message.expectedValue.x,message.expectedValue.y,message.expectedValue.z] : message.expectedValue,
       message.compensatesOperationId]);
+    const retained = this.authority.inspectDurableOperation?.(connection, session, message.operationId,
+      this.enableStructure ? runtimeComponentPropertyFingerprint(intent, connection.userId) :
+        componentPropertyFingerprint(intent, message.operationId, connection.userId));
+    if (retained) return denied(retained.error, retained.reason);
     if (!session.operations.has(message.operationId) && message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "New edits must observe the current shared Session revision.");
     for (const id of state.results.keys()) if (!session.operations.has(id)) state.results.delete(id);
@@ -443,7 +448,7 @@ export class ComponentCollaboration {
     if (context.error) return context;
     const intent = Object.fromEntries(["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"].map(k=>[k,message[k]]));
     const result = commitComponentStructureTransaction(context.session,intent,message.operationId,connection,nowUnixMs,
-      view=>this.snapshot(context.state,"\uffff".repeat(128),view));
+      view=>this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
     if (result.error) return result;
     const snapshot = this.snapshot(context.state,message.requestId);
     if (snapshot.error) return snapshot;

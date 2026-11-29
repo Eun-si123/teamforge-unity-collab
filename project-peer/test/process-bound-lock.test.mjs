@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, writeFile, lstat, symlink, rm } from "node:fs/promises";
+import { lstat, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import test from "node:test";
@@ -32,14 +32,18 @@ async function childHoldingLock(lockPath) {
   return child;
 }
 
-test("a live owner, a legacy empty file and an unrecognized file all stay busy", async () => {
+test("a live owner and ambiguous lock records all stay busy", async () => {
   const root = await temporaryRoot("teamforge-bound-lock-");
   try {
     const lockPath = path.join(root, "work.lock");
     await withProcessBoundLock(lockPath, async () => {
       await assert.rejects(withProcessBoundLock(lockPath, async () => {}, options), (error) => error.code === "test_busy");
     }, options);
-    for (const content of ["", "{\"kind\":\"something-else\"}\n"]) {
+    const legacyOwner = JSON.stringify({
+      schemaVersion: 1, kind: "teamforge-process-bound-lock",
+      pid: process.pid, acquiredAtUnixMs: Date.now(),
+    }) + "\n";
+    for (const content of ["", "{\"kind\":\"something-else\"}\n", legacyOwner]) {
       await writeFile(lockPath, content);
       await assert.rejects(withProcessBoundLock(lockPath, async () => {}, options), (error) => error.code === "test_busy");
       assert.equal(await readFile(lockPath, "utf8"), content, "an ambiguous lock is never removed");
@@ -48,6 +52,24 @@ test("a live owner, a legacy empty file and an unrecognized file all stay busy",
     await cleanup(root);
   }
 });
+
+test("a live file-only owner stays busy for a contender that can bind the mutex",
+  { skip: !crashReleased && "no crash-released OS mutex on this platform" }, async () => {
+    const root = await temporaryRoot("teamforge-bound-lock-fallback-");
+    const lockPath = path.join(root, "work.lock");
+    try {
+      // Older file-only owners use exclusive create without an OS mutex.
+      const owner = await open(lockPath, "wx", 0o600);
+      try {
+        await assert.rejects(withProcessBoundLock(lockPath, async () => {}, options), { code: "test_busy" });
+        assert.equal(await readFile(lockPath, "utf8"), "");
+      } finally { await owner.close(); }
+      await rm(lockPath);
+      assert.equal(await withProcessBoundLock(lockPath, async () => "reacquired", options), "reacquired");
+    } finally {
+      await cleanup(root);
+    }
+  });
 
 test("a live child owner blocks, and its lock is recoverable once the child is killed (#648, #660)",
   { skip: !crashReleased && "no crash-released OS mutex on this platform" }, async () => {

@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
+import { readPublicationMetadata, writePublicationMetadata } from "./publication-metadata.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { buildManifest, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import {
@@ -34,6 +35,7 @@ import {
 } from "./transfer-source.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { CoordinatorClient } from "./coordinator-client.mjs";
+import { SEED_AUDIT_INTERVAL_MS, SeedAvailability } from "./seed-availability.mjs";
 import { DOWNLOAD_STATES, PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import {
   assertUnityProjectDescriptorUnchanged,
@@ -43,7 +45,8 @@ import {
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
 import { requireSha256 } from "./hash.mjs";
 import { withProjectIdentityLock } from "./project-identity-lock.mjs";
-import { writeJsonAtomic, writeJsonExclusive, writeJsonContentAddressed } from "./persistent-metadata.mjs";
+import { withProcessBoundLock } from "./process-bound-lock.mjs";
+import { writeJsonAtomic, writeJsonExclusive } from "./persistent-metadata.mjs";
 import { STORED_DESCRIPTOR_MAX_BYTES } from "./stored-metadata-reader.mjs";
 import { assertNoPendingHostRecovery, withPublishedPointerLock } from "./published-pointer-lock.mjs";
 import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
@@ -62,6 +65,13 @@ async function exists(filePath) {
     }
     throw error;
   }
+}
+
+async function directoryEntries(directory) {
+  return readdir(directory).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
 }
 
 export function endpointWithAdvertisedHost(boundEndpoint, advertisedHost) {
@@ -198,30 +208,37 @@ export class ProjectPeerEngine {
     return readPublishedBaseline({managedRoot:this.managedRoot,projectUuid});
   }
 
-  async #markPublished(publication, { allowForwardJump = false, beforePointerWrite, updateSourceDescriptor } = {}) {
+  #withPublishedLock(projectUuid, work) {
+    const metadataRoot = this.metadataRoot(projectUuid);
+    return withPublishedPointerLock(metadataRoot, async () => {
+      await assertNoPendingHostRecovery(metadataRoot);
+      return work();
+    });
+  }
+
+  async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve } = {}) {
     const { project, descriptor } = publication;
     validateDescriptor(descriptor, { expectedProjectId: project.projectId, expectedProjectUuid: project.projectUuid });
-    const metadataRoot=this.metadataRoot(project.projectUuid);
-    // Process-bound shared lock: a killed publication no longer blocks every
-    // later repair or publish (#660).
-    return await withPublishedPointerLock(metadataRoot,async ()=>{
-      await assertNoPendingHostRecovery(metadataRoot);
+    // Released by the OS if this process dies, so a killed publication does
+    // not block every later repair or publish (#660).
+    return await this.#withPublishedLock(project.projectUuid, async () => {
       const existing = await this.publishedBaseline(project.projectUuid);
-      if (existing?.descriptorHash === descriptor.descriptorHash &&
+      const alreadyApproved = existing?.descriptorHash === descriptor.descriptorHash &&
           existing.manifestHash === descriptor.manifestHash &&
-          existing.baselineRevision === descriptor.baselineRevision) {
-        await beforePointerWrite?.();
-        await updateSourceDescriptor?.();
-        return existing;
-      }
-      if (existing && (descriptor.baselineRevision <= existing.baselineRevision ||
+          existing.baselineRevision === descriptor.baselineRevision;
+      if (existing && !alreadyApproved && (descriptor.baselineRevision <= existing.baselineRevision ||
           (!allowForwardJump && descriptor.baselineRevision !== existing.baselineRevision + 1))) {
         fail("published_pointer_conflict", "Refusing a downgrade or gap in the approved Baseline pointer.");
       }
       if (!existing && !allowForwardJump && descriptor.baselineRevision !== 1) {
         fail("published_pointer_gap", "The first locally approved Baseline pointer must be revision 1.");
       }
-      const pointer = {
+      if (descriptorSource) await assertUnityProjectDescriptorUnchanged(descriptorSource);
+      // The local eligibility checks and Coordinator approval are serialized
+      // with repair. A failed local commit after approval can be retried using
+      // the exact descriptor hash acknowledged by the Coordinator.
+      await approve?.();
+      const pointer = alreadyApproved ? existing : {
         schemaVersion: 1,
         projectUuid: project.projectUuid,
         baselineRevision: descriptor.baselineRevision,
@@ -230,11 +247,10 @@ export class ProjectPeerEngine {
         ownerKeyId: descriptor.ownerKeyId,
         approvedAtUnixMs: Date.now(),
       };
-      // Recovery and the normal Publisher share this lock across the
-      // Coordinator approval, Host pointer write, and source descriptor.
-      await beforePointerWrite?.();
-      await writeJsonAtomic(this.publishedPointerPath(project.projectUuid), pointer);
-      await updateSourceDescriptor?.();
+      if (!alreadyApproved) await writeJsonAtomic(this.publishedPointerPath(project.projectUuid), pointer);
+      if (descriptorSource) {
+        await writeUnityProjectDescriptor({ ...descriptorSource, baselineDescriptor: descriptor });
+      }
       return pointer;
     });
   }
@@ -316,41 +332,66 @@ export class ProjectPeerEngine {
 
   async #ownerEvidence(projectUuid, sourceDescriptor = null) {
     const metadataRoot = this.metadataRoot(projectUuid);
-    const evidence = [];
+    const evidence = new Set();
     let expectedOwnerKeyId = "";
+    const acceptOwner = (ownerKeyId, source) => {
+      if (expectedOwnerKeyId && ownerKeyId !== expectedOwnerKeyId) {
+        fail("owner_key_conflict", "Stored Project evidence disagrees about the Owner key.");
+      }
+      expectedOwnerKeyId = ownerKeyId;
+      evidence.add(source);
+    };
     if (sourceDescriptor?.baselineRevision > 0) {
-      evidence.push("published_source_descriptor");
+      evidence.add("published_source_descriptor");
     }
     const invitePath = path.join(metadataRoot, "invite.json");
     if (await exists(invitePath)) {
       const invite = await loadInvite(invitePath);
-      expectedOwnerKeyId = invite.ownerKeyId;
-      evidence.push("signed_invite");
+      if (invite.projectUuid !== projectUuid) fail("project_uuid_conflict", "Stored invite belongs to another Project UUID.");
+      acceptOwner(invite.ownerKeyId, "signed_invite");
     }
     const descriptorDirectory = path.join(metadataRoot, "descriptors");
-    for (const name of await readdir(descriptorDirectory).catch(() => [])) {
-      if (!name.endsWith(".json")) {
-        continue;
+    const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid,
+      chunkStore: new ChunkStore(path.join(metadataRoot, "chunks")) });
+    const published = await this.publishedBaseline(projectUuid);
+    const active = await managed.current();
+    if (active) evidence.add("active_baseline_pointer");
+    const exactPointers = [published, active].filter(Boolean);
+    if (exactPointers.length === 0 && sourceDescriptor?.baselineRevision > 0) exactPointers.push(sourceDescriptor);
+    for (const pointer of exactPointers) {
+      const hash = requireSha256(pointer.descriptorHash, "descriptorHash");
+      const stored = await readPublicationMetadata(path.join(descriptorDirectory, `${hash}.json`)).catch((error) => {
+        if (error.code === "ENOENT" && pointer === sourceDescriptor) return null;
+        throw error;
+      });
+      if (stored === null) continue;
+      const descriptor = validateDescriptor(stored.value, { expectedProjectUuid: projectUuid,
+        expectedManifestHash: pointer.manifestHash, trustedOwnerKeyId: pointer.ownerKeyId });
+      if (descriptor.descriptorHash !== hash || descriptor.baselineRevision !== pointer.baselineRevision) {
+        fail("owner_metadata_mismatch", "Stored Owner evidence disagrees with the selected Baseline pointer.");
       }
-      const descriptor = validateDescriptor(JSON.parse(await readFile(path.join(descriptorDirectory, name), "utf8")));
-      if (descriptor.projectUuid !== projectUuid) {
-        fail("project_uuid_conflict", "Stored Baseline descriptor belongs to another Project UUID.");
+      acceptOwner(descriptor.ownerKeyId, "signed_baseline_descriptor");
+    }
+    if (!expectedOwnerKeyId && exactPointers.length === 0) {
+      for (const name of await directoryEntries(descriptorDirectory)) {
+        if (!/^[0-9a-f]{64}\.json$/u.test(name)) continue;
+        const result = await readPublicationMetadata(path.join(descriptorDirectory, name));
+        if (result.malformed) {
+          evidence.add("unverified_baseline_metadata");
+          continue;
+        }
+        const descriptor = validateDescriptor(result.value, { expectedProjectUuid: projectUuid });
+        if (name !== `${descriptor.descriptorHash}.json`) {
+          fail("owner_metadata_mismatch", "Stored Owner evidence does not match its content-addressed name.");
+        }
+        acceptOwner(descriptor.ownerKeyId, "signed_baseline_descriptor");
       }
-      if (expectedOwnerKeyId && expectedOwnerKeyId !== descriptor.ownerKeyId) {
-        fail("owner_key_conflict", "Stored Project evidence disagrees about the Owner key.");
+      if ((await directoryEntries(path.join(metadataRoot, "manifests"))).some((name) => /^[0-9a-f]{64}\.json(?:\.|$)/u.test(name))) {
+        evidence.add("draft_manifest_metadata");
       }
-      expectedOwnerKeyId = descriptor.ownerKeyId;
-      evidence.push("signed_baseline_descriptor");
-      break;
     }
-    if (await exists(path.join(metadataRoot, "current.json"))) {
-      evidence.push("active_baseline_pointer");
-    }
-    const activeEntries = await readdir(path.join(this.projectRoot(projectUuid), "active")).catch(() => []);
-    if (activeEntries.length > 0) {
-      evidence.push("active_baseline");
-    }
-    return { evidence, expectedOwnerKeyId };
+    if ((await directoryEntries(managed.activeRoot)).length > 0) evidence.add("active_baseline");
+    return { evidence: [...evidence], expectedOwnerKeyId };
   }
 
   async ensureOwnerIdentity(projectUuid, label = "TeamForge Project Owner", {
@@ -509,7 +550,8 @@ export class ProjectPeerEngine {
     };
   }
 
-  async repairSourceDescriptor({ projectId, source, coordinatorBaseline }) {
+  async repairSourceDescriptor({ projectId, source, coordinatorBaseline,
+    readCoordinatorBaseline = () => coordinatorBaseline }) {
     if (!coordinatorBaseline || coordinatorBaseline.projectUuid !== source?.project?.projectUuid) {
       fail("descriptor_repair_unavailable", "Coordinator has no matching approved Baseline to repair from.");
     }
@@ -519,6 +561,7 @@ export class ProjectPeerEngine {
       approved = await this.loadPublication({
         projectId,
         manifestHash: coordinatorBaseline.manifestHash,
+        descriptorHash: coordinatorBaseline.descriptorHash,
         requireApproved: false,
       });
     } catch (error) {
@@ -529,28 +572,37 @@ export class ProjectPeerEngine {
       );
     }
     const descriptor = approved.descriptor;
-    if (descriptor.descriptorHash !== coordinatorBaseline.descriptorHash ||
-        descriptor.baselineRevision !== coordinatorBaseline.baselineRevision ||
-        descriptor.ownerKeyId !== coordinatorBaseline.ownerKeyId ||
-        descriptor.projectUuid !== coordinatorBaseline.projectUuid) {
+    const matchesApproval = (baseline) => baseline?.descriptorHash === descriptor.descriptorHash &&
+      baseline.manifestHash === descriptor.manifestHash && baseline.baselineRevision === descriptor.baselineRevision &&
+      baseline.ownerKeyId === descriptor.ownerKeyId && baseline.projectUuid === descriptor.projectUuid;
+    if (!matchesApproval(coordinatorBaseline)) {
       fail("descriptor_repair_mismatch", "Local signed metadata does not exactly match the Coordinator Baseline.");
     }
-    let result;
-    await this.#markPublished(approved, { allowForwardJump: true,
-      beforePointerWrite: async ()=>{
-        result=await writeUnityProjectDescriptor({
-          projectRoot: source.projectRoot,
-          baselineDescriptor: descriptor,
-          explicitPath: source.sourceDescriptorState.destination,
-          expectedDigest: source.sourceDescriptorState.digest,
-        });
+    const local = source.sourceDescriptorState.descriptor;
+    if (local && (local.baselineRevision > descriptor.baselineRevision ||
+        (local.baselineRevision === descriptor.baselineRevision &&
+          (local.manifestHash !== descriptor.manifestHash || local.descriptorHash !== descriptor.descriptorHash)))) {
+      fail("descriptor_repair_mismatch", "Repair cannot replace a newer or conflicting source descriptor.");
+    }
+    const descriptorSource = {
+      projectRoot: source.projectRoot,
+      explicitPath: source.sourceDescriptorState.destination,
+      expectedDigest: source.sourceDescriptorState.digest,
+    };
+    await this.#markPublished(approved, {
+      allowForwardJump: true,
+      descriptorSource,
+      approve: () => {
+        if (!matchesApproval(readCoordinatorBaseline())) {
+          fail("descriptor_repair_mismatch", "Coordinator approval changed during source descriptor repair.");
+        }
       },
     });
     return {
       repaired: true,
       projectId,
       baselineRevision: descriptor.baselineRevision,
-      destination: result.destination,
+      destination: descriptorSource.explicitPath,
     };
   }
 
@@ -676,8 +728,23 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
-    await writeJsonContentAddressed(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest);
-    await writeJsonContentAddressed(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, STORED_DESCRIPTOR_MAX_BYTES);
+    const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
+      const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
+      return withProcessBoundLock(managed.activationLockPath, async () => {
+        const published = await this.publishedBaseline(project.projectUuid);
+        const active = await managed.current();
+        const sourceDescriptor = source.sourceDescriptorState.descriptor;
+        if ([published, active, sourceDescriptor].some((pointer) => pointer?.baselineRevision >= baselineRevision)) {
+          fail("metadata_hash_collision", "Existing metadata may belong to an approved Baseline and was preserved.");
+        }
+        await assertUnityProjectDescriptorUnchanged({ projectRoot: source.projectRoot,
+          explicitPath: source.sourceDescriptorState.destination, expectedDigest: source.sourceDescriptorState.digest });
+        await repair();
+      }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
+    });
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft });
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor,
+      { repairDraft, maximumBytes: STORED_DESCRIPTOR_MAX_BYTES });
     return {
       project,
       ownerIdentity,
@@ -691,12 +758,12 @@ export class ProjectPeerEngine {
     };
   }
 
-  async loadPublication({ projectId, manifestHash = undefined, requireApproved = false }) {
+  async loadPublication({ projectId, manifestHash = undefined, descriptorHash = undefined, requireApproved = false }) {
     if (manifestHash !== undefined) requireSha256(manifestHash, "manifestHash");
     const project = await this.findProject(projectId);
     if (!project) fail("project_not_initialized", `Managed Project '${projectId}' is not initialized.`);
     return loadStoredPublication({managedRoot:this.managedRoot,
-      projectId:project.projectId,projectUuid:project.projectUuid,manifestHash,requireApproved});
+      projectId:project.projectId,projectUuid:project.projectUuid,manifestHash,descriptorHash,requireApproved});
   }
 
   async startSeed({
@@ -724,6 +791,8 @@ export class ProjectPeerEngine {
     let connecting = false;
     let reconnectTimer = null;
     let reconnectPromise = null;
+    let availability = null;
+    let auditTimer = null;
     const reconnectState = { attempts: 0, lastError: "", nextDelayMilliseconds: 0 };
     const chunks = uniqueManifestChunks(manifest);
     const connectAndAnnounce = async (publishBaseline) => {
@@ -734,34 +803,31 @@ export class ProjectPeerEngine {
       });
       coordinator = client;
       client.once("close", () => {
-        if (coordinator === client) coordinator = null;
+        if (coordinator !== client) return;
+        coordinator = null;
+        availability = null;
+        clearTimeout(auditTimer);
+        auditTimer = null;
         if (!stopped && !connecting) scheduleReconnect();
       });
       try {
         await assertNoPendingHostRecovery(this.metadataRoot(project.projectUuid));
         await client.connect();
+        const isCurrent = () => !stopped && coordinator === client;
+        const verified = new SeedAvailability(chunks, store);
+        await verified.refresh(isCurrent, { full: true });
+        if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed verification.");
         if (publishBaseline) {
-          await this.#markPublished(publication,{
-            beforePointerWrite:async ()=>{
-              if (publication.sourceProjectRoot && publication.sourceDescriptorState) {
-                await assertUnityProjectDescriptorUnchanged({
-                  projectRoot: publication.sourceProjectRoot,
-                  explicitPath: publication.sourceDescriptorState.destination,
-                  expectedDigest: publication.sourceDescriptorState.digest,
-                });
-              }
-              await client.publishBaseline(descriptor);
-            },
-            updateSourceDescriptor:async ()=>{
-              if (publication.sourceProjectRoot && publication.sourceDescriptorState) {
-                await writeUnityProjectDescriptor({
-                  projectRoot: publication.sourceProjectRoot,
-                  baselineDescriptor: descriptor,
-                  explicitPath: publication.sourceDescriptorState.destination,
-                  expectedDigest: publication.sourceDescriptorState.digest,
-                });
-              }
-            },
+          if (verified.snapshot().availableChunkCount !== chunks.length) {
+            fail("baseline_unavailable", "The signed Baseline is incomplete locally and cannot be published.");
+          }
+          const descriptorSource = publication.sourceProjectRoot && publication.sourceDescriptorState ? {
+            projectRoot: publication.sourceProjectRoot,
+            explicitPath: publication.sourceDescriptorState.destination,
+            expectedDigest: publication.sourceDescriptorState.digest,
+          } : undefined;
+          await this.#markPublished(publication, {
+            descriptorSource, approve: () => client.publishBaseline(descriptor),
           });
         }
         const ownerIdentity = publication.ownerIdentity ??
@@ -777,16 +843,39 @@ export class ProjectPeerEngine {
               transferToken,
             })
           : "";
-        const available = await store.inventory(chunks.map((chunk) => chunk.hash));
-        await client.announce({
-          descriptor,
-          completeBaseline: available.length === chunks.length,
-          availableChunkCount: available.length,
-          totalChunkCount: chunks.length,
-          endpoint,
-          transferToken,
-          ownerProofSignature,
-        });
+        const announceAvailability = async () => {
+          const counts = verified.snapshot();
+          const completeBaseline = counts.availableChunkCount === counts.totalChunkCount;
+          const { peer } = await client.announce({
+            descriptor, ...counts, completeBaseline, endpoint, transferToken, ownerProofSignature,
+          });
+          if (peer.completeBaseline !== completeBaseline ||
+              peer.availableChunkCount !== counts.availableChunkCount || peer.totalChunkCount !== counts.totalChunkCount) {
+            fail("invalid_announce_acknowledgement", "Coordinator did not acknowledge the exact Seed availability.");
+          }
+        };
+        await announceAvailability();
+        if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed registration.");
+        availability = verified;
+        const scheduleAudit = () => {
+          if (!isCurrent() || chunks.length === 0) return;
+          auditTimer = setTimeout(async () => {
+            auditTimer = null;
+            try {
+              const previousCount = verified.snapshot().availableChunkCount;
+              await verified.refresh(isCurrent);
+              if (!isCurrent()) return;
+              if (verified.snapshot().availableChunkCount !== previousCount) await announceAvailability();
+              scheduleAudit();
+            } catch {
+              // An unconfirmed update must not leave the old complete peer
+              // advertised. Retire this connection and verify on reconnect.
+              if (isCurrent()) client.close();
+            }
+          }, SEED_AUDIT_INTERVAL_MS);
+          auditTimer.unref?.();
+        };
+        scheduleAudit();
         reconnectState.attempts = 0;
         reconnectState.lastError = "";
         reconnectState.nextDelayMilliseconds = 0;
@@ -832,6 +921,7 @@ export class ProjectPeerEngine {
         transferToken,
         get coordinator() { return coordinator; },
         get coordinatorReady() { return Boolean(coordinator) && !connecting; },
+        get seedAvailability() { return availability?.snapshot(); },
         reconnectState,
         transferServer,
         async stop() {
@@ -931,14 +1021,22 @@ export class ProjectPeerEngine {
       projectUuid: project.projectUuid,
       chunkStore: store,
     });
+    const matchesReviewedBaseline = (candidate, fallbackUuid) => candidate &&
+      (candidate.projectUuid ?? fallbackUuid) === descriptor.projectUuid &&
+      candidate.baselineRevision === descriptor.baselineRevision && candidate.manifestHash === descriptor.manifestHash &&
+      candidate.descriptorHash === descriptor.descriptorHash && candidate.ownerKeyId === descriptor.ownerKeyId &&
+      candidate.publisherKeyId === descriptor.publisherKeyId;
+    const assertReviewedBaseline = latest => {
+      if (!matchesReviewedBaseline(latest?.baseline, latest?.projectUuid)) {
+        fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
+      }
+    };
+    // The first receive and retries have the same publication boundary as
+    // reviewed updates. A disconnected Coordinator has no current snapshot.
+    const verifyActivationPublication = () => assertReviewedBaseline(coordinator ? coordinator.snapshot : snapshot);
     let expectedCurrent;
     let verifyReviewedBaseline;
-    let verifyActivationPublication;
     if (reviewProjectUpdate) {
-      const matchesReviewedBaseline = (candidate) => candidate?.projectUuid === descriptor.projectUuid &&
-        candidate.baselineRevision === descriptor.baselineRevision && candidate.manifestHash === descriptor.manifestHash &&
-        candidate.descriptorHash === descriptor.descriptorHash && candidate.ownerKeyId === descriptor.ownerKeyId &&
-        candidate.publisherKeyId === descriptor.publisherKeyId;
       if (!matchesReviewedBaseline(baseline)) {
         fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
       }
@@ -954,25 +1052,17 @@ export class ProjectPeerEngine {
           fail("project_update_declined", "The Guest declined the Project update.");
         }
         throwIfDownloadCancelled(signal);
-        const assertReviewedBaseline = latest => {
-          if (!matchesReviewedBaseline(latest?.baseline)) {
-            fail("project_update_stale", "The Host Baseline changed after the Guest reviewed the update.");
-          }
-        };
         verifyReviewedBaseline = async () => {
           const latest = coordinator ? await coordinator.connect() : snapshot;
           throwIfDownloadCancelled(signal);
           assertReviewedBaseline(latest);
         };
-        // Check the latest received broadcast after trust and staging awaits.
-        // A closed Coordinator has no snapshot. Never reconnect while the
-        // local activation lock is held.
-        verifyActivationPublication = () => assertReviewedBaseline(coordinator ? coordinator.snapshot : snapshot);
         await verifyReviewedBaseline();
       }
     }
-    await writeJsonContentAddressed(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
-    await writeJsonContentAddressed(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, STORED_DESCRIPTOR_MAX_BYTES);
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor,
+      { maximumBytes: STORED_DESCRIPTOR_MAX_BYTES });
     await this.#markPublished({ project, descriptor, manifest, store }, { allowForwardJump: true });
 
     const transferToken = createTransferToken();

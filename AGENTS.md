@@ -5,7 +5,7 @@
 - For owner-requested AI work, credit public `Eun-si123 <267835237+Eun-si123@users.noreply.github.com>` as author **and** a freely named `... Agent` through `Co-authored-by: Name Agent <ai-assisted@users.noreply.github.com>`. Only the final `Agent` word is fixed. Independent human contributors retain their own identities.
 - Never leak private names, emails, phone numbers, or secrets. Give at most three non-sensitive formatting warnings; correct any actual privacy exposure **before** publishing, regardless of warning count. Set repository-local identity and verify the published author, committer, and trailers. Do not rewrite protected/shared history.
 - Full identity, warnings, connector limitations, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
-**Cross-agent and external contributor identity:** Do not impersonate the owner when contributing for another person. Independently linked GitHub contributors may choose their own public Git author identity; a no-reply address is recommended. Unlinked agent identities and owner-attributed commits must use GitHub no-reply. Co-author identity trailers must be no-reply; ask for a contributor-safe trailer rather than publishing a private email. The `Commit identity privacy` check audits all PR commits before merge; the required `Dependency Review` job additionally enforces this on TeamForge. Agents must fix flagged PR commit history on their own unmerged branch, not force-push shared `main`.
+**Cross-agent and external contributor identity:** Never impersonate the owner. Independently linked contributors choose their own public identity (no-reply recommended); unlinked agents, owner-attributed commits and co-author trailers require no-reply. Fix flagged commits on your unmerged branch, never shared `main`. See `docs/AGENT_COMMIT_IDENTITY.md`; Commit identity privacy and Dependency Review enforce attribution.
 
 ## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
 
@@ -28,9 +28,9 @@
 
 Default mutation loop: **read → decide → write → verify → report**. For substantial changes, perform the bounded blindspot pass described in the relevant specialist guide.
 
-**Interruption-safe work:** On substantial, multi-step tasks, maintain a small, shareable checkpoint before risky work and at meaningful milestones—not only at the end or when a token limit seems near. Record the exact branch/HEAD, saved versus uncommitted changes, tests actually run, blockers and the next safe step. A new agent must verify live state and resume rather than duplicate work. See `docs/AGENT_GOVERNANCE.md`; keep public checkpoints secret-free.
+**Interruption-safe work:** For substantial tasks, save secret-free checkpoints before risky work and at milestones: branch/HEAD, saved and unsaved changes, actual tests, blockers, next step. Reverify live state before resuming; see `docs/AGENT_GOVERNANCE.md`.
 
-**Optional perspective scan:** Once the requested outcome is delivered, or at a useful milestone, an agent may *offer* a wider look at nearby product/UX, implementation, testing and operations blind spots. Ask before spending additional time/tokens unless the user already opted in; never block the core task, ask by rote, or treat this as permission for unrelated edits. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
+**Optional perspective scan:** At a useful milestone or after delivery, offer a bounded wider product/UX/engineering review only if useful. Ask before extra time/tokens unless already opted in; never block delivery or infer permission to edit. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
 
 ## Route the task before editing
 
@@ -88,3 +88,9 @@ State changed files and intended outcome, checks actually run, checks not run, r
 - Validate untrusted data at each trust boundary and carry validated values/types internally; avoid repeating equivalent null/format checks. Revalidate changed state, permissions, and new trust boundaries where needed.
 - Preserve concrete security, integrity, concurrency, network, lifecycle, recovery, and resource-limit safeguards. Use `try/catch` where handling, cleanup, translation, or diagnostics add value; never silently swallow failures.
 - Choose focused tests proportional to regression risk. Never remove meaningful guards, failure tests, or quality gates just to shorten code.
+
+## Instruction consistency
+
+<!-- standards:begin -->
+When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
+<!-- standards:end -->

@@ -1,10 +1,7 @@
-// Publish signed Project metadata without exposing partial final JSON files.
-// A content-addressed name is immutable: create a fully flushed temporary
-// file first, then hard-link it into place without replacing an existing one.
-// Approved pointers instead use a flushed temporary file and atomic rename.
+// Durable JSON for Project identity and mutable metadata pointers.
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { fail } from "./errors.mjs";
 
@@ -64,38 +61,6 @@ export async function writeJsonAtomic(destination, value) {
 }
 
 
-async function sameExistingMetadata(destination,serialized) {
-  const expected = Buffer.from(serialized,"utf8");
-  const before = await lstat(destination,{bigint:true});
-  if (!before.isFile() || before.isSymbolicLink() || before.size !== BigInt(expected.length))
-    return false;
-  const noFollow = process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0);
-  const nonblock = process.platform === "win32" ? 0 : (constants.O_NONBLOCK ?? 0);
-  const handle = await open(destination,constants.O_RDONLY | noFollow | nonblock);
-  try {
-    const opened = await handle.stat({bigint:true});
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino ||
-        opened.size !== before.size) return false;
-    // A file can grow after stat. Read at most one byte beyond the expected
-    // complete JSON; never allow a malicious competing writer an unbounded read.
-    const received = Buffer.alloc(expected.length + 1);
-    let total = 0;
-    while (total < received.length) {
-      const {bytesRead} = await handle.read(received,total,received.length-total,total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-    const after = await handle.stat({bigint:true});
-    const pathAfter = await lstat(destination,{bigint:true});
-    return total === expected.length && received.subarray(0,total).equals(expected) &&
-      after.size === opened.size && after.dev === opened.dev && after.ino === opened.ino &&
-      pathAfter.isFile() && !pathAfter.isSymbolicLink() &&
-      pathAfter.dev === opened.dev && pathAfter.ino === opened.ino &&
-      pathAfter.size === opened.size && after.mtimeNs === opened.mtimeNs &&
-      pathAfter.mtimeNs === opened.mtimeNs && after.ctimeNs === opened.ctimeNs;
-  } finally { await handle.close(); }
-}
-
 // Exclusive creation preserves Project UUID identity: another owner or an
 // already present file must not be silently replaced.
 export async function writeJsonExclusive(destination, value) {
@@ -109,33 +74,6 @@ export async function writeJsonExclusive(destination, value) {
     catch {
       fail("metadata_durability_unconfirmed",
         "Metadata identity was installed but directory durability could not be confirmed. Inspect the existing state before retrying.");
-    }
-  } finally {
-    await rm(temporary,{force:true}).catch(() => {});
-  }
-}
-
-export async function writeJsonContentAddressed(destination,value,maximumBytes=64 * 1024 * 1024) {
-  const directory = path.dirname(destination);
-  await mkdir(directory,{recursive:true});
-  const serialized = withinMetadataLimit(serialize(value),maximumBytes);
-  const temporary = await createFlushedTemporary(destination,serialized);
-  try {
-    try {
-      await link(temporary,destination);
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      // Another process won the immutable destination. Never overwrite it,
-      // and never accept a truncated file left by a previous crashed writer.
-      if (!(await sameExistingMetadata(destination,serialized))) {
-        fail("metadata_hash_collision", "Content-addressed metadata differs from the selected signed identity.");
-      }
-      return;
-    }
-    try { await syncMetadataDirectory(directory); }
-    catch {
-      fail("metadata_durability_unconfirmed",
-        "Signed metadata was installed but directory durability could not be confirmed. Inspect the existing state before retrying.");
     }
   } finally {
     await rm(temporary,{force:true}).catch(() => {});

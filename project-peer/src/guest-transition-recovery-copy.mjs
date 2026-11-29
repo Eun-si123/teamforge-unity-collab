@@ -15,7 +15,8 @@ import {auditSignedCandidateContents} from "./signed-candidate-content-audit.mjs
 import {ChunkStore} from "./content-store.mjs";
 import {ManagedProjectStore} from "./managed-project.mjs";
 import {ProjectPeerEngine} from "./project-peer.mjs";
-import {writeJsonContentAddressed,writeJsonExclusive} from "./persistent-metadata.mjs";
+import {writeJsonExclusive} from "./persistent-metadata.mjs";
+import {writePublicationMetadata} from "./publication-metadata.mjs";
 import {fail} from "./errors.mjs";
 
 const allowed=new Set(["guest_saved_manifest_matches","guest_saved_manifest_differs"]);
@@ -106,9 +107,9 @@ export async function createGuestTransitionRecoveryCopy({request,recoveryParent,
       signal?.throwIfAborted();
       await store.put(await after.chunks.read(chunk.hash,chunk.size),chunk.hash);
     }
-    await writeJsonContentAddressed(path.join(metadata,"descriptors",targetHash+".json"),
-      after.descriptor,STORED_DESCRIPTOR_MAX_BYTES);
-    await writeJsonContentAddressed(path.join(metadata,"manifests",after.manifest.manifestHash+".json"),after.manifest);
+    await writePublicationMetadata(path.join(metadata,"descriptors",targetHash+".json"),
+      after.descriptor,{maximumBytes:STORED_DESCRIPTOR_MAX_BYTES});
+    await writePublicationMetadata(path.join(metadata,"manifests",after.manifest.manifestHash+".json"),after.manifest);
     const managed=new ManagedProjectStore({managedRoot:recoveryRoot,projectUuid:request.projectUuid,chunkStore:store});
     const activated=await managed.activate({descriptor:after.descriptor,manifest:after.manifest,
       expectedCurrent:null,signal,trustApproval:async()=>true});

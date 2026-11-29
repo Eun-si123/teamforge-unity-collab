@@ -776,9 +776,13 @@ export function openDurableSessionStore(options = {}) {
     load(scope) {
       return storageCall(() => decodeCheckpoint(checkpointRow(scopeOf(scope))));
     },
-    loadAll() {
+    loadAll(projectId = undefined) {
       return storageCall(() => {
-        const scopes = db.prepare('SELECT project_id, session_id, project_uuid FROM session_checkpoints ORDER BY project_id, session_id LIMIT ?').all(maxSessions + 1);
+        const query = 'SELECT project_id, session_id, project_uuid FROM session_checkpoints';
+        const scopes = projectId === undefined
+          ? db.prepare(query + ' ORDER BY project_id, session_id LIMIT ?').all(maxSessions + 1)
+          : db.prepare(query + ' WHERE project_id = ? ORDER BY session_id LIMIT ?')
+            .all(identity(projectId,'Project ID',128),maxSessions + 1);
         if (scopes.length > maxSessions) refuse('INTEGRITY_ERROR', 'Stored sessions exceed their configured limit.');
         return scopes.map(row => decodeCheckpoint(checkpointRow({ projectId: row.project_id,
           sessionId: row.session_id, projectUuid: row.project_uuid })));
@@ -800,9 +804,14 @@ export function openDurableSessionStore(options = {}) {
         const operationId = identity(input.operationId, 'operation ID');
         const userId = identity(input.userId, 'user ID');
         const fingerprint = identity(input.fingerprint, 'operation fingerprint', 32768);
-        decodeCheckpoint(checkpointRow(scope));
         const row = operationRow(scope, epoch, operationId);
+        // A live runtime already owns the exact admitted checkpoint. On a
+        // miss the subsequent commit validates it, so skip another full read.
+        if (!row && input.skipCheckpointOnMiss === true) return null;
+        const checkpoint = decodeCheckpoint(checkpointRow(scope));
         const result = decodeOperation(row);
+        if (result && (!checkpoint || result.revision > checkpoint.revision))
+          refuse('INTEGRITY_ERROR', 'Stored operation is ahead of its checkpoint.');
         if (result && (result.userId !== userId || result.fingerprint !== fingerprint))
           refuse('OPERATION_CONFLICT', 'The operation identity has a different durable outcome.');
         return result;
@@ -953,7 +962,8 @@ export function openDurableSessionStore(options = {}) {
               refuse('REVISION_CONFLICT', 'Recovered Session changed during atomic epoch rotation.');
           }
           db.exec('COMMIT;'); transaction = false;
-          return {sessionCount:pending.length, revisionsPreserved:true};
+          return { sessionCount:pending.length, revisionsPreserved:true,
+            checkpoints:pending.map(({scope,revision,nextChecksum}) => ({scope,revision,checksum:nextChecksum})) };
         } catch (error) {
           if (transaction) {
             try { db.exec('ROLLBACK;'); }

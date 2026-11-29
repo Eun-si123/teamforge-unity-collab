@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { spawn,spawnSync } from "node:child_process";
-import { createHash,randomUUID } from "node:crypto";
-import { mkdir, stat, readFile, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
-import { componentSnapshotHash } from "../src/component-collaboration.mjs";
+import { ComponentCollaboration, componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
 import {executeOfflineTransitionPlan,finishOfflineCandidateSelection,cancelOfflineUncommittedTransition} from "../src/project-transition-offline-execute.mjs";
-import {assertNoPendingHostRecovery,HOST_RECOVERY_FENCE_NAME} from "../../project-peer/src/published-pointer-lock.mjs";
 import {readPublishedBaseline} from "../../project-peer/src/stored-publication.mjs";
 import { DurableSessionRuntime } from "../src/durable-session-runtime.mjs";
 import { ProjectTransitionQuiescence } from "../src/project-transition-quiescence.mjs";
@@ -21,6 +22,7 @@ import {signPausedGuestChallenge} from "../../project-peer/src/paused-guest-chal
 import { generateIdentity, signText } from "../../project-peer/src/identity.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { CoordinatorClient } from "../../project-peer/src/coordinator-client.mjs";
+import { assertNoPendingHostRecovery, HOST_RECOVERY_FENCE_NAME, withPublishedPointerLock } from "../../project-peer/src/published-pointer-lock.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
 const sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -151,7 +153,9 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
   `--- !u!1 &10\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: 30}\n` +
   `--- !u!4 &30\nTransform:\n${prefabFields}  m_GameObject: {fileID: 10}\n` + signedExtraOwner);
 
-async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536, enabled = true, maximumTombstones = 4096, durable = false, subprocess = false } = {}) {
+async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
+  enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096,
+  maxSnapshotBytes, durable = false, subprocess = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
   const storedSceneBytes = empty ? emptyScene : Buffer.concat([sceneBytes, Buffer.from(extraOwner)]);
   const seedComponents = empty ? [] : components;
@@ -188,9 +192,10 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   const databasePath = path.join(root, "sessions.sqlite");
   const serverOptions = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true,
-    enableComponentStructureSync: true, enablePrimitiveTemplateSync: enabled,
-    componentProjectManagedRoot: managedRoot, maxRecentOperations: 4096,
+    enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
+    componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
+    ...(maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes }),
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
     logger: { info() {}, warn() {}, error() {} },
   };
@@ -271,12 +276,15 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
       assert.equal(seeded.type, "hierarchy_seed_accepted");
       return seeded.serverRevision;
     },
-    join(client, baseRevision = 0, overrides = {}) {
-      return client.request(envelope("component_scene_join", {
+    sceneJoinMessage(client, baseRevision = 0, overrides = {}) {
+      return envelope("component_scene_join", {
         sceneId, scenePath, sceneFileSha256: sha(storedSceneBytes), sceneMetaSha256: sha(metaBytes),
         baseRevision, components: seedComponents, properties: seedProperties, ...overrides,
         ...(durable ? { authorityEpoch: client.ack.authorityEpoch } : {}),
-      }));
+      });
+    },
+    join(client, baseRevision = 0, overrides = {}) {
+      return client.request(f.sceneJoinMessage(client, baseRevision, overrides));
     },
     async lock(client, objectId = gid(10)) {
       const result = await client.request(envelope("lock_request", { userId: client.userId, sceneId, objectId,
@@ -1051,6 +1059,62 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   const after = await f.snapshot(b, recovered);
   assert.equal(after.components[0].componentId, cube.collider.componentId);
   assert.deepEqual(after.properties.find(row => row.componentId === cube.collider.componentId && row.propertyPath === "m_Center")?.value, { x: 4, y: 5, z: 6 });
+});
+
+test("first durable Scene seed preserves confirmed Transform and live lock identities across restart (#671)", async t => {
+  const f = await fixture(t, { empty: true, durable: true, enabled: false });
+  const legacy = await f.connect("transform-only", { hierarchy: false, property: false,
+    capability: false, primitive: false });
+  const seeder = await f.connect("seeder");
+  const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = f.publication.descriptor;
+  const published = await seeder.request(envelope("project_baseline_publish", { userId: seeder.userId, ...descriptor }));
+  assert.equal(published.type, "project_baseline_changed");
+
+  const movedObject = gid(10);
+  const lockedObject = gid(12);
+  await f.lock(legacy, movedObject);
+  const moved = await legacy.request(envelope("transform_update", {
+    userId: legacy.userId, authorityEpoch: legacy.ack.authorityEpoch, sceneId, objectId: movedObject,
+    operationId: `m4-first-seed-${++sequence}`, baseRevision: 0,
+    localPosition: { x: 12, y: 2, z: 3 }, localRotation: { x: 0, y: 1, z: 0, w: 0 },
+    localScale: { x: 2, y: 3, z: 4 },
+  }));
+  assert.equal(moved.type, "transform_applied", JSON.stringify(moved));
+  await f.release(legacy, movedObject);
+  await f.lock(legacy, lockedObject);
+
+  const seedScene = (...objectIds) => seeder.request(envelope("hierarchy_seed", {
+    userId: seeder.userId, authorityEpoch: seeder.ack.authorityEpoch, sceneId, baseRevision: moved.serverRevision,
+    objects: objectIds.map((objectId, siblingIndex) => ({
+      objectId, siblingIndex, name: "Saved object", parentObjectId: "",
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+      localScale: { x: 1, y: 1, z: 1 },
+    })),
+  }));
+  assertRefused(await seedScene(lockedObject), /hierarchy_seed_conflict/);
+  assertRefused(await seedScene(movedObject), /hierarchy_seed_conflict/);
+  assert.equal(f.server.activeLockCount, 1);
+  await f.release(legacy, lockedObject);
+  const accepted = await seedScene(movedObject);
+  assert.equal(accepted.type, "hierarchy_seed_accepted", JSON.stringify(accepted));
+  assert.equal(accepted.serverRevision, moved.serverRevision);
+
+  await f.restart();
+  const late = await f.connect("late-editor");
+  assert.notEqual(late.ack.authorityEpoch, legacy.ack.authorityEpoch);
+  assert.equal(late.ack.durableSessionId, legacy.ack.durableSessionId);
+  const hierarchy = await late.next((message) => message.type === "hierarchy_snapshot");
+  const transforms = await late.next((message) => message.type === "transform_snapshot");
+  assert.equal(hierarchy.serverRevision, moved.serverRevision);
+  assert.equal(transforms.serverRevision, moved.serverRevision);
+  assert.deepEqual(hierarchy.objects.map((row) => row.objectId), [movedObject]);
+  assert.deepEqual(transforms.transforms.map((row) => row.objectId), [movedObject]);
+  for (const record of [hierarchy.objects[0], transforms.transforms[0]]) {
+    assert.deepEqual(record.localPosition, moved.localPosition);
+    assert.deepEqual(record.localRotation, moved.localRotation);
+    assert.deepEqual(record.localScale, moved.localScale);
+  }
+  assert.deepEqual(transforms.locks, []);
 });
 
 test("M4 disabled retains legacy WebSocket editing and never creates a durable database", async t => {
@@ -1845,11 +1909,7 @@ test("M4->M5 cancelling the exact online pause while source scan is in flight in
   assert.equal((await a.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
 });
 
-test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fresh signature, and never commits",async t=>{
-  const f=await fixture(t,{empty:true,durable:true});
-  const a=await f.connect("online-sign-a",{editPause:true});
-  await f.bootstrap(a);
-  const b=await f.connect("online-sign-b",{editPause:true});
+async function stageOnlineTransitionCandidate(f) {
   const root=f.publication.projectRoot;
   const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
   await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
@@ -1863,11 +1923,125 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     ownerIdentity:f.publication.owner});
   await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
   await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  return candidate;
+}
+
+async function prepareOnlineHostReview(t) {
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("host-boundary-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  const audit=()=>f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  const issue=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  const verify=challenge=>f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  return {f,metadata,audit,issue,verify};
+}
+
+test("M4->M5 Host recovery marker blocks an initial online source audit",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted";
+  await writeFile(fence,bytes,{flag:"wx"});
+  const blocked=await review.audit();
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Host recovery starting during the Publisher audit revokes that proof",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  const gate=holdSignedSceneRead(t,review.f);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted during audit";
+  const pending=review.verify(challenge);
+  try {
+    await gate.wait();
+    // The Host can acquire its real publication lock during the long chunk scan.
+    await withPublishedPointerLock(review.metadata,()=>writeFile(fence,bytes,{flag:"wx"}));
+  } finally {gate.release();}
+  const blocked=await pending;
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Publisher recheck and SQLite comparison use the same Host publication lock",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const lockPath=path.join(review.metadata,"published.lock");
+  const pointerPath=path.join(review.metadata,"published.json");
+  const pointer=await readFile(pointerPath);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  await withPublishedPointerLock(review.metadata,async ()=>{
+    const owner=await readFile(lockPath);
+    const blocked=await review.verify(challenge);
+    assert.equal(blocked.error,"published_pointer_busy",JSON.stringify(blocked));
+    assert.equal(blocked.commitPermitted,false);
+    assert.deepEqual(await readFile(lockPath),owner);
+  });
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const inspect=DurableSessionRuntime.prototype.inspectTransitionCheckpoints;
+  const guarded=t.mock.method(DurableSessionRuntime.prototype,"inspectTransitionCheckpoints",function (...args) {
+    assert.equal(existsSync(lockPath),true,"The Host lock must still protect the SQLite comparison.");
+    return inspect.apply(this,args);
+  });
+  const renewed=review.issue();
+  assert.ok(renewed.challengeId && renewed.challengeId!==challenge.challengeId);
+  const prepared=await review.verify(renewed);
+  assert.equal(prepared.verified,true,JSON.stringify(prepared));
+  assert.equal(prepared.commitPermitted,false);
+  assert.equal(guarded.mock.callCount(),1);
+  assert.equal(existsSync(lockPath),false);
+  assert.deepEqual(await readFile(pointerPath),pointer);
+});
+
+test("M4->M5 online Publisher proof verifies every retained checkpoint after restart without committing",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const sessionA={sessionId:"online-sign-session-a",editPause:true};
+  const sessionB={sessionId:"online-sign-session-b",editPause:true};
+  const beforeA=await f.connect("online-sign-a",sessionA);
+  await f.bootstrap(beforeA);
+  assertSnapshot(await f.join(beforeA),{count:0});
+  await f.lock(beforeA);
+  const savedEdit=await beforeA.request(envelope("transform_update",{
+    userId:beforeA.userId,sceneId,objectId:gid(10),operationId:"online-sign-saved-transform",
+    baseRevision:0,authorityEpoch:beforeA.ack.authorityEpoch,
+    localPosition:{x:2,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1},
+  }));
+  assert.equal(savedEdit.type,"transform_applied",JSON.stringify(savedEdit));
+  const beforeB=await f.connect("online-sign-b",sessionB);
+  await f.bootstrap(beforeB);
+  const offline=await f.connect("retained-offline",{sessionId:"retained-offline-session"});
+  await f.bootstrap(offline);
+  await f.restart();
+  const a=await f.connect("online-sign-a",sessionA);
+  const b=await f.connect("online-sign-b",sessionB);
+  assert.notEqual(a.ack.authorityEpoch,beforeA.ack.authorityEpoch);
+  assert.notEqual(b.ack.authorityEpoch,beforeB.ack.authorityEpoch);
+  const candidate=await stageOnlineTransitionCandidate(f);
 
   const opened=f.server.tryBeginOnlineProjectPause(projectId);
   assert.ok(opened.pauseId,JSON.stringify(opened));
   const r1=await a.next(v=>v.type==="project_edit_pause_request");
   const r2=await b.next(v=>v.type==="project_edit_pause_request");
+  assert.equal(r1.serverRevision,savedEdit.serverRevision);
+  assert.equal(r2.serverRevision,0);
   const noSource=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
   assert.equal(noSource().error,"project_transition_source_attestation_required");
   const ack=r=>envelope("project_edit_pause_ack",{
@@ -1905,6 +2079,7 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     fresh.challengeId,signText(f.publication.owner,fresh.payload));
   assert.equal(result.verified,true,JSON.stringify(result));
   assert.equal(result.sourceVerified,true);
+  assert.deepEqual(result.checkpointPreflight,{status:"verified",sessionCount:3});
   assert.equal(result.commitPermitted,false);
   assert.ok(result.expiresAtUnixMs<=opened.expiresAtUnixMs);
   assert.equal((await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
@@ -1917,23 +2092,52 @@ test("M4->M5 online Publisher proof requires ACKs and source audit, binds a fres
     "The verified online Publisher did not overwrite the current M4 Baseline.");
 });
 
+test("M4->M5 online Publisher preparation rejects changed SQLite bytes at the same Session revision",async t=>{
+  let runtime;
+  const approvedFor=DurableSessionRuntime.prototype.approvedFor;
+  t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function (...args) {
+    runtime=this;
+    return approvedFor.apply(this,args);
+  });
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("checkpoint-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const audited=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(audited.status,"verified_source_only");
+  const challenge=f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  assert.ok(challenge.challengeId);
+
+  // Change only the fixture's actual SQLite checkpoint. The retained runtime
+  // cursor, signed baseline, epoch and revision all still match the pause.
+  const [before]=runtime.store.loadAll();
+  const changed=structuredClone(before.checkpoint);
+  changed.realtime.hierarchy.objects[0].name="different saved value";
+  const saved=runtime.store.commit({scope:before.scope,epoch:before.epoch,
+    baseRevision:before.revision,revision:before.revision,checkpoint:changed});
+  assert.notEqual(saved.checksum,before.checksum);
+
+  const result=await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  assert.equal(result.error,"project_transition_plan_checkpoint_conflict",JSON.stringify(result));
+  assert.equal(result.commitPermitted,false);
+  assert.equal(f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate).error,
+    "project_transition_source_attestation_required");
+  assert.equal(runtime.store.load(before.scope).checksum,saved.checksum);
+  assert.deepEqual(runtime.store.listProjectTransitionJournals(),[]);
+});
+
 test("M4->M5 cancelled online Publisher preparation revokes pending signature and stale audit results",async t=>{
   const f=await fixture(t,{empty:true,durable:true});
   const a=await f.connect("online-uncertain",{editPause:true});
   await f.bootstrap(a);
-  const root=f.publication.projectRoot;
-  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
-  await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
-  await writeFile(path.join(root,"Assets/Imported/Safe.mat"),"mat bytes");
-  await writeFile(path.join(root,"Assets/Imported/Safe.mat.meta"),
-    "fileFormatVersion: 2\nguid: 4571688490814676b5435b822e1bd4f0\n");
-  const {manifest}=await buildManifest({projectRoot:root,projectUuid,
-    baselineRevision:2,chunkSize:65536,store:f.store});
-  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
-    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
-    ownerIdentity:f.publication.owner});
-  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
-  await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  const candidate=await stageOnlineTransitionCandidate(f);
   const opened=f.server.tryBeginOnlineProjectPause(projectId);
   assert.ok(opened.pauseId);
   const request=await a.next(v=>v.type==="project_edit_pause_request");
@@ -2045,6 +2249,172 @@ test("M4 a full durable Session store refuses only the new Session and keeps unr
   } finally {
     stored.close();
   }
+});
+
+test("evicted durable Transform and Hierarchy receipts cannot reapply or fault a live Session (#655)", async t => {
+  const f = await fixture(t, { durable: true, maxRecentOperations: 1 });
+  const editor = await f.connect("receipt-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("receipt-peer");
+  const objectId = gid(10);
+  const epoch = editor.ack.authorityEpoch;
+  await f.lock(editor, objectId);
+  const move = (baseRevision, x) => envelope("transform_update", {
+    userId: editor.userId, authorityEpoch: epoch, sceneId, objectId, operationId: `receipt-move-${++sequence}`,
+    baseRevision, localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 },
+  });
+  const original = move(0, 1);
+  assert.equal((await editor.request(original)).type, "transform_applied");
+  const rename = envelope("hierarchy_operation", {
+    userId: editor.userId, authorityEpoch: epoch, sceneId, objectId, operationId: `receipt-name-${++sequence}`,
+    baseRevision: 1, kind: "rename_object", name: "Confirmed name",
+  });
+  assert.equal((await editor.request(rename)).type, "hierarchy_applied");
+  assert.equal((await editor.request(move(2, 9))).serverRevision, 3);
+
+  const replay = (client, saved, overrides = {}) => {
+    const message = { ...saved, requestId: `receipt-retry-${++sequence}`, ...overrides };
+    const response = client.next((frame) => frame.requestId === message.requestId || frame.code === "durable_storage_unavailable");
+    client.send(message);
+    return response;
+  };
+  for (const originalRequest of [original, rename]) {
+    const repeated = await replay(editor, originalRequest);
+    assert.equal(repeated.code, "operation_already_recorded", JSON.stringify(repeated));
+    assert.equal(Object.hasOwn(repeated, "localPosition"), false);
+    assert.equal(Object.hasOwn(repeated, "changedObjects"), false);
+  }
+  assertRefused(await replay(editor, original, { localPosition: { x: 99, y: 0, z: 0 } }), /operation_id_conflict/);
+  assertRefused(await replay(peer, original, { userId: peer.userId }), /operation_id_conflict/);
+  assertRefused(await replay(editor, { ...rename, operationId: original.operationId }), /operation_id_conflict/);
+
+  const other = await f.connect(editor.userId, { sessionId: "independent-receipt-scope" });
+  await f.lock(other, objectId);
+  const separate = await other.request({ ...original, authorityEpoch: other.ack.authorityEpoch });
+  assert.equal(separate.type, "transform_applied");
+  assert.equal(separate.serverRevision, 1);
+
+  await f.release(editor, objectId);
+  await f.lock(peer, objectId);
+  const next = await peer.request({ ...move(3, 12), userId: peer.userId });
+  assert.equal(next.type, "transform_applied");
+  assert.equal(next.serverRevision, 4);
+  assert.equal(peer.frames.some((frame) => frame.code === "durable_storage_unavailable"), false);
+  assert.equal(peer.frames.filter((frame) => frame.operationId === original.operationId).length, 1);
+  await f.restart();
+  const restored = await f.connect(editor.userId);
+  assertRefused(await replay(restored, original), /authority_epoch_mismatch/);
+  const transforms = await restored.next((frame) => frame.type === "transform_snapshot");
+  const hierarchy = await restored.next((frame) => frame.type === "hierarchy_snapshot");
+  assert.equal(transforms.serverRevision, 4);
+  assert.equal(hierarchy.serverRevision, 4);
+  assert.equal(transforms.transforms.find((row) => row.objectId === objectId).localPosition.x, 12);
+  assert.equal(hierarchy.objects.find((row) => row.objectId === objectId).name, "Confirmed name");
+});
+
+for (const enableStructure of [true, false]) {
+  test(`evicted durable Collider receipts require refresh (${enableStructure ? "structure-capable" : "properties-only"}) (#655)`, async t => {
+    const f = await fixture(t, { durable: true, enabled: false, enableStructure, maxRecentOperations: 1 });
+    const editor = await f.connect("collider-receipt-owner");
+    await f.bootstrap(editor);
+    const admitted = await f.join(editor);
+    assert.equal(admitted.type, "component_snapshot", JSON.stringify(admitted));
+    await f.lock(editor);
+    const property = f.set(admitted, gid(20), "m_Size", { x: 4, y: 5, z: 6 });
+    assert.equal((await editor.request(property)).type, "component_property_applied");
+    let current = await f.snapshot(editor, admitted);
+    const previous = [property];
+    if (enableStructure) {
+      const structure = f.structure(current);
+      assert.equal((await editor.request(structure)).type, "component_structure_applied");
+      previous.push(structure);
+      current = await f.snapshot(editor, admitted);
+    }
+    const latestValue = { x: 7, y: 8, z: 9 };
+    assert.equal((await editor.request(f.set(current, gid(20), "m_Size", latestValue))).type, "component_property_applied");
+    const prior = await f.snapshot(editor, admitted);
+    for (const request of previous) {
+      const repeat = await editor.request({ ...request, requestId: `collider-retry-${++sequence}` });
+      assertRejected(repeat, /^operation_already_recorded$/u);
+      assert.equal(repeat.repair, "resnapshot_required");
+      assert.equal(repeat.serverRevision, prior.serverRevision);
+      assert.equal(Object.hasOwn(repeat, "properties"), false);
+    }
+    const conflict = f.set(prior, gid(20), "m_Size", { x: 9, y: 8, z: 7 }, { operationId: property.operationId });
+    assertRejected(await editor.request(conflict), /^operation_id_conflict$/u);
+    const after = await f.snapshot(editor, admitted);
+    assert.equal(after.serverRevision, prior.serverRevision);
+    assert.equal(after.snapshotHash, prior.snapshotHash);
+    assert.deepEqual(after.properties.find((row) => row.componentId === gid(20) && row.propertyPath === "m_Size").value, latestValue);
+  });
+}
+
+test("an oversized edit leaves a bounded durable Session recoverable for both editors (#672)", async t => {
+  const f = await fixture(t, { durable: true, maxSnapshotBytes: 1_750 });
+  const editor = await f.connect("snapshot-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("snapshot-peer");
+  await f.lock(editor);
+  const move = (client, baseRevision, x, overrides = {}) => envelope("transform_update", {
+    userId: client.userId, authorityEpoch: client.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `snapshot-move-${++sequence}`, baseRevision,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+    ...overrides,
+  });
+  const first = move(editor, 0, 1);
+  assert.equal((await editor.request(first)).type, "transform_applied");
+  assert.equal((await peer.next(reply => reply.operationId === first.operationId)).serverRevision, 1);
+  const rejected = move(editor, 1, 2, { requestId: "가".repeat(128), operationId: "나".repeat(128) });
+  assert.equal((await editor.request(rejected)).code, "snapshot_size_limit");
+  assert.equal((await peer.request(envelope("ping", { clientTimestampUnixMs: Date.now() }))).type, "pong");
+  assert.equal(peer.frames.some(reply => reply.operationId === rejected.operationId), false);
+
+  await f.restart();
+  const resumed = await f.connect(editor.userId);
+  const resumedPeer = await f.connect(peer.userId);
+  for (const client of [resumed, resumedPeer]) {
+    const snapshot = await client.next(reply => reply.type === "transform_snapshot");
+    assert.equal(snapshot.serverRevision, 1);
+    assert.deepEqual(snapshot.transforms.map(row => [row.operationId, row.localPosition.x]), [[first.operationId, 1]]);
+  }
+  await f.lock(resumed);
+  const next = move(resumed, 1, 3);
+  assert.equal((await resumed.request(next)).serverRevision, 2);
+  assert.equal((await resumedPeer.next(reply => reply.operationId === next.operationId)).serverRevision, 2);
+});
+
+test("a failed receipt read faults closed before another shared mutation (#655)", async t => {
+  const f = await fixture(t, { durable: true });
+  const editor = await f.connect("receipt-io-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("receipt-io-peer");
+  await f.lock(editor);
+  const move = (baseRevision, x) => envelope("transform_update", {
+    userId: editor.userId, authorityEpoch: editor.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `receipt-io-${++sequence}`, baseRevision,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+  });
+  assert.equal((await editor.request(move(0, 1))).type, "transform_applied");
+  const mocked = t.mock.method(DurableSessionRuntime.prototype, "inspectOperation", () => {
+    throw Object.assign(new Error("Injected receipt read failure"), { code: "STORAGE_ERROR" });
+  });
+  try {
+    const request = move(1, 2);
+    const outcomes = [editor, peer].map((client) => client.next((frame) => frame.code === "durable_storage_unavailable"));
+    editor.send(request);
+    await Promise.all(outcomes);
+    assert.equal(peer.frames.some((frame) => frame.operationId === request.operationId), false);
+  } finally {
+    mocked.mock.restore();
+  }
+  await f.stop();
+  const stored = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const { revision, checkpoint } = stored.load({ projectId, projectUuid, sessionId: "m3-wire-session" });
+    assert.equal(revision, 1);
+    assert.equal(checkpoint.realtime.transforms[0].localPosition.x, 1);
+  } finally { stored.close(); }
 });
 
 for (const durable of [false, true]) {
@@ -2182,7 +2552,7 @@ test("M5 roster proof refuses unsupported Editors and disconnect invalidates the
   });
 });
 
-async function liveRosterPlanFixture(t){
+async function readyPausedRosterPlanFixture(t){
   const r=await pausedRosterFixture(t);
   const root=r.f.publication.projectRoot;
   const metadata=path.join(path.dirname(r.f.databasePath),"managed",projectUuid,"metadata");
@@ -2210,6 +2580,11 @@ async function liveRosterPlanFixture(t){
     proof.challengeId,signText(r.f.publication.owner,proof.payload));
   assert.equal(verified.verified,true);
   assert.equal((await plan({...publication,publishedByUserId:"unrelated"})).error,"project_transition_plan_publication_invalid");
+  return {r,candidate,plan};
+}
+
+async function liveRosterPlanFixture(t){
+  const {r,candidate,plan}=await readyPausedRosterPlanFixture(t);
   const result=await plan();
   assert.equal(result.status,"read_only_intent",JSON.stringify(result));
   assert.equal(result.commitPermitted,false);
@@ -2239,6 +2614,45 @@ async function liveRosterPlanFixture(t){
 test("M5 live paused roster and Publisher proof feed the real SQLite migration planner without writing",async t=>{
   await liveRosterPlanFixture(t);
 });
+
+for(const changeAfterPreflight of [false,true]){
+  const timing=changeAfterPreflight?"after the locked preflight":"after Publisher verification";
+  test(`M5 paused Guest plan rejects a same-revision SQLite change ${timing}`,async t=>{
+    let runtime;
+    const approvedFor=DurableSessionRuntime.prototype.approvedFor;
+    t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function (...args){
+      runtime=this;
+      return approvedFor.apply(this,args);
+    });
+    const {r,plan}=await readyPausedRosterPlanFixture(t);
+    const [before]=runtime.store.loadAll(projectId);
+    const changed=structuredClone(before.checkpoint);
+    changed.realtime.hierarchy.objects[0].name="different saved value";
+    let changedChecksum;
+    const changeCheckpoint=()=>{
+      const saved=runtime.store.commit({scope:before.scope,epoch:before.epoch,
+        baseRevision:before.revision,revision:before.revision,checkpoint:changed});
+      changedChecksum=saved.checksum;
+      assert.notEqual(changedChecksum,before.checksum);
+    };
+    if(changeAfterPreflight){
+      const inspect=runtime.inspectTransitionCheckpoints;
+      t.mock.method(runtime,"inspectTransitionCheckpoints",function (...args){
+        const report=inspect.apply(this,args);
+        assert.equal(report.status,"verified");
+        changeCheckpoint();
+        return report;
+      });
+    }else{
+      changeCheckpoint();
+    }
+
+    assert.deepEqual(await plan(),{error:"project_transition_plan_checkpoint_conflict",commitPermitted:false});
+    assert.equal(runtime.store.load(before.scope).checksum,changedChecksum);
+    assert.deepEqual(runtime.store.listProjectTransitionJournals(),[]);
+    assert.equal(r.capture().status,"paused_guest_roster_verified");
+  });
+}
 
 test("M5 actual stopped Coordinator executes verified roster plan, preserves checkpoints, and stays fenced until Guest reconciliation",async t=>{
   const {r,result,candidate,managedRoot}=await liveRosterPlanFixture(t);
@@ -2472,6 +2886,148 @@ test("M5 precommit crash leaves durable Host marker and stopped Coordinator cann
   await r.f.restart();
 });
 
+function holdSignedSceneRead(t, f) {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const scene = f.publication.manifest.files.find(file => file.path === scenePath);
+  const read = ChunkStore.prototype.read;
+  let held = false;
+  t.mock.method(ChunkStore.prototype, "read", async function (hash, size) {
+    if (!held && this.root === f.store.root && hash === scene.chunks[0].hash) {
+      held = true;
+      entered.resolve();
+      await resume.promise;
+    }
+    return read.call(this, hash, size);
+  });
+  return {
+    async wait() {
+      let timeout;
+      try {
+        await Promise.race([entered.promise, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Signed Scene verification did not reach the read gate")), 3000);
+        })]);
+      } finally { clearTimeout(timeout); }
+    },
+    release: resume.resolve,
+  };
+}
+
+test("closing an Editor cancels pending signed Scene admission and queued lock requests (#673)", async t => {
+  const f = await fixture(t, { durable: true });
+  const connected = once(f.server.webSocketServer, "connection");
+  const editor = await f.connect("closing-editor");
+  const [serverSocket] = await connected;
+  const baseRevision = await f.bootstrap(editor);
+  const peer = await f.connect("remaining-editor");
+  await f.lock(editor, gid(11));
+
+  const gate = holdSignedSceneRead(t, f);
+  const settled = Promise.withResolvers();
+  const join = ComponentCollaboration.prototype.join;
+  t.mock.method(ComponentCollaboration.prototype, "join", async function (...args) {
+    try {
+      const result = await join.apply(this, args);
+      settled.resolve(result);
+      return result;
+    } catch (error) {
+      settled.reject(error);
+      throw error;
+    }
+  });
+
+  const source = { userId: editor.userId, sceneId, authorityEpoch: editor.ack.authorityEpoch };
+  const ping = client => client.request(envelope("ping", { clientTimestampUnixMs: Date.now() }));
+  try {
+    editor.send(f.sceneJoinMessage(editor, baseRevision));
+    await gate.wait();
+    editor.send(envelope("lock_request", { ...source, objectId: gid(10) }));
+    editor.send(envelope("lock_release", { ...source, objectId: gid(11) }));
+    assert.equal((await ping(editor)).type, "pong");
+    await f.lock(peer, gid(12));
+
+    // Keep the real WebSocket Close handshake in flight until the verified
+    // Scene and the queued lease requests have had a chance to complete.
+    editor.socket.pause();
+    serverSocket.close(1001, "closing Editor");
+    gate.release();
+    const result = await settled.promise;
+    assert.equal((await ping(peer)).type, "pong");
+    assert.equal(serverSocket.readyState, WebSocket.CLOSING);
+    const oldReleases = peer.frames.filter(frame => frame.type === "lock_released" && frame.objectId === gid(11));
+    const oldGrants = peer.frames.filter(frame => frame.type === "lock_state_changed" && frame.lockState.objectId === gid(10));
+    assert.deepEqual({ sceneAdmitted: !result.error, locks: f.server.activeLockCount, releases: oldReleases.length, grants: oldGrants.length },
+      { sceneAdmitted: false, locks: 2, releases: 0, grants: 0 });
+  } finally {
+    gate.release();
+    editor.socket.resume();
+    await editor.close();
+  }
+
+  const released = await peer.next(frame => frame.type === "lock_released" && frame.objectId === gid(11));
+  assert.equal(released.reason, "connection_closed");
+  await f.lock(peer, gid(11));
+  await f.restart();
+  const recovered = await f.connect(peer.userId);
+  assert.equal(recovered.ack.componentStructureSceneId, "");
+  const snapshot = await recovered.next(frame => frame.type === "transform_snapshot");
+  assert.equal(snapshot.serverRevision, baseRevision);
+  assert.deepEqual(snapshot.locks, []);
+  const stale = await recovered.request(envelope("lock_request", {
+    userId: recovered.userId, sceneId, objectId: gid(11), authorityEpoch: peer.ack.authorityEpoch,
+  }));
+  assert.equal(stale.code, "authority_epoch_mismatch");
+  await f.lock(recovered, gid(11));
+});
+
+test("queued edits and lock acquisition recheck the signed Project after admission waits (#673)", async t => {
+  const f = await fixture(t, { durable: true });
+  const editor = await f.connect("waiting-editor");
+  const baseRevision = await f.bootstrap(editor);
+  const peer = await f.connect("active-editor");
+  const current = f.publication.descriptor;
+  await writeFile(path.join(f.publication.projectRoot, "Assets", "Different.txt"), "different source\n");
+  const { manifest } = await buildManifest({ projectRoot: f.publication.projectRoot,
+    projectUuid, baselineRevision: current.baselineRevision, chunkSize: f.publication.manifest.chunkSize,
+    store: f.publication.store });
+  const different = createDescriptor({ projectId, projectUuid, baselineRevision: current.baselineRevision,
+    manifestHash: manifest.manifestHash, unityVersion: current.unityVersion, ownerIdentity: f.publication.owner });
+  const announce = descriptor => {
+    const { descriptorSchemaVersion: _schema, projectId: _project, ...wire } = descriptor;
+    return envelope("project_peer_announce", { ...wire, userId: editor.userId,
+      completeBaseline: false, availableChunkCount: 0, totalChunkCount: 1,
+      endpoint: "http://127.0.0.1:1234", transferToken: "only-a-test-token", ownerProofSignature: "" });
+  };
+  assert.equal((await editor.request(announce(current))).type, "project_peer_joined");
+  await f.lock(editor);
+  const gate = holdSignedSceneRead(t, f);
+  const source = { userId: editor.userId, sceneId, authorityEpoch: editor.ack.authorityEpoch };
+  const move = envelope("transform_update", { ...source, objectId: gid(10), baseRevision,
+    operationId: "queued-project-move", localPosition: { x: 7, y: 0, z: 0 },
+    localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } });
+  const pending = [f.join(editor, baseRevision)];
+  try {
+    await gate.wait();
+    pending.push(editor.request(move), editor.request(envelope("lock_request", { ...source, objectId: gid(11) })),
+      editor.request(envelope("lock_release", { ...source, objectId: gid(10) })));
+    const update = announce(different);
+    const warned = editor.next(frame => frame.type === "project_sync_required" && frame.requestId === update.requestId);
+    editor.send(update);
+    assert.equal((await warned).reason, "manifest_mismatch");
+    await f.lock(peer, gid(12));
+    gate.release();
+    const [joined, edit, lock, release] = await Promise.all(pending);
+    assertSnapshot(joined, { count: 2 });
+    assert.deepEqual([edit.code, lock.code, release.type], ["project_sync_required", "project_sync_required", "lock_released"]);
+    assert.equal(peer.frames.some(frame => frame.operationId === move.operationId), false);
+    assert.equal((await f.snapshot(editor, joined)).serverRevision, baseRevision);
+  } finally {
+    gate.release();
+    await Promise.allSettled(pending);
+  }
+});
+
+
 for (const cached of [false, true]) {
   test(`M4 signed Scene admission precedes same-connection edits and release (${cached ? "cached" : "fresh"} approval)`, async t => {
     let runtime;
@@ -2490,21 +3046,7 @@ for (const cached of [false, true]) {
     // publication through the cache-miss verification path as well.
     if (!cached) assert.equal(runtime.approvedProjects.delete(projectId), true);
 
-    const scene = f.publication.manifest.files.find(file => file.path === scenePath);
-    const read = ChunkStore.prototype.read;
-    let enter;
-    let unblock;
-    const entered = new Promise(resolve => { enter = resolve; });
-    const resume = new Promise(resolve => { unblock = resolve; });
-    let intercepted = false;
-    t.mock.method(ChunkStore.prototype, "read", async function (hash, size) {
-      if (!intercepted && this.root === f.store.root && hash === scene.chunks[0].hash) {
-        intercepted = true;
-        enter();
-        await resume;
-      }
-      return read.call(this, hash, size);
-    });
+    const gate = holdSignedSceneRead(t, f);
 
     const joinId = `ordered-scene-join-${++sequence}`;
     const join = f.join(editor, baseRevision, { requestId: joinId });
@@ -2520,13 +3062,9 @@ for (const cached of [false, true]) {
     const orderedIds = [joinId, move.requestId, release.requestId];
     const responses = () => editor.frames.filter(frame => orderedIds.includes(frame.requestId));
 
-    let timeout;
     let moved, released;
     try {
-      await Promise.race([entered, new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error("Signed Scene read did not reach the controlled gate")), 3000);
-      })]);
-      clearTimeout(timeout);
+      await gate.wait();
       moved = editor.request(move);
       released = editor.request(release);
       // A ping can complete while the Scene read waits. Its reply establishes
@@ -2536,7 +3074,7 @@ for (const cached of [false, true]) {
       assert.deepEqual(responses().map(frame => frame.type), [],
         "Scene-dependent requests must wait for the earlier signed admission");
 
-      unblock();
+      gate.release();
       const [joined, updated, unlocked] = await Promise.all([join, moved, released]);
       assertSnapshot(joined, { count: 2 });
       assert.equal(updated.type, "transform_applied", JSON.stringify(updated));
@@ -2544,8 +3082,7 @@ for (const cached of [false, true]) {
       assert.equal(unlocked.type, "lock_released", JSON.stringify(unlocked));
       assert.deepEqual(responses().map(frame => frame.requestId), orderedIds);
     } finally {
-      clearTimeout(timeout);
-      unblock();
+      gate.release();
       await Promise.allSettled([join, moved, released]);
     }
   });

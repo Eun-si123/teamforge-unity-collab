@@ -19,7 +19,7 @@ import {writeGuestTrustPin} from "../src/guest-trust.mjs";
 import {ProjectPeerEngine} from "../src/project-peer.mjs";
 import {ManagedProjectStore} from "../src/managed-project.mjs";
 import {ChunkStore} from "../src/content-store.mjs";
-import {writeJsonContentAddressed} from "../src/persistent-metadata.mjs";
+import {writePublicationMetadata} from "../src/publication-metadata.mjs";
 import {STORED_DESCRIPTOR_MAX_BYTES} from "../src/stored-metadata-reader.mjs";
 import {buildManifest} from "../src/manifest.mjs";
 import {PRODUCT_VERSION} from "../src/constants.mjs";
@@ -55,10 +55,10 @@ async function fixture(t){
   const guestChunks=new ChunkStore(path.join(managedRoot,projectUuid,"metadata","chunks"));
   const managed=new ManagedProjectStore({managedRoot,projectUuid,chunkStore:guestChunks});
   const cache=async publication=>{
-    await writeJsonContentAddressed(path.join(managed.metadataRoot,"manifests",
+    await writePublicationMetadata(path.join(managed.metadataRoot,"manifests",
       publication.manifest.manifestHash+".json"),publication.manifest);
-    await writeJsonContentAddressed(path.join(managed.metadataRoot,"descriptors",
-      publication.descriptor.descriptorHash+".json"),publication.descriptor,STORED_DESCRIPTOR_MAX_BYTES);
+    await writePublicationMetadata(path.join(managed.metadataRoot,"descriptors",
+      publication.descriptor.descriptorHash+".json"),publication.descriptor,{maximumBytes:STORED_DESCRIPTOR_MAX_BYTES});
     for(const file of publication.manifest.files)
       for(const chunk of file.chunks)
         await guestChunks.put(await publication.store.read(chunk.hash,chunk.size),chunk.hash);
@@ -629,8 +629,9 @@ async function reconciliationFixture(t,{captureRoster=true,forwardFence=false}={
   const chunks=new ChunkStore(path.join(metadata,"chunks"));
   const guestTwo=new ManagedProjectStore({managedRoot,projectUuid:prior.projectUuid,chunkStore:chunks});
   for(const pub of [f.previous,f.candidate]){
-    await writeJsonContentAddressed(path.join(metadata,"manifests",pub.manifest.manifestHash+".json"),pub.manifest);
-    await writeJsonContentAddressed(path.join(metadata,"descriptors",pub.descriptor.descriptorHash+".json"),pub.descriptor,STORED_DESCRIPTOR_MAX_BYTES);
+    await writePublicationMetadata(path.join(metadata,"manifests",pub.manifest.manifestHash+".json"),pub.manifest);
+    await writePublicationMetadata(path.join(metadata,"descriptors",pub.descriptor.descriptorHash+".json"),
+      pub.descriptor,{maximumBytes:STORED_DESCRIPTOR_MAX_BYTES});
     for(const file of pub.manifest.files)for(const chunk of file.chunks)
       await chunks.put(await pub.store.read(chunk.hash,chunk.size),chunk.hash);
     await guestTwo.activate({...pub,trustApproval:async()=>true});

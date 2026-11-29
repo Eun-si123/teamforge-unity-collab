@@ -48,7 +48,7 @@ export function captureProjectTransitionSessions({authority, durable, components
     const expectedKey = JSON.stringify([cursor.scope.projectId, cursor.scope.sessionId]);
     if (cursor.scope.projectUuid !== projectUuid || key !== expectedKey ||
         !sessions.has(key) || cursor.revision !== sessions.get(key).revision) return null;
-    checkpoints.set(key, {revision:cursor.revision,
+    checkpoints.set(key, {revision:cursor.revision, checksum:cursor.checksum,
       sessionId:cursor.scope.sessionId, epoch:sessions.get(key).durableEpoch});
   }
   const knownSessions = new Set([...sessions.values()].map(value => value.identity));

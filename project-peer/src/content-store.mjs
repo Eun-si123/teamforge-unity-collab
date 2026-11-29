@@ -132,7 +132,8 @@ export class ChunkStore {
     // lstat. POSIX O_NOFOLLOW also rejects a final symlink swapped in before open.
     let handle;
     try {
-      const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0));
+      const flags = constants.O_RDONLY | (process.platform === "win32" ? 0
+        : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       handle = await open(filePath, flags);
       const opened = await handle.stat();
       if (!opened.isFile() || opened.size > MAXIMUM_CHUNK_SIZE ||

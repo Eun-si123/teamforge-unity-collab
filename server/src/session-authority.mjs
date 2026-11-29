@@ -9,7 +9,6 @@ import {
 import {
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
-  hierarchySnapshotByteLength,
   exceedsSnapshotAdmission,
   hierarchySnapshotMessage,
   objectKeyForHierarchy,
@@ -718,7 +717,7 @@ export class SessionAuthority {
       ))] };
     }
     const { session } = active;
-    const prepared = prepareHierarchySeed(session, message, this.config);
+    const prepared = prepareHierarchySeed(session, message, this.config, timestamp);
     if (prepared.error) {
       return { effects: [send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -826,6 +825,10 @@ export class SessionAuthority {
         ...(reviewedRecovery ? { replayed: true } : {}),
       })] };
     }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
+    }
 
     const effects = this.#expireSessionLocks(session, timestamp);
     const objectId = message.objectId.trim();
@@ -925,6 +928,24 @@ export class SessionAuthority {
       }
     }
 
+    const nextRetainedTransform = prepared.transformState && session.transforms.has(objectKey)
+      ? hierarchyRecordForTransform(prepared.transformState, operationId, connection.userId,
+          session.revision, prepared.serverRevision, timestamp)
+      : null;
+    if (nextRetainedTransform) {
+      const transforms = new Map(session.transforms);
+      transforms.set(objectKey, nextRetainedTransform);
+      const projected = transformSnapshotMessage({ ...session, transforms }, "", timestamp);
+      if (exceedsSnapshotAdmission(projected, this.config.maxSnapshotBytes)) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "snapshot_size_limit",
+          "This edit would make the Transform snapshot exceed its safety limit.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+
     const applied = {
       type: "hierarchy_applied",
       protocolVersion: PROTOCOL_VERSION,
@@ -958,7 +979,6 @@ export class SessionAuthority {
     if (primitivePlan) applied.componentTopologyChanged = true;
     const publicationEffects = [];
     const publishHierarchy = () => {
-      const previousRevision = session.revision;
       session.hierarchyObjects = prepared.nextObjects;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
@@ -967,15 +987,8 @@ export class SessionAuthority {
         publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
         session.transforms.delete(deletedKey);
       }
-      if (prepared.transformState && session.transforms.has(objectKey)) {
-        session.transforms.set(objectKey, hierarchyRecordForTransform(
-          prepared.transformState,
-          operationId,
-          connection.userId,
-          previousRevision,
-          prepared.serverRevision,
-          timestamp,
-        ));
+      if (nextRetainedTransform) {
+        session.transforms.set(objectKey, nextRetainedTransform);
       }
       registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations);
       publicationEffects.push(broadcast(session, "hierarchy", applied));
@@ -1100,7 +1113,7 @@ export class SessionAuthority {
     };
     session.locks.set(objectKey, lockState);
     // Locks are part of the Transform snapshot every late joiner receives.
-    if (exceedsSnapshotAdmission(snapshotByteLength(session, timestamp), this.config.maxSnapshotBytes)) {
+    if (exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes)) {
       if (existing) session.locks.set(objectKey, existing);
       else session.locks.delete(objectKey);
       effects.push(send(connection.connectionId, errorMessage(
@@ -1241,6 +1254,24 @@ export class SessionAuthority {
           : { ...duplicate.applied, requestId: message.requestId },
       )] };
     }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
+    }
+    if (!session.durableEpoch) {
+      // Memory-only Sessions retain receipts in commit order. A request that
+      // observed less than the last evicted revision could be a delayed
+      // duplicate. A genuine edit can still proceed from any retained base.
+      const oldest = session.operations.values().next().value;
+      const minimumBaseRevision = (oldest?.applied.serverRevision ?? 1) - 1;
+      if (message.baseRevision < minimumBaseRevision) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "transform_refresh_required",
+          "This Transform predates the retained operation history. Refresh shared state and review local work before retrying.",
+          message.requestId,
+        ))] };
+      }
+    }
     const effects = this.#expireSessionLocks(session, timestamp);
     const lockState = session.locks.get(objectKey);
     if (!lockState || lockState.ownerConnectionId !== connection.connectionId) {
@@ -1305,8 +1336,8 @@ export class SessionAuthority {
       hierarchyRecord.localScale = copyVector3(message.localScale);
     }
     if (
-      exceedsSnapshotAdmission(snapshotByteLength(session, timestamp), this.config.maxSnapshotBytes) ||
-      exceedsSnapshotAdmission(hierarchySnapshotByteLength(session), this.config.maxHierarchySnapshotBytes)
+      exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes) ||
+      exceedsSnapshotAdmission(hierarchySnapshotMessage(session), this.config.maxHierarchySnapshotBytes)
     ) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);

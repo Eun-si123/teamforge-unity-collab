@@ -4,7 +4,6 @@ import {
   chmod,
   link,
   lstat,
-  mkdir,
   open,
   rename,
   rm,
@@ -21,6 +20,7 @@ import {
 } from "./constants.mjs";
 import { sha256 } from "./hash.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
+import { withProcessBoundLock } from "./process-bound-lock.mjs";
 
 export const UNITY_DESCRIPTOR_RELATIVE_PATH = "ProjectSettings/TeamForgeProject.json";
 const MAXIMUM_DESCRIPTOR_BYTES = 65_536;
@@ -239,26 +239,23 @@ export async function writeUnityProjectDescriptor({
   const descriptor = unityProjectDescriptorFromBaseline(baselineDescriptor);
   const bytes = Buffer.from(`${JSON.stringify(descriptor, null, 2)}\n`, "utf8");
   const lockPath = `${destination}.lock`;
-  await mkdir(path.dirname(destination), { recursive: true });
-  const lock = await open(lockPath, "wx", 0o600).catch((error) => {
-    if (error.code === "EEXIST") {
-      fail("unity_descriptor_busy", "Another Unity descriptor update is already in progress.");
-    }
-    throw error;
-  });
-  const temporary = `${destination}.${randomUUID()}.tmp`;
-  try {
+  return withProcessBoundLock(lockPath, async () => {
     const current = await readRegularBounded(destination);
     const currentDigest = current ? sha256(current) : null;
     if (expectedDigest !== undefined && currentDigest !== expectedDigest) {
       fail("unity_descriptor_changed", "Unity Project descriptor changed during publication; it was not overwritten.");
     }
-    await writeFile(temporary, bytes, { flag: "wx", mode: 0o644 });
-    await chmod(temporary, 0o644).catch(() => {});
-    if (current === null) {
-      await createNewFromTemporary(temporary, destination);
-    } else {
-      await rename(temporary, destination);
+    const temporary = `${destination}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, bytes, { flag: "wx", mode: 0o644, flush: true });
+      await chmod(temporary, 0o644).catch(() => {});
+      if (current === null) {
+        await createNewFromTemporary(temporary, destination);
+      } else {
+        await rename(temporary, destination);
+      }
+    } finally {
+      await rm(temporary, { force: true });
     }
     const verified = await readUnityProjectDescriptor(projectRoot, {
       explicitPath: destination,
@@ -272,9 +269,5 @@ export async function writeUnityProjectDescriptor({
       fail("unity_descriptor_write_failed", "Unity Project descriptor did not verify after its atomic update.");
     }
     return { descriptor, destination, digest: verified.digest };
-  } finally {
-    await lock.close();
-    await rm(temporary, { force: true });
-    await rm(lockPath, { force: true });
-  }
+  }, { busyCode: "unity_descriptor_busy", busyMessage: "Another Unity descriptor update is already in progress." });
 }
