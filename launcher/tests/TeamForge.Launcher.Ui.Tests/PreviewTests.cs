@@ -69,12 +69,13 @@ internal static class PreviewTests
     {
         using var fixture = new Fixture(pump);
         var recovery = (Button)fixture.Window.FindName("InspectTransitionButton");
+        var copy = (Button)fixture.Window.FindName("CreateRecoveryCopyButton");
         var invite = (TextBox)fixture.Window.FindName("InviteTextBox");
         invite.Text = "";
-        Require(recovery.IsEnabled, "Recovery inspection must be available without a fresh invite or receive.");
+        Require(recovery.IsEnabled && copy.IsEnabled, "Recovery actions must be available without a fresh invite or receive.");
         invite.Text = "public-invite-A";
         var preview = fixture.Preview();
-        Require(!recovery.IsEnabled, "Recovery inspection must not overlap invite preview.");
+        Require(!recovery.IsEnabled && !copy.IsEnabled, "Recovery actions must not overlap invite preview.");
         Require(!fixture.PreviewButton.IsEnabled, "Preview must be disabled while its inspection is pending.");
         var duplicate = fixture.Preview();
         Require(duplicate.IsCompleted && fixture.PendingCount == 1, "Repeated input sent another inspection.");
@@ -82,7 +83,7 @@ internal static class PreviewTests
         fixture.Wait(preview);
         Require(fixture.Visible && fixture.Summary.Contains("public-project-A", StringComparison.Ordinal), "Healthy preview was not published.");
         Require(fixture.PreviewButton.IsEnabled, "Completed preview did not restore its input.");
-        Require(recovery.IsEnabled, "Recovery inspection must become available after invite preview completes.");
+        Require(recovery.IsEnabled && copy.IsEnabled, "Recovery actions must become available after invite preview completes.");
         Require(fixture.PendingCount == 0, "Healthy preview retained a request.");
     }
 

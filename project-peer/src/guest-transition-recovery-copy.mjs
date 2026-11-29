@@ -29,18 +29,18 @@ const refused=()=>fail("guest_recovery_review_required","Exact offline Guest rec
 // Trusted local caller must stop Editors/Launcher/writers, choose the exact
 // transition pins from the Host journal, and review the copy summary. The
 // new copy is the signed BASELINE, not a backup of dirty or unsaved edits.
-export async function createGuestTransitionRecoveryCopy({request,recoveryParent,targetSide,approve,signal}={}){
+export async function createGuestTransitionRecoveryCopy({request,recoveryParent,targetSide,approve,signal,forbiddenRoots=[]}={}){
   if(!request || !["previous","candidate"].includes(targetSide) ||
       typeof recoveryParent!=="string" || !path.isAbsolute(recoveryParent) ||
       typeof approve!=="function") refused();
   request=Object.freeze({...request});
-  const input={...request,signal};
+  const input={...request,signal,forbiddenRoots};
   const targetHash=targetSide==="previous"?request.previousDescriptorHash:request.candidateDescriptorHash;
   const observe=async()=>{
     const report=await inspectGuestTransition(input);
     if(!allowed.has(report.status)) refused();
-    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot});
-    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination});
+    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot,forbiddenRoots});
+    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination,forbiddenRoots});
     const metadata=path.join(destination.destination,request.projectUuid,"metadata");
     await assertNoRedirectedDirectorySegments(path.join(metadata,"chunks"));
     const chunks=new ChunkStore(path.join(metadata,"chunks"));
@@ -71,10 +71,13 @@ export async function createGuestTransitionRecoveryCopy({request,recoveryParent,
   const info=await lstat(parent,{bigint:true});
   if(!info.isDirectory() || info.isSymbolicLink() ||
       inside(before.destination,parent) || inside(before.stateRoot,parent)) refused();
+  for(const root of forbiddenRoots){
+    if(inside(await canonicalizeThroughExistingDirectory(root),parent)) refused();
+  }
   const audit=await auditSignedCandidateContents({manifest:before.manifest,store:before.chunks},{signal});
   if(audit.status!=="verified") refused();
   const summary=Object.freeze({transitionId:request.transitionId,projectUuid:request.projectUuid,
-    targetSide,targetDescriptorHash:targetHash,targetRevision:before.descriptor.baselineRevision,
+    targetSide,targetDescriptorHash:targetHash,observedActiveDescriptorHash:before.current.descriptorHash,targetRevision:before.descriptor.baselineRevision,
     totalFiles:before.manifest.totalFiles,totalBytes:before.manifest.totalBytes,
     originalSavedState:before.report.status,originalPreserved:true,unsavedEditorStateVerified:false,
     copiesSignedBaselineOnly:true,editorResumePermitted:false});
@@ -93,7 +96,7 @@ export async function createGuestTransitionRecoveryCopy({request,recoveryParent,
   const recoveryRoot=await mkdtemp(path.join(parent,"teamforge-recovery-"));
   try{
     await prepareGuestDestination({destinationRoot:recoveryRoot,
-      forbiddenRoots:[before.destination,before.stateRoot]});
+      forbiddenRoots:[before.destination,before.stateRoot,...forbiddenRoots]});
     await new ProjectPeerEngine({managedRoot:recoveryRoot}).ensureProject({
       projectId:request.projectId,projectUuid:request.projectUuid});
     const metadata=path.join(recoveryRoot,request.projectUuid,"metadata");

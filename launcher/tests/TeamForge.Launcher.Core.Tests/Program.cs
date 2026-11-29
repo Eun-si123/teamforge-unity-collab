@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
     ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
+    ("M5 separate recovery copy binds exact review and local output location", TestRecoveryCopyReviewAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
@@ -1178,6 +1179,61 @@ static Task TestTransitionInspectionAsync()
         ["unsavedEditorStateVerified"] = false,
     };
     True(Present(absent).Summary.Contains("not in the selected", StringComparison.Ordinal));
+    return Task.CompletedTask;
+}
+
+static Task TestRecoveryCopyReviewAsync()
+{
+    var request = new TransitionInspectionRequest("project", Guid.NewGuid().ToString("D"),
+        Guid.NewGuid().ToString("D"), new string('a', 64), new string('b', 64));
+    var fields = new Dictionary<string, object?>
+    {
+        ["transitionId"] = request.TransitionId, ["projectUuid"] = request.ProjectUuid,
+        ["targetSide"] = "previous", ["targetDescriptorHash"] = request.PreviousDescriptorHash,
+        ["observedActiveDescriptorHash"] = request.CandidateDescriptorHash, ["targetRevision"] = 1,
+        ["totalFiles"] = 12, ["totalBytes"] = 3456,
+        ["originalSavedState"] = "guest_saved_manifest_differs", ["originalPreserved"] = true,
+        ["unsavedEditorStateVerified"] = false, ["copiesSignedBaselineOnly"] = true, ["editorResumePermitted"] = false,
+    };
+    RecoveryCopyReview Review(Dictionary<string, object?> review) => RecoveryCopyReview.FromResponse(
+        JsonSerializer.SerializeToElement(new { status = "guest_recovery_copy_review", review }), request, "previous");
+    var valid = Review(fields);
+    True(valid.Summary.Contains("not local or unsaved edits", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["targetSide"] = "candidate", ["targetDescriptorHash"] = request.CandidateDescriptorHash,
+        ["observedActiveDescriptorHash"] = new string('c',64), ["transitionId"] = "other",
+        ["totalFiles"] = -1, ["totalBytes"] = long.MaxValue, ["targetRevision"] = 0,
+        ["originalPreserved"] = false, ["unsavedEditorStateVerified"] = true,
+        ["editorResumePermitted"] = true, ["copiesSignedBaselineOnly"] = false,
+        ["originalSavedState"] = "unknown", ["privatePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Review(new Dictionary<string, object?>(fields) { [change.Key] = change.Value }));
+    var parent = Path.Combine(Path.GetTempPath(), "tf-copy-review-" + Guid.NewGuid().ToString("N"));
+    var root = Path.Combine(parent, "teamforge-recovery-test");
+    Directory.CreateDirectory(root);
+    try
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["status"] = "guest_recovery_copy_created", ["recoveryRoot"] = root,
+            ["review"] = fields, ["originalPreserved"] = true, ["editorResumePermitted"] = false,
+        };
+        string Describe(Dictionary<string, object?> values) => valid.DescribeResult(JsonSerializer.SerializeToElement(values), parent);
+        True(Describe(result).Contains("copy created", StringComparison.Ordinal));
+        result["status"] = "guest_recovery_copy_incomplete";
+        True(Describe(result).Contains("incomplete", StringComparison.Ordinal));
+        foreach (var change in new Dictionary<string, object?>
+        {
+            ["recoveryRoot"] = parent, ["editorResumePermitted"] = true, ["originalPreserved"] = false,
+            ["review"] = new Dictionary<string, object?>(fields) { ["targetRevision"] = 2 },
+            ["activePath"] = "unexpected",
+        })
+            Throws<InvalidDataException>(() => Describe(new Dictionary<string, object?>(result) { [change.Key] = change.Value }));
+        True(Describe(new() { ["status"] = "guest_recovery_copy_review_changed", ["editorResumePermitted"] = false })
+            .Contains("No copy was created", StringComparison.Ordinal));
+    }
+    finally { Directory.Delete(parent, recursive: true); }
     return Task.CompletedTask;
 }
 

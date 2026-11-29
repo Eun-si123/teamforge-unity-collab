@@ -1463,3 +1463,66 @@ test("Launcher bridge excludes overlapping receives and participant identity ope
   for(const id of ["receive","identity","duplicate"])
     assert.equal(frames.find(frame=>frame.id===id).error.code,"guest_operation_busy");
 });
+
+test("Launcher recovery copy reviews without writes, refuses stale approval and creates only a separate signed copy",async t=>{
+  const f=await fixture(t);
+  const active=await f.managed.validatedCurrent();
+  const pointer=await readFile(f.managed.currentPath);
+  const asset=path.join(active.activePath,"Assets","Test.txt");
+  const outputParent=path.join(f.root,"copy-output");
+  await mkdir(outputParent);
+  const fields={...f.request,recoveryParent:outputParent,targetSide:"previous"};
+  async function invoke(type,extra={},forbiddenRoots=[]){
+    const output=new PassThrough();let text="";
+    output.on("data",chunk=>text+=chunk);
+    await runGuestBridge({input:Readable.from([JSON.stringify({id:"copy",type,...fields,...extra})+"\n"]),output,forbiddenRoots});
+    return JSON.parse(text);
+  }
+  const first=await invoke("preview_recovery_copy");
+  assert.equal(first.event,"complete",JSON.stringify(first));
+  assert.equal(first.result.status,"guest_recovery_copy_review");
+  assert.equal(first.result.review.originalSavedState,"guest_saved_manifest_matches");
+  assert.deepEqual(await readdir(outputParent),[]);
+  assert.equal(JSON.stringify(first).includes(f.root),false);
+  assert.equal((await invoke("preview_recovery_copy",{},[outputParent])).event,"error");
+  await writeFile(asset,"local work to preserve");
+  const stale=await invoke("create_recovery_copy",{review:first.result.review});
+  assert.equal(stale.result.status,"guest_recovery_copy_review_changed");
+  assert.deepEqual(await readdir(outputParent),[]);
+  const reviewed=(await invoke("preview_recovery_copy")).result.review;
+  assert.equal(reviewed.originalSavedState,"guest_saved_manifest_differs");
+  const tampered=await invoke("create_recovery_copy",{review:{...reviewed,editorResumePermitted:true}});
+  assert.equal(tampered.result.status,"guest_recovery_copy_review_changed");
+  assert.deepEqual(await readdir(outputParent),[]);
+  const created=await invoke("create_recovery_copy",{review:reviewed});
+  assert.equal(created.result?.status,"guest_recovery_copy_created",JSON.stringify(created));
+  assert.deepEqual(created.result.review,reviewed);
+  assert.equal(created.result.editorResumePermitted,false);
+  assert.equal(path.dirname(created.result.recoveryRoot),outputParent);
+  assert.equal(await readFile(asset,"utf8"),"local work to preserve");
+  assert.deepEqual(await readFile(f.managed.currentPath),pointer);
+  const copy=new ManagedProjectStore({managedRoot:created.result.recoveryRoot,projectUuid:f.request.projectUuid,
+    chunkStore:new ChunkStore(path.join(created.result.recoveryRoot,f.request.projectUuid,"metadata","chunks"))});
+  const current=await copy.validatedCurrent();
+  assert.equal(current.descriptorHash,f.request.previousDescriptorHash);
+  assert.equal(await readFile(path.join(current.activePath,"Assets","Test.txt"),"utf8"),"hello teamforge\n");
+});
+
+test("Launcher recovery preview excludes concurrent receives and copy commands",async t=>{
+  const f=await fixture(t);
+  const input=new PassThrough(),output=new PassThrough();let text="";
+  output.on("data",chunk=>text+=chunk);
+  const run=runGuestBridge({input,output});
+  const fields={...f.request,recoveryParent:f.root,targetSide:"previous"};
+  input.end([
+    {id:"review",type:"preview_recovery_copy",...fields},
+    {id:"duplicate",type:"preview_recovery_copy",...fields},
+    {id:"receive",type:"start",invite:"{}",managedRoot:f.request.managedRoot,stateRoot:f.request.stateRoot},
+    {id:"create",type:"create_recovery_copy",...fields,review:{}},
+  ].map(frame=>JSON.stringify(frame)+"\n").join(""));
+  await run;
+  const frames=text.trim().split("\n").map(line=>JSON.parse(line));
+  assert.equal(frames.find(frame=>frame.id==="review").result.status,"guest_recovery_copy_review");
+  for(const id of ["duplicate","receive","create"])
+    assert.equal(frames.find(frame=>frame.id===id).error.code,"guest_operation_busy");
+});

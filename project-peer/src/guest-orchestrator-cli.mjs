@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
+import {isDeepStrictEqual} from "node:util";
+import {createGuestTransitionRecoveryCopy} from "./guest-transition-recovery-copy.mjs";
 import { fileURLToPath } from "node:url";
 import {inspectGuestTransition} from "./guest-transition-inspection.mjs";
 import {prepareGuestParticipantIdentity} from "./guest-participant-identity.mjs";
@@ -12,6 +14,8 @@ const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
   prepare_transition_identity: ["id","type","managedRoot","stateRoot","projectUuid","baselineRevision","manifestHash"],
   inspect_transition: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"],
+  preview_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide"],
+  create_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide","review"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
   start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "stateRoot", "type"],
   trust: ["approved", "challengeId", "id", "type"],
@@ -118,6 +122,7 @@ export async function runGuestBridge({
   const operations = new Set();
   let activeStartId = "";
   let localOperationBusy=false;
+  let copyCancellation=null;
   let closing = false;
   let closeResolve;
   const closed = new Promise((resolve) => { closeResolve = resolve; });
@@ -214,6 +219,40 @@ export async function runGuestBridge({
                 "Could not inspect the saved Project transition. No repair was attempted.");
             }finally{localOperationBusy=false;}
             break;
+          case "preview_recovery_copy":
+          case "create_recovery_copy": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              const {managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                previousDescriptorHash,candidateDescriptorHash,recoveryParent,targetSide}=frame;
+              let review;
+              const preview=frame.type==="preview_recovery_copy";
+              copyCancellation=new AbortController();
+              const copy=await createGuestTransitionRecoveryCopy({
+                request:{managedRoot,stateRoot,projectId,projectUuid,transitionId,previousDescriptorHash,candidateDescriptorHash},
+                recoveryParent,targetSide,forbiddenRoots,signal:copyCancellation.signal,
+                approve:async summary=>{
+                  review=summary;
+                  // Never create a directory for preview, or if a new review
+                  // disagrees with what the local user explicitly approved.
+                  return !preview && isDeepStrictEqual(summary,frame.review);
+                },
+              });
+              if(preview && copy.status==="guest_recovery_declined" && review)
+                result={status:"guest_recovery_copy_review",review};
+              else if(!preview && copy.status==="guest_recovery_declined")
+                result={status:"guest_recovery_copy_review_changed",editorResumePermitted:false};
+              else if(!preview && ["guest_recovery_copy_created","guest_recovery_copy_incomplete"].includes(copy.status))
+                result={status:copy.status,recoveryRoot:copy.recoveryRoot,review,
+                  originalPreserved:true,editorResumePermitted:false};
+              else fail("guest_recovery_review_required","The recovery copy could not be verified.");
+            }catch{
+              fail("guest_recovery_review_required","Could not verify the separate recovery copy. Keep all existing files and review the selected folder.");
+            }finally{copyCancellation=null;localOperationBusy=false;}
+            break;
+          }
           case "inspect":
             result = await orchestrator.inspect({
               invite: frame.invite,
@@ -231,6 +270,7 @@ export async function runGuestBridge({
           case "resume": result = orchestrator.resume(); break;
           case "cancel": result = orchestrator.cancel(); break;
           case "shutdown":
+            copyCancellation?.abort();
             result = orchestrator.cancel();
             closing = true;
             break;
