@@ -5,6 +5,7 @@ import { once } from "node:events";
 import path from "node:path";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
+import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -19,6 +20,88 @@ function connection(serverAddress, realtimePath, projectId, suffix) {
     projectId,
     sessionId: "editors",
   };
+}
+
+for (const duringTransfer of [false, true]) {
+  const timing = duringTransfer ? "after the first verified chunk" : "before downloading";
+  test(`Guest uses a replacement Seed announced on its existing connection ${timing} (#668)`, { timeout: 15_000 }, async (t) => {
+    const root = await temporaryRoot();
+    const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+    const runningSeeds = [];
+    let observer;
+    let received;
+    let switching;
+    try {
+      const endpoint = await server.start();
+      const projectId = "replacement-seed";
+      const peerOptions = (suffix) => connection(`http://127.0.0.1:${endpoint.port}`, endpoint.wsPath, projectId, suffix);
+      const sourceRoot = path.join(root, "source");
+      await createUnityProject(sourceRoot, { assetFiles: { "Assets/Replacement.txt": "shared project\n" } });
+      const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+      const publication = await host.preparePublication({
+        projectRoot: sourceRoot, projectId, baselineRevision: 1,
+      });
+      const first = await host.startSeed({
+        publication, sessionId: "editors", coordinatorOptions: peerOptions("initial"), publish: true,
+      });
+      runningSeeds.push(first);
+      observer = new CoordinatorClient(peerOptions("guest"));
+      const initial = await observer.connect();
+      assert.deepEqual(initial.peers.map((peer) => peer.connectionId), [first.coordinator.connectionId]);
+      const connectionId = observer.connectionId;
+      const replaceSeed = async () => {
+        const joined = once(observer, "project_peer_joined");
+        const replacement = await host.startSeed({
+          publication, sessionId: "editors", coordinatorOptions: peerOptions("replacement"),
+        });
+        runningSeeds.push(replacement);
+        await joined;
+        const left = once(observer, "project_peer_left");
+        await first.stop();
+        await left;
+        return replacement;
+      };
+
+      if (duringTransfer) {
+        const chunk = DirectTransferClient.prototype.chunk;
+        t.mock.method(DirectTransferClient.prototype, "chunk", async function (...arguments_) {
+          if (switching && this.transferToken === first.transferToken) await switching;
+          return chunk.apply(this, arguments_);
+        });
+      } else {
+        switching = replaceSeed();
+        const replacement = await switching;
+        const live = await observer.connect();
+        assert.equal(observer.connectionId, connectionId);
+        assert.deepEqual(live.peers.map((peer) => peer.connectionId), [replacement.coordinator.connectionId]);
+        assert.equal(initial.peers.length, 1, "a previously returned registry stays stable");
+      }
+
+      const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+      received = await guest.syncFromSnapshot({
+        projectId, snapshot: initial, coordinator: observer, maxConcurrency: 1, retryRounds: 0,
+        trustApproval: async () => true,
+        onProgress: (progress) => {
+          if (duringTransfer && progress.transferredChunks === 1) switching ??= replaceSeed();
+        },
+      });
+      assert.equal(observer.connectionId, connectionId);
+      assert.equal(received.activation.state, "Complete");
+      assert.equal(await readFile(path.join(received.activation.activePath, "Assets/Replacement.txt"), "utf8"), "shared project\n");
+      if (duringTransfer) {
+        assert.ok(switching, "the initial Seed transferred data before replacement");
+        assert.equal(received.download.resumedChunks, 1);
+        assert.ok(received.download.transferredChunks > 0, "the replacement supplied remaining bytes");
+      }
+    } finally {
+      await switching?.catch(() => {});
+      observer?.close();
+      await received?.partialServer.stop();
+      for (const seed of runningSeeds.reverse()) await seed.stop();
+      await server.stop();
+      await cleanup(root);
+    }
+  });
 }
 
 test("real TeamForge Server accepts publish+announce fields, excludes Sidecar Presence, and advances approved revisions", async () => {
