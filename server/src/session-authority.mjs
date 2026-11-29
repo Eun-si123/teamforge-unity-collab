@@ -718,7 +718,7 @@ export class SessionAuthority {
       ))] };
     }
     const { session } = active;
-    const prepared = prepareHierarchySeed(session, message, this.config);
+    const prepared = prepareHierarchySeed(session, message, this.config, timestamp);
     if (prepared.error) {
       return { effects: [send(connection.connectionId, hierarchyConflictMessage(
         session,
