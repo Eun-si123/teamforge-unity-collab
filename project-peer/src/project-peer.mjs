@@ -1006,11 +1006,14 @@ export class ProjectPeerEngine {
     const availableSeeds = () => {
       const latest = coordinator ? coordinator.snapshot : snapshot;
       assertSelectedBaseline(latest);
+      // Older snapshots may omit per-Peer descriptor hashes. Discovery still
+      // has to verify a signed descriptor matching the selected Baseline.
       return latest.peers
         .filter((peer) => peer?.projectUuid === project.projectUuid &&
           (!coordinator || peer.connectionId !== coordinator.connectionId) &&
           peer.baselineRevision === baseline.baselineRevision && peer.manifestHash === baseline.manifestHash &&
-          peer.descriptorHash === baseline.descriptorHash && peer.seedRank < 99 && peer.endpoint && peer.transferToken)
+          (peer.descriptorHash === undefined || peer.descriptorHash === baseline.descriptorHash) &&
+          peer.seedRank < 99 && peer.endpoint && peer.transferToken)
         .sort((left, right) => left.seedRank - right.seedRank ||
           String(left.connectionId).localeCompare(String(right.connectionId)));
     };
