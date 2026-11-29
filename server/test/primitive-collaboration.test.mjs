@@ -750,6 +750,62 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   assert.deepEqual(after.properties.find(row => row.componentId === cube.collider.componentId && row.propertyPath === "m_Center")?.value, { x: 4, y: 5, z: 6 });
 });
 
+test("first durable Scene seed preserves confirmed Transform and live lock identities across restart (#671)", async t => {
+  const f = await fixture(t, { empty: true, durable: true, enabled: false });
+  const legacy = await f.connect("transform-only", { hierarchy: false, property: false,
+    capability: false, primitive: false });
+  const seeder = await f.connect("seeder");
+  const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = f.publication.descriptor;
+  const published = await seeder.request(envelope("project_baseline_publish", { userId: seeder.userId, ...descriptor }));
+  assert.equal(published.type, "project_baseline_changed");
+
+  const movedObject = gid(10);
+  const lockedObject = gid(12);
+  await f.lock(legacy, movedObject);
+  const moved = await legacy.request(envelope("transform_update", {
+    userId: legacy.userId, authorityEpoch: legacy.ack.authorityEpoch, sceneId, objectId: movedObject,
+    operationId: `m4-first-seed-${++sequence}`, baseRevision: 0,
+    localPosition: { x: 12, y: 2, z: 3 }, localRotation: { x: 0, y: 1, z: 0, w: 0 },
+    localScale: { x: 2, y: 3, z: 4 },
+  }));
+  assert.equal(moved.type, "transform_applied", JSON.stringify(moved));
+  await f.release(legacy, movedObject);
+  await f.lock(legacy, lockedObject);
+
+  const seedScene = (...objectIds) => seeder.request(envelope("hierarchy_seed", {
+    userId: seeder.userId, authorityEpoch: seeder.ack.authorityEpoch, sceneId, baseRevision: moved.serverRevision,
+    objects: objectIds.map((objectId, siblingIndex) => ({
+      objectId, siblingIndex, name: "Saved object", parentObjectId: "",
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+      localScale: { x: 1, y: 1, z: 1 },
+    })),
+  }));
+  assertRefused(await seedScene(lockedObject), /hierarchy_seed_conflict/);
+  assertRefused(await seedScene(movedObject), /hierarchy_seed_conflict/);
+  assert.equal(f.server.activeLockCount, 1);
+  await f.release(legacy, lockedObject);
+  const accepted = await seedScene(movedObject);
+  assert.equal(accepted.type, "hierarchy_seed_accepted", JSON.stringify(accepted));
+  assert.equal(accepted.serverRevision, moved.serverRevision);
+
+  await f.restart();
+  const late = await f.connect("late-editor");
+  assert.notEqual(late.ack.authorityEpoch, legacy.ack.authorityEpoch);
+  assert.equal(late.ack.durableSessionId, legacy.ack.durableSessionId);
+  const hierarchy = await late.next((message) => message.type === "hierarchy_snapshot");
+  const transforms = await late.next((message) => message.type === "transform_snapshot");
+  assert.equal(hierarchy.serverRevision, moved.serverRevision);
+  assert.equal(transforms.serverRevision, moved.serverRevision);
+  assert.deepEqual(hierarchy.objects.map((row) => row.objectId), [movedObject]);
+  assert.deepEqual(transforms.transforms.map((row) => row.objectId), [movedObject]);
+  for (const record of [hierarchy.objects[0], transforms.transforms[0]]) {
+    assert.deepEqual(record.localPosition, moved.localPosition);
+    assert.deepEqual(record.localRotation, moved.localRotation);
+    assert.deepEqual(record.localScale, moved.localScale);
+  }
+  assert.deepEqual(transforms.locks, []);
+});
+
 test("M4 disabled retains legacy WebSocket editing and never creates a durable database", async t => {
   const { f, a, initial } = await setup(t, { empty: true });
   for (const key of ["durableSessionRecoveryEnabled", "authorityEpoch", "durableSessionId"])

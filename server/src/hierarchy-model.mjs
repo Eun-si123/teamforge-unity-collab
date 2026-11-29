@@ -486,7 +486,7 @@ function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
   return null;
 }
 
-export function prepareHierarchySeed(session, message, config) {
+export function prepareHierarchySeed(session, message, config, timestamp = Date.now()) {
   if (message.baseRevision !== session.revision) {
     return {
       error: "hierarchy_seed_revision_conflict",
@@ -521,6 +521,22 @@ export function prepareHierarchySeed(session, message, config) {
   // objects of this Scene before any Hierarchy existed. The first seed must
   // not roll that back: confirmed authority state wins over the seeding
   // Editor's snapshot, so Hierarchy and Transform snapshots agree (#671).
+  for (const [key, confirmed] of session.transforms ?? []) {
+    if (confirmed.sceneId === sceneId && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits an object with a confirmed Transform. Reconcile the Scene before retrying.",
+      };
+    }
+  }
+  for (const [key, lock] of session.locks ?? []) {
+    if (lock.sceneId === sceneId && lock.expiresAtUnixMs > timestamp && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits a locked object. Release its lock or include it before retrying.",
+      };
+    }
+  }
   let reconciledCount = 0;
   for (const [key, record] of incoming) {
     const confirmed = session.transforms?.get(key);
