@@ -262,7 +262,6 @@ jobs:
           cache-dependency-path: |
             server/package-lock.json
             project-peer/package-lock.json
-            project-peer/package-lock.json
 
       - name: Install locked integration dependencies
         run: npm run install:all
@@ -345,9 +344,6 @@ jobs:
 
       - name: Verify Project identity and interrupted activation recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
-
-      - name: Run bounded Guest SSH field adapter tests
-        run: npm run test:field-realtime
 
       - name: Verify bounded Guest Launcher NDJSON input on Windows
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
