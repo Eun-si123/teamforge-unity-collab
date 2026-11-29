@@ -2417,6 +2417,8 @@ test("accepted locks and empty Scene seeds always fit the snapshot a late joiner
     }
     assert.ok(granted > 0);
     assert.equal(refusedLock?.code, "snapshot_size_limit", JSON.stringify(refusedLock));
+    editor.socket.send(JSON.stringify(lockRequest({ requestId: "t672-renew", objectId: "t672-object-0" })));
+    assert.equal((await editor.inbox.next()).type, "lock_granted");
 
     let seeded = 0;
     let refusedSeed;
@@ -2431,8 +2433,8 @@ test("accepted locks and empty Scene seeds always fit the snapshot a late joiner
     assert.ok(seeded > 0);
     assert.match(refusedSeed?.reason ?? refusedSeed?.code ?? "", /snapshot/u, JSON.stringify(refusedSeed));
 
-    // A late joiner with the longest allowed requestId still gets complete snapshots.
-    const late = await connect(hierarchyHello({ requestId: "r".repeat(128), sessionId: "t672",
+    // A late joiner with a maximum-length multibyte requestId gets complete snapshots.
+    const late = await connect(hierarchyHello({ requestId: "가".repeat(128), sessionId: "t672",
       userId: "editor-b", userName: "Editor B", userColor: "#81C784" }));
     assert.equal(late.received.some((message) => message.code?.endsWith("too_large")), false,
       JSON.stringify(late.received.filter((message) => message.type === "error")));

@@ -142,7 +142,8 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
   `--- !u!4 &30\nTransform:\n${prefabFields}  m_GameObject: {fileID: 10}\n` + signedExtraOwner);
 
 async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
-  enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096, durable = false, subprocess = false } = {}) {
+  enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096,
+  maxSnapshotBytes, durable = false, subprocess = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
   const storedSceneBytes = empty ? emptyScene : Buffer.concat([sceneBytes, Buffer.from(extraOwner)]);
   const seedComponents = empty ? [] : components;
@@ -182,6 +183,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
     componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
+    ...(maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes }),
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
     logger: { info() {}, warn() {}, error() {} },
   };
@@ -1385,6 +1387,40 @@ for (const enableStructure of [true, false]) {
     assert.deepEqual(after.properties.find((row) => row.componentId === gid(20) && row.propertyPath === "m_Size").value, latestValue);
   });
 }
+
+test("an oversized edit leaves a bounded durable Session recoverable for both editors (#672)", async t => {
+  const f = await fixture(t, { durable: true, maxSnapshotBytes: 1_750 });
+  const editor = await f.connect("snapshot-owner");
+  await f.bootstrap(editor);
+  const peer = await f.connect("snapshot-peer");
+  await f.lock(editor);
+  const move = (client, baseRevision, x, overrides = {}) => envelope("transform_update", {
+    userId: client.userId, authorityEpoch: client.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `snapshot-move-${++sequence}`, baseRevision,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+    ...overrides,
+  });
+  const first = move(editor, 0, 1);
+  assert.equal((await editor.request(first)).type, "transform_applied");
+  assert.equal((await peer.next(reply => reply.operationId === first.operationId)).serverRevision, 1);
+  const rejected = move(editor, 1, 2, { requestId: "가".repeat(128), operationId: "나".repeat(128) });
+  assert.equal((await editor.request(rejected)).code, "snapshot_size_limit");
+  assert.equal((await peer.request(envelope("ping", { clientTimestampUnixMs: Date.now() }))).type, "pong");
+  assert.equal(peer.frames.some(reply => reply.operationId === rejected.operationId), false);
+
+  await f.restart();
+  const resumed = await f.connect(editor.userId);
+  const resumedPeer = await f.connect(peer.userId);
+  for (const client of [resumed, resumedPeer]) {
+    const snapshot = await client.next(reply => reply.type === "transform_snapshot");
+    assert.equal(snapshot.serverRevision, 1);
+    assert.deepEqual(snapshot.transforms.map(row => [row.operationId, row.localPosition.x]), [[first.operationId, 1]]);
+  }
+  await f.lock(resumed);
+  const next = move(resumed, 1, 3);
+  assert.equal((await resumed.request(next)).serverRevision, 2);
+  assert.equal((await resumedPeer.next(reply => reply.operationId === next.operationId)).serverRevision, 2);
+});
 
 test("a failed receipt read faults closed before another shared mutation (#655)", async t => {
   const f = await fixture(t, { durable: true });

@@ -3,8 +3,10 @@ import test from "node:test";
 import { DEFAULTS } from "../src/config.mjs";
 import {
   AUTHORITY_EFFECTS,
+  captureRealtimeCheckpoint,
   createSessionAuthority,
   makeSessionKey,
+  restoreRealtimeCheckpoint,
 } from "../src/session-authority.mjs";
 
 const config = Object.freeze({ ...DEFAULTS });
@@ -47,6 +49,104 @@ function transformState() {
 function effectMessages(result) {
   return result.effects.map((effect) => effect.message?.type ?? effect.type);
 }
+
+test("a Transform that crosses a revision digit still fits a late joiner's snapshot (#672)", () => {
+  const editor = connection();
+  const nowUnixMs = 1_800_000_000_000;
+  const target = { userId: editor.userId, sceneId: "scene", objectId: "object" };
+  const largeId = "가".repeat(128);
+  const makeAuthority = (maxSnapshotBytes) => {
+    const authority = createSessionAuthority({ ...config, maxSnapshotBytes });
+    register(authority, editor, nowUnixMs);
+    assert.equal(authority.dispatch({ type: "lock_request", connection: editor,
+      message: { ...target, requestId: "lock" }, nowUnixMs }).effects[0].message.type, "lock_granted");
+    const update = (revision, requestId, operationId) => authority.dispatch({
+      type: "transform_update", connection: editor, nowUnixMs,
+      message: { ...target, ...transformState(), requestId, operationId, baseRevision: revision },
+    }).effects.at(-1).message;
+    for (let revision = 0; revision < 9; revision++) {
+      assert.equal(update(revision, `request-${revision}`, `operation-${revision}`).serverRevision, revision + 1);
+    }
+    return { authority, update };
+  };
+  const lateSnapshot = (authority) => authority.dispatch({
+    type: "register_presence", nowUnixMs, requestId: largeId,
+    connection: connection({ connectionId: "late", userId: "late" }),
+  }).effects.find((effect) => effect.message?.type === "transform_snapshot");
+
+  const normal = makeAuthority(config.maxSnapshotBytes);
+  assert.equal(normal.update(9, largeId, largeId).serverRevision, 10);
+  const snapshot = lateSnapshot(normal.authority).message;
+  const wireBytes = Buffer.byteLength(JSON.stringify(snapshot));
+  const limited = makeAuthority(wireBytes - 1);
+  const rejected = limited.update(9, largeId, largeId);
+  const late = lateSnapshot(limited.authority);
+  const lateBytes = Buffer.byteLength(JSON.stringify(late.message));
+  assert.equal(rejected.code, "snapshot_size_limit", `${rejected.type}, ${lateBytes}/${late.maximumBytes} bytes`);
+  assert.equal(late.message.serverRevision, 9);
+  assert.equal(late.message.transforms[0].operationId, "operation-8");
+  assert.ok(lateBytes <= late.maximumBytes);
+
+  const exactLimit = Buffer.byteLength(JSON.stringify({ ...snapshot,
+    requestId: "\ud800".repeat(128), serverRevision: Number.MAX_SAFE_INTEGER,
+    serverTimestampUnixMs: Number.MAX_SAFE_INTEGER,
+  }));
+  const exact = makeAuthority(exactLimit);
+  assert.equal(exact.update(9, largeId, largeId).serverRevision, 10);
+  const oneByteShort = makeAuthority(exactLimit - 1);
+  assert.equal(oneByteShort.update(9, largeId, largeId).code, "snapshot_size_limit");
+
+  const checkpoint = captureRealtimeCheckpoint(normal.authority.sessions.get(editor.sessionKey));
+  const restored = restoreRealtimeCheckpoint(checkpoint, { ...config, maxSnapshotBytes: wireBytes - 1 });
+  assert.equal(restored.revision, 10);
+  assert.deepEqual([...restored.transforms.values()], checkpoint.transforms);
+});
+
+test("reparenting cannot grow retained Transform state past the snapshot limit (#672)", () => {
+  const editor = connection();
+  const nowUnixMs = 1_800_000_000_000;
+  const parentObjectId = "tf:11111111111111111111111111111111";
+  const objectId = "tf:22222222222222222222222222222222";
+  const identity = { userId: editor.userId, sceneId: "scene" };
+  const setup = (maxSnapshotBytes) => {
+    const authority = createSessionAuthority({ ...config, maxSnapshotBytes });
+    register(authority, editor, nowUnixMs);
+    const send = (type, message) => authority.dispatch({ type, connection: editor,
+      message: { ...identity, ...message }, nowUnixMs }).effects.at(-1).message;
+    assert.equal(send("hierarchy_seed", { requestId: "seed", baseRevision: 0, objects: [] }).type, "hierarchy_snapshot");
+    for (const [revision, id] of [parentObjectId, objectId].entries()) {
+      assert.equal(send("hierarchy_operation", { requestId: `create-${revision}`, operationId: `create-${revision}`,
+        kind: "create_object", objectId: id, baseRevision: revision, name: `Object ${revision}`,
+        parentObjectId: "", siblingIndex: revision, ...transformState() }).type, "hierarchy_applied");
+    }
+    assert.equal(send("lock_request", { requestId: "lock", objectId }).type, "lock_state_changed");
+    assert.equal(send("transform_update", { requestId: "move", operationId: "move", objectId,
+      baseRevision: 2, ...transformState() }).type, "transform_applied");
+    return { authority, reparent: () => send("hierarchy_operation", {
+      requestId: "reparent", operationId: "가".repeat(128), kind: "reparent_object", objectId,
+      parentObjectId, baseRevision: 3, siblingIndex: 0, ...transformState(),
+      localPosition: { x: 123.456789012345, y: 123.456789012345, z: 123.456789012345 },
+      localScale: { x: 1.23456789012345, y: 1.23456789012345, z: 1.23456789012345 },
+    }) };
+  };
+  const snapshots = (authority) => authority.dispatch({
+    type: "register_presence", nowUnixMs, requestId: "가".repeat(128),
+    connection: connection({ connectionId: "late", userId: "late" }),
+  }).effects.filter((effect) => effect.type === AUTHORITY_EFFECTS.SEND_BOUNDED).map((effect) => effect.message);
+
+  const normal = setup(config.maxSnapshotBytes);
+  assert.equal(normal.reparent().type, "hierarchy_applied");
+  const [, afterReparent] = snapshots(normal.authority);
+  const limit = Buffer.byteLength(JSON.stringify(afterReparent)) - 1;
+  const limited = setup(limit);
+  const rejected = limited.reparent();
+  assert.equal(rejected.reason, "snapshot_size_limit", rejected.type);
+  const [hierarchy, transform] = snapshots(limited.authority);
+  assert.equal(hierarchy.serverRevision, 3);
+  assert.equal(hierarchy.objects.find((row) => row.objectId === objectId).parentObjectId, "");
+  assert.equal(transform.transforms[0].operationId, "move");
+  assert.ok(Buffer.byteLength(JSON.stringify(transform)) <= limit);
+});
 
 test("Session Authority registers Presence and returns ordered transport effects without sockets", () => {
   const authority = createSessionAuthority(config);
