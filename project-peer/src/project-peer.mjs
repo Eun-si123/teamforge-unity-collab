@@ -38,6 +38,7 @@ import {
 } from "./transfer-source.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { CoordinatorClient } from "./coordinator-client.mjs";
+import { SEED_AUDIT_INTERVAL_MS, SeedAvailability } from "./seed-availability.mjs";
 import { DOWNLOAD_STATES, PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import {
   assertUnityProjectDescriptorUnchanged,
@@ -745,6 +746,8 @@ export class ProjectPeerEngine {
     let connecting = false;
     let reconnectTimer = null;
     let reconnectPromise = null;
+    let availability = null;
+    let auditTimer = null;
     const reconnectState = { attempts: 0, lastError: "", nextDelayMilliseconds: 0 };
     const chunks = uniqueManifestChunks(manifest);
     const connectAndAnnounce = async (publishBaseline) => {
@@ -755,7 +758,11 @@ export class ProjectPeerEngine {
       });
       coordinator = client;
       client.once("close", () => {
-        if (coordinator === client) coordinator = null;
+        if (coordinator !== client) return;
+        coordinator = null;
+        availability = null;
+        clearTimeout(auditTimer);
+        auditTimer = null;
         if (!stopped && !connecting) scheduleReconnect();
       });
       try {
@@ -792,16 +799,43 @@ export class ProjectPeerEngine {
               transferToken,
             })
           : "";
-        const available = await store.inventory(chunks.map((chunk) => chunk.hash));
-        await client.announce({
-          descriptor,
-          completeBaseline: available.length === chunks.length,
-          availableChunkCount: available.length,
-          totalChunkCount: chunks.length,
-          endpoint,
-          transferToken,
-          ownerProofSignature,
-        });
+        const isCurrent = () => !stopped && coordinator === client;
+        const verified = new SeedAvailability(chunks, store);
+        const announceAvailability = async () => {
+          const counts = verified.snapshot();
+          const completeBaseline = counts.availableChunkCount === counts.totalChunkCount;
+          const { peer } = await client.announce({
+            descriptor, ...counts, completeBaseline, endpoint, transferToken, ownerProofSignature,
+          });
+          if (peer.completeBaseline !== completeBaseline ||
+              peer.availableChunkCount !== counts.availableChunkCount || peer.totalChunkCount !== counts.totalChunkCount) {
+            fail("invalid_announce_acknowledgement", "Coordinator did not acknowledge the exact Seed availability.");
+          }
+        };
+        await verified.refresh(isCurrent, { full: true });
+        if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed verification.");
+        await announceAvailability();
+        if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed registration.");
+        availability = verified;
+        const scheduleAudit = () => {
+          if (!isCurrent() || chunks.length === 0) return;
+          auditTimer = setTimeout(async () => {
+            auditTimer = null;
+            try {
+              const previousCount = verified.snapshot().availableChunkCount;
+              await verified.refresh(isCurrent);
+              if (!isCurrent()) return;
+              if (verified.snapshot().availableChunkCount !== previousCount) await announceAvailability();
+              scheduleAudit();
+            } catch {
+              // An unconfirmed update must not leave the old complete peer
+              // advertised. Retire this connection and verify on reconnect.
+              if (isCurrent()) client.close();
+            }
+          }, SEED_AUDIT_INTERVAL_MS);
+          auditTimer.unref?.();
+        };
+        scheduleAudit();
         reconnectState.attempts = 0;
         reconnectState.lastError = "";
         reconnectState.nextDelayMilliseconds = 0;
@@ -847,6 +881,7 @@ export class ProjectPeerEngine {
         transferToken,
         get coordinator() { return coordinator; },
         get coordinatorReady() { return Boolean(coordinator) && !connecting; },
+        get seedAvailability() { return availability?.snapshot(); },
         reconnectState,
         transferServer,
         async stop() {
