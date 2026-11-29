@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
+import { readPublicationMetadata, writePublicationMetadata } from "./publication-metadata.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { buildManifest, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import {
@@ -67,6 +68,13 @@ async function exists(filePath) {
   }
 }
 
+async function directoryEntries(directory) {
+  return readdir(directory).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+}
+
 export function endpointWithAdvertisedHost(boundEndpoint, advertisedHost) {
   if (advertisedHost === undefined) return boundEndpoint;
   if (typeof advertisedHost !== "string" || advertisedHost.trim() !== advertisedHost ||
@@ -115,21 +123,6 @@ async function writeJsonAtomic(destination, value) {
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
     throw error;
-  }
-}
-
-async function writeJsonContentAddressed(destination, value) {
-  await mkdir(path.dirname(destination), { recursive: true });
-  const serialized = `${JSON.stringify(value, null, 2)}\n`;
-  try {
-    await writeFile(destination, serialized, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (error.code !== "EEXIST") {
-      throw error;
-    }
-    if (await readFile(destination, "utf8") !== serialized) {
-      fail("metadata_hash_collision", `Content-addressed metadata differs at ${destination}.`);
-    }
   }
 }
 
@@ -228,13 +221,19 @@ export class ProjectPeerEngine {
     return readPublishedBaseline({managedRoot:this.managedRoot,projectUuid});
   }
 
+  #withPublishedLock(projectUuid, work) {
+    const lockPath = path.join(this.metadataRoot(projectUuid), "published.lock");
+    return withProcessBoundLock(lockPath, work, {
+      busyCode: "published_pointer_busy", busyMessage: "Another approved Baseline pointer update is in progress.",
+    });
+  }
+
   async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve } = {}) {
     const { project, descriptor } = publication;
     validateDescriptor(descriptor, { expectedProjectId: project.projectId, expectedProjectUuid: project.projectUuid });
-    const lockPath = path.join(this.metadataRoot(project.projectUuid), "published.lock");
     // Released by the OS if this process dies, so a killed publication does
     // not block every later repair or publish (#660).
-    return await withProcessBoundLock(lockPath, async () => {
+    return await this.#withPublishedLock(project.projectUuid, async () => {
       const existing = await this.publishedBaseline(project.projectUuid);
       const alreadyApproved = existing?.descriptorHash === descriptor.descriptorHash &&
           existing.manifestHash === descriptor.manifestHash &&
@@ -265,7 +264,7 @@ export class ProjectPeerEngine {
         await writeUnityProjectDescriptor({ ...descriptorSource, baselineDescriptor: descriptor });
       }
       return pointer;
-    }, { busyCode: "published_pointer_busy", busyMessage: "Another approved Baseline pointer update is in progress." });
+    });
   }
 
   async findProject(projectId) {
@@ -351,41 +350,66 @@ export class ProjectPeerEngine {
 
   async #ownerEvidence(projectUuid, sourceDescriptor = null) {
     const metadataRoot = this.metadataRoot(projectUuid);
-    const evidence = [];
+    const evidence = new Set();
     let expectedOwnerKeyId = "";
+    const acceptOwner = (ownerKeyId, source) => {
+      if (expectedOwnerKeyId && ownerKeyId !== expectedOwnerKeyId) {
+        fail("owner_key_conflict", "Stored Project evidence disagrees about the Owner key.");
+      }
+      expectedOwnerKeyId = ownerKeyId;
+      evidence.add(source);
+    };
     if (sourceDescriptor?.baselineRevision > 0) {
-      evidence.push("published_source_descriptor");
+      evidence.add("published_source_descriptor");
     }
     const invitePath = path.join(metadataRoot, "invite.json");
     if (await exists(invitePath)) {
       const invite = await loadInvite(invitePath);
-      expectedOwnerKeyId = invite.ownerKeyId;
-      evidence.push("signed_invite");
+      if (invite.projectUuid !== projectUuid) fail("project_uuid_conflict", "Stored invite belongs to another Project UUID.");
+      acceptOwner(invite.ownerKeyId, "signed_invite");
     }
     const descriptorDirectory = path.join(metadataRoot, "descriptors");
-    for (const name of await readdir(descriptorDirectory).catch(() => [])) {
-      if (!name.endsWith(".json")) {
-        continue;
+    const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid,
+      chunkStore: new ChunkStore(path.join(metadataRoot, "chunks")) });
+    const published = await this.publishedBaseline(projectUuid);
+    const active = await managed.current();
+    if (active) evidence.add("active_baseline_pointer");
+    const exactPointers = [published, active].filter(Boolean);
+    if (exactPointers.length === 0 && sourceDescriptor?.baselineRevision > 0) exactPointers.push(sourceDescriptor);
+    for (const pointer of exactPointers) {
+      const hash = requireSha256(pointer.descriptorHash, "descriptorHash");
+      const stored = await readPublicationMetadata(path.join(descriptorDirectory, `${hash}.json`)).catch((error) => {
+        if (error.code === "ENOENT" && pointer === sourceDescriptor) return null;
+        throw error;
+      });
+      if (stored === null) continue;
+      const descriptor = validateDescriptor(stored.value, { expectedProjectUuid: projectUuid,
+        expectedManifestHash: pointer.manifestHash, trustedOwnerKeyId: pointer.ownerKeyId });
+      if (descriptor.descriptorHash !== hash || descriptor.baselineRevision !== pointer.baselineRevision) {
+        fail("owner_metadata_mismatch", "Stored Owner evidence disagrees with the selected Baseline pointer.");
       }
-      const descriptor = validateDescriptor(JSON.parse(await readFile(path.join(descriptorDirectory, name), "utf8")));
-      if (descriptor.projectUuid !== projectUuid) {
-        fail("project_uuid_conflict", "Stored Baseline descriptor belongs to another Project UUID.");
+      acceptOwner(descriptor.ownerKeyId, "signed_baseline_descriptor");
+    }
+    if (!expectedOwnerKeyId && exactPointers.length === 0) {
+      for (const name of await directoryEntries(descriptorDirectory)) {
+        if (!/^[0-9a-f]{64}\.json$/u.test(name)) continue;
+        const result = await readPublicationMetadata(path.join(descriptorDirectory, name));
+        if (result.malformed) {
+          evidence.add("unverified_baseline_metadata");
+          continue;
+        }
+        const descriptor = validateDescriptor(result.value, { expectedProjectUuid: projectUuid });
+        if (name !== `${descriptor.descriptorHash}.json`) {
+          fail("owner_metadata_mismatch", "Stored Owner evidence does not match its content-addressed name.");
+        }
+        acceptOwner(descriptor.ownerKeyId, "signed_baseline_descriptor");
       }
-      if (expectedOwnerKeyId && expectedOwnerKeyId !== descriptor.ownerKeyId) {
-        fail("owner_key_conflict", "Stored Project evidence disagrees about the Owner key.");
+      if ((await directoryEntries(path.join(metadataRoot, "manifests"))).some((name) => /^[0-9a-f]{64}\.json(?:\.|$)/u.test(name))) {
+        evidence.add("draft_manifest_metadata");
       }
-      expectedOwnerKeyId = descriptor.ownerKeyId;
-      evidence.push("signed_baseline_descriptor");
-      break;
     }
-    if (await exists(path.join(metadataRoot, "current.json"))) {
-      evidence.push("active_baseline_pointer");
-    }
-    const activeEntries = await readdir(path.join(this.projectRoot(projectUuid), "active")).catch(() => []);
-    if (activeEntries.length > 0) {
-      evidence.push("active_baseline");
-    }
-    return { evidence, expectedOwnerKeyId };
+    if ((await directoryEntries(managed.activeRoot)).length > 0) evidence.add("active_baseline");
+    return { evidence: [...evidence], expectedOwnerKeyId };
   }
 
   async ensureOwnerIdentity(projectUuid, label = "TeamForge Project Owner", {
@@ -720,8 +744,22 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
-    await writeJsonContentAddressed(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest);
-    await writeJsonContentAddressed(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
+    const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
+      const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
+      return withProcessBoundLock(managed.activationLockPath, async () => {
+        const published = await this.publishedBaseline(project.projectUuid);
+        const active = await managed.current();
+        const sourceDescriptor = source.sourceDescriptorState.descriptor;
+        if ([published, active, sourceDescriptor].some((pointer) => pointer?.baselineRevision >= baselineRevision)) {
+          fail("metadata_hash_collision", "Existing metadata may belong to an approved Baseline and was preserved.");
+        }
+        await assertUnityProjectDescriptorUnchanged({ projectRoot: source.projectRoot,
+          explicitPath: source.sourceDescriptorState.destination, expectedDigest: source.sourceDescriptorState.digest });
+        await repair();
+      }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
+    });
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft });
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
     return {
       project,
       ownerIdentity,
@@ -1034,8 +1072,8 @@ export class ProjectPeerEngine {
         await verifyReviewedBaseline();
       }
     }
-    await writeJsonContentAddressed(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
-    await writeJsonContentAddressed(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
     await this.#markPublished({ project, descriptor, manifest, store }, { allowForwardJump: true });
 
     const transferToken = createTransferToken();
