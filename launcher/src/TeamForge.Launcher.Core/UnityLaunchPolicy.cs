@@ -538,6 +538,24 @@ public static partial class UnityLaunchPolicy
         return Regex.IsMatch(output, $@"(?<![0-9A-Za-z.]){Regex.Escape(requiredVersion)}(?![0-9A-Za-z.])", RegexOptions.CultureInvariant);
     }
 
+    private static async Task<JsonDocument> ParseHandoffDocumentAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonDocument.ParseAsync(stream, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 16,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            // Do not propagate parser details or untrusted handoff contents to the UI.
+            throw new InvalidDataException("The guest handoff contains invalid JSON.");
+        }
+    }
+
     private static async Task<GuestHandoffSnapshot> ReadVerifiedHandoffAsync(
         string handoffPath,
         string expectedActivePath,
@@ -550,15 +568,7 @@ public static partial class UnityLaunchPolicy
             FileShare.Read,
             64 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using var document = await JsonDocument.ParseAsync(
-            stream,
-            new JsonDocumentOptions
-            {
-                AllowTrailingCommas = false,
-                CommentHandling = JsonCommentHandling.Disallow,
-                MaxDepth = 16,
-            },
-            cancellationToken).ConfigureAwait(false);
+        using var document = await ParseHandoffDocumentAsync(stream, cancellationToken).ConfigureAwait(false);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
         {
