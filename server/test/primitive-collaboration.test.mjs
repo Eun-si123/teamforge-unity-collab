@@ -1691,3 +1691,29 @@ for (const cached of [false, true]) {
     }
   });
 }
+
+test("invalid Unicode session admission leaves established durable collaboration healthy", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const editor = await f.connect("fixture-editor");
+  await f.bootstrap(editor);
+  const current = await f.join(editor, 0);
+  const created = await create(f, editor, current);
+  const revision = created.applied.serverRevision;
+  const peer = await f.connect("fixture-peer", {sessionId:"한글 🚀"});
+  const malformed = "fixture-" + String.fromCharCode(0xd800);
+  const refused = await f.connect("fixture-refused", {sessionId:malformed, expected:"error"});
+  assert.equal(refused.ack.code, "invalid_hello");
+  for (const client of [editor, peer]) {
+    assert.equal((await client.request(envelope("ping", {clientTimestampUnixMs:Date.now()}))).type, "pong");
+    assert.equal(client.frames.some(frame=>frame.code==="durable_storage_unavailable"), false);
+  }
+  const fresh = await f.connect("fixture-new");
+  assert.equal(fresh.ack.durableSessionId, editor.ack.durableSessionId);
+  await f.stop();
+  const stored = openDurableSessionStore({filePath:f.databasePath});
+  try {
+    const record = stored.load({projectId, sessionId:"m3-wire-session", projectUuid});
+    assert.equal(record.revision, revision);
+    assert.equal(record.checkpoint.lineageId, editor.ack.durableSessionId);
+  } finally { stored.close(); }
+});
