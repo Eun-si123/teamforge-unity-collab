@@ -903,11 +903,22 @@ export class TeamForgeProcessLifecycleManager {
     if (record.startupPending) {
       record.startupCancelled = true;
       if (!record.startupStopPromise) {
+        record.startupStopForce = forceOwnedAfterTimeout;
         record.startupStopPromise = this.#stopOwnedRecord(record, { timeoutMilliseconds, forceOwnedAfterTimeout });
       }
       const stopping = record.startupStopPromise;
+      const stoppingCanForce = record.startupStopForce;
       try {
         return await stopping;
+      } catch (error) {
+        // An authorized failed-start cleanup can join an ordinary Stop, but
+        // must not inherit its refusal to force a freshly owned child.
+        // Only retry after the shared attempt settles, with ownership intact.
+        if (!forceOwnedAfterTimeout || stoppingCanForce || this.records.get(record.handleId) !== record) {
+          throw error;
+        }
+        if (record.startupStopPromise === stopping) record.startupStopPromise = null;
+        return this.#stop(handle, expectedKind, { timeoutMilliseconds, forceOwnedAfterTimeout: true });
       } finally {
         if (record.startupStopPromise === stopping) record.startupStopPromise = null;
       }
