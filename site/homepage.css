@@ -3,6 +3,8 @@
  * Editorial comic-poster energy: ink, bone paper, industrial orange; no neon or glows.
  * No images/third-party code are copied from reference galleries.
  */
+/* Match the fixed homepage canvas in no-script mode as well. */
+:root:has(> body.site-home) {color-scheme:dark;background:#0d141a}
 .site-home {
   /* Scoped homepage tokens also keep locale-picker/demo chrome consistent
      when the device chooses light mode for documentation pages. */
