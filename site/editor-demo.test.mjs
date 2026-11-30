@@ -28,18 +28,20 @@ test('reset restores deleted Cube, clears ownership and removes created objects'
   assert.equal(model.records.get('camera').lockedBy,null);
 });
 
-function lightweightDemo() {
+function lightweightDemo(load = async () => ({})) {
+  const sheets = [];
   class Element {
     constructor() { this.handlers = {}; this.attributes = {}; this.dataset = {}; this.style = {setProperty(){}}; this.parentElement = {clientWidth:120,removeAttribute(){}}; }
     addEventListener(type, callback) { this.handlers[type] = callback; }
     setAttribute(key,value) { this.attributes[key] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
     before() {}
+    remove() { const index = sheets.indexOf(this); if (index !== -1) sheets.splice(index, 1); }
     focus() {}
     setPointerCapture(id) { this.capture = id; }
     hasPointerCapture(id) { return this.capture === id; }
     releasePointerCapture() { this.capture = null; }
-    fire(type, overrides = {}) { this.handlers[type]?.({isPrimary:true,button:0,pointerId:1,clientX:0,preventDefault(){},...overrides}); }
+    fire(type, overrides = {}) { return this.handlers[type]?.({isPrimary:true,button:0,pointerId:1,clientX:0,preventDefault(){},...overrides}); }
   }
   const cubes = [new Element(), new Element()];
   const outputs = [new Element(), new Element()];
@@ -47,8 +49,14 @@ function lightweightDemo() {
   elements.collabLab.querySelectorAll = selector => selector === '.fallback-cube' ? cubes : outputs;
   elements.collabLab.querySelector = () => new Element();
   const code = readFileSync(new URL('./editor-demo-v2.js', import.meta.url),'utf8').replace("import(new URL('editor-demo-localize.js', assetBase)).catch(() => {});",'');
-  vm.runInNewContext(code, {URL,document:{currentScript:{src:'https://example.test/demo.js'},getElementById:id=>elements[id],createElement:()=>new Element()}});
-  return {cubes, outputs, elements};
+  // Substitute only the module-loading boundary, retaining the actual click
+  // handler, link events and cleanup logic.
+  vm.runInNewContext(code.replaceAll("await import(", "await load("), {
+    URL, load, setTimeout, clearTimeout,
+    document:{currentScript:{src:'https://example.test/demo.js'},getElementById:id=>elements[id],
+      createElement:()=>new Element(),head:{append:sheet=>sheets.push(sheet)}}
+  });
+  return {cubes, outputs, elements, sheets};
 }
 test('lightweight pointer drag mirrors both directions and refuses locked peer edits', () => {
   const {cubes,outputs,elements} = lightweightDemo();
@@ -74,4 +82,49 @@ test('lightweight reset cancels capture; keyboard is bounded and respects owners
   elements.lockButton.fire('click');cubes[1].fire('keydown',{key:'Home'});
   assert.equal(outputs[0].textContent,'4.00');
   cubes[0].fire('keydown',{key:'Home'});assert.equal(outputs[0].textContent,'0.00');
+});
+
+test('3D enhancement waits for CSS, ignores duplicate activation and retries failed stylesheet', async () => {
+  const modules=[];
+  const {elements, sheets, outputs}=lightweightDemo(async url=>{modules.push(url.pathname);return {};});
+  const start=elements.loadDemo;
+  const pending=start.fire('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sheets.length,1);
+  assert.equal(modules.filter(x=>x.endsWith('editor-demo-v4.js')).length,0);
+  assert.equal(start.attributes['aria-busy'],'true');
+  await start.fire('click');
+  assert.equal(sheets.length,1);
+  sheets[0].fire('error');
+  await pending;
+  assert.equal(sheets.length,0);
+  assert.equal(start.disabled,false);
+  assert.equal(start.attributes['aria-busy'],undefined);
+  elements.moveButton.fire('click');
+  assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
+  const retry=start.fire('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sheets.length,1);
+  sheets[0].fire('load');
+  await retry;
+  assert.equal(modules.filter(x=>x.endsWith('editor-demo-v4.js')).length,1);
+  assert.equal(sheets.length,1);
+  assert.equal(start.attributes['aria-busy'],undefined);
+});
+
+test('3D module load failure removes enhancement sheet and leaves fallback usable', async () => {
+  const {elements,sheets,outputs}=lightweightDemo(async url=>{
+    if(url.pathname.endsWith('editor-demo-v4.js'))throw Error('fixture module unavailable');
+    return {};
+  });
+  const pending=elements.loadDemo.fire('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sheets.length,1);
+  sheets[0].fire('load');
+  await pending;
+  assert.equal(sheets.length,0);
+  assert.equal(elements.loadDemo.disabled,false);
+  assert.equal(elements.loadDemo.attributes['aria-busy'],undefined);
+  elements.peerMoveButton.fire('click');
+  assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
 });

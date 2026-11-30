@@ -99,18 +99,26 @@
   });
   const start = document.getElementById('loadDemo');
   start.addEventListener('click', async () => {
+    if (start.disabled) return;
     endDrag();
     start.disabled = true;
     start.setAttribute('aria-busy', 'true');
+    let sheet;
     try {
       const locale = await import(new URL('editor-demo-localize.js', assetBase));
       if (locale.ready) await locale.ready;
-      const sheet = document.createElement('link');
+      sheet = document.createElement('link');
       sheet.rel = 'stylesheet'; sheet.href = new URL('editor-demo-v4.css', assetBase);
       sheet.dataset.teamforgeEditorV4 = 'true';
-      document.head.append(sheet);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('3D stylesheet timed out')), 10000);
+        sheet.addEventListener('load', () => { clearTimeout(timer); resolve(); }, {once: true});
+        sheet.addEventListener('error', () => { clearTimeout(timer); reject(new Error('3D stylesheet unavailable')); }, {once: true});
+        document.head.append(sheet);
+      });
       await import(new URL('editor-demo-v4.js', assetBase));
     } catch {
+      sheet?.remove();
       start.disabled = false;
       status.textContent = translate('The 3D illustration is unavailable. The lightweight controls and real capture still work.');
     } finally { start.removeAttribute('aria-busy'); }
