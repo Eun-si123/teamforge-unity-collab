@@ -45,7 +45,11 @@ export function parseCommit(raw) {
   return {author:{name:an,email:ae},committer:{name:cn,email:ce},message:message.join('\0')};
 }
 
-if (process.argv[1] && import.meta.url === new URL('file://' + process.argv[1]).href) {
+// The supported Node 22/24 versions provide the native ESM entrypoint flag.
+if (typeof import.meta.main !== 'boolean') {
+  throw new Error('Pre-push identity check requires a supported Node.js runtime');
+}
+if (import.meta.main) {
   const baseFlag=process.argv.indexOf('--base');
   const base=baseFlag<0 ? '' : process.argv[baseFlag+1];
   if (!base || !/^[A-Za-z0-9_./^@{}~+-]+$/.test(base) || base.startsWith('-')) {

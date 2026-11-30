@@ -25,7 +25,7 @@ class Page(HTMLParser):
 
 def verify(root):
     root = root.resolve()
-    pages = {p.resolve(): Page(p.read_text()) for p in root.rglob('*.html') if not p.name.startswith('__')}
+    pages = {p.resolve(): Page(p.read_text(encoding='utf-8')) for p in root.rglob('*.html') if not p.name.startswith('__')}
     errors = []
     routes = {p: page for p, page in pages.items() if p.name == 'index.html'}
     for path, page in routes.items():
@@ -48,7 +48,7 @@ def verify(root):
         for video in page.videos:
             if 'autoplay' in video or video.get('preload') != 'none' or 'controls' not in video:
                 errors.append(f'{label}: evidence video must be user-controlled and not eagerly loaded')
-    registry = json.loads((root / 'i18n/locales.json').read_text())
+    registry = json.loads((root / 'i18n/locales.json').read_text(encoding='utf-8'))
     for locale in [item['path'] for item in registry['locales'] if item.get('publish', True)]:
         page = routes[root / locale / 'index.html']
         required = {'main', 'demo', 'collabLab', 'moveButton', 'peerMoveButton', 'lockButton', 'resetButton', 'loadDemo', 'status'}
