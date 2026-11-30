@@ -187,3 +187,9 @@ test('document diagrams keep source, focus, and render queue stable across failu
   assert.equal(button.attributes['aria-busy'],undefined);
   assert.ok(details.children.includes(pre));
 });
+
+test('raw homepage Korean link points at the published locale rather than a missing anchor', () => {
+  const html=read('site/index.html');
+  assert.doesNotMatch(html, /href="#korean"/u);
+  assert.match(html, /href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/ko\/" lang="ko" hreflang="ko" translate="no"/u);
+});
