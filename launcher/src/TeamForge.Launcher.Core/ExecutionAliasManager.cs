@@ -120,20 +120,55 @@ public static class ExecutionAliasManager
         Verify(prepared.AliasPath, prepared.CanonicalTarget, prepared.Identity, record);
     }
 
-    private static void EnsureOwnedRoot(string root)
+    private static void EnsureOwnedRoot(string root) =>
+        EnsureOwnedRootWithWriter(root, WriteRecord);
+
+    internal static void EnsureOwnedRootWithWriter(string root, Action<string, ExecutionAliasRootRecord> writeMarker)
     {
-        var existed = Directory.Exists(root) || File.Exists(root);
+        root = Path.TrimEndingDirectorySeparator(root);
+        PathSafety.RequireNoReparsePointsOnExistingPath(root);
         if (File.Exists(root)) throw new InvalidDataException("The execution alias root is not a directory.");
-        if (!existed) Directory.CreateDirectory(root);
+        if (Directory.Exists(root))
+        {
+            ValidateOwnedRoot(root);
+            return;
+        }
+
+        var parent = Path.GetDirectoryName(root) ?? throw new InvalidDataException("The execution alias root has no parent.");
+        PathSafety.RequireNoReparsePointsOnExistingPath(parent);
+        Directory.CreateDirectory(parent);
+        PathSafety.RequireNoReparsePointsOnExistingPath(parent);
+        var nonce = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        var staging = Path.Combine(parent, ".tf-alias-root-" + nonce);
+        // Only Windows is a supported execution-alias platform. Keep the
+        // filesystem-only marker validation seam available on other hosts.
+        if (OperatingSystem.IsWindows()) WindowsJunction.CreateExclusiveDirectory(staging);
+        else Directory.CreateDirectory(staging);
+        PathSafety.RequireNoReparsePointsOnExistingPath(staging);
+        var rootRecord = new ExecutionAliasRootRecord(1, "teamforge-execution-alias-root", nonce, DateTimeOffset.UtcNow);
+        // Write and validate before publishing the final root. On failure,
+        // preserve the attempt instead of deleting any possibly foreign path.
+        writeMarker(Path.Combine(staging, RootMarkerName), rootRecord);
+        ValidateOwnedRoot(staging);
+        try
+        {
+            Directory.Move(staging, root);
+        }
+        catch (IOException) when (Directory.Exists(root))
+        {
+            // Another Launcher may have published its complete root first.
+            // Never claim or replace a pre-existing unrelated directory.
+            ValidateOwnedRoot(root);
+            return;
+        }
+        ValidateOwnedRoot(root);
+    }
+
+    private static void ValidateOwnedRoot(string root)
+    {
         PathSafety.RequireNoReparsePointsOnExistingPath(root);
         var marker = Path.Combine(root, RootMarkerName);
-        if (existed && !File.Exists(marker)) throw new InvalidDataException("An unrelated directory occupies the execution alias root.");
-        if (!File.Exists(marker))
-        {
-            var rootRecord = new ExecutionAliasRootRecord(1, "teamforge-execution-alias-root",
-                Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)), DateTimeOffset.UtcNow);
-            File.WriteAllText(marker, JsonSerializer.Serialize(rootRecord, JsonOptions));
-        }
+        if (!File.Exists(marker)) throw new InvalidDataException("An unrelated directory occupies the execution alias root.");
         PathSafety.RequireRegularFile(marker, 16 * 1024);
         ExecutionAliasRootRecord? parsed;
         try
@@ -188,7 +223,7 @@ public static class ExecutionAliasManager
         }
     }
 
-    private static void WriteRecord(string path, ExecutionAliasRecord record)
+    private static void WriteRecord<T>(string path, T record)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -214,12 +249,18 @@ internal static class WindowsJunction
     private const uint FsctlSetReparsePoint = 0x000900A4;
     private const uint FsctlGetReparsePoint = 0x000900A8;
 
+    internal static void CreateExclusiveDirectory(string path)
+    {
+        if (!CreateDirectory(path, IntPtr.Zero))
+            throw new IOException("Could not exclusively create the execution alias staging directory.",
+                new Win32Exception(Marshal.GetLastWin32Error()));
+    }
+
     public static void Create(string alias, string target)
     {
         // CreateDirectoryW is exclusive, unlike Directory.CreateDirectory,
         // which succeeds for a directory already owned by another caller.
-        if (!CreateDirectory(alias, IntPtr.Zero))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not exclusively create the execution junction staging directory.");
+        CreateExclusiveDirectory(alias);
         var substitute = @"\??\" + Path.GetFullPath(target);
         var print = Path.GetFullPath(target);
         var substituteBytes = Encoding.Unicode.GetBytes(substitute);
