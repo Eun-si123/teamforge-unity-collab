@@ -116,3 +116,20 @@ test('mobile hero illustration is replaced by a compact editor relationship', ()
   assert.match(css, /@media \(max-width:410px\)/);
   assert.doesNotMatch(css, /@media \(max-width:760px\)\s*\{\s*\.site-home \.tfc-stage \{height:385px/);
 });
+
+test('dark demo defines its foreground and no-JS light docs preserve highlight contrast', () => {
+  const home=read('site/homepage.css');
+  const demo=home.match(/\.site-home \.collab-lab\.v4\s*\{([^}]+)\}/)?.[1];
+  assert.ok(demo);
+  assert.match(demo,/\bcolor:var\(--text\)/);
+  assert.match(demo,/color-scheme:dark/);
+  const reading=read('site/reading-design.css');
+  assert.match(reading,/@media\(prefers-color-scheme:light\)\s*\{\s*:root:not\(\[data-theme\]\) \.site-reading\.doc-test-lab\s*\{--reading-highlight:#006a6c\}/);
+});
+
+test('direction-dependent brand and capability spacing use logical margins',()=>{
+  assert.match(read('site/homepage.css'),/\.site-home \.brand::before\s*\{[^}]*margin-inline-end:12px/);
+  const css=read('site/site-theme.css');
+  assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:36px/);
+  assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:35px/);
+});

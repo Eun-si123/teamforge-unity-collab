@@ -467,18 +467,22 @@ async function main() {
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
       ),
     );
-    const snapshot = await discovery.connect();
-    if (snapshot.projectUuid && snapshot.projectUuid !== source.project.projectUuid) {
+    let snapshot;
+    let publishBase;
+    try {
+      snapshot = await discovery.connect();
+      if (snapshot.projectUuid && snapshot.projectUuid !== source.project.projectUuid) {
+        fail("project_uuid_conflict", "Coordinator Project UUID conflicts with the local Owner project.");
+      }
+      publishBase = await engine.validatePublishBase({
+        projectId,
+        source,
+        coordinatorBaseline: snapshot.baseline,
+      });
+    } finally {
       discovery.close();
-      fail("project_uuid_conflict", "Coordinator Project UUID conflicts with the local Owner project.");
     }
-    const publishBase = await engine.validatePublishBase({
-      projectId,
-      source,
-      coordinatorBaseline: snapshot.baseline,
-    });
     const baselineRevision = snapshot.baseline ? snapshot.baseline.baselineRevision + 1 : 1;
-    discovery.close();
     const ownerEnvironment = launch?.settings.ownerKeyEnvironmentVariable;
     const ownerKeyPath = options["owner-key"] ||
       (ownerEnvironment ? process.env[ownerEnvironment] : undefined);
