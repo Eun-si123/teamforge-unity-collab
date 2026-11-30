@@ -608,6 +608,60 @@ internal static class ShutdownTests
             "Approval from a retired receive must never be sent to the current runtime operation.");
     }
 
+    public static void RecoveryActionsCannotInterruptReceive(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-recovery-busy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, holdInspection: true);
+            var window = fixture.Window;
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(window, "_userPaths", paths);
+            SetField(window, "_stateStore", new LauncherStateStore(paths));
+            SetField(window, "_runtimeReady", true);
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var destination = (TextBox)window.FindName("DestinationTextBox");
+            invite.Text = "public held-inspection invite";
+            destination.Text = paths.DefaultProjectsRoot;
+            ((AccessCodeInput)window.FindName("AccessCodeBox")).Password = "public-recovery-fixture";
+            Invoke(window, "ShowFailure", "Previous failure", "peer_http_error", "public previous failure detail");
+            var failure = (Border)window.FindName("FailureBorder");
+            Require(failure.Visibility == Visibility.Visible, "Old failure fixture missing.");
+            var receive = (Task)Invoke(window, "ReceiveAsync")!;
+            fixture.WaitForShutdown();
+            Require(failure.Visibility == Visibility.Collapsed, "Old failure remained visible at receive start.");
+            // A current control failure may make the panel visible again while
+            // receive still owns its lifetime. Exercise every recovery handler.
+            Invoke(window, "ShowFailure", "Current control failure", "peer_http_error", "public current failure detail");
+            var context = GetField(window, "_unityProjectContext");
+            var epoch = GetField(window, "_receiveEpoch");
+            var code = GetField(window, "_pendingAccessCode");
+            foreach (var name in new[] { "RetryButton", "PasteNewInviteButton", "EnterAccessCodeButton",
+                "UseLatestProjectButton", "ChooseShorterLocationButton", "ChooseUnityRecoveryButton", "OpenExistingProjectButton" })
+                Require(!((Button)window.FindName(name)).IsEnabled, "Recovery enabled during receive: " + name);
+            foreach (var method in new[] { "RetryRecovery_Click", "PasteNewInviteRecovery_Click", "EnterAccessCodeRecovery_Click",
+                "UseLatestProjectRecovery_Click", "ChooseDestination_Click", "ChooseUnity_Click", "OpenInvite_Click" })
+                Invoke(window, method, window, new RoutedEventArgs());
+            var existing = (Task)Invoke(window, "TryOpenExistingProjectAsync")!;
+            existing.GetAwaiter().GetResult();
+            Require(Invoke(window, "BeginUnityOperation") is null, "Unity operation admitted during receive.");
+            Require(invite.Text == "public held-inspection invite" && destination.Text == paths.DefaultProjectsRoot &&
+                ReferenceEquals(context, GetField(window, "_unityProjectContext")) &&
+                Equals(epoch, GetField(window, "_receiveEpoch")) && Equals(code, GetField(window, "_pendingAccessCode")),
+                "Recovery changed an in-flight receive.");
+            Require(((Button)window.FindName("CopyDiagnosticsRecoveryButton")).IsEnabled, "Read-only diagnostic recovery unavailable.");
+            var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Receive recovery fixture did not settle.");
+            receive.GetAwaiter().GetResult();
+            cancel.GetAwaiter().GetResult();
+            Require(((Button)window.FindName("PasteNewInviteButton")).IsEnabled, "Idle recovery stayed disabled.");
+            Invoke(window, "PasteNewInviteRecovery_Click", window, new RoutedEventArgs());
+            Require(invite.Text.Length == 0, "Idle recovery did not work.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
     public static void CancelDuringInspection(Action pump)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-inspect-" + Guid.NewGuid().ToString("N"));

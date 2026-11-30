@@ -97,6 +97,9 @@ jobs:
       - name: Test resolved Docker Compose security defaults
         run: python3 scripts/test_compose_defaults.py
 
+      - name: Test release C# source contract
+        run: node --test scripts/release-csharp-contract.test.mjs
+
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
       - name: Test production Collider E2E evidence rejection paths

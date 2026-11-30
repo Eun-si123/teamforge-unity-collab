@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private async void ChooseUnity_Click(object sender, RoutedEventArgs e)
     {
-        if (_closing || _unityOperation is not null) return;
+        if (!CanMutateRecovery) return;
         var context = _unityProjectContext;
         var requiredUnityVersion = _readyProject?.UnityVersion ?? _existingVerifiedProject?.UnityVersion;
         if (string.IsNullOrWhiteSpace(requiredUnityVersion))
@@ -31,7 +31,7 @@ public partial class MainWindow
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true || _closing || !ReferenceEquals(context, _unityProjectContext)) return;
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
         await VerifyChosenUnityEditorAsync(dialog.FileName, requiredUnityVersion);
     }
 
@@ -220,7 +220,7 @@ public partial class MainWindow
 
     private UnityLaunchOperation? BeginUnityOperation()
     {
-        if (_closing || _unityOperation is not null) return null;
+        if (!CanMutateRecovery) return null;
         var operation = new UnityLaunchOperation(_unityProjectContext);
         _unityOperation = operation;
         UpdateButtons();
