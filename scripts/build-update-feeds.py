@@ -8,11 +8,12 @@ Only commits that touch selected current-facing project/release/documentation so
 from __future__ import annotations
 
 import argparse
-import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from email.utils import format_datetime
 from pathlib import Path
+
+from site_git import git_output
 
 BASE_URL = "https://eun-si123.github.io/teamforge-unity-collab/"
 REPOSITORY_URL = "https://github.com/Eun-si123/teamforge-unity-collab"
@@ -51,15 +52,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("repo_root", type=Path)
     parser.add_argument("site_root", type=Path)
     return parser.parse_args()
-
-
-def git_output(repo_root: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", *args],
-        cwd=repo_root,
-        text=True,
-        stderr=subprocess.STDOUT,
-    ).strip()
 
 
 def relevant_commits(repo_root: Path) -> list[str]:

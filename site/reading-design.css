@@ -220,6 +220,9 @@
 }
 .site-reading.doc-test-lab {--reading-highlight:#74e0e1}
 :root[data-theme="light"] .site-reading.doc-test-lab {--reading-highlight:#006a6c}
+@media(prefers-color-scheme:light) {
+  :root:not([data-theme]) .site-reading.doc-test-lab {--reading-highlight:#006a6c}
+}
 .site-reading.doc-test-lab .doc-content pre {border-left-width:5px}
 .site-reading.doc-docs .doc-header h1 {font-size:clamp(70px,10vw,140px)}
 /* Accessible light theme, including warning and table surfaces. */

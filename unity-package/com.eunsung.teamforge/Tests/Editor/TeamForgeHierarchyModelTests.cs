@@ -271,6 +271,75 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A characterization gate, not a claim that native DestroyImmediate
+        // fails to mark a Scene dirty. Exercise the real deletion paths with no
+        // unrelated object updates that could mask the affected Scene's state.
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void AuthoritativeDeletionPersistsFromCleanScene(bool tombstone, bool primitives)
+        {
+            var name = "__TeamForgeDeleteEvidence_" + System.Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            AssetDatabase.CreateFolder("Assets", name);
+            var path = folder + "/Affected.unity";
+            var otherPath = folder + "/Unaffected.unity";
+            var capability = typeof(TeamForgeConnectionService).GetProperty(
+                nameof(TeamForgeConnectionService.PrimitiveTemplateSyncAvailable), BindingFlags.Public | BindingFlags.Static);
+            var previousCapability = (bool)capability.GetValue(null);
+            var previousSetup = EditorSceneManager.GetSceneManagerSetup();
+            try
+            {
+                capability.GetSetMethod(true).Invoke(null, new object[] { primitives });
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var target = new GameObject("Authoritative delete fixture");
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                var sceneId = AssetDatabase.AssetPathToGUID(path);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId), Is.True);
+                var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(EditorSceneManager.SaveScene(other, otherPath), Is.True);
+                Assert.That(scene.isDirty, Is.False);
+                Assert.That(other.isDirty, Is.False);
+                object[] arguments;
+                string methodName;
+                if (tombstone)
+                {
+                    methodName = "TryApplyAuthoritativeTombstones";
+                    arguments = new object[] { new[] { new TeamForgeHierarchyTombstoneRecord
+                    {
+                        sceneId = sceneId, objectId = objectId, deletedRevision = 2, deletedByUserId = "fixture"
+                    } }, null };
+                }
+                else
+                {
+                    methodName = "ApplyRemoteAppliedMessage";
+                    arguments = new object[] { new HierarchyAppliedMessage
+                    {
+                        sceneId = sceneId, objectId = objectId, kind = "delete_object",
+                        deletedObjectIds = new[] { objectId },
+                    }, new List<TeamForgeHierarchyState>(), null };
+                }
+                var method = typeof(TeamForgeHierarchySyncService).GetMethod(methodName, BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That((bool)method.Invoke(null, arguments), Is.True, arguments[arguments.Length - 1] as string);
+                Assert.That(target == null, Is.True);
+                Assert.That(scene.isDirty, Is.True, "Authoritative deletion must participate in normal Scene save.");
+                Assert.That(other.isDirty, Is.False);
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                Assert.That(reopened.GetRootGameObjects(), Is.Empty, "Deleted object reappeared after reopening saved Scene.");
+            }
+            finally
+            {
+                capability.GetSetMethod(true).Invoke(null, new object[] { previousCapability });
+                Selection.activeObject = null;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(folder);
+                if (previousSetup.Length > 0 && System.Array.TrueForAll(previousSetup, item => !string.IsNullOrEmpty(item.path)))
+                    EditorSceneManager.RestoreSceneManagerSetup(previousSetup);
+            }
+        }
+
         [Test]
         public void InitialSnapshotDeletesOfflineEditedTombstoneAndAcceptsMatchingDirtyLiveHierarchy()
         {
