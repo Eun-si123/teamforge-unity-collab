@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -300,7 +300,7 @@ test("Guest trust is state-root scoped, exact-bound, and corrupt data never auto
 
 test("Guest initialization waits for an in-flight marker and preserves the winning root ID", {timeout:15000}, async t => {
   const root = await temporaryRoot();
-  const destination = path.join(root,"projects");
+  const destination = path.join(await realpath(root),"projects");
   let release, reached;
   const gate = new Promise(resolve => { release = resolve; });
   const atLink = new Promise(resolve => { reached = resolve; });
@@ -309,14 +309,14 @@ test("Guest initialization waits for an in-flight marker and preserves the winni
   let held = false, observed = 0, first, second, watchdog;
   try {
     t.mock.method(fs.promises,"link",async (source,target) => {
-      if (!held && target === path.join(destination,GUEST_MANAGED_ROOT_MARKER)) {
+      if (!held && path.basename(target) === GUEST_MANAGED_ROOT_MARKER && path.relative(destination,path.dirname(target)) === "") {
         held = true; reached(); await gate;
       }
       return original(source,target);
     });
     t.mock.method(fs.promises,"readdir",async (candidate,...args) => {
       const entries = await originalRead(candidate,...args);
-      if (held && candidate === destination && ++observed === 2) release();
+      if (held && path.relative(destination,candidate) === "" && ++observed === 2) release();
       return entries;
     });
     syncBuiltinESMExports();
@@ -390,14 +390,14 @@ test("Guest marker publication failure cleans only its own staging file", async 
 
 test("Guest late foreign content remains rejected without rolling back published identity", async t=>{
   const root=await temporaryRoot();
-  const destination=path.join(root,"projects");
+  const destination=path.join(await realpath(root),"projects");
   const foreign=path.join(destination,"keep.txt");
   const markerPath=path.join(destination,GUEST_MANAGED_ROOT_MARKER);
   const original=fs.promises.link;
   let injected=false;
   try {
     t.mock.method(fs.promises,"link",async (source,target)=>{
-      if(target===markerPath&&!injected){
+      if(path.basename(target)===GUEST_MANAGED_ROOT_MARKER && path.relative(destination,path.dirname(target))==="" && !injected){
         injected=true;
         await writeFile(foreign,"user content");
       }
