@@ -348,6 +348,69 @@ internal static class ShutdownTests
             "A stale trust ACK must not leak its challenge into the replacement diagnostics.");
     }
 
+    public static void TrustModalRetirement(Action pump)
+    {
+        foreach (var mode in new[] { "replace", "cancel", "close", "approve" })
+        {
+            using var fixture = new Fixture(pump, holdTrust: true);
+            // Create only the owner's HWND, without showing the window or running
+            // production Loaded/runtime initialization.
+            _ = new System.Windows.Interop.WindowInteropHelper(fixture.Window).EnsureHandle();
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
+            var message = JsonSerializer.SerializeToElement(new
+            {
+                challengeId = "public-modal-trust-challenge",
+                publisherFingerprint = "public-publisher",
+                ownerFingerprint = "public-owner",
+            });
+            Exception? callbackFailure = null;
+            Task? control = null;
+            var acted = false;
+            fixture.Window.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var dialog = Application.Current.Windows.OfType<TrustDialog>().SingleOrDefault();
+                try
+                {
+                    Require(dialog is not null && dialog.IsVisible, "Real trust dialog did not open.");
+                    Require(ReferenceEquals(GetField(fixture.Window, "_trustDialog"), dialog), "Modal is not tracked.");
+                    if (mode == "replace")
+                    {
+                        Invoke(fixture.Window, "SetReceiving", false);
+                        Invoke(fixture.Window, "SetReceiving", true);
+                    }
+                    else if (mode == "cancel")
+                        control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
+                    else if (mode == "close")
+                    {
+                        fixture.Release();
+                        fixture.Window.Close();
+                    }
+                    else dialog!.DialogResult = true;
+                    Require(!dialog!.IsVisible, "Retired or approved modal stayed open.");
+                    acted = true;
+                }
+                catch (Exception exception) { callbackFailure = exception; }
+                finally { if (dialog?.IsVisible == true) dialog.Close(); }
+            }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+            var trust = (Task)Invoke(fixture.Window, "HandleTrustAsync", message)!;
+            if (callbackFailure is not null) throw callbackFailure;
+            Require(acted, "Modal dispatcher callback did not run.");
+            Require(GetField(fixture.Window, "_trustDialog") is null, "Modal reference leaked.");
+            if (mode != "approve")
+                Require(trust.IsCompleted, "Retired modal sent a trust decision.");
+            fixture.Release();
+            WaitUntil(() => trust.IsCompleted && (control?.IsCompleted ?? true), pump, "Modal operation did not settle.");
+            trust.GetAwaiter().GetResult();
+            control?.GetAwaiter().GetResult();
+            var diagnostics = ((TextBox)fixture.Window.FindName("DiagnosticsTextBox")).Text;
+            Require(diagnostics.Contains("publisher_trust_approved", StringComparison.Ordinal) == (mode == "approve"),
+                "Approval must be recorded only for a live accepted modal.");
+            Require(!diagnostics.Contains("publisher_trust_declined", StringComparison.Ordinal),
+                "Retirement must not be reported as a user's decline.");
+        }
+    }
+
     public static void ProjectUpdateReviewShowsHonestFreshnessBoundary()
     {
         var review = new ProjectUpdateReviewPresentation(
