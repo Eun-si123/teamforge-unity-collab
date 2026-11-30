@@ -923,6 +923,19 @@ static Task TestPathCapabilityAsync()
     True(risk.HighRisk);
     var route = PathStrategyRouter.Select(risk, enabled, executionAliasAvailable: true);
     Equal(PathStrategy.ExecutionAlias, route.Strategy);
+    // These are capability fixtures, not physical disk operations.
+    var remote = PathCapabilityProbe.FromSignals(1, true, "NTFS", true, false);
+    foreach (var refused in new[] { unsupported, remote,
+        PathCapabilityProbe.FromSignals(1, true, "NTFS", false, true),
+        PathCapabilityProbe.FromSignals(null, true, "unknown", false, true) })
+    {
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, refused, true).Strategy);
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, refused, enabled, true).Strategy);
+    }
+    Equal(PathStrategy.ExecutionAlias, PathStrategyRouter.Select(risk, enabled, missing, true).Strategy);
+    Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, enabled, false).Strategy);
+    Equal(PathStrategy.Canonical, PathStrategyRouter.Select(
+        PathBudgetAnalyzer.AssessExplicitLength(200), unsupported, remote, false).Strategy);
     return Task.CompletedTask;
 }
 
