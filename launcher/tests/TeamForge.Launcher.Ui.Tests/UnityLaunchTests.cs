@@ -293,6 +293,63 @@ internal static class UnityLaunchTests
         if (changeContext) Require(f.Status.Text == "new public context", "Late selection changed current UI.");
     }
 
+    public static void ExistingRecoveryAfterEditorSelection(Action pump)
+    {
+        foreach (var mode in new[] { "success", "failure", "replacement", "ready" })
+        {
+            using var f = new Fixture(pump);
+            if (mode != "ready")
+            {
+                Set(f.Window, "_readyProject", null);
+                Set(f.Window, "_readyResult", null);
+            }
+            Set(f.Window, "_diagnosticContext", new DiagnosticContext
+            {
+                PreviousVerifiedActiveAvailable = true,
+                ActivePath = f.Existing.ActivePath,
+                UnityVersion = Version,
+            });
+            typeof(MainWindow).GetMethod("ShowMissingUnityEditor", Private)!.Invoke(f.Window, new object[] { Version });
+            var action = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var failure = (FrameworkElement)f.Window.FindName("FailureBorder");
+            Require(action.Visibility == Visibility.Visible && action.IsEnabled, "Verified existing Active recovery must be offered.");
+            var gate = f.Gate(f.Editor);
+            f.VerifyEditor = (_, _, _) => gate.Task;
+            f.Install();
+            var task = f.VerifyChosenEditor();
+            Require(!action.IsEnabled, "Existing recovery must be disabled during verification.");
+            if (mode == "replacement") f.ChangeContext();
+            if (mode == "failure") gate.SetException(new InvalidDataException("public wrong editor fixture"));
+            else gate.SetResult(f.Editor);
+            f.Wait(task);
+            if (mode == "replacement")
+            {
+                Require(action.Visibility == Visibility.Collapsed && !action.IsEnabled && f.Starts == 0,
+                    "Retired context exposed the old recovery action.");
+                continue;
+            }
+            if (mode == "ready")
+            {
+                Require(action.Visibility == Visibility.Collapsed &&
+                    ((Button)f.Window.FindName("OpenUnityButton")).IsEnabled,
+                    "Normal ready project should retain its ordinary launch action.");
+                continue;
+            }
+            Require(action.Visibility == Visibility.Visible && action.IsEnabled, "Existing recovery action disappeared after editor selection.");
+            if (mode == "failure")
+            {
+                Require(failure.Visibility == Visibility.Visible && f.Starts == 0, "Failed editor probe must retain recovery.");
+                continue;
+            }
+            Require(failure.Visibility == Visibility.Collapsed && f.Starts == 0, "Successful editor probe must clear only the failure panel.");
+            f.Wait(f.OpenExisting());
+            Require(f.Starts == 1 && f.ExistingValidated && !f.TokenSeen &&
+                !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
+                "Previous verified Active must be revalidated and opened offline.");
+            Require(action.Visibility == Visibility.Collapsed && !action.IsEnabled, "Completed recovery action remained offered.");
+        }
+    }
+
     public static int RunVersionChild(string[] args)
     {
         if (args.Length != 4) return 2;
