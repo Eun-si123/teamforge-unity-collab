@@ -23,6 +23,8 @@ internal static class ShutdownTests
         using var release = EventWaitHandle.OpenExisting(args[3]);
         using var secondTrustRelease = args.Length == 6 ? EventWaitHandle.OpenExisting(args[5]) : null;
         var trustRequestNumber = 0;
+        string? invalidTrustReceiveId = null;
+        var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
         while (Console.ReadLine() is { } line)
         {
@@ -40,6 +42,52 @@ internal static class ShutdownTests
                     id = document.RootElement.GetProperty("id").GetString(),
                     @event = "complete", result = new { productVersion = "0.5.1" },
                 }));
+                continue;
+            }
+            if (invalidTrustMode && type == "inspect")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { includesRealtimeSession = true },
+                }));
+                continue;
+            }
+            if (invalidTrustMode && type == "start")
+            {
+                invalidTrustReceiveId = document.RootElement.GetProperty("id").GetString();
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = invalidTrustReceiveId, @event = "trust", challengeId = "",
+                    publisherFingerprint = "public-publisher", ownerFingerprint = "public-owner",
+                }));
+                continue;
+            }
+            if (invalidTrustMode && type == "cancel")
+            {
+                var cancelId = document.RootElement.GetProperty("id").GetString();
+                var ack = JsonSerializer.Serialize(new { id = cancelId, @event = "complete",
+                    result = new { accepted = args[4] != "invalid-trust-refused" } });
+                if (args[4] == "invalid-trust-error")
+                    ack = JsonSerializer.Serialize(new { id = cancelId, @event = "error",
+                        code = "public-synthetic-invalid-trust-secret", message = "public-synthetic-invalid-trust-secret" });
+                var terminal = args[4] == "invalid-trust-refused"
+                    ? JsonSerializer.Serialize(new { id = invalidTrustReceiveId, @event = "complete", result = new { } })
+                    : JsonSerializer.Serialize(new { id = invalidTrustReceiveId, @event = "error",
+                        code = args[4] == "invalid-trust-error" ? "guest_activation_failed" : "guest_cancelled",
+                        message = "public-synthetic-invalid-trust-secret" });
+                var terminalFirst = args[4] == "invalid-trust-terminal-first";
+                if (args[4] != "invalid-trust-timeout") Console.WriteLine(terminalFirst ? terminal : ack);
+                shutdown.Set();
+                if (!release.WaitOne(TimeSpan.FromSeconds(20))) return 3;
+                if (args[4] == "invalid-trust-timeout") Console.WriteLine(ack);
+                Console.WriteLine(terminalFirst ? ack : terminal);
+                continue;
+            }
+            if (invalidTrustMode && type == "trust")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { accepted = true } }));
                 continue;
             }
             if (type == "inspect" && args[4] == "reject-inspection-secret")
@@ -351,6 +399,70 @@ internal static class ShutdownTests
         Require(!context.DetailedErrorMessage.Contains("public-replacement-trust-challenge",
                     StringComparison.Ordinal),
             "A stale trust ACK must not leak its challenge into the replacement diagnostics.");
+    }
+
+    public static void InvalidTrustRetainsPrimaryFailure(Action pump)
+    {
+        const string secret = "public-synthetic-invalid-trust-secret";
+        foreach (var mode in new[] { "ack-first", "terminal-first", "refused", "error", "timeout" })
+        {
+            var root = Path.Combine(Path.GetTempPath(), "tf-invalid-trust-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using var fixture = new Fixture(pump, invalidTrustMode: mode);
+                var window = fixture.Window;
+                var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+                SetField(window, "_userPaths", paths);
+                SetField(window, "_stateStore", new LauncherStateStore(paths));
+                SetField(window, "_runtimeReady", true);
+                var approvals = 0;
+                SetField(window, "_confirmTrustForTests", (Func<TrustPresentation, bool>)(_ => { approvals++; return false; }));
+                fixture.Bridge.EventReceived += (sender, message) => Invoke(window, "Bridge_EventReceived", sender!, message);
+                ((TextBox)window.FindName("InviteTextBox")).Text = "public malformed trust fixture";
+                ((TextBox)window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+                ((CheckBox)window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = false;
+                ((AccessCodeInput)window.FindName("AccessCodeBox")).Password = secret;
+                var receive = (Task)Invoke(window, "ReceiveAsync")!;
+                var status = (TextBlock)window.FindName("StatusText");
+                var details = (TextBox)window.FindName("DiagnosticsTextBox");
+                var failure = (TextBlock)window.FindName("FailureCodeText");
+                WaitUntil(() => mode == "terminal-first" ? receive.IsCompleted :
+                    details.Text.Contains(mode switch {
+                        "ack-first" => "trust_cancel_acknowledged", "refused" => "trust_cancel_unconfirmed",
+                        "error" => "trust_cancel_failed", _ => "trust_cancel_timeout",
+                    }, StringComparison.Ordinal), pump, "Invalid trust control outcome did not settle: " + mode,
+                    mode == "timeout" ? 14 : 8);
+                Require(failure.Text == "Code: trust_challenge_invalid", "Primary failure was replaced: " + mode);
+                Require(GetField(window, "_pendingAccessCode") is null, "Invalid trust retained transient credentials.");
+                Require(approvals == 0, "Malformed challenge opened approval.");
+                if (mode != "terminal-first")
+                {
+                    Require(!receive.IsCompleted && GetField(window, "_cancellingReceive") is true,
+                        "Cancellation acknowledgement must not retire the receive early.");
+                    Require(!status.Text.Contains("Receive cancelled.", StringComparison.Ordinal), "Unconfirmed stop reported success.");
+                }
+                fixture.Release();
+                WaitUntil(() => receive.IsCompleted && PendingCount(fixture.Bridge) == 0, pump, "Invalid trust receive did not settle.");
+                receive.GetAwaiter().GetResult();
+                Require(failure.Text == "Code: trust_challenge_invalid", "Terminal response overwrote primary failure.");
+                Require(GetField(window, "_readyProject") is null, "Invalid trust reached ready handoff.");
+                Require(details.Text.Contains(mode switch {
+                    "refused" => "trust_receive_unexpected_completion", "error" => "trust_receive_activation_failed",
+                    _ => "trust_receive_cancelled",
+                }, StringComparison.Ordinal), "Terminal outcome missing: " + mode);
+                Require(!details.Text.Contains(secret, StringComparison.Ordinal) && !status.Text.Contains(secret, StringComparison.Ordinal),
+                    "Retired credential leaked.");
+                Invoke(window, "SetReceiving", true);
+                var retry = (Task)Invoke(window, "HandleTrustAsync", JsonSerializer.SerializeToElement(new
+                {
+                    challengeId = "public-retry", publisherFingerprint = "public-publisher", ownerFingerprint = "public-owner",
+                }))!;
+                WaitUntil(() => retry.IsCompleted, pump, "Valid replacement challenge did not settle.");
+                retry.GetAwaiter().GetResult();
+                Require(approvals == 1, "Valid replacement challenge blocked by old failure.");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        }
     }
 
     public static void TrustModalRetirement(Action pump)
@@ -883,12 +995,12 @@ internal static class ShutdownTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private static void WaitUntil(Func<bool> complete, Action pump, string failure)
+    private static void WaitUntil(Func<bool> complete, Action pump, string failure, int seconds = 8)
     {
         var clock = Stopwatch.StartNew();
         while (!complete())
         {
-            Require(clock.Elapsed < TimeSpan.FromSeconds(8), failure);
+            Require(clock.Elapsed < TimeSpan.FromSeconds(seconds), failure);
             pump();
             Thread.Sleep(10);
         }
@@ -908,7 +1020,7 @@ internal static class ShutdownTests
         public int ClosedCount { get; private set; }
         public bool ChildExited => _observer.HasExited;
 
-        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false)
+        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null)
         {
             _pump = pump;
             var prefix = "Local\\TeamForge.Ui.Shutdown." + Guid.NewGuid().ToString("N");
@@ -924,7 +1036,7 @@ internal static class ShutdownTests
                 RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             };
             foreach (var arg in new[] { "--shutdown-fixture", prefix + ".ready", prefix + ".shutdown",
-                         prefix + ".release", ignoreShutdown ? "ignore" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
+                         prefix + ".release", invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
                              : refuseCommittingCancel ? "refuse-committing-cancel" : rejectControl ? "reject-control" : holdInspection ? "hold-inspection"
                              : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate" }) info.ArgumentList.Add(arg);
             if (holdTrust) info.ArgumentList.Add(prefix + ".release-trust-second");
