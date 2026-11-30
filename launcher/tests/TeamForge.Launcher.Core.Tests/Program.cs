@@ -8,6 +8,12 @@ if (args is ["--bridge-fixture", var bridgeMode])
     return;
 }
 
+if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
+{
+    Environment.ExitCode = await VersionProbeTests.RunChildAsync(probeMode, probeRoot);
+    return;
+}
+
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
@@ -41,6 +47,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("refresh cleanup fails closed when source cannot retire", TestRefreshRetirementFailureAsync),
     ("Unity ArgumentList and environment", TestUnityStartInfoAsync),
     ("Unity version capability mismatch rejected", TestUnityCapabilityMismatchAsync),
+    ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
+    ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
@@ -915,6 +923,19 @@ static Task TestPathCapabilityAsync()
     True(risk.HighRisk);
     var route = PathStrategyRouter.Select(risk, enabled, executionAliasAvailable: true);
     Equal(PathStrategy.ExecutionAlias, route.Strategy);
+    // These are capability fixtures, not physical disk operations.
+    var remote = PathCapabilityProbe.FromSignals(1, true, "NTFS", true, false);
+    foreach (var refused in new[] { unsupported, remote,
+        PathCapabilityProbe.FromSignals(1, true, "NTFS", false, true),
+        PathCapabilityProbe.FromSignals(null, true, "unknown", false, true) })
+    {
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, refused, true).Strategy);
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, refused, enabled, true).Strategy);
+    }
+    Equal(PathStrategy.ExecutionAlias, PathStrategyRouter.Select(risk, enabled, missing, true).Strategy);
+    Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, enabled, false).Strategy);
+    Equal(PathStrategy.Canonical, PathStrategyRouter.Select(
+        PathBudgetAnalyzer.AssessExplicitLength(200), unsupported, remote, false).Strategy);
     return Task.CompletedTask;
 }
 
