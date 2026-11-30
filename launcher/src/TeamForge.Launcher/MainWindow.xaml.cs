@@ -223,6 +223,8 @@ public partial class MainWindow : Window
 
     private void OpenInvite_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
+        var context = _unityProjectContext;
         var dialog = new OpenFileDialog
         {
             Title = "Open TeamForge invite",
@@ -230,7 +232,7 @@ public partial class MainWindow : Window
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true)
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext))
         {
             return;
         }
@@ -456,6 +458,7 @@ public partial class MainWindow : Window
         {
             AccessCodeBox.Clear();
         }
+        ClearFailure();
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -710,13 +713,15 @@ public partial class MainWindow : Window
 
     private void ChooseDestination_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
+        var context = _unityProjectContext;
         var dialog = new OpenFolderDialog
         {
             Title = "Choose a TeamForge projects folder",
             Multiselect = false,
             InitialDirectory = Directory.Exists(DestinationTextBox.Text) ? DestinationTextBox.Text : _userPaths.DefaultProjectsRoot,
         };
-        if (dialog.ShowDialog(this) != true)
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext))
         {
             return;
         }
@@ -745,7 +750,7 @@ public partial class MainWindow : Window
 
     private void RetryRecovery_Click(object sender, RoutedEventArgs e)
     {
-        if (_runtimeReady && !_receiving)
+        if (CanMutateRecovery && _runtimeReady)
         {
             Receive_Click(sender, e);
         }
@@ -753,6 +758,7 @@ public partial class MainWindow : Window
 
     private void PasteNewInviteRecovery_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
         InvalidateReadyProject();
         _existingVerifiedProject = null;
         InviteTextBox.Clear();
@@ -763,6 +769,7 @@ public partial class MainWindow : Window
 
     private void EnterAccessCodeRecovery_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
         AdvancedExpander.IsExpanded = true;
         AccessCodeBox.Clear();
         AccessCodeBox.Focus();
@@ -771,7 +778,7 @@ public partial class MainWindow : Window
 
     private void UseLatestProjectRecovery_Click(object sender, RoutedEventArgs e)
     {
-        if (_runtimeReady && !_receiving)
+        if (CanMutateRecovery && _runtimeReady)
         {
             Receive_Click(sender, e);
         }
@@ -995,6 +1002,8 @@ public partial class MainWindow : Window
         UpdateButtons();
     }
 
+    private bool CanMutateRecovery => !_closing && !_receiving && _unityOperation is null;
+
     private void UpdateButtons()
     {
         var interactive = !_closing && _unityOperation is null;
@@ -1019,7 +1028,12 @@ public partial class MainWindow : Window
         var available = _offerExistingRecovery && _existingVerifiedProject is not null;
         OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
-        ChooseUnityRecoveryButton.IsEnabled = !_closing && !_receiving && _unityOperation is null;
+        ChooseUnityRecoveryButton.IsEnabled = CanMutateRecovery && (_readyProject is not null || _existingVerifiedProject is not null);
+        RetryButton.IsEnabled = CanMutateRecovery && _runtimeReady;
+        UseLatestProjectButton.IsEnabled = CanMutateRecovery && _runtimeReady;
+        PasteNewInviteButton.IsEnabled = CanMutateRecovery;
+        EnterAccessCodeButton.IsEnabled = CanMutateRecovery;
+        ChooseShorterLocationButton.IsEnabled = CanMutateRecovery;
     }
 
     private void InvalidateReadyProject()
