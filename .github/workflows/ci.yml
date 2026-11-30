@@ -94,6 +94,9 @@ jobs:
       - name: Validate GitHub Actions policy
         run: npm run validate:workflows
 
+      - name: Test release C# source contract
+        run: node --test scripts/release-csharp-contract.test.mjs
+
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
       - name: Test production Collider E2E evidence rejection paths
@@ -333,6 +336,9 @@ jobs:
       - name: Source and policy checks
         run: npm --prefix project-peer run check
 
+      - name: Verify Publish discovery closes on Windows
+        run: node --test --test-reporter=spec project-peer/test/publish-discovery-cleanup.test.mjs
+
       - name: Verify pinned Unity ProjectVersion reads on Windows
         run: node --test --test-reporter=spec project-peer/test/unity-version-file-safety.test.mjs
 
@@ -422,6 +428,10 @@ jobs:
 
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
+      - name: Verify bounded release archive stream reads
+        shell: pwsh
+        run: ./scripts/test-bounded-archive-read.ps1
 
       - name: Run diagnostics support bundle safety tests
         run: dotnet run --project launcher/tests/TeamForge.Diagnostics.Tests/TeamForge.Diagnostics.Tests.csproj -c Release

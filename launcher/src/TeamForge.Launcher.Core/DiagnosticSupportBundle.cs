@@ -3,7 +3,6 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace TeamForge.Launcher.Core;
 
@@ -41,11 +40,7 @@ public static class DiagnosticSupportBundle
         Directory.CreateDirectory(parent);
 
         var createdAt = DateTimeOffset.UtcNow;
-        var redactionValues = secrets
-            .Concat(new[] { state.ActivePath, state.ManagedRoot, state.StagingPath, state.Endpoint })
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
+        var redactionValues = DiagnosticHistory.ShareRedactionValues(state, secrets);
 
         var manifest = new
         {
@@ -82,7 +77,7 @@ public static class DiagnosticSupportBundle
             productVersion = SafeText(state.ProductVersion, redactionValues),
             launcherVersion = SafeText(state.LauncherVersion, redactionValues),
             packagedRuntimeVersion = SafeText(state.PackagedRuntimeVersion, redactionValues),
-            runtimeManifestIdentity = SafeIdentity(state.RuntimeManifestIdentity),
+            runtimeManifestIdentity = SafeIdentity(SafeText(state.RuntimeManifestIdentity, redactionValues)),
             unityVersion = SafeText(state.UnityVersion, redactionValues),
             operation = SafeText(state.Operation, redactionValues),
             stableErrorCode = SafeText(state.StableErrorCode, redactionValues),
@@ -245,31 +240,8 @@ public static class DiagnosticSupportBundle
 
     private static int SafeLength(string? value) => string.IsNullOrEmpty(value) ? 0 : Math.Min(value.Length, 32_767);
 
-    private static string SafeText(string? value, string?[] redactionValues)
-    {
-        var result = (value ?? string.Empty).Replace('\0', ' ');
-        foreach (var sensitiveValue in redactionValues)
-        {
-            if (!string.IsNullOrEmpty(sensitiveValue))
-            {
-                result = result.Replace(sensitiveValue, "[redacted]", StringComparison.Ordinal);
-            }
-        }
-
-        // Authentication schemes beyond Bearer (Basic, Digest, custom) can also carry secrets.
-        // Remove the full header value, including comma/space-separated parameters.
-        result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        // HTTP Cookie/Set-Cookie headers can carry session credentials, including folded values.
-        result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
-        result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
-        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
-        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
-        result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
-        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}::[A-F0-9:]*|(?:[A-F0-9]{1,4}:){3,7}[A-F0-9]{0,4})(?![A-F0-9:])", "[ip]");
-        result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
-        return Bound(result, MaximumTextFieldCharacters);
-    }
+    private static string SafeText(string? value, string?[] redactionValues) =>
+        DiagnosticHistory.RedactForShare(value, redactionValues, MaximumTextFieldCharacters);
 
     private static string Bound(string value, int maximumCharacters)
     {

@@ -330,36 +330,54 @@ public static partial class UnityLaunchPolicy
         return await ProbeEditorVersionAsync(editor, requiredVersion, info, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<VerifiedUnityEditor> ProbeEditorVersionAsync(
-        string editor, string requiredVersion, ProcessStartInfo info, CancellationToken cancellationToken)
+    private static Task<VerifiedUnityEditor> ProbeEditorVersionAsync(
+        string editor, string requiredVersion, ProcessStartInfo info, CancellationToken cancellationToken) =>
+        ProbeEditorVersionWithDeadlineAsync(editor, requiredVersion, info, TimeSpan.FromSeconds(45), cancellationToken);
+
+    internal static async Task<VerifiedUnityEditor> ProbeEditorVersionWithDeadlineAsync(
+        string editor, string requiredVersion, ProcessStartInfo info, TimeSpan deadline, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(deadline);
         using var process = new Process { StartInfo = info };
         if (!process.Start())
         {
             throw new InvalidOperationException("The selected Unity Editor could not be inspected.");
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var stdout = process.StandardOutput;
+        using var stderr = process.StandardError;
+        var stdoutTask = stdout.ReadToEndAsync(timeout.Token);
+        var stderrTask = stderr.ReadToEndAsync(timeout.Token);
+        var completion = Task.WhenAll(process.WaitForExitAsync(timeout.Token), stdoutTask, stderrTask);
         try
         {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            // Parent exit does not imply EOF: a descendant can retain a pipe.
+            // WaitAsync also bounds the wait if a platform reader ignores cancellation.
+            await completion.WaitAsync(timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
+            // Observe eventual reader faults without waiting for inherited handles.
+            _ = completion.ContinueWith(task => { _ = task.Exception; },
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    throw new IOException("The Unity version probe timed out and its process exit could not be confirmed.");
+                }
             }
 
-            // Observe both readers after reaping the child. Cancellation/timeout
-            // must not leave a version-probe process or unobserved pipe task behind.
-            try { await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false); }
-            catch (Exception exception) when (exception is OperationCanceledException or IOException) { }
+            // Do not discover or kill unrelated processes after the parent exits.
+            // The redirected local readers are disposed on return.
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException("The selected Unity Editor did not report its version in time.");
         }
@@ -538,6 +556,24 @@ public static partial class UnityLaunchPolicy
         return Regex.IsMatch(output, $@"(?<![0-9A-Za-z.]){Regex.Escape(requiredVersion)}(?![0-9A-Za-z.])", RegexOptions.CultureInvariant);
     }
 
+    private static async Task<JsonDocument> ParseHandoffDocumentAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonDocument.ParseAsync(stream, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 16,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            // Do not propagate parser details or untrusted handoff contents to the UI.
+            throw new InvalidDataException("The guest handoff contains invalid JSON.");
+        }
+    }
+
     private static async Task<GuestHandoffSnapshot> ReadVerifiedHandoffAsync(
         string handoffPath,
         string expectedActivePath,
@@ -550,15 +586,7 @@ public static partial class UnityLaunchPolicy
             FileShare.Read,
             64 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using var document = await JsonDocument.ParseAsync(
-            stream,
-            new JsonDocumentOptions
-            {
-                AllowTrailingCommas = false,
-                CommentHandling = JsonCommentHandling.Disallow,
-                MaxDepth = 16,
-            },
-            cancellationToken).ConfigureAwait(false);
+        using var document = await ParseHandoffDocumentAsync(stream, cancellationToken).ConfigureAwait(false);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
         {
