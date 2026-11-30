@@ -11,4 +11,3 @@ def git_output(repo_root: Path, *args: str) -> str:
         errors="strict",
         stderr=subprocess.STDOUT,
     ).strip()
-
