@@ -124,6 +124,8 @@ namespace EunSung.TeamForge
         private static readonly object BridgeGate = new object();
         private static Process _bridge;
         private static bool _bridgePipeSetupFailed;
+        private static bool _bridgeMayOwnChildren;
+        private static bool _bridgeRetiring;
         private static TeamForgeRuntimeResolution _bridgeRuntime;
         private static SynchronizationContext _unitySynchronizationContext;
         private static bool _workflowRunning;
@@ -224,7 +226,8 @@ namespace EunSung.TeamForge
                 }
 
                 SetState(TeamForgeHostFlowState.Preflighting, "Checking runtime and locked dependencies…");
-                EnsureBridge();
+                await EnsureBridgeForHostStartAsync();
+                var startBridge = _bridge;
                 var initial = await SendAsync("inspect", new Arguments());
                 if (!await EnsureDependenciesAsync(initial))
                 {
@@ -315,6 +318,13 @@ namespace EunSung.TeamForge
                         "The realtime session invite could not be prepared before Host start. " + setupError);
                     return;
                 }
+                // Settings may have changed while the review dialog was open.
+                if (!MatchesHostStartConfiguration(startBridge))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        "Host access configuration changed during review. Start collaboration again.");
+                    return;
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -385,6 +395,14 @@ namespace EunSung.TeamForge
                     await StopAfterInvalidHostReadyAsync();
                     SetState(TeamForgeHostFlowState.NeedsAction,
                         "Host was stopped before Unity joined: " + localControlError);
+                    return;
+                }
+
+                if (!MatchesHostStartConfiguration(startBridge))
+                {
+                    await StopAfterInvalidHostReadyAsync();
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        "Host access configuration changed during startup. Verify Stop before starting again.");
                     return;
                 }
 
@@ -1017,6 +1035,52 @@ namespace EunSung.TeamForge
                 diagnosticDetail);
         }
 
+        private static bool BridgeTokenMatches(Process bridge, string token) =>
+            string.Equals(bridge.StartInfo.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] ?? string.Empty,
+                token ?? string.Empty, StringComparison.Ordinal);
+
+        private static void SetBridgeAuthentication(ProcessStartInfo start, string token)
+        {
+            // Empty settings must not accidentally inherit a stale parent token.
+            if (string.IsNullOrEmpty(token)) start.EnvironmentVariables.Remove("TEAMFORGE_AUTH_TOKEN");
+            else start.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] = token;
+        }
+
+        private static bool MatchesHostStartConfiguration(Process bridge) =>
+            bridge != null && ReferenceEquals(_bridge, bridge) && !bridge.HasExited &&
+            !_bridgeRetiring && BridgeTokenMatches(bridge, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken);
+
+        private static async Task EnsureBridgeForHostStartAsync()
+        {
+            var previous = _bridge;
+            if (previous != null && !previous.HasExited &&
+                (_bridgeRetiring || !BridgeTokenMatches(previous, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken)))
+            {
+                if (_bridgeMayOwnChildren)
+                    throw new InvalidOperationException("Host access configuration changed. Confirm Stop before restarting collaboration.");
+                if (!_bridgeRetiring)
+                {
+                    _bridgeRetiring = true;
+                    previous.StandardInput.Close();
+                }
+                // Await on the Editor context: an exit callback may retire
+                // the old bridge while we yield. Never dispose a live bridge.
+                var deadline = Stopwatch.StartNew();
+                while (ReferenceEquals(_bridge, previous) && !previous.HasExited &&
+                       deadline.ElapsedMilliseconds < 5000)
+                {
+                    await Task.Delay(50);
+                }
+                if (ReferenceEquals(_bridge, previous))
+                {
+                    if (!previous.HasExited)
+                        throw new TimeoutException("Stopped Host bridge has not exited. Retry after it finishes.");
+                    RetireBridge(previous);
+                }
+            }
+            EnsureBridge();
+        }
+
         private static void EnsureBridge()
         {
             if (_editorShuttingDown) throw new InvalidOperationException("Host Editor is shutting down.");
@@ -1024,6 +1088,8 @@ namespace EunSung.TeamForge
             {
                 if (_bridgePipeSetupFailed)
                     throw new InvalidOperationException("Host bridge pipe setup failed; waiting for the owned process to exit.");
+                if (_bridgeRetiring)
+                    throw new InvalidOperationException("Host bridge is retiring; retry after it exits.");
                 return;
             }
             if (_bridge != null) RetireBridge(_bridge);
@@ -1045,13 +1111,15 @@ namespace EunSung.TeamForge
                 StandardErrorEncoding = new UTF8Encoding(false),
             };
             var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
-            if (!string.IsNullOrEmpty(token)) start.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] = token;
+            SetBridgeAuthentication(start, token);
             start.EnvironmentVariables["TEAMFORGE_RUNTIME_KIND"] = runtime.RuntimeKind;
             var bridge = new Process { StartInfo = start, EnableRaisingEvents = true };
             lock (BridgeGate)
             {
                 _bridge = bridge;
                 _bridgePipeSetupFailed = false;
+                _bridgeMayOwnChildren = false;
+                _bridgeRetiring = false;
                 ClearStandardError();
             }
             bridge.OutputDataReceived += (_, args) => HandleBridgeOutput(bridge, args.Data);
@@ -1159,6 +1227,8 @@ namespace EunSung.TeamForge
                 if (bridge == null || bridge.HasExited)
                     throw new InvalidOperationException("Host orchestrator is unavailable.");
                 if (!Pending.TryAdd(requestId, completion)) throw new InvalidOperationException("Duplicate request ID.");
+                // A timeout or failed commit does not prove the children stopped.
+                if (operation == "commitHost") _bridgeMayOwnChildren = true;
             }
             try
             {
@@ -1177,7 +1247,11 @@ namespace EunSung.TeamForge
                 Pending.TryRemove(requestId, out _);
                 throw new TimeoutException($"Host operation '{operation}' timed out.");
             }
-            return JsonUtility.FromJson<Response>(await completion.Task);
+            var response = JsonUtility.FromJson<Response>(await completion.Task);
+            if (operation == "stop" && response?.operation == "stop" && IsIdle(response) &&
+                ReferenceEquals(_bridge, bridge))
+                _bridgeMayOwnChildren = false;
+            return response;
         }
 
         internal static bool HostRequestFitsBridgeFrameBudget(string json)

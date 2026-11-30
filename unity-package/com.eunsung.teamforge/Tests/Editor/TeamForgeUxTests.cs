@@ -1200,6 +1200,33 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HostBridgeAuthenticationUsesExactSettingsWithoutParentFallback()
+        {
+            var type = typeof(TeamForgeHostFlow);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var configure = type.GetMethod("SetBridgeAuthentication", flags);
+            var matches = type.GetMethod("BridgeTokenMatches", flags);
+            using (var bridge = new System.Diagnostics.Process())
+            {
+                const string key = "TEAMFORGE_AUTH_TOKEN";
+                bridge.StartInfo.EnvironmentVariables[key] = "public-parent-fixture";
+                configure.Invoke(null, new object[] { bridge.StartInfo, string.Empty });
+                Assert.That(bridge.StartInfo.EnvironmentVariables.ContainsKey(key), Is.False);
+                Assert.That(matches.Invoke(null, new object[] { bridge, "" }), Is.EqualTo(true));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-parent-fixture" }), Is.EqualTo(false));
+                configure.Invoke(null, new object[] { bridge.StartInfo, "public-first-fixture" });
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-first-fixture" }), Is.EqualTo(true));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-second-fixture" }), Is.EqualTo(false));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "PUBLIC-FIRST-FIXTURE" }), Is.EqualTo(false));
+                configure.Invoke(null, new object[] { bridge.StartInfo, "public-second-fixture" });
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-second-fixture" }), Is.EqualTo(true));
+                configure.Invoke(null, new object[] { bridge.StartInfo, null });
+                Assert.That(bridge.StartInfo.EnvironmentVariables.ContainsKey(key), Is.False);
+            }
+        }
+
+        [Test]
         public void RetiredHostBridgeCallbacksCannotAffectSuccessor()
         {
             var type = typeof(TeamForgeHostFlow);
