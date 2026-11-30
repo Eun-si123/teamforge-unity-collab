@@ -467,7 +467,8 @@ figcaption {
   color:var(--text)
 }
 .capabilities dd {
-  margin:8px 0 0 36px;
+  margin:8px 0 0;
+  margin-inline-start:36px;
   color:var(--muted);
   font-size:.88rem
 }
@@ -876,7 +877,7 @@ blockquote p {
     padding:36px 0
   }
   .capabilities dd {
-    margin-left:35px
+    margin-inline-start:35px
   }
   .proof-layout {
     gap:22px
