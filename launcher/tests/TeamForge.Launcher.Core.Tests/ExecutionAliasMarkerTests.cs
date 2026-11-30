@@ -72,6 +72,67 @@ internal static class ExecutionAliasMarkerTests
         return Task.CompletedTask;
     }
 
+    public static async Task RootPublicationFailureAndCompetitionAsync()
+    {
+        var scratch = Path.Combine(Path.GetTempPath(), "teamforge-root-publication-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var root = Path.Combine(scratch, "aliases");
+            string? failedStage = null;
+            try
+            {
+                ExecutionAliasManager.EnsureOwnedRootWithWriter(root, (marker, _) =>
+                {
+                    failedStage = Path.GetDirectoryName(marker);
+                    File.WriteAllText(marker, "{public partial marker");
+                    throw new IOException("public injected marker write failure");
+                });
+                throw new InvalidOperationException("Injected failure was ignored.");
+            }
+            catch (IOException exception) when (exception.Message == "public injected marker write failure") { }
+            Require(!Directory.Exists(root), "Failed marker write occupied the final root.");
+            Require(failedStage is not null && Directory.Exists(failedStage), "Ambiguous staging data was removed.");
+            ValidateRoot(root);
+            var original = File.ReadAllBytes(Path.Combine(root, MarkerName));
+            ValidateRoot(root);
+            Require(original.SequenceEqual(File.ReadAllBytes(Path.Combine(root, MarkerName))), "Retry rewrote valid marker.");
+
+            var foreign = Path.Combine(scratch, "foreign");
+            var sentinel = Path.Combine(foreign, "public-sentinel.txt");
+            ExpectInvalidData(() => ExecutionAliasManager.EnsureOwnedRootWithWriter(foreign, (marker, record) =>
+            {
+                File.WriteAllText(marker, JsonSerializer.Serialize(record));
+                Directory.CreateDirectory(foreign);
+                File.WriteAllText(sentinel, "public competing directory");
+            }));
+            Require(!File.Exists(Path.Combine(foreign, MarkerName)), "Competing unrelated root was claimed.");
+            Require(File.ReadAllText(sentinel) == "public competing directory", "Competing directory was modified.");
+
+            var shared = Path.Combine(scratch, "shared");
+            using var barrier = new Barrier(2);
+            byte[]? first = null;
+            var gate = new object();
+            void Publish()
+            {
+                ExecutionAliasManager.EnsureOwnedRootWithWriter(shared, (marker, record) =>
+                {
+                    File.WriteAllText(marker, JsonSerializer.Serialize(record));
+                    Require(barrier.SignalAndWait(TimeSpan.FromSeconds(10)), "Concurrent root fixture did not rendezvous.");
+                });
+                var published = File.ReadAllBytes(Path.Combine(shared, MarkerName));
+                lock (gate)
+                {
+                    if (first is null) first = published;
+                    else Require(first.SequenceEqual(published), "Concurrent preparations changed the published root identity.");
+                }
+            }
+            await Task.WhenAll(Task.Run(Publish), Task.Run(Publish));
+            ValidateRoot(shared);
+            Require(first is not null && first.SequenceEqual(File.ReadAllBytes(Path.Combine(shared, MarkerName))), "Root identity did not remain stable.");
+        }
+        finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
+    }
+
     public static Task ValidOwnerRecordAsync()
     {
         using var fixture = new Fixture(Marker(ValidNonce));
