@@ -28,6 +28,11 @@ internal static class ShutdownTests
         {
             using var document = JsonDocument.Parse(line);
             var type = document.RootElement.GetProperty("type").GetString();
+            if (type == "health" && args[4] == "hold-health")
+            {
+                shutdown.Set(); // Prove the child received the complete frame.
+                continue;
+            }
             if (type == "health" && args[4] != "hold-health")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -767,6 +772,10 @@ internal static class ShutdownTests
         var initialization = Initialize(fixture.Window,
             () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ => fixture.Bridge);
         Require(!initialization.IsCompleted, "Synthetic child must hold the health request.");
+        fixture.WaitForHealthFrame();
+        var gate = (SemaphoreSlim)typeof(BridgeClient).GetField("_writeLock", PrivateInstance)!.GetValue(fixture.Bridge)!;
+        Require(gate.Wait(TimeSpan.FromSeconds(8)), "Health frame did not finish flushing.");
+        gate.Release();
         fixture.Window.Close();
         fixture.WaitForShutdown();
         WaitUntil(() => initialization.IsCompleted, pump, "Startup health did not settle during close.");
@@ -949,6 +958,12 @@ internal static class ShutdownTests
 
         public void WaitForShutdown() =>
             Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Graceful shutdown frame did not reach the child.");
+
+        public void WaitForHealthFrame()
+        {
+            Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Health frame did not reach the child.");
+            _shutdown.Reset();
+        }
 
         public void Release() => _release.Set();
 
