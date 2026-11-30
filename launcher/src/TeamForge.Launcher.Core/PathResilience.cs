@@ -145,10 +145,17 @@ public sealed record PathStrategySelection(PathStrategy Strategy, string StableE
 
 public static class PathStrategyRouter
 {
-    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot capability, bool executionAliasAvailable)
+    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot capability, bool executionAliasAvailable) =>
+        Select(budget, capability, capability, executionAliasAvailable);
+
+    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot targetCapability,
+        PathCapabilitySnapshot aliasCapability, bool executionAliasAvailable)
     {
         if (!budget.HighRisk) return new(PathStrategy.Canonical, "path_strategy_selected");
-        if (executionAliasAvailable && capability.ExecutionJunctionSupported) return new(PathStrategy.ExecutionAlias, "path_strategy_selected");
+        // Keep the existing conservative target policy, and independently check
+        // the volume on which the junction will actually be created.
+        if (executionAliasAvailable && targetCapability.ExecutionJunctionSupported && aliasCapability.ExecutionJunctionSupported)
+            return new(PathStrategy.ExecutionAlias, "path_strategy_selected");
         return new(PathStrategy.Exhausted, "path_strategy_exhausted");
     }
 }
@@ -244,8 +251,10 @@ public static class UnityPathStrategy
         if (string.IsNullOrWhiteSpace(projectUuid) || baselineRevision <= 0 || string.IsNullOrWhiteSpace(manifestSha256))
             throw new InvalidDataException("The verified Active identity is incomplete for path optimization.");
 
-        var capability = PathCapabilityProbe.Probe(activePath);
-        var route = PathStrategyRouter.Select(original, capability, executionAliasAvailable: true);
+        PathSafety.RequireNoReparsePointsOnExistingPath(root);
+        var targetCapability = PathCapabilityProbe.Probe(activePath);
+        var aliasCapability = PathCapabilityProbe.Probe(root);
+        var route = PathStrategyRouter.Select(original, targetCapability, aliasCapability, executionAliasAvailable: true);
         if (route.Strategy != PathStrategy.ExecutionAlias)
             throw new InvalidDataException("This PC does not provide a safe TeamForge execution-alias strategy.");
         var identity = new ExecutionAliasIdentity(projectUuid, baselineRevision, manifestSha256);
