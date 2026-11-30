@@ -800,6 +800,22 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void HomeConfigurationIsEditableOnlyWhenConnectionAndHostAreIdle()
+        {
+            foreach (TeamForgeConnectionState connection in Enum.GetValues(typeof(TeamForgeConnectionState)))
+            foreach (TeamForgeHostFlowState host in Enum.GetValues(typeof(TeamForgeHostFlowState)))
+            foreach (var desired in new[] { false, true })
+            foreach (var busy in new[] { false, true })
+            {
+                var expected = !desired && !busy &&
+                    (connection == TeamForgeConnectionState.Disconnected || connection == TeamForgeConnectionState.Faulted) &&
+                    (host == TeamForgeHostFlowState.Idle || host == TeamForgeHostFlowState.NeedsAction);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(connection, desired, host, busy),
+                    Is.EqualTo(expected), $"{connection}/{host}/{desired}/{busy}");
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting, "Host", true)]
         [TestCase(TeamForgeHostFlowState.Preflighting, "Guest", true)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation, "Host", true)]
