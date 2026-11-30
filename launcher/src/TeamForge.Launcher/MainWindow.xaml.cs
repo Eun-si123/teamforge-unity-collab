@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private BridgeClient? _bridge;
     private VerifiedActiveProject? _readyProject;
     private VerifiedExistingProject? _existingVerifiedProject;
+    private bool _offerExistingRecovery;
     private JsonElement? _readyResult;
     private VerifiedUnityEditor? _explicitlyVerifiedEditor;
     private string? _verifiedServerHost;
@@ -1010,6 +1011,15 @@ public partial class MainWindow : Window
         RememberCodeForRetriesCheckBox.IsEnabled = interactive && !_receiving;
         OpenUnityButton.IsEnabled = interactive && _readyProject is not null && !_receiving;
         ChooseUnityButton.IsEnabled = interactive && (_readyProject is not null || _existingVerifiedProject is not null) && !_receiving;
+        UpdateExistingRecoveryAction();
+    }
+
+    private void UpdateExistingRecoveryAction()
+    {
+        var available = _offerExistingRecovery && _existingVerifiedProject is not null;
+        OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
+        ChooseUnityRecoveryButton.IsEnabled = !_closing && !_receiving && _unityOperation is null;
     }
 
     private void InvalidateReadyProject()
@@ -1020,6 +1030,7 @@ public partial class MainWindow : Window
         ClearPendingAccessCode();
         _readyProject = null;
         _existingVerifiedProject = null;
+        _offerExistingRecovery = false;
         _readyResult = null;
         _explicitlyVerifiedEditor = null;
         _verifiedServerHost = null;
@@ -1163,7 +1174,8 @@ public partial class MainWindow : Window
         PasteNewInviteButton.Visibility = selected.Contains(RecoveryActionKind.PasteNewInvite) ? Visibility.Visible : Visibility.Collapsed;
         EnterAccessCodeButton.Visibility = selected.Contains(RecoveryActionKind.EnterAccessCodeAgain) ? Visibility.Visible : Visibility.Collapsed;
         UseLatestProjectButton.Visibility = selected.Contains(RecoveryActionKind.UseLatestProject) ? Visibility.Visible : Visibility.Collapsed;
-        OpenExistingProjectButton.Visibility = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject) ? Visibility.Visible : Visibility.Collapsed;
+        _offerExistingRecovery = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject);
+        UpdateExistingRecoveryAction();
         ChooseUnityRecoveryButton.Visibility = selected.Contains(RecoveryActionKind.ChooseUnityExecutable) ? Visibility.Visible : Visibility.Collapsed;
         ChooseShorterLocationButton.Visibility = selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation) ? Visibility.Visible : Visibility.Collapsed;
         CopyDiagnosticsRecoveryButton.Visibility = Visibility.Visible;
@@ -1172,6 +1184,8 @@ public partial class MainWindow : Window
     private void ClearFailure()
     {
         FailureBorder.Visibility = Visibility.Collapsed;
+        _offerExistingRecovery = false;
+        UpdateExistingRecoveryAction();
     }
 
     private void Advanced_Expanded(object sender, RoutedEventArgs e)
