@@ -455,7 +455,9 @@ namespace EunSung.TeamForge
             TeamForgeColliderSyncService.BeforeSharedObjectDeleted(target);
             ClearLocalUndo(target);
             UnityEngine.Object.DestroyImmediate(target);
-            if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+            // Native deletion does not reliably dirty a previously saved Scene.
+            // The authoritative deletion must be saveable in every capability mode.
+            if (scene.IsValid() && scene.isLoaded)
                 EditorSceneManager.MarkSceneDirty(scene);
         }
     }
