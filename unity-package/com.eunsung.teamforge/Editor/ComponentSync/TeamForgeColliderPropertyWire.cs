@@ -38,7 +38,7 @@ namespace EunSung.TeamForge
                 !root.TryGetValue("serverRevision", out var revisionText) || !Revision(revisionText, out var revision) ||
                 !root.TryGetValue("properties", out var array)) return false;
             var scan = new Scanner(array);
-            if (!scan.ReadArray(out var values) || values.Count > MaximumProperties) return false;
+            if (!scan.ReadArray(MaximumProperties, out var values)) return false;
             var result = new List<TeamForgeColliderProperty>(values.Count);
             var keys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var value in values)
@@ -64,7 +64,7 @@ namespace EunSung.TeamForge
                 !root.TryGetValue("structureVersion", out var version) || version != "1" ||
                 !root.TryGetValue("structureRevision", out var revisionText) || !Revision(revisionText, out _)) return false;
             var scanner = new Scanner(array);
-            if (!scanner.ReadArray(out var values) || values.Count > maximum) return false;
+            if (!scanner.ReadArray(maximum, out var values)) return false;
             var result = new List<TeamForgeColliderComponentCatalogRow>(values.Count);
             foreach (var value in values)
             {
@@ -188,15 +188,17 @@ namespace EunSung.TeamForge
                 } while (Take(','));
                 return false;
             }
-            internal bool ReadArray(out List<string> values)
+            internal bool ReadArray(int maximum, out List<string> values)
             {
-                values = new List<string>(); Space();
+                values = new List<string>();
+                if (maximum < 0) return false;
+                Space();
                 if (!Take('[')) return false;
                 Space(); if (Take(']')) return End();
                 do
                 {
                     Space(); var start = index;
-                    if (values.Count >= MaximumProperties || !Value(0)) return false;
+                    if (values.Count >= maximum || !Value(0)) return false;
                     values.Add(source.Substring(start, index - start));
                     Space(); if (Take(']')) return End();
                 } while (Take(','));
