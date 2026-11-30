@@ -8,7 +8,7 @@ import path from "node:path";
 import { fail } from "./errors.mjs";
 
 const WINDOWS_LOCAL_ROOT = /^[A-Za-z]:\\$/u;
-const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const WINDOWS_INVALID_SEGMENT = /[<>:"|?*]/u;
 
 // Syntactic Windows gate: transfer destinations must be ordinary local-drive
