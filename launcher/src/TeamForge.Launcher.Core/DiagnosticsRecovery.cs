@@ -229,9 +229,10 @@ public sealed class DiagnosticHistory
     public string BuildCopyBundle(DiagnosticContext state, params string?[] secrets)
     {
         ArgumentNullException.ThrowIfNull(state);
+        secrets = ShareRedactionValues(state, secrets);
         var builder = new StringBuilder();
-        builder.AppendLine("TeamForge Diagnostics (current run, secrets redacted)");
-        Field(builder, "Timestamp UTC", DateTimeOffset.UtcNow.ToString("O"), secrets);
+        builder.AppendLine("TeamForge Diagnostics (current run, default privacy redaction)");
+        builder.Append("Timestamp UTC: ").AppendLine(DateTimeOffset.UtcNow.ToString("O"));
         Field(builder, "TeamForge product", state.ProductVersion, secrets);
         Field(builder, "Launcher", state.LauncherVersion, secrets);
         Field(builder, "Packaged Runtime", state.PackagedRuntimeVersion, secrets);
@@ -241,7 +242,7 @@ public sealed class DiagnosticHistory
         Field(builder, "Stable error code", state.StableErrorCode, secrets);
         Field(builder, "Detailed error", state.DetailedErrorMessage, secrets);
         Field(builder, "Role", state.Role, secrets);
-        Field(builder, "Project", ShortIdentity(state.ProjectIdentity), secrets);
+        Field(builder, "Project", ShortIdentity(RedactForShare(state.ProjectIdentity, secrets, MaximumDetailCharacters)), secrets);
         Field(builder, "Current Baseline revision", state.BaselineRevision.ToString(), secrets);
         Field(builder, "Selected Active revision", state.ActiveRevision.ToString(), secrets);
         Field(builder, "Selected Active path", state.ActivePath, secrets);
@@ -257,11 +258,11 @@ public sealed class DiagnosticHistory
         foreach (var entry in _entries)
         {
             builder.Append(entry.TimestampUtc.ToString("O"))
-                .Append(" | ").Append(Redact(entry.Operation, secrets))
-                .Append(" | ").Append(Redact(entry.Code, secrets))
-                .Append(" | ").AppendLine(Redact(entry.Detail, secrets));
+                .Append(" | ").Append(RedactForShare(entry.Operation, secrets, MaximumDetailCharacters))
+                .Append(" | ").Append(RedactForShare(entry.Code, secrets, MaximumDetailCharacters))
+                .Append(" | ").AppendLine(RedactForShare(entry.Detail, secrets, MaximumDetailCharacters));
         }
-        return RedactCore(builder.ToString(), secrets, 64 * 1024);
+        return Bound(builder.ToString(), 64 * 1024);
     }
 
     public static string ShortIdentity(string value)
@@ -275,7 +276,7 @@ public sealed class DiagnosticHistory
         return RedactCore(value, secrets, MaximumDetailCharacters);
     }
 
-    private static string RedactCore(string? value, string?[] secrets, int maximumCharacters)
+    private static string RedactCredentials(string? value, string?[] secrets)
     {
         var result = (value ?? string.Empty).Replace('\0', ' ');
         foreach (var secret in secrets)
@@ -287,14 +288,42 @@ public sealed class DiagnosticHistory
         result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
         // HTTP Cookie/Set-Cookie headers can carry session credentials, including folded values.
         result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|token|secret|private[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
-        result = Regex.Replace(result, @"(?i)([A-Z]:\\Users\\)[^\\\r\n]+", "$1[user]");
-        return result.Length <= maximumCharacters ? result : result[..maximumCharacters] + "…";
+        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
+        return result;
     }
+
+    private static string RedactCore(string? value, string?[] secrets, int maximumCharacters)
+    {
+        var result = RedactCredentials(value, secrets);
+        result = Regex.Replace(result, @"(?i)([A-Z]:\\Users\\)[^\\\r\n]+", "$1[user]");
+        return Bound(result, maximumCharacters);
+    }
+
+    internal static string?[] ShareRedactionValues(DiagnosticContext state, string?[] secrets) =>
+        secrets.Concat(new[] { state.ActivePath, state.ManagedRoot, state.StagingPath, state.Endpoint })
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(value => value!.Length)
+            .ToArray();
+
+    internal static string RedactForShare(string? value, string?[] secrets, int maximumCharacters)
+    {
+        var result = RedactCredentials(value, secrets);
+        result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
+        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
+        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
+        result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
+        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}::[A-F0-9:]*|(?:[A-F0-9]{1,4}:){3,7}[A-F0-9]{0,4})(?![A-F0-9:])", "[ip]");
+        result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
+        return Bound(result, maximumCharacters);
+    }
+
+    private static string Bound(string value, int maximumCharacters) =>
+        value.Length <= maximumCharacters ? value : value[..maximumCharacters] + "…";
 
     private static void Field(StringBuilder builder, string label, string value, string?[] secrets)
     {
-        builder.Append(label).Append(": ").AppendLine(Redact(value, secrets));
+        builder.Append(label).Append(": ").AppendLine(RedactForShare(value, secrets, MaximumDetailCharacters));
     }
 }
 
