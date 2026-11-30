@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private bool _closingAfterCleanup;
     // A previous receive's pending trust ACK must not block replacement work.
     private long? _trustDialogEpoch;
+    private bool _invalidTrustChallenge;
     private TrustDialog? _trustDialog;
     // Private deterministic WPF test seam; production always uses TrustDialog.
     private Func<TrustPresentation, bool>? _confirmTrustForTests = null;
@@ -497,6 +498,16 @@ public partial class MainWindow : Window
             if (!IsCurrentReceive(epoch)) return;
             try
             {
+                if (_invalidTrustChallenge)
+                {
+                    if (exception.Code == "guest_cancelled")
+                        FinishInvalidTrustReceive("trust_receive_cancelled", "Receive cancelled after invalid publisher trust. Verify project state before retrying.");
+                    else if (exception.Code == "guest_activation_failed")
+                        FinishInvalidTrustReceive("trust_receive_activation_failed", "Project activation failed after invalid publisher trust. Verify project state before retrying.");
+                    else
+                        FinishInvalidTrustReceive("trust_receive_terminal_error", "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                    return;
+                }
                 var wasCancelling = _cancellingReceive;
                 SetReceiving(false);
                 // Cancellation already retired the transient secret; never
@@ -516,6 +527,12 @@ public partial class MainWindow : Window
             if (!IsCurrentReceive(epoch)) return;
             try
             {
+                if (_invalidTrustChallenge)
+                {
+                    FinishInvalidTrustReceive("trust_receive_terminal_error",
+                        "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                    return;
+                }
                 var wasCancelling = _cancellingReceive;
                 SetReceiving(false);
                 if (wasCancelling)
@@ -544,8 +561,20 @@ public partial class MainWindow : Window
     private async Task CompleteReceiveAsync(string managedRoot, JsonElement result, long epoch)
     {
         if (!IsCurrentReceive(epoch)) return;
+        if (_invalidTrustChallenge)
+        {
+            FinishInvalidTrustReceive("trust_receive_unexpected_completion",
+                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+            return;
+        }
         var project = await _unityLaunchOperations.ValidateActive(managedRoot, _userPaths.StateDirectory, result, CancellationToken.None);
         if (!IsCurrentReceive(epoch)) return;
+        if (_invalidTrustChallenge)
+        {
+            FinishInvalidTrustReceive("trust_receive_unexpected_completion",
+                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+            return;
+        }
         _readyResult = result.Clone();
         _readyProject = project;
         _diagnosticContext = _diagnosticContext with
@@ -592,7 +621,9 @@ public partial class MainWindow : Window
             SetProjectUpdateReview(null);
             ClearPendingAccessCode();
             _diagnosticContext = _diagnosticContext with { TransferState = "cancelling" };
-            StatusText.Text = "Cancelling receive. Verified progress will be preserved…";
+            StatusText.Text = _invalidTrustChallenge
+                ? "Invalid publisher trust. Requesting cancellation; receive has not stopped yet."
+                : "Cancelling receive. Verified progress will be preserved…";
         }
         else _pauseCommandPending = true;
         UpdateButtons();
@@ -601,6 +632,16 @@ public partial class MainWindow : Window
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var acknowledgement = await _bridge.SendRequestAsync(command, cancellationToken: timeout.Token);
             if (!IsCurrentReceive(epoch) || (!cancel && _cancellingReceive)) return;
+            if (cancel && _invalidTrustChallenge)
+            {
+                var acceptedTrustCancel = acknowledgement.ValueKind == JsonValueKind.Object &&
+                    acknowledgement.TryGetProperty("accepted", out var trustAccepted) &&
+                    trustAccepted.ValueKind == JsonValueKind.True;
+                ReportInvalidTrustControl(acceptedTrustCancel ? "trust_cancel_acknowledged" : "trust_cancel_unconfirmed",
+                    acceptedTrustCancel ? "Invalid publisher trust. Cancellation acknowledged; waiting for receive to end."
+                        : "Invalid publisher trust. Cancellation not confirmed; verify project state.");
+                return;
+            }
             if (cancel && acknowledgement.ValueKind == JsonValueKind.Object &&
                 acknowledgement.TryGetProperty("accepted", out var accepted) &&
                 accepted.ValueKind == JsonValueKind.False)
@@ -628,7 +669,9 @@ public partial class MainWindow : Window
             {
                 // Cancel retired the working code before the child ACK. Never
                 // echo an untrusted ACK code/message/detail after retirement.
-                if (cancel) ShowFailure("TeamForge could not confirm cancellation safely.",
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation failed; verify project state.");
+                else if (cancel) ShowFailure("TeamForge could not confirm cancellation safely.",
                     "receive_control_failed", "The runtime rejected the cancellation request.");
                 else ShowBridgeFailure(exception);
             }
@@ -636,14 +679,22 @@ public partial class MainWindow : Window
         catch (OperationCanceledException)
         {
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
-                ShowFailure(cancel ? "TeamForge did not confirm cancellation yet." : "TeamForge did not confirm the pause/resume command.",
+            {
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_timeout", "Invalid publisher trust. Cancellation timed out; verify project state.");
+                else ShowFailure(cancel ? "TeamForge did not confirm cancellation yet." : "TeamForge did not confirm the pause/resume command.",
                     "control_timeout", "The runtime control request timed out.");
+            }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException)
         {
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
-                ShowFailure("TeamForge could not confirm the receive control request.", "receive_control_failed",
+            {
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation channel failed; verify project state.");
+                else ShowFailure("TeamForge could not confirm the receive control request.", "receive_control_failed",
                     cancel ? "The runtime control channel failed during cancellation." : exception.Message);
+            }
         }
         finally
         {
@@ -841,19 +892,12 @@ public partial class MainWindow : Window
         catch (InvalidDataException exception)
         {
             if (!IsCurrentReceive(epoch) || _cancellingReceive) return;
+            _invalidTrustChallenge = true;
             ShowFailure(
-                "TeamForge could not confirm publisher trust safely. Receiving was stopped.",
+                "TeamForge received an invalid publisher trust challenge. Cancellation is not yet confirmed.",
                 "trust_challenge_invalid",
                 exception.Message);
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await bridge.SendRequestAsync("cancel", cancellationToken: timeout.Token);
-            }
-            catch (Exception cancelException) when (cancelException is BridgeException or IOException or InvalidOperationException or OperationCanceledException)
-            {
-                if (IsCurrentReceive(epoch)) AppendDiagnostic("trust_cancel_failed");
-            }
+            await SendReceiveControlAsync(cancel: true);
         }
         finally
         {
@@ -861,6 +905,21 @@ public partial class MainWindow : Window
             // old receive's ACK or modal dialog finally completes.
             if (_trustDialogEpoch == epoch) _trustDialogEpoch = null;
         }
+    }
+
+    private void ReportInvalidTrustControl(string code, string message)
+    {
+        // Keep the primary trust failure; secondary outcomes use only local
+        // fixed messages because the working credential has been retired.
+        StatusText.Text = message;
+        AppendDiagnostic(code);
+    }
+
+    private void FinishInvalidTrustReceive(string code, string message)
+    {
+        SetReceiving(false);
+        _diagnosticContext = _diagnosticContext with { TransferState = "trust_failed" };
+        ReportInvalidTrustControl(code, message);
     }
 
     private bool ConfirmTrust(TrustPresentation presentation, string? verifiedHost)
@@ -923,6 +982,7 @@ public partial class MainWindow : Window
         _pauseCommandPending = false;
         _cancelCommandPending = false;
         _cancellingReceive = false;
+        _invalidTrustChallenge = false;
         PauseButton.Content = "Pause";
         ReceiveProgress.IsIndeterminate = receiving;
         if (!receiving && _readyProject is not null)
