@@ -61,6 +61,7 @@ internal static class Program
             ("unloading clears and detaches the previous window", UnloadAndReattach),
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
+            ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
@@ -287,6 +288,34 @@ internal static class Program
             Require(host.Input.Password.Length == 8192, "Rejected replacement must preserve valid prior input.");
             RequireMasked(host.Input);
         }
+    }
+
+    private static void DiagnosticsClipboardFailure()
+    {
+        WithMainWindow(window =>
+        {
+            var input = SeedMainWindow(window);
+            var status = (TextBlock)window.FindName("StatusText");
+            Invoke(window, "AppendDiagnostic", "fixture diagnostic " + SampleCode);
+            var writes = 0;
+            Action<string> busy = bundle =>
+            {
+                writes++;
+                Require(!bundle.Contains(SampleCode, StringComparison.Ordinal), "Clipboard payload leaked a synthetic credential.");
+                throw new System.Runtime.InteropServices.COMException(SampleCode, unchecked((int)0x800401D0));
+            };
+            Invoke(window, "CopyDiagnostics", busy);
+            Require(writes == 1, "Clipboard contention must not spin or retry automatically.");
+            Require(status.Text.Contains("Could not copy", StringComparison.Ordinal), "Clipboard failure must be reported.");
+            Require(!status.Text.Contains(SampleCode, StringComparison.Ordinal), "Clipboard exception details leaked.");
+            Require(input.Password == SampleCode && Equals(PendingCode(window), SampleCode), "Retry credentials changed.");
+            string? copied = null;
+            Invoke(window, "CopyDiagnostics", (Action<string>)(bundle => copied = bundle));
+            Require(copied is not null && copied.Contains("diagnostics_clipboard_write_failed", StringComparison.Ordinal),
+                "A successful retry must include the safe failure diagnostic.");
+            Require(!copied!.Contains(SampleCode, StringComparison.Ordinal), "Retry payload leaked a synthetic credential.");
+            Require(status.Text.StartsWith("Diagnostics copied.", StringComparison.Ordinal), "Success must be reported only after writing.");
+        });
     }
 
     private static void MainWindowRetainsRetry()
