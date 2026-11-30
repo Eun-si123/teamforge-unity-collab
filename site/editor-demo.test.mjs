@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 // Exercise the existing illustration model without requiring a GPU or a DOM.
 const source = readFileSync(new URL('./editor-demo-v4.js', import.meta.url), 'utf8');
-const modelSource = source.slice(source.indexOf('class SharedScene'), source.indexOf('    const fallbackNodes'));
+const modelSource = source.slice(source.indexOf('const stripCount ='), source.indexOf('    const fallbackNodes'));
 const SharedScene = vm.runInNewContext(`${modelSource}; SharedScene`, { structuredClone });
 test('ownership blocks peer transform/rename/delete and unlock restores editing', () => {
   const model = new SharedScene();
@@ -127,4 +127,47 @@ test('3D module load failure removes enhancement sheet and leaves fallback usabl
   assert.equal(elements.loadDemo.attributes['aria-busy'],undefined);
   elements.peerMoveButton.fire('click');
   assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
+});
+
+test('soft Inspector refresh mirrors identity fields while preserving an editable draft', () => {
+  const model=new SharedScene();
+  const document={activeElement:null};
+  const methods=source.slice(source.indexOf('      renderInspector(soft=false)'),source.indexOf('      fillTransformInputs()'));
+  const Editor=vm.runInNewContext(`class Editor {${methods}}; Editor`,{model,document});
+  const create=id=>{
+    const name={value:'Cube'},active={checked:true};
+    const editor=new Editor();
+    Object.assign(editor,{id,selectedId:'cube',inspector:{dataset:{objectId:'cube'},querySelector:s=>s==='[data-name]'?name:active},
+      fillTransformInputs(){},updateInspectorDisabled(){}});
+    return {editor,name,active};
+  };
+  const a=create('a'),b=create('b');
+  model.subscribe(()=>{a.editor.renderInspector(true);b.editor.renderInspector(true);});
+  model.rename('cube','Changed A','a');model.setActive('cube',false,'a');
+  assert.equal(b.name.value,'Changed A');assert.equal(b.active.checked,false);
+  model.rename('cube','Changed B','b');model.setActive('cube',true,'b');
+  assert.equal(a.name.value,'Changed B');assert.equal(a.active.checked,true);
+  document.activeElement=b.name;b.name.value='unfinished draft';
+  model.rename('cube','Remote update','a');
+  assert.equal(b.name.value,'unfinished draft');
+  model.toggleLock('cube','a');
+  assert.equal(b.name.value,'Remote update');
+  assert.equal(model.rename('cube','blocked','b'),false);
+  document.activeElement=null;model.toggleLock('cube','a');
+  model.rename('cube','Unlocked','b');assert.equal(a.name.value,'Unlocked');
+});
+
+test('quick Cube move wraps in the lightweight demo range without altering manual transforms', () => {
+  const model=new SharedScene();
+  for(const [x,expected] of [[-4,2],[-2,4],[-1,0],[0,1],[4,0],[4.8,0],[-0.2,0],[20,1]]){
+    const r=model.records.get('cube');
+    model.setTransform('cube',{position:[x,2,3],rotation:[4,5,6],scale:[1,2,3]},'a');
+    assert.equal(r.position[0],x);
+    assert.equal(model.moveCubeStep('a'),true);
+    assert.deepEqual(Array.from(r.position),[expected,2,3]);
+    assert.deepEqual(Array.from(r.rotation),[4,5,6]);
+    assert.deepEqual(Array.from(r.scale),[1,2,3]);
+  }
+  model.toggleLock('cube','a');assert.equal(model.moveCubeStep('b'),false);
+  model.remove('cube','a');assert.equal(model.moveCubeStep('a'),false);
 });
