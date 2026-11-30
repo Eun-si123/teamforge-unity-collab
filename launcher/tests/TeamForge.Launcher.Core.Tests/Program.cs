@@ -25,6 +25,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge terminal failure releases queued writers", BridgeClientTests.QueuedWriterAsync),
     ("bridge caller cancellation preserves healthy reuse", BridgeClientTests.CallerCancellationAsync),
     ("bridge shutdown retires pending and queued requests", BridgeClientTests.ShutdownPendingAsync),
+    ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("known folder defaults", TestKnownFoldersAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),

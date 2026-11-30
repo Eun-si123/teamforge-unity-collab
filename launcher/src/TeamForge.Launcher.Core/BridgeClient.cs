@@ -75,6 +75,7 @@ public sealed class BridgeClient : IAsyncDisposable
     private readonly Task _stderrTask;
     private readonly Task _exitTask;
     private BridgeException? _terminalFailure;
+    private int _inputFrameUncertain;
     private int _disposed;
 
     private BridgeClient(Process process)
@@ -175,8 +176,23 @@ public sealed class BridgeClient : IAsyncDisposable
             try
             {
                 ThrowIfUnavailable();
-                await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
-                await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
+                writeLifetime.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
+                    await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // A started write may have emitted a partial NDJSON frame.
+                    // Retire the transport while still owning the write gate.
+                    Volatile.Write(ref _inputFrameUncertain, 1);
+                    SetTerminalFailure(new BridgeException("runtime_protocol_error",
+                        "TeamForge's internal runtime communication was interrupted.",
+                        "Restart TeamForge Launcher and try again.",
+                        "A runtime request frame could not be confirmed complete."));
+                    throw;
+                }
             }
             finally
             {
@@ -451,6 +467,8 @@ public sealed class BridgeClient : IAsyncDisposable
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _inputFrameUncertain) != 0)
+                throw new IOException("The runtime input frame boundary is uncertain.");
             await _process.StandardInput.WriteLineAsync(frame.AsMemory(), cancellationToken).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
