@@ -9,6 +9,7 @@
     const lab = document.getElementById('collabLab');
     const demo = document.getElementById('demo');
     if (!lab || !demo) return;
+    lab.setAttribute('role','region');
 
     // Preserve the accessible lightweight interaction until WebGL is ready.
     const announceFailure = () => {
@@ -46,6 +47,16 @@
     const d2r = (v) => THREE.MathUtils.degToRad(v);
     const r2d = (v) => THREE.MathUtils.radToDeg(v);
     const numberOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+
+    // Shortcuts belong to the scene canvas, not form controls or browser commands.
+    function demoKeyboardAction(event,lab,canvas){
+      if(event.target!==lab&&event.target!==canvas)return null;
+      if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return null;
+      const key=event.key.toLowerCase();
+      if(key==='delete'&&event.repeat)return null;
+      const actions={q:'view',w:'move',e:'rotate',r:'scale',f:'frame',escape:'view',delete:'delete'};
+      return Object.hasOwn(actions,key)?actions[key]:null;
+    }
 
     class SharedScene {
       constructor() { this.records = new Map(); this.listeners = new Set(); this.nextId = 1; this.reset(false); }
@@ -88,18 +99,19 @@
       toggleLock(id, editorId) { const r=this.records.get(id); if(!r || (r.lockedBy && r.lockedBy!==editorId)) return false; r.lockedBy=r.lockedBy===editorId?null:editorId; this.emit('lock',{id,editorId}); return true; }
     }
 
+    const restoreLabFocus = lab.contains(document.activeElement);
     const fallbackNodes = [...lab.childNodes];
     const allocatedRenderers = [];
     try {
     lab.innerHTML = `
       <div class="v4-sessionbar">
-        <div class="v4-session-status" aria-live="polite">session / <span id="v4Sync">connected</span> · <span id="v4Event">Shared Scene ready</span></div>
+        <div class="v4-session-status">session / <span id="v4Sync">connected</span> · <span id="v4Event" role="status">Shared Scene ready</span></div>
         <div class="v4-session-actions">
           <select id="v4Create" aria-label="Create GameObject"><option value="">+ Create</option><option value="cube">Cube</option><option value="sphere">Sphere</option><option value="light">Light</option></select>
           <button class="btn" id="v4Duplicate" type="button">Duplicate</button><button class="btn" id="v4Delete" type="button">Delete</button><button class="btn" id="v4Lock" type="button">Lock</button><button class="btn" id="v4Reset" type="button">Reset</button>
         </div>
       </div>
-      <div class="v4-quick"><button class="btn" id="v4Move" type="button">Move Cube +1</button><span id="v4Mirror" role="status">Editor A ↔ Editor B · Cube X 0.00</span></div>
+      <div class="v4-quick"><button class="btn" id="v4Move" type="button">Move Cube +1</button><span id="v4Mirror">Editor A ↔ Editor B · Cube X 0.00</span></div>
       <div class="v4-mobile-switch" role="group" aria-label="Choose editor"><button type="button" data-mobile-editor="a" class="active" aria-pressed="true">Editor A</button><button type="button" data-mobile-editor="b" aria-pressed="false">Editor B</button></div>
       <div class="v4-editor-pair" data-mobile-active="a" id="v4EditorPair"></div>
       <div class="v4-lab-foot"><div><strong>Interactive browser simulation.</strong> Shared objects and ownership are mirrored; Scene cameras, selections, and tools stay local to each editor.</div><span class="mono">concept interaction · real TeamForge capture ↓</span></div>`;
@@ -153,11 +165,21 @@
         this.root.querySelector('[data-space]').addEventListener('click',()=>{this.space=this.space==='world'?'local':'world';this.root.querySelector('[data-space]').textContent=this.space==='world'?'Global':'Local';this.transform.setSpace(this.tool==='scale'?'local':this.space);site.message(`${this.label} handles · ${this.space==='world'?'Global':'Local'}`);});
         this.root.querySelector('[data-frame]').addEventListener('click',()=>this.frameSelected());this.root.querySelectorAll('[data-view]').forEach((b)=>b.addEventListener('click',()=>this.setView(b.dataset.view)));this.root.querySelectorAll('[data-panel]').forEach((b)=>b.addEventListener('click',()=>{this.root.dataset.panel=b.dataset.panel;this.root.querySelectorAll('[data-panel]').forEach((x)=>x.classList.toggle('active',x===b));requestAnimationFrame(()=>this.resize());}));
         this.canvas.addEventListener('contextmenu',(e)=>e.preventDefault());
-        this.canvas.addEventListener('pointerdown',(e)=>{site.setActive(this);lab.focus({preventScroll:true});this.pointerDown={x:e.clientX,y:e.clientY,button:e.button};if(e.pointerType==='touch')return;if(e.button===0&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.LEFT=THREE.MOUSE.ROTATE;}else if(e.button===1){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;}else if(e.button===2&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}else if(e.button===0&&this.tool!=='view')this.orbit.enabled=false;},true);
+        this.canvas.addEventListener('pointerdown',(e)=>{site.setActive(this);this.canvas.focus({preventScroll:true});this.pointerDown={x:e.clientX,y:e.clientY,button:e.button};if(e.pointerType==='touch')return;if(e.button===0&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.LEFT=THREE.MOUSE.ROTATE;}else if(e.button===1){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;}else if(e.button===2&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}else if(e.button===0&&this.tool!=='view')this.orbit.enabled=false;},true);
         const restore=()=>{this.navOverride=false;this.transform.enabled=true;this.orbit.enabled=true;this.configureOrbit();this.attachTransform();};
         this.canvas.addEventListener('pointerup',(e)=>{if(this.pointerDown&&!this.transformDragging&&!this.navOverride&&this.pointerDown.button===0&&Math.hypot(e.clientX-this.pointerDown.x,e.clientY-this.pointerDown.y)<6)this.select(this.pick(e),true);this.pointerDown=null;restore();});this.canvas.addEventListener('pointercancel',()=>{this.pointerDown=null;restore();});
-        this.transform.addEventListener('dragging-changed',(e)=>{this.transformDragging=!!e.value;this.orbit.enabled=!e.value;if(!e.value)this.configureOrbit();});
-        this.transform.addEventListener('objectChange',()=>{const r=this.selectedId?model.records.get(this.selectedId):null;const o=this.selectedId?this.objects.get(this.selectedId):null;if(!r||!o||!model.canEdit(r,this.id)){this.attachTransform();return;}model.setTransform(r.id,{position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]},this.id);site.message(`${r.name} Transform mirrored from ${this.label}`,true);});
+        this.transform.addEventListener('dragging-changed',(e)=>{this.transformDragging=!!e.value;this.orbit.enabled=!e.value;if(!e.value){this.configureOrbit();this.finishTransformAnnouncement();}});
+        this.transform.addEventListener('objectChange',()=>{const r=this.selectedId?model.records.get(this.selectedId):null;const o=this.selectedId?this.objects.get(this.selectedId):null;if(!r||!o||!model.canEdit(r,this.id)){this.attachTransform();return;}model.setTransform(r.id,{position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]},this.id);this.announceTransform(r.name);});
+      }
+      announceTransform(name){
+        const message=`${name} Transform mirrored from ${this.label}`;
+        if(this.transformDragging)this.pendingTransformAnnouncement=message;
+        else site.message(message,true);
+      }
+      finishTransformAnnouncement(){
+        if(!this.pendingTransformAnnouncement)return;
+        const message=this.pendingTransformAnnouncement;this.pendingTransformAnnouncement=null;
+        site.message(message,true);
       }
       configureOrbit(){this.orbit.mouseButtons.LEFT=this.tool==='view'?THREE.MOUSE.ROTATE:null;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}
       applyRecord(r){let o=this.objects.get(r.id);if(!o){o=makeVisual(r);this.objects.set(r.id,o);this.scene.add(o);}o.position.fromArray(r.position);o.rotation.set(d2r(r.rotation[0]),d2r(r.rotation[1]),d2r(r.rotation[2]),'XYZ');o.scale.fromArray(r.scale);o.visible=r.active!==false;o.updateMatrixWorld(true);}
@@ -200,13 +222,21 @@
     resetButton.addEventListener('click',()=>{model.reset();site.selections.clear();editorA.selectedId=null;editorB.selectedId=null;site.editors.forEach((e)=>e.syncAll());editorA.camera.position.set(6.4,4.8,7.2);editorB.camera.position.set(-6.2,4.1,6.4);editorA.camera.up.set(0,1,0);editorB.camera.up.set(0,1,0);editorA.orbit.target.set(0,.6,0);editorB.orbit.target.set(0,.6,0);editorA.select('cube');editorB.select('cube');site.editors.forEach(e=>{e.setTool('move',false);e.space='world';e.root.querySelector('[data-space]').textContent='Global';e.attachTransform();e.root.dataset.panel='scene';e.root.querySelectorAll('[data-panel]').forEach(b=>b.classList.toggle('active',b.dataset.panel==='scene'));});pair.dataset.mobileActive='a';document.querySelectorAll('[data-mobile-editor]').forEach(b=>{b.classList.toggle('active',b.dataset.mobileEditor==='a');b.setAttribute('aria-pressed',String(b.dataset.mobileEditor==='a'));});site.setActive(editorA);site.message('Demo reset · shared Scene restored');});
 
     document.querySelectorAll('[data-mobile-editor]').forEach((b)=>b.addEventListener('click',()=>{pair.dataset.mobileActive=b.dataset.mobileEditor;document.querySelectorAll('[data-mobile-editor]').forEach((x)=>{const active=x===b;x.classList.toggle('active',active);x.setAttribute('aria-pressed',String(active));});site.setActive(site.editors.get(b.dataset.mobileEditor));requestAnimationFrame(()=>site.editors.get(b.dataset.mobileEditor).resize());}));
-    lab.addEventListener('keydown',(event)=>{const t=event.target;if(t instanceof HTMLInputElement||t instanceof HTMLSelectElement||t instanceof HTMLTextAreaElement||t.isContentEditable)return;const e=site.active||editorA;const k=event.key.toLowerCase();if((event.ctrlKey||event.metaKey)&&k!=='d')return;if(event.target.closest('button')&&k!=='escape')return;if(k==='q')e.setTool('view');else if(k==='w')e.setTool('move');else if(k==='e')e.setTool('rotate');else if(k==='r')e.setTool('scale');else if(k==='f')e.frameSelected();else if((event.ctrlKey||event.metaKey)&&k==='d'){event.preventDefault();duplicateButton.click();}else if(k==='delete'||k==='backspace'){event.preventDefault();deleteButton.click();}else return;event.preventDefault();});
+    lab.addEventListener('keydown',(event)=>{
+      const e=site.active||editorA;
+      const action=demoKeyboardAction(event,lab,e.canvas);
+      if(!action||e.transformDragging||e.navOverride)return;
+      if(action==='frame')e.frameSelected();
+      else if(action==='delete')deleteButton.click();
+      else e.setTool(action);
+      event.preventDefault();
+    });
 
     const resizeObserver=new ResizeObserver(()=>site.editors.forEach((e)=>e.resize()));site.editors.forEach((e)=>{resizeObserver.observe(e.sceneEl);e.resize();});const intersectionObserver=new IntersectionObserver((entries)=>{site.running=entries.some((entry)=>entry.isIntersecting);},{rootMargin:'300px 0px'});intersectionObserver.observe(demo);
     const updateTheme=()=>{const light=document.documentElement.dataset.theme==='light';site.editors.forEach(e=>{const color=light?0xd6ddd2:0x303a34;e.scene.background.setHex(color);e.scene.fog.color.setHex(color);e.dirty=true;});};
     const themeObserver=new MutationObserver(updateTheme);themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});updateTheme();
     function animate(){requestAnimationFrame(animate);if(!site.running||document.hidden)return;site.editors.forEach(e=>{if(e.dirty&&e.root.getBoundingClientRect().width){e.render();e.dirty=false;}});}animate();
-    lab.focus({preventScroll:true});
+    if(restoreLabFocus && document.activeElement===document.body)editorA.canvas.focus({preventScroll:true});
     window.addEventListener('beforeunload',()=>{themeObserver.disconnect();unsubscribe();resizeObserver.disconnect();intersectionObserver.disconnect();},{once:true});
     } catch {
       allocatedRenderers.forEach(renderer => { renderer.dispose(); renderer.forceContextLoss(); });

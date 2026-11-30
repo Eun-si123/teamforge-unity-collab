@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 // Exercise the existing illustration model without requiring a GPU or a DOM.
 const source = readFileSync(new URL('./editor-demo-v4.js', import.meta.url), 'utf8');
-const modelSource = source.slice(source.indexOf('const stripCount ='), source.indexOf('    const fallbackNodes'));
+const modelSource = source.slice(source.indexOf('const stripCount ='), source.indexOf('    const restoreLabFocus'));
 const SharedScene = vm.runInNewContext(`${modelSource}; SharedScene`, { structuredClone });
 test('ownership blocks peer transform/rename/delete and unlock restores editing', () => {
   const model = new SharedScene();
@@ -170,4 +170,29 @@ test('quick Cube move wraps in the lightweight demo range without altering manua
   }
   model.toggleLock('cube','a');assert.equal(model.moveCubeStep('b'),false);
   model.remove('cube','a');assert.equal(model.moveCubeStep('a'),false);
+});
+
+test('scene keyboard commands preserve browser shortcuts and form interaction', () => {
+  const action=vm.runInNewContext(`${modelSource}; demoKeyboardAction`,{structuredClone});
+  const lab={},canvas={},button={},input={};
+  const event=(key,target=canvas,modifiers={})=>({key,target,...modifiers});
+  assert.equal(action(event('w'),lab,canvas),'move');
+  assert.equal(action(event('Escape'),lab,canvas),'view');
+  assert.equal(action(event('Delete'),lab,canvas),'delete');
+  for(const e of [event('w',input),event('Escape',button),event('d',canvas,{ctrlKey:true}),
+    event('d',canvas,{metaKey:true}),event('r',canvas,{ctrlKey:true}),event('w',canvas,{altKey:true}),
+    event('e',canvas,{isComposing:true}),event('Delete',canvas,{repeat:true}),event('Backspace'),event('constructor')])
+    assert.equal(action(e,lab,canvas),null);
+});
+
+test('drag announcements are coalesced until the completed gesture', () => {
+  const messages=[];
+  const methods=source.slice(source.indexOf('      announceTransform(name)'),source.indexOf('      configureOrbit()'));
+  const Editor=vm.runInNewContext(`class Editor {${methods}}; Editor`,{site:{message:(text,syncing)=>messages.push([text,syncing])}});
+  const editor=Object.assign(new Editor(),{label:'Editor A',transformDragging:true});
+  for(let i=0;i<100;i++)editor.announceTransform('Cube');
+  assert.equal(messages.length,0);
+  editor.transformDragging=false;editor.finishTransformAnnouncement();editor.finishTransformAnnouncement();
+  assert.deepEqual(messages,[['Cube Transform mirrored from Editor A',true]]);
+  editor.announceTransform('Camera');assert.equal(messages.length,2);
 });
