@@ -25,7 +25,7 @@
   if (toc) {
     const nav = document.querySelector('.site-nav');
     const syncTocOffset = () => {
-      if (desktop.matches) {
+      if (desktop.matches || getComputedStyle(toc).position !== 'sticky') {
         toc.style.removeProperty('top');
         return;
       }
