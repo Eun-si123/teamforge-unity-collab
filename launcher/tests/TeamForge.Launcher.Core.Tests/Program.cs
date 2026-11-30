@@ -73,6 +73,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("execution alias owner rejects missing or empty required fields", ExecutionAliasMarkerTests.InvalidOwnerFieldsAsync),
     ("execution alias owner rejects field type mismatches", ExecutionAliasMarkerTests.WrongOwnerTypesAsync),
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
+    ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
@@ -1023,6 +1024,70 @@ static async Task TestExecutionAliasLifecycleAsync()
     }
     finally
     {
+        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+    }
+}
+
+static async Task TestExecutionAliasStagingFailureAsync()
+{
+    if (!OperatingSystem.IsWindows()) return;
+    var scratch = Path.Combine(Path.GetTempPath(), "teamforge-alias-stage-tests", Guid.NewGuid().ToString("N"));
+    var target = Path.Combine(scratch, "target");
+    var root = Path.Combine(scratch, "aliases");
+    Directory.CreateDirectory(target);
+    var sentinel = Path.Combine(target, "fixture.txt");
+    File.WriteAllText(sentinel, "preserve canonical fixture");
+    var identity = new ExecutionAliasIdentity("123e4567-e89b-42d3-a456-426614174000", 7, new string('a', 64));
+    var final = Path.Combine(root, PathAliasAllocator.Allocate(identity.ProjectUuid, identity.Revision, identity.ManifestSha256, Array.Empty<string>()));
+    string? failedStage = null;
+    PreparedExecutionAlias? prepared = null;
+    try
+    {
+        await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, _) =>
+        {
+            failedStage = stage;
+            Directory.CreateDirectory(stage);
+            throw new System.ComponentModel.Win32Exception(5, "fixture native open failure");
+        }));
+        False(Directory.Exists(final));
+        True(failedStage is not null && Directory.Exists(failedStage));
+        prepared = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        Equal(final, prepared.AliasPath);
+        var again = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        False(again.WasCreated);
+        True(Directory.Exists(failedStage!));
+        Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
+        prepared = null;
+
+        // Simulate a competitor claiming the final path while our staged
+        // junction is created. Neither its directory nor its owner file may
+        // be deleted by our failed publication.
+        var competitor = final + ".owner.json";
+        string? contenderStage = null;
+        try
+        {
+            await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, dest) =>
+            {
+                contenderStage = stage;
+                WindowsJunction.Create(stage, dest);
+                Directory.CreateDirectory(final);
+                File.WriteAllText(Path.Combine(final, "foreign.txt"), "foreign data");
+                File.WriteAllText(competitor, "foreign record");
+            }));
+            Equal("foreign data", File.ReadAllText(Path.Combine(final, "foreign.txt")));
+            Equal("foreign record", File.ReadAllText(competitor));
+            Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        }
+        finally
+        {
+            if (contenderStage is not null && WindowsJunction.TryInspect(contenderStage, out _, out _))
+                Directory.Delete(contenderStage);
+        }
+    }
+    finally
+    {
+        if (prepared is not null) await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
         if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
     }
 }
