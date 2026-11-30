@@ -1200,6 +1200,52 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void RetiredHostBridgeCallbacksCannotAffectSuccessor()
+        {
+            var type = typeof(TeamForgeHostFlow);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var field = type.GetField("_bridge", flags);
+            var runtime = type.GetField("_bridgeRuntime", flags);
+            var pending = (System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>)
+                type.GetField("Pending", flags).GetValue(null);
+            var previous = field.GetValue(null);
+            var previousRuntime = runtime.GetValue(null);
+            var old = new System.Diagnostics.Process();
+            var next = new System.Diagnostics.Process();
+            var key = Guid.NewGuid().ToString("N");
+            var completion = new System.Threading.Tasks.TaskCompletionSource<string>();
+            try
+            {
+                field.SetValue(null, old);
+                type.GetMethod("RetireBridge", flags).Invoke(null, new object[] { old });
+                Assert.That(field.GetValue(null), Is.Null);
+                field.SetValue(null, next);
+                Assert.That(pending.TryAdd(key, completion), Is.True);
+                var before = (string)type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null);
+                type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
+                    new object[] { old, "{\"requestId\":\"" + key + "\"}" });
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old, "retired fixture stderr" });
+                type.GetMethod("HandleBridgeExit", flags).Invoke(null, new object[] { old });
+                TeamForgeHostFlow.MarkUnexpectedBridgeExit(old);
+                Assert.That(field.GetValue(null), Is.SameAs(next));
+                Assert.That(completion.Task.IsCompleted, Is.False);
+                Assert.That(type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null), Is.EqualTo(before));
+                type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
+                    new object[] { next, "{\"requestId\":\"" + key + "\"}" });
+                Assert.That(completion.Task.IsCompleted, Is.True);
+            }
+            finally
+            {
+                pending.TryRemove(key, out _);
+                field.SetValue(null, previous);
+                runtime.SetValue(null, previousRuntime);
+                old.Dispose();
+                next.Dispose();
+            }
+        }
+
+        [Test]
         public void HostUnexpectedBridgeExitRevokesStaleReadyState()
         {
             var hostFlow = typeof(TeamForgeHostFlow);
