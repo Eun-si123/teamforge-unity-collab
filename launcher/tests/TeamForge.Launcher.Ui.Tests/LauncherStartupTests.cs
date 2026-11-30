@@ -149,7 +149,15 @@ internal static class LauncherStartupTests
                     closeListener = ThreadPool.RegisterWaitForSingleObject(signals.Proceed, (_, timedOut) =>
                     {
                         if (!timedOut)
-                            _ = app.Dispatcher.BeginInvoke(new Action(window.Close), DispatcherPriority.Background);
+                            _ = app.Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                // Deliver an already-queued activation after the
+                                // native close but before this dispatcher turn unwinds.
+                                window.Close();
+                                typeof(App).GetMethod("ActivateRunningWindow", BindingFlags.Instance | BindingFlags.NonPublic)!
+                                    .Invoke(app, null);
+                                Require(!window.IsVisible, "A retired main window was made visible again.");
+                            }), DispatcherPriority.Background);
                     }, null, Timeout.Infinite, executeOnlyOnce: true);
                     signals.Ready.Set();
                 };
