@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+
+from site_git import git_output
 
 
 def load_feed_builder():
@@ -52,15 +53,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("repo_root", type=Path)
     parser.add_argument("site_root", type=Path)
     return parser.parse_args()
-
-
-def git_output(repo_root: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", *args],
-        cwd=repo_root,
-        text=True,
-        stderr=subprocess.STDOUT,
-    ).strip()
 
 
 def expected_commits(repo_root: Path) -> list[str]:
