@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { userInfo } from "node:os";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
@@ -12,6 +10,7 @@ import { inspectWp6ActiveSceneProvenance } from "./wp6-active-scene-provenance.m
 import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
+import { peerIdentity } from "./peer-client-identity.mjs";
 import { integerOption } from "./cli-numeric.mjs";
 import {
   LEGACY_CONNECTION_DEFAULTS,
@@ -119,29 +118,6 @@ function required(options, name) {
 function defaultManagedRoot(options, launch = null) {
   return launch?.managedRoot ??
     path.resolve(options["managed-root"] || process.env.TEAMFORGE_MANAGED_ROOT || "TeamForgeProjects");
-}
-
-async function peerIdentity(managedRoot) {
-  const identityPath = path.join(managedRoot, "peer-client.json");
-  try {
-    const existing = JSON.parse(await readFile(identityPath, "utf8"));
-    if (typeof existing.userId === "string" && existing.userId.length > 0 &&
-        typeof existing.userName === "string" && existing.userName.length > 0) {
-      return existing;
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
-  }
-  let localName = "Unity User";
-  try {
-    localName = userInfo().username || localName;
-  } catch {}
-  const created = { schemaVersion: 1, userId: randomUUID().replaceAll("-", ""), userName: localName };
-  await mkdir(managedRoot, { recursive: true });
-  await writeFile(identityPath, `${JSON.stringify(created, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-  return created;
 }
 
 function coordinatorOptions(
