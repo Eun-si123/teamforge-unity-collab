@@ -37,7 +37,11 @@ public static class ExecutionAliasManager
     private const uint MountPointReparseTag = 0xA0000003;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    public static Task<PreparedExecutionAlias> PrepareAsync(string aliasRoot, string target, ExecutionAliasIdentity identity)
+    public static Task<PreparedExecutionAlias> PrepareAsync(string aliasRoot, string target, ExecutionAliasIdentity identity) =>
+        PrepareWithCreatorAsync(aliasRoot, target, identity, WindowsJunction.Create);
+
+    internal static Task<PreparedExecutionAlias> PrepareWithCreatorAsync(string aliasRoot, string target,
+        ExecutionAliasIdentity identity, Action<string, string> createJunction)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Execution junctions are supported only on Windows.");
         var root = PathSafety.NormalizeAbsolute(aliasRoot, "Execution alias root");
@@ -72,21 +76,29 @@ public static class ExecutionAliasManager
 
         var nonce = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         var createdAt = DateTimeOffset.UtcNow;
+        // Native creation can fail after an ordinary directory has been made.
+        // Keep that attempt off the deterministic execution alias path. Moving
+        // a verified junction on the same volume never replaces an existing alias.
+        var staging = Path.Combine(root, ".tf-junction-" + nonce);
         try
         {
-            WindowsJunction.Create(alias, canonicalTarget);
+            createJunction(staging, canonicalTarget);
+            if (!WindowsJunction.TryInspect(staging, out var tag, out var resolved) ||
+                tag != MountPointReparseTag || !SamePath(resolved, canonicalTarget))
+                throw new InvalidDataException("The prepared execution junction did not match the verified target.");
+            Directory.Move(staging, alias);
             var record = new ExecutionAliasRecord(1, nonce, alias, canonicalTarget, identity.ProjectUuid.ToLowerInvariant(), identity.Revision,
                 identity.ManifestSha256, MountPointReparseTag, createdAt, createdAt, "active");
             WriteRecord(recordPath, record);
             Verify(alias, canonicalTarget, identity, record);
             return Task.FromResult(new PreparedExecutionAlias(root, alias, canonicalTarget, identity, nonce, WasCreated: true));
         }
-        catch
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or InvalidDataException)
         {
-            if (Directory.Exists(alias) && WindowsJunction.TryInspect(alias, out var tag, out var resolved) && tag == MountPointReparseTag &&
-                SamePath(resolved, canonicalTarget)) Directory.Delete(alias);
-            if (File.Exists(recordPath)) File.Delete(recordPath);
-            throw;
+            // A failed rename/publication may have raced another Launcher.
+            // Never delete a path or ownership record whose identity was not
+            // proved. Unpublished staging paths are ignored on healthy retry.
+            throw new IOException("Execution alias preparation failed. Unverified paths and ownership records were preserved. Retry; if a final alias is incomplete, choose another alias root or inspect it manually.", exception);
         }
     }
 
@@ -179,7 +191,11 @@ public static class ExecutionAliasManager
     private static void WriteRecord(string path, ExecutionAliasRecord record)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(record, JsonOptions));
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(stream, record, JsonOptions);
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(temporary, path);
     }
 
@@ -200,7 +216,10 @@ internal static class WindowsJunction
 
     public static void Create(string alias, string target)
     {
-        Directory.CreateDirectory(alias);
+        // CreateDirectoryW is exclusive, unlike Directory.CreateDirectory,
+        // which succeeds for a directory already owned by another caller.
+        if (!CreateDirectory(alias, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not exclusively create the execution junction staging directory.");
         var substitute = @"\??\" + Path.GetFullPath(target);
         var print = Path.GetFullPath(target);
         var substituteBytes = Encoding.Unicode.GetBytes(substitute);
@@ -249,6 +268,10 @@ internal static class WindowsJunction
             return false;
         }
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectory(string path, IntPtr securityAttributes);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,

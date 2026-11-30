@@ -133,3 +133,57 @@ test('direction-dependent brand and capability spacing use logical margins',()=>
   assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:36px/);
   assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:35px/);
 });
+
+test('document diagrams keep source, focus, and render queue stable across failure and theme changes', async () => {
+  const {runInNewContext} = await import('node:vm');
+  const elements = [];
+  class Element {
+    constructor(tag) { this.tagName=tag; this.children=[]; this.attributes={}; this.handlers={}; this.tabIndex=-1; this.hidden=false; elements.push(this); }
+    setAttribute(k,v){this.attributes[k]=v;}
+    removeAttribute(k){delete this.attributes[k];}
+    before(){}
+    append(...nodes){this.children.push(...nodes);}
+    addEventListener(type,callback){this.handlers[type]=callback;}
+    focus(){document.activeElement=this;}
+    click(){if(!this.disabled)this.handlers.click?.();}
+  }
+  const pre=new Element('pre'), code=new Element('code');
+  code.parentElement=pre;code.textContent='flowchart LR\n A --> B';
+  const document={documentElement:{lang:'en',dataset:{theme:'dark'}},activeElement:null,
+    querySelectorAll:()=>[code],createElement:tag=>new Element(tag)};
+  let mutate, fail=true, calls=[], resolveRender;
+  const mermaid={
+    initialize(config){assert.equal(config.securityLevel,'strict');this.theme=config.theme;},
+    async render(id,source){
+      calls.push({id,source,theme:this.theme});
+      if(fail)throw Error('fixture render failed');
+      if(calls.length===2)await new Promise(resolve=>{resolveRender=resolve;});
+      return {svg:'<svg></svg>'};
+    }
+  };
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  runInNewContext(read('site/doc-diagrams.js').replace('import(\'https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.esm.min.mjs\')','loadMermaid()'),
+    {document,loadMermaid:async()=>({default:mermaid}),MutationObserver:class{constructor(fn){mutate=fn;}observe(){}}});
+  const button=elements.find(x=>x.tagName==='button'),result=elements.find(x=>x.tagName==='div'),details=elements.find(x=>x.tagName==='details');
+  assert.equal(result.hidden,true);
+  assert.equal(result.tabIndex,-1);
+  assert.ok(details.children.includes(pre));
+  button.focus();button.click();await tick();
+  assert.equal(button.disabled,false);
+  assert.equal(button.hidden,false);
+  assert.equal(details.open,true);
+  assert.equal(result.tabIndex,-1);
+  fail=false;button.click();await tick();
+  assert.equal(calls.length,2);
+  for(let i=0;i<30;i++){document.documentElement.dataset.theme=i%2?'light':'dark';mutate();}
+  resolveRender();await tick();await tick();
+  assert.equal(calls.length,3);
+  assert.equal(calls[2].theme,'neutral');
+  assert.equal(new Set(calls.map(x=>x.id)).size,calls.length);
+  assert.equal(result.hidden,false);
+  assert.equal(result.tabIndex,0);
+  assert.equal(document.activeElement,result);
+  assert.equal(button.hidden,true);
+  assert.equal(button.attributes['aria-busy'],undefined);
+  assert.ok(details.children.includes(pre));
+});

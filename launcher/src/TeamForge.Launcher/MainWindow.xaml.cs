@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private BridgeClient? _bridge;
     private VerifiedActiveProject? _readyProject;
     private VerifiedExistingProject? _existingVerifiedProject;
+    private bool _offerExistingRecovery;
     private JsonElement? _readyResult;
     private VerifiedUnityEditor? _explicitlyVerifiedEditor;
     private string? _verifiedServerHost;
@@ -33,6 +34,8 @@ public partial class MainWindow : Window
     private bool _closingAfterCleanup;
     // A previous receive's pending trust ACK must not block replacement work.
     private long? _trustDialogEpoch;
+    private bool _invalidTrustChallenge;
+    private TrustDialog? _trustDialog;
     // Private deterministic WPF test seam; production always uses TrustDialog.
     private Func<TrustPresentation, bool>? _confirmTrustForTests = null;
     private PreviewOperation? _previewOperation;
@@ -158,6 +161,7 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
+        RetireTrustDialog();
         SetProjectUpdateReview(null);
         RetirePreview();
         var unityOperation = _unityOperation;
@@ -219,6 +223,8 @@ public partial class MainWindow : Window
 
     private void OpenInvite_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
+        var context = _unityProjectContext;
         var dialog = new OpenFileDialog
         {
             Title = "Open TeamForge invite",
@@ -226,7 +232,7 @@ public partial class MainWindow : Window
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true)
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext))
         {
             return;
         }
@@ -452,6 +458,7 @@ public partial class MainWindow : Window
         {
             AccessCodeBox.Clear();
         }
+        ClearFailure();
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -495,6 +502,16 @@ public partial class MainWindow : Window
             if (!IsCurrentReceive(epoch)) return;
             try
             {
+                if (_invalidTrustChallenge)
+                {
+                    if (exception.Code == "guest_cancelled")
+                        FinishInvalidTrustReceive("trust_receive_cancelled", "Receive cancelled after invalid publisher trust. Verify project state before retrying.");
+                    else if (exception.Code == "guest_activation_failed")
+                        FinishInvalidTrustReceive("trust_receive_activation_failed", "Project activation failed after invalid publisher trust. Verify project state before retrying.");
+                    else
+                        FinishInvalidTrustReceive("trust_receive_terminal_error", "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                    return;
+                }
                 var wasCancelling = _cancellingReceive;
                 SetReceiving(false);
                 // Cancellation already retired the transient secret; never
@@ -514,6 +531,12 @@ public partial class MainWindow : Window
             if (!IsCurrentReceive(epoch)) return;
             try
             {
+                if (_invalidTrustChallenge)
+                {
+                    FinishInvalidTrustReceive("trust_receive_terminal_error",
+                        "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                    return;
+                }
                 var wasCancelling = _cancellingReceive;
                 SetReceiving(false);
                 if (wasCancelling)
@@ -542,8 +565,20 @@ public partial class MainWindow : Window
     private async Task CompleteReceiveAsync(string managedRoot, JsonElement result, long epoch)
     {
         if (!IsCurrentReceive(epoch)) return;
+        if (_invalidTrustChallenge)
+        {
+            FinishInvalidTrustReceive("trust_receive_unexpected_completion",
+                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+            return;
+        }
         var project = await _unityLaunchOperations.ValidateActive(managedRoot, _userPaths.StateDirectory, result, CancellationToken.None);
         if (!IsCurrentReceive(epoch)) return;
+        if (_invalidTrustChallenge)
+        {
+            FinishInvalidTrustReceive("trust_receive_unexpected_completion",
+                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+            return;
+        }
         _readyResult = result.Clone();
         _readyProject = project;
         _diagnosticContext = _diagnosticContext with
@@ -586,10 +621,13 @@ public partial class MainWindow : Window
         {
             _cancelCommandPending = true;
             _cancellingReceive = true;
+            RetireTrustDialog();
             SetProjectUpdateReview(null);
             ClearPendingAccessCode();
             _diagnosticContext = _diagnosticContext with { TransferState = "cancelling" };
-            StatusText.Text = "Cancelling receive. Verified progress will be preserved…";
+            StatusText.Text = _invalidTrustChallenge
+                ? "Invalid publisher trust. Requesting cancellation; receive has not stopped yet."
+                : "Cancelling receive. Verified progress will be preserved…";
         }
         else _pauseCommandPending = true;
         UpdateButtons();
@@ -598,6 +636,16 @@ public partial class MainWindow : Window
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var acknowledgement = await _bridge.SendRequestAsync(command, cancellationToken: timeout.Token);
             if (!IsCurrentReceive(epoch) || (!cancel && _cancellingReceive)) return;
+            if (cancel && _invalidTrustChallenge)
+            {
+                var acceptedTrustCancel = acknowledgement.ValueKind == JsonValueKind.Object &&
+                    acknowledgement.TryGetProperty("accepted", out var trustAccepted) &&
+                    trustAccepted.ValueKind == JsonValueKind.True;
+                ReportInvalidTrustControl(acceptedTrustCancel ? "trust_cancel_acknowledged" : "trust_cancel_unconfirmed",
+                    acceptedTrustCancel ? "Invalid publisher trust. Cancellation acknowledged; waiting for receive to end."
+                        : "Invalid publisher trust. Cancellation not confirmed; verify project state.");
+                return;
+            }
             if (cancel && acknowledgement.ValueKind == JsonValueKind.Object &&
                 acknowledgement.TryGetProperty("accepted", out var accepted) &&
                 accepted.ValueKind == JsonValueKind.False)
@@ -625,7 +673,9 @@ public partial class MainWindow : Window
             {
                 // Cancel retired the working code before the child ACK. Never
                 // echo an untrusted ACK code/message/detail after retirement.
-                if (cancel) ShowFailure("TeamForge could not confirm cancellation safely.",
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation failed; verify project state.");
+                else if (cancel) ShowFailure("TeamForge could not confirm cancellation safely.",
                     "receive_control_failed", "The runtime rejected the cancellation request.");
                 else ShowBridgeFailure(exception);
             }
@@ -633,14 +683,22 @@ public partial class MainWindow : Window
         catch (OperationCanceledException)
         {
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
-                ShowFailure(cancel ? "TeamForge did not confirm cancellation yet." : "TeamForge did not confirm the pause/resume command.",
+            {
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_timeout", "Invalid publisher trust. Cancellation timed out; verify project state.");
+                else ShowFailure(cancel ? "TeamForge did not confirm cancellation yet." : "TeamForge did not confirm the pause/resume command.",
                     "control_timeout", "The runtime control request timed out.");
+            }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException)
         {
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
-                ShowFailure("TeamForge could not confirm the receive control request.", "receive_control_failed",
+            {
+                if (cancel && _invalidTrustChallenge)
+                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation channel failed; verify project state.");
+                else ShowFailure("TeamForge could not confirm the receive control request.", "receive_control_failed",
                     cancel ? "The runtime control channel failed during cancellation." : exception.Message);
+            }
         }
         finally
         {
@@ -655,13 +713,15 @@ public partial class MainWindow : Window
 
     private void ChooseDestination_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
+        var context = _unityProjectContext;
         var dialog = new OpenFolderDialog
         {
             Title = "Choose a TeamForge projects folder",
             Multiselect = false,
             InitialDirectory = Directory.Exists(DestinationTextBox.Text) ? DestinationTextBox.Text : _userPaths.DefaultProjectsRoot,
         };
-        if (dialog.ShowDialog(this) != true)
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext))
         {
             return;
         }
@@ -690,7 +750,7 @@ public partial class MainWindow : Window
 
     private void RetryRecovery_Click(object sender, RoutedEventArgs e)
     {
-        if (_runtimeReady && !_receiving)
+        if (CanMutateRecovery && _runtimeReady)
         {
             Receive_Click(sender, e);
         }
@@ -698,6 +758,7 @@ public partial class MainWindow : Window
 
     private void PasteNewInviteRecovery_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
         InvalidateReadyProject();
         _existingVerifiedProject = null;
         InviteTextBox.Clear();
@@ -708,6 +769,7 @@ public partial class MainWindow : Window
 
     private void EnterAccessCodeRecovery_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanMutateRecovery) return;
         AdvancedExpander.IsExpanded = true;
         AccessCodeBox.Clear();
         AccessCodeBox.Focus();
@@ -716,7 +778,7 @@ public partial class MainWindow : Window
 
     private void UseLatestProjectRecovery_Click(object sender, RoutedEventArgs e)
     {
-        if (_runtimeReady && !_receiving)
+        if (CanMutateRecovery && _runtimeReady)
         {
             Receive_Click(sender, e);
         }
@@ -817,8 +879,8 @@ public partial class MainWindow : Window
                 ? null : DisplayBounded(_verifiedServerHost, 256);
             var approved = _confirmTrustForTests is not null
                 ? _confirmTrustForTests(presentation)
-                : new TrustDialog(presentation, verifiedHost) { Owner = this }.ShowDialog() == true;
-            // An old modal dialog can remain open after its receive is retired.
+                : ConfirmTrust(presentation, verifiedHost);
+            // Closing a retired modal unwinds its dispatcher frame asynchronously.
             // Never authorize its challenge on a replacement receive or bridge.
             if (!IsCurrentReceive(epoch) || _cancellingReceive || !ReferenceEquals(bridge, _bridge))
                 return;
@@ -838,19 +900,12 @@ public partial class MainWindow : Window
         catch (InvalidDataException exception)
         {
             if (!IsCurrentReceive(epoch) || _cancellingReceive) return;
+            _invalidTrustChallenge = true;
             ShowFailure(
-                "TeamForge could not confirm publisher trust safely. Receiving was stopped.",
+                "TeamForge received an invalid publisher trust challenge. Cancellation is not yet confirmed.",
                 "trust_challenge_invalid",
                 exception.Message);
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await bridge.SendRequestAsync("cancel", cancellationToken: timeout.Token);
-            }
-            catch (Exception cancelException) when (cancelException is BridgeException or IOException or InvalidOperationException or OperationCanceledException)
-            {
-                if (IsCurrentReceive(epoch)) AppendDiagnostic("trust_cancel_failed");
-            }
+            await SendReceiveControlAsync(cancel: true);
         }
         finally
         {
@@ -858,6 +913,42 @@ public partial class MainWindow : Window
             // old receive's ACK or modal dialog finally completes.
             if (_trustDialogEpoch == epoch) _trustDialogEpoch = null;
         }
+    }
+
+    private void ReportInvalidTrustControl(string code, string message)
+    {
+        // Keep the primary trust failure; secondary outcomes use only local
+        // fixed messages because the working credential has been retired.
+        StatusText.Text = message;
+        AppendDiagnostic(code);
+    }
+
+    private void FinishInvalidTrustReceive(string code, string message)
+    {
+        SetReceiving(false);
+        _diagnosticContext = _diagnosticContext with { TransferState = "trust_failed" };
+        ReportInvalidTrustControl(code, message);
+    }
+
+    private bool ConfirmTrust(TrustPresentation presentation, string? verifiedHost)
+    {
+        var dialog = new TrustDialog(presentation, verifiedHost) { Owner = this };
+        _trustDialog = dialog;
+        try
+        {
+            return dialog.ShowDialog() == true;
+        }
+        finally
+        {
+            if (ReferenceEquals(_trustDialog, dialog)) _trustDialog = null;
+        }
+    }
+
+    private void RetireTrustDialog()
+    {
+        var previous = _trustDialog;
+        _trustDialog = null;
+        previous?.Close();
     }
 
     private void UpdateProgress(JsonElement message)
@@ -893,11 +984,13 @@ public partial class MainWindow : Window
         if (receiving) RetirePreview();
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
+        RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
         _pauseCommandPending = false;
         _cancelCommandPending = false;
         _cancellingReceive = false;
+        _invalidTrustChallenge = false;
         PauseButton.Content = "Pause";
         ReceiveProgress.IsIndeterminate = receiving;
         if (!receiving && _readyProject is not null)
@@ -908,6 +1001,8 @@ public partial class MainWindow : Window
 
         UpdateButtons();
     }
+
+    private bool CanMutateRecovery => !_closing && !_receiving && _unityOperation is null;
 
     private void UpdateButtons()
     {
@@ -925,6 +1020,20 @@ public partial class MainWindow : Window
         RememberCodeForRetriesCheckBox.IsEnabled = interactive && !_receiving;
         OpenUnityButton.IsEnabled = interactive && _readyProject is not null && !_receiving;
         ChooseUnityButton.IsEnabled = interactive && (_readyProject is not null || _existingVerifiedProject is not null) && !_receiving;
+        UpdateExistingRecoveryAction();
+    }
+
+    private void UpdateExistingRecoveryAction()
+    {
+        var available = _offerExistingRecovery && _existingVerifiedProject is not null;
+        OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
+        ChooseUnityRecoveryButton.IsEnabled = CanMutateRecovery && (_readyProject is not null || _existingVerifiedProject is not null);
+        RetryButton.IsEnabled = CanMutateRecovery && _runtimeReady;
+        UseLatestProjectButton.IsEnabled = CanMutateRecovery && _runtimeReady;
+        PasteNewInviteButton.IsEnabled = CanMutateRecovery;
+        EnterAccessCodeButton.IsEnabled = CanMutateRecovery;
+        ChooseShorterLocationButton.IsEnabled = CanMutateRecovery;
     }
 
     private void InvalidateReadyProject()
@@ -935,6 +1044,7 @@ public partial class MainWindow : Window
         ClearPendingAccessCode();
         _readyProject = null;
         _existingVerifiedProject = null;
+        _offerExistingRecovery = false;
         _readyResult = null;
         _explicitlyVerifiedEditor = null;
         _verifiedServerHost = null;
@@ -1078,7 +1188,8 @@ public partial class MainWindow : Window
         PasteNewInviteButton.Visibility = selected.Contains(RecoveryActionKind.PasteNewInvite) ? Visibility.Visible : Visibility.Collapsed;
         EnterAccessCodeButton.Visibility = selected.Contains(RecoveryActionKind.EnterAccessCodeAgain) ? Visibility.Visible : Visibility.Collapsed;
         UseLatestProjectButton.Visibility = selected.Contains(RecoveryActionKind.UseLatestProject) ? Visibility.Visible : Visibility.Collapsed;
-        OpenExistingProjectButton.Visibility = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject) ? Visibility.Visible : Visibility.Collapsed;
+        _offerExistingRecovery = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject);
+        UpdateExistingRecoveryAction();
         ChooseUnityRecoveryButton.Visibility = selected.Contains(RecoveryActionKind.ChooseUnityExecutable) ? Visibility.Visible : Visibility.Collapsed;
         ChooseShorterLocationButton.Visibility = selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation) ? Visibility.Visible : Visibility.Collapsed;
         CopyDiagnosticsRecoveryButton.Visibility = Visibility.Visible;
@@ -1087,6 +1198,8 @@ public partial class MainWindow : Window
     private void ClearFailure()
     {
         FailureBorder.Visibility = Visibility.Collapsed;
+        _offerExistingRecovery = false;
+        UpdateExistingRecoveryAction();
     }
 
     private void Advanced_Expanded(object sender, RoutedEventArgs e)
