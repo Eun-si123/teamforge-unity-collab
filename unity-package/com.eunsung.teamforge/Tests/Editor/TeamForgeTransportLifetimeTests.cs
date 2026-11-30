@@ -118,6 +118,70 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public async Task DisconnectRejectsNewSendsAndSharesOneCloseWhileDrainingFinalFrames()
+        {
+            using (var pair = await LoopbackPair.ConnectAsync())
+            {
+                var received = pair.ReceiveUntilCloseAsync();
+                var closed = 0;
+                pair.Transport.Closed += _ => Interlocked.Increment(ref closed);
+                var gate = SendGate(pair.Transport);
+                await gate.WaitAsync();
+                try
+                {
+                    var final = pair.Transport.SendTextAsync("final lock release", CancellationToken.None);
+                    var closing = pair.Transport.DisconnectAsync(CancellationToken.None);
+                    var repeated = pair.Transport.DisconnectAsync(CancellationToken.None);
+                    var late = pair.Transport.SendTextAsync("late frame", CancellationToken.None);
+                    try
+                    {
+                        // Reject immediately even while the preceding send gate is held.
+                        await Within(late);
+                        Assert.Fail("Send admitted after disconnect began.");
+                    }
+                    catch (InvalidOperationException) { }
+                    gate.Release();
+                    gate = null;
+                    await Within(Task.WhenAll(final, closing, repeated));
+                    await Within(received);
+                    Assert.That(await received, Is.EqualTo(new[] { "final lock release" }));
+                    await Within(pair.Transport.DisconnectAsync(CancellationToken.None));
+                    pair.Transport.Dispose();
+                    Assert.That(Volatile.Read(ref closed), Is.EqualTo(1));
+                }
+                finally
+                {
+                    gate?.Release();
+                    _ = ObserveFailure(received);
+                }
+            }
+        }
+
+        [Test]
+        public async Task CancelledDisconnectRetiresWaitingSendsAndRepeatedClose()
+        {
+            using (var pair = await LoopbackPair.ConnectAsync())
+            using (var cancellation = new CancellationTokenSource())
+            {
+                var closed = 0;
+                pair.Transport.Closed += _ => Interlocked.Increment(ref closed);
+                var gate = SendGate(pair.Transport);
+                await gate.WaitAsync();
+                try
+                {
+                    var waiting = pair.Transport.SendTextAsync("final frame", CancellationToken.None);
+                    var closing = pair.Transport.DisconnectAsync(cancellation.Token);
+                    var repeated = pair.Transport.DisconnectAsync(CancellationToken.None);
+                    cancellation.Cancel();
+                    await Within(Task.WhenAll(closing, repeated));
+                    await AssertCancelled(waiting);
+                    Assert.That(Volatile.Read(ref closed), Is.EqualTo(1));
+                }
+                finally { gate.Release(); }
+            }
+        }
+
         private static SemaphoreSlim SendGate(ClientWebSocketTransport transport)
         {
             var field = typeof(ClientWebSocketTransport).GetField("_sendGate", BindingFlags.Instance | BindingFlags.NonPublic);
