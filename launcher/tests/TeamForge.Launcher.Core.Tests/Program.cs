@@ -8,6 +8,12 @@ if (args is ["--bridge-fixture", var bridgeMode])
     return;
 }
 
+if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
+{
+    Environment.ExitCode = await VersionProbeTests.RunChildAsync(probeMode, probeRoot);
+    return;
+}
+
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
@@ -41,6 +47,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("refresh cleanup fails closed when source cannot retire", TestRefreshRetirementFailureAsync),
     ("Unity ArgumentList and environment", TestUnityStartInfoAsync),
     ("Unity version capability mismatch rejected", TestUnityCapabilityMismatchAsync),
+    ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
+    ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
