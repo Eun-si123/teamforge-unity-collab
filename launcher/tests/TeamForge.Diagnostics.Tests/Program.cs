@@ -63,7 +63,35 @@ try
         PreviousVerifiedActiveAvailable = true,
     };
 
-    var result = DiagnosticSupportBundle.Create(output, context, history, secret);
+    // The copy destination is also intended for sharing, unlike local UI.
+    const string password = "fixture-password-unlisted";
+    const string apiKey = "fixture-api-key-unlisted";
+    const string manifestSecret = "fixture-sensitive-manifest-identity";
+    const string bareHost = "fixture-private-host.example:5080";
+    history.Add("receive", "fixture_error", $"password={password} apiKey={apiKey}");
+    history.Add("receive", "fixture_error", $"host={bareHost} mail={email} ip={rawIpv6}");
+    context = context with { Endpoint = bareHost, RuntimeManifestIdentity = manifestSecret };
+    var copied = history.BuildCopyBundle(context, secret, manifestSecret);
+    foreach (var forbidden in new[] { secret, email, rawIp, rawIpv6, activePath, managedRoot, stagingPath,
+        endpoint, bareHost, password, apiKey, manifestSecret, "raw-token" })
+        NotContains(copied, forbidden, "copy bundle");
+    True(copied.Contains("peer_http_error", StringComparison.Ordinal), "copy retains stable code");
+    True(copied.Contains("Current Baseline revision: 9", StringComparison.Ordinal), "copy retains revision");
+    var timestamp = copied.Split('\n').Single(line => line.StartsWith("Timestamp UTC: ", StringComparison.Ordinal));
+    True(DateTimeOffset.TryParse(timestamp["Timestamp UTC: ".Length..], out _), "copy retains readable UTC timestamp");
+    // Credential masking precedes truncation and identity abbreviation.
+    var longHistory = new DiagnosticHistory();
+    longHistory.Add("receive", "fixture_error", new string('x', 2000) + " password=" + password);
+    var boundedCopy = longHistory.BuildCopyBundle(context with { ProjectIdentity = manifestSecret }, secret, manifestSecret);
+    NotContains(boundedCopy, password, "bounded copy password");
+    NotContains(boundedCopy, "fixture-sensitive", "abbreviated identity prefix");
+    True(copied.Contains("next=safe", StringComparison.Ordinal), "copy retains safe following line");
+    NotContains(DiagnosticHistory.Redact($"password={password} apiKey={apiKey}"), password, "local password");
+    NotContains(DiagnosticHistory.Redact($"password={password} apiKey={apiKey}"), apiKey, "local API key");
+    True(DiagnosticHistory.Redact(bareHost).Contains(bareHost, StringComparison.Ordinal), "local endpoint retained");
+    // Restore the original structured endpoint for the existing archive assertions.
+    context = context with { Endpoint = endpoint, DetailedErrorMessage = context.DetailedErrorMessage + "\n" + bareHost };
+    var result = DiagnosticSupportBundle.Create(output, context, history, secret, manifestSecret, bareHost);
     True(File.Exists(result.FullPath), "bundle file exists");
     True(result.LengthBytes > 0 && result.LengthBytes < 256 * 1024, "bundle is non-empty and bounded");
 
@@ -94,6 +122,10 @@ try
     var allText = string.Join("\n", manifestText, stateText, summaryText, historyText);
 
     NotContains(allText, secret, "explicit secret");
+    NotContains(allText, password, "unlisted password");
+    NotContains(allText, apiKey, "unlisted API key");
+    NotContains(allText, "fixture-sensitive", "manifest secret prefix");
+    NotContains(allText, bareHost, "known private hostname");
     NotContains(allText, basicCredential, "Basic Authorization credential");
     NotContains(allText, digestCredential, "Digest Proxy-Authorization credential");
     NotContains(allText, cookieCredential, "Cookie session credential");

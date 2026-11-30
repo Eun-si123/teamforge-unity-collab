@@ -426,6 +426,10 @@ jobs:
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
 
+      - name: Verify bounded release archive stream reads
+        shell: pwsh
+        run: ./scripts/test-bounded-archive-read.ps1
+
       - name: Run diagnostics support bundle safety tests
         run: dotnet run --project launcher/tests/TeamForge.Diagnostics.Tests/TeamForge.Diagnostics.Tests.csproj -c Release
 

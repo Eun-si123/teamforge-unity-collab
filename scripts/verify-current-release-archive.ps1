@@ -12,22 +12,7 @@ if (-not [System.IO.File]::Exists($archive)) {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-function Read-ZipJson([System.IO.Compression.ZipArchiveEntry]$Entry, [long]$MaximumBytes, [string]$Label) {
-    if ($Entry.Length -gt $MaximumBytes) { throw "$Label is too large." }
-    $reader = [System.IO.StreamReader]::new($Entry.Open(), [System.Text.Encoding]::UTF8, $true)
-    try { return ($reader.ReadToEnd() | ConvertFrom-Json) }
-    finally { $reader.Dispose() }
-}
-
-function Get-EntrySha256([System.IO.Compression.ZipArchiveEntry]$Entry) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $stream = $Entry.Open()
-    try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "").ToLowerInvariant() }
-    finally {
-        $stream.Dispose()
-        $sha.Dispose()
-    }
-}
+. (Join-Path $PSScriptRoot 'bounded-archive-read.ps1')
 
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
 try {
@@ -77,6 +62,7 @@ try {
         $totalBytes += $entry.Length
         if ($totalBytes -gt 1800MB) { throw "Release ZIP uncompressed total is unexpectedly large." }
 
+        if ($isDirectory) { Assert-EmptyZipDirectory $entry }
         if (-not $isDirectory) {
             $relative = ($parts | Select-Object -Skip 1) -join "/"
             if ([string]::IsNullOrWhiteSpace($relative)) { throw "File cannot be the candidate root itself." }
@@ -156,7 +142,7 @@ try {
         if ([string]$record.path -cne $relative) { throw "Archive path case differs from manifest: $relative" }
         $entry = $files[$relative]
         if ([long]$record.size -ne $entry.Length) { throw "Archive size mismatch: $relative" }
-        $actual = Get-EntrySha256 $entry
+        $actual = Get-BoundedEntrySha256 $entry 500MB
         if ($actual -cne [string]$record.sha256) { throw "Archive hash mismatch: $relative" }
         $actualHashes[$relative] = $actual
     }
