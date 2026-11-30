@@ -226,6 +226,14 @@ internal static class BridgeClientTests
                 using var cancellation = new CancellationTokenSource();
                 var request = fixture.Bridge.SendRequestAsync(queued ? "health" : "hold", cancellationToken: cancellation.Token);
                 Require(PendingCount(fixture.Bridge) == 1, "Cancellation fixture did not register its request.");
+                // Pending registration alone does not mean the frame was sent.
+                // Acquire the gate after the writer to prove WriteLine/Flush finished.
+                if (!queued)
+                {
+                    Require(await writeLock.WaitAsync(Deadline), "Response-only fixture did not finish writing.");
+                    writeLock.Release();
+                    Require(PendingCount(fixture.Bridge) == 1, "Response-only fixture unexpectedly completed.");
+                }
                 cancellation.Cancel();
                 try
                 {
