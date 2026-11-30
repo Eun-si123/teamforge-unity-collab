@@ -196,19 +196,9 @@ function Test-TeamForgeRule([string]$Name, [int]$Port) {
         private static int? RunReadOnlyPowerShell(string script, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
-            if (string.IsNullOrEmpty(system)) return null;
-            var executable = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = executable,
-                Arguments = "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
+            var startInfo = BuildPowerShellStartInfo(
+                Environment.GetFolderPath(Environment.SpecialFolder.System), script, false, true);
+            if (startInfo == null) return null;
             Process process;
             try { process = Process.Start(startInfo); }
             catch (Exception exception) when (exception is Win32Exception || exception is InvalidOperationException || exception is IOException)
@@ -378,6 +368,29 @@ exit 3
             }
         }
 
+        // Resolve only the Windows system executable, never the working directory or PATH.
+        internal static ProcessStartInfo BuildPowerShellStartInfo(
+            string systemDirectory, string script, bool elevated, bool readOnly)
+        {
+            if (string.IsNullOrEmpty(systemDirectory) || !Path.IsPathRooted(systemDirectory))
+                return null;
+            var executable = Path.Combine(systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (!File.Exists(executable)) return null;
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "-NoProfile -NonInteractive -EncodedCommand " +
+                    Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
+                UseShellExecute = elevated,
+                CreateNoWindow = !elevated,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardOutput = readOnly && !elevated,
+                RedirectStandardError = readOnly && !elevated,
+            };
+            if (elevated) startInfo.Verb = "runas";
+            return startInfo;
+        }
+
         private static bool TryRunPowerShell(
             string script,
             bool elevated,
@@ -387,18 +400,12 @@ exit 3
         {
             exitCode = -1;
             error = string.Empty;
-            var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-            var startInfo = new ProcessStartInfo
+            var startInfo = BuildPowerShellStartInfo(
+                Environment.GetFolderPath(Environment.SpecialFolder.System), script, elevated, false);
+            if (startInfo == null)
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encoded}",
-                UseShellExecute = elevated,
-                CreateNoWindow = !elevated,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            };
-            if (elevated)
-            {
-                startInfo.Verb = "runas";
+                error = "Windows system PowerShell is unavailable.";
+                return false;
             }
             try
             {

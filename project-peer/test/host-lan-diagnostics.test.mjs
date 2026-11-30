@@ -34,6 +34,9 @@ test("Windows Host LAN scripts inspect exact mocked interfaces and firewall scop
         public static string Rules() { return TeamForgeWindowsFirewall.BuildDiagnosticRuleProbeScript(5080, 53781); }
         public static string UnboundSeed() { return TeamForgeWindowsFirewall.BuildDiagnosticRuleProbeScript(5080, 0); }
         public static string LegacyRules() { return TeamForgeWindowsFirewall.BuildProbeScript(5080, 53781); }
+        public static System.Diagnostics.ProcessStartInfo StartInfo(string system, bool elevated, bool readOnly) {
+          return TeamForgeWindowsFirewall.BuildPowerShellStartInfo(system, "exit 0", elevated, readOnly);
+        }
       }
     }\n`);
     await writeFile(driver, fixtureScript);
@@ -45,6 +48,7 @@ test("Windows Host LAN scripts inspect exact mocked interfaces and firewall scop
       "-Stub", stub, "-Proxy", proxy,
     ], { timeout: 115_000, maxBuffer: 1024 * 1024, windowsHide: true });
     assert.match(stdout, /RESULT 28 mocked script cases passed/u);
+    assert.match(stdout, /RESULT trusted PowerShell start-info checks passed/u);
     // The fixture substitutes every queried cmdlet before executing generated
     // scripts in child PowerShell processes. No real firewall or network state
     // is queried, changed, or used as physical-connectivity evidence.
@@ -57,6 +61,23 @@ const fixtureScript = String.raw`param([string]$Firewall, [string]$Model, [strin
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Add-Type -Path @($Firewall, $Model, $Stub, $Proxy) -ErrorAction Stop
+# Inspect actual launch configuration only; do not start or elevate PowerShell here.
+$system = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+if ($IsWindows) {
+    $expected = Join-Path $system 'WindowsPowerShell/v1.0/powershell.exe'
+    foreach ($elevated in @($false, $true)) {
+        $info = [EunSung.TeamForge.LanProbeFixture]::StartInfo($system, $elevated, $false)
+        if ($null -eq $info -or $info.FileName -ne $expected -or $info.UseShellExecute -ne $elevated) { throw 'Untrusted PowerShell launch configuration' }
+        if ($elevated -and $info.Verb -ne 'runas') { throw 'Missing UAC verb' }
+        if ($info.RedirectStandardOutput -or $info.RedirectStandardError) { throw 'Unexpected mutation output redirection' }
+    }
+    $read = [EunSung.TeamForge.LanProbeFixture]::StartInfo($system, $false, $true)
+    if ($null -eq $read -or $read.FileName -ne $expected -or $read.UseShellExecute -or !$read.RedirectStandardOutput -or !$read.RedirectStandardError) { throw 'Unexpected read-only launch configuration' }
+}
+foreach ($bad in @('', 'relative', (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())))) {
+    if ($null -ne [EunSung.TeamForge.LanProbeFixture]::StartInfo($bad, $true, $false)) { throw 'Missing system executable was accepted' }
+}
+Write-Output 'RESULT trusted PowerShell start-info checks passed'
 $profile = [EunSung.TeamForge.LanProbeFixture]::Profile()
 $rules = [EunSung.TeamForge.LanProbeFixture]::Rules()
 $unbound = [EunSung.TeamForge.LanProbeFixture]::UnboundSeed()

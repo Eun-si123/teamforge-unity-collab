@@ -637,7 +637,15 @@ namespace EunSung.TeamForge
                 }
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB"] = "1";
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB_ROLE"] = role ?? string.Empty;
-                Process.Start(startInfo);
+                // Dispose the local process wrapper, not the independent clone Editor.
+                using (var process = Process.Start(startInfo))
+                {
+                    if (process == null)
+                    {
+                        error = "Unity clone process did not start.";
+                        return false;
+                    }
+                }
                 error = string.Empty;
                 return true;
             }
