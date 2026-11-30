@@ -8,6 +8,12 @@ if (args is ["--bridge-fixture", var bridgeMode])
     return;
 }
 
+if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
+{
+    Environment.ExitCode = await VersionProbeTests.RunChildAsync(probeMode, probeRoot);
+    return;
+}
+
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
@@ -41,6 +47,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("refresh cleanup fails closed when source cannot retire", TestRefreshRetirementFailureAsync),
     ("Unity ArgumentList and environment", TestUnityStartInfoAsync),
     ("Unity version capability mismatch rejected", TestUnityCapabilityMismatchAsync),
+    ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
+    ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
@@ -155,6 +163,22 @@ static Task TestPathContainmentAsync()
     True(PathSafety.IsContainedBy(Path.Combine(parent, "child"), parent));
     False(PathSafety.IsContainedBy(parent, parent));
     False(PathSafety.IsContainedBy(parent + "-evil", parent));
+    True(PathSafety.IsContainedBy(Path.Combine(parent, "child"), parent + Path.DirectorySeparatorChar));
+    var root = Path.GetPathRoot(parent)!;
+    True(PathSafety.IsContainedBy(parent, root));
+    False(PathSafety.IsContainedBy(root, root));
+    Throws<InvalidDataException>(() => PathSafety.NormalizeAbsolute(root, "Managed root"));
+    if (OperatingSystem.IsWindows())
+    {
+        True(PathSafety.IsContainedBy(@"C:\Assets\Scene.unity", @"C:\"));
+        True(PathSafety.IsContainedBy(@"C:\Assets\Scene.unity", "C:/"));
+        False(PathSafety.IsContainedBy(@"D:\Assets", @"C:\"));
+        True(PathSafety.IsContainedBy(@"\\server\share\Assets", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share-other\Assets", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share\", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share\", @"\\server\share"));
+        False(PathSafety.IsContainedBy(@"\\server\share", @"\\server\share\"));
+    }
     return Task.CompletedTask;
 }
 
@@ -499,6 +523,37 @@ static async Task TestHandoffTamperRejectedAsync()
     var handoff = fixture.Result.RootElement.GetProperty("handoffPath").GetString()!;
     await File.AppendAllTextAsync(handoff, "tamper");
     await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement));
+
+    foreach (var invalidJson in new[] { "{", "{\"fixture-sensitive\":", "{\"schemaVersion\":1,}" })
+    {
+        await File.WriteAllTextAsync(handoff, invalidJson);
+        var hash = await PathSafety.Sha256FileAsync(handoff);
+        using var matchingResult = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            activePath = fixture.ActivePath,
+            unityVersion = "6000.0.65f1",
+            handoffPath = handoff,
+            handoffSha256 = hash,
+        }));
+        try
+        {
+            await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, matchingResult.RootElement);
+            throw new Exception("Malformed matching-hash handoff was accepted.");
+        }
+        catch (InvalidDataException exception)
+        {
+            Equal("The guest handoff contains invalid JSON.", exception.Message);
+        }
+
+        var malformed = new VerifiedActiveProject(fixture.ManagedRoot, fixture.ActivePath,
+            "6000.0.65f1", handoff, hash, fixture.StateRoot);
+        await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(malformed));
+        True(File.Exists(handoff));
+        Equal(0, Directory.GetFiles(Path.GetDirectoryName(handoff)!, "unity-launch-*.json").Length);
+    }
+    await File.WriteAllTextAsync(handoff, fixture.OriginalHandoffJson);
+    var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(fixture.ActivePath, verified.ActivePath);
 }
 
 static async Task TestStaleHandoffRefreshAsync()
