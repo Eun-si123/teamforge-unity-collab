@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private bool _closingAfterCleanup;
     // A previous receive's pending trust ACK must not block replacement work.
     private long? _trustDialogEpoch;
+    private TrustDialog? _trustDialog;
     // Private deterministic WPF test seam; production always uses TrustDialog.
     private Func<TrustPresentation, bool>? _confirmTrustForTests = null;
     private PreviewOperation? _previewOperation;
@@ -158,6 +159,7 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
+        RetireTrustDialog();
         SetProjectUpdateReview(null);
         RetirePreview();
         var unityOperation = _unityOperation;
@@ -586,6 +588,7 @@ public partial class MainWindow : Window
         {
             _cancelCommandPending = true;
             _cancellingReceive = true;
+            RetireTrustDialog();
             SetProjectUpdateReview(null);
             ClearPendingAccessCode();
             _diagnosticContext = _diagnosticContext with { TransferState = "cancelling" };
@@ -817,8 +820,8 @@ public partial class MainWindow : Window
                 ? null : DisplayBounded(_verifiedServerHost, 256);
             var approved = _confirmTrustForTests is not null
                 ? _confirmTrustForTests(presentation)
-                : new TrustDialog(presentation, verifiedHost) { Owner = this }.ShowDialog() == true;
-            // An old modal dialog can remain open after its receive is retired.
+                : ConfirmTrust(presentation, verifiedHost);
+            // Closing a retired modal unwinds its dispatcher frame asynchronously.
             // Never authorize its challenge on a replacement receive or bridge.
             if (!IsCurrentReceive(epoch) || _cancellingReceive || !ReferenceEquals(bridge, _bridge))
                 return;
@@ -860,6 +863,27 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool ConfirmTrust(TrustPresentation presentation, string? verifiedHost)
+    {
+        var dialog = new TrustDialog(presentation, verifiedHost) { Owner = this };
+        _trustDialog = dialog;
+        try
+        {
+            return dialog.ShowDialog() == true;
+        }
+        finally
+        {
+            if (ReferenceEquals(_trustDialog, dialog)) _trustDialog = null;
+        }
+    }
+
+    private void RetireTrustDialog()
+    {
+        var previous = _trustDialog;
+        _trustDialog = null;
+        previous?.Close();
+    }
+
     private void UpdateProgress(JsonElement message)
     {
         var progress = ReceiveProgressPresentation.FromMessage(message);
@@ -893,6 +917,7 @@ public partial class MainWindow : Window
         if (receiving) RetirePreview();
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
+        RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
         _pauseCommandPending = false;
