@@ -1,0 +1,55 @@
+"""Test resolved Compose security policy without building or starting containers."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+COMPOSE = Path(__file__).resolve().parents[1] / "server" / "compose.yaml"
+
+
+class ComposeDefaults(unittest.TestCase):
+    def config(self, **settings):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("TEAMFORGE_", "COMPOSE_"))}
+        env.update(settings)
+        with tempfile.TemporaryDirectory() as tmp:
+            return subprocess.run(
+                ["docker", "compose", "--env-file", os.devnull,
+                 "-f", str(COMPOSE), "config", "--format", "json"],
+                cwd=tmp, env=env, capture_output=True, text=True, check=False)
+
+    def service(self, **settings):
+        result = self.config(**settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["services"]["teamforge-server"]
+
+    def test_requires_explicit_credential(self):
+        for settings in ({}, {"TEAMFORGE_AUTH_TOKEN": ""}):
+            result = self.config(**settings)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("TEAMFORGE_AUTH_TOKEN", result.stderr)
+
+    def test_loopback_and_least_privilege(self):
+        service = self.service(TEAMFORGE_AUTH_TOKEN="public-test-fixture")
+        port, = service["ports"]
+        self.assertEqual(port["host_ip"], "127.0.0.1")
+        self.assertEqual(str(port["published"]), "5080")
+        self.assertEqual(port["target"], 5080)
+        self.assertEqual(service["environment"]["TEAMFORGE_AUTH_TOKEN"], "public-test-fixture")
+        self.assertTrue(service["read_only"])
+        self.assertIn("ALL", service["cap_drop"])
+        self.assertIn("no-new-privileges:true", service["security_opt"])
+
+    def test_explicit_lan_and_port(self):
+        service = self.service(TEAMFORGE_AUTH_TOKEN="public-test-fixture",
+                               TEAMFORGE_PUBLISH_HOST="192.0.2.10", TEAMFORGE_PORT="6080")
+        port, = service["ports"]
+        self.assertEqual(port["host_ip"], "192.0.2.10")
+        self.assertEqual(str(port["published"]), "6080")
+        self.assertEqual(port["target"], 5080)
+
+
+if __name__ == "__main__":
+    unittest.main()
