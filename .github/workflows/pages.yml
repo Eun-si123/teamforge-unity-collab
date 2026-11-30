@@ -288,6 +288,7 @@ jobs:
           python3 -m json.tool .pages-site/repository-manifest.json >/dev/null
           python3 scripts/verify-agent-site.py . .pages-site
           python3 scripts/verify-site-experience.py .pages-site
+          python3 -m unittest discover -s scripts -p test_site_utf8.py
           python3 -m unittest discover -s scripts -p test_doc_markdown.py
           python3 -m unittest discover -s scripts -p test_select_indexnow_urls.py
           python3 -m unittest discover -s scripts -p test_repo_traffic_snapshot.py
