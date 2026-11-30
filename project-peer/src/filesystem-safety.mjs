@@ -11,6 +11,14 @@ const WINDOWS_LOCAL_ROOT = /^[A-Za-z]:\\$/u;
 const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const WINDOWS_INVALID_SEGMENT = /[<>:"|?*]/u;
 
+// Lexical containment includes equality; callers requiring a strict child
+// retain their own equality rejection. This is not a realpath or link check.
+export function isPathInsideOrEqual(parent, child, pathApi = path) {
+  const relative = pathApi.relative(parent, child);
+  return relative === "" || (!relative.startsWith(`..${pathApi.sep}`) && relative !== ".." &&
+    !pathApi.isAbsolute(relative));
+}
+
 // Syntactic Windows gate: transfer destinations must be ordinary local-drive
 // paths with segments that Windows will not reinterpret or alias unexpectedly.
 export function assertOrdinaryLocalPathSyntax(destination, {

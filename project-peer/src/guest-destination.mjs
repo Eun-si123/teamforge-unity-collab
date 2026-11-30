@@ -13,6 +13,7 @@ import path from "node:path";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 import {
+  isPathInsideOrEqual as isInside,
   assertNoRedirectedDirectorySegments,
   assertOrdinaryLocalPathSyntax,
   canonicalizeThroughExistingDirectory,
@@ -38,12 +39,6 @@ const MAXIMUM_PROJECT_IDENTITY_FENCE_BYTES = 4_096;
 function exactKeys(value, expected) {
   return value && typeof value === "object" && !Array.isArray(value) &&
     JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort());
-}
-
-function isInside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." &&
-    !path.isAbsolute(relative));
 }
 
 function validateDestinationText(destinationRoot) {
