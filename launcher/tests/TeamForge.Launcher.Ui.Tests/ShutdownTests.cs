@@ -30,6 +30,12 @@ internal static class ShutdownTests
         {
             using var document = JsonDocument.Parse(line);
             var type = document.RootElement.GetProperty("type").GetString();
+            if ((type == "health" && args[4] == "hold-health") ||
+                (type == "hold" && args[4] == "hold-request"))
+            {
+                shutdown.Set(); // Prove the child received the complete frame.
+                continue;
+            }
             if (type == "health" && args[4] != "hold-health")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -761,13 +767,14 @@ internal static class ShutdownTests
 
     public static void PendingRequestAndInput(Action pump)
     {
-        using var fixture = new Fixture(pump);
+        using var fixture = new Fixture(pump, holdRequest: true);
         var input = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
         ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
         SetField(fixture.Window, "_runtimeReady", true);
         input.Password = "public-synthetic-shutdown-code";
         SetField(fixture.Window, "_pendingAccessCode", input.Password);
         var pending = fixture.Bridge.SendRequestAsync("hold");
+        fixture.WaitForHeldFrame();
         fixture.Window.Close();
         fixture.WaitForShutdown();
         WaitUntil(() => pending.IsCompleted, pump, "Pending bridge request did not settle.");
@@ -879,6 +886,7 @@ internal static class ShutdownTests
         var initialization = Initialize(fixture.Window,
             () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ => fixture.Bridge);
         Require(!initialization.IsCompleted, "Synthetic child must hold the health request.");
+        fixture.WaitForHeldFrame();
         fixture.Window.Close();
         fixture.WaitForShutdown();
         WaitUntil(() => initialization.IsCompleted, pump, "Startup health did not settle during close.");
@@ -1011,7 +1019,7 @@ internal static class ShutdownTests
         public int ClosedCount { get; private set; }
         public bool ChildExited => _observer.HasExited;
 
-        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null)
+        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null, bool holdRequest = false)
         {
             _pump = pump;
             var prefix = "Local\\TeamForge.Ui.Shutdown." + Guid.NewGuid().ToString("N");
@@ -1027,7 +1035,7 @@ internal static class ShutdownTests
                 RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             };
             foreach (var arg in new[] { "--shutdown-fixture", prefix + ".ready", prefix + ".shutdown",
-                         prefix + ".release", invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
+                         prefix + ".release", invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdRequest ? "hold-request" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
                              : refuseCommittingCancel ? "refuse-committing-cancel" : rejectControl ? "reject-control" : holdInspection ? "hold-inspection"
                              : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate" }) info.ArgumentList.Add(arg);
             if (holdTrust) info.ArgumentList.Add(prefix + ".release-trust-second");
@@ -1061,6 +1069,15 @@ internal static class ShutdownTests
 
         public void WaitForShutdown() =>
             Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Graceful shutdown frame did not reach the child.");
+
+        public void WaitForHeldFrame()
+        {
+            Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Held frame did not reach the child.");
+            _shutdown.Reset();
+            var gate = (SemaphoreSlim)typeof(BridgeClient).GetField("_writeLock", PrivateInstance)!.GetValue(Bridge)!;
+            Require(gate.Wait(TimeSpan.FromSeconds(8)), "Held frame did not finish flushing.");
+            gate.Release();
+        }
 
         public void Release() => _release.Set();
 
