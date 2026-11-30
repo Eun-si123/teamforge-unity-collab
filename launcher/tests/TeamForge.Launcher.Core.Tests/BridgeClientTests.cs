@@ -226,6 +226,14 @@ internal static class BridgeClientTests
                 using var cancellation = new CancellationTokenSource();
                 var request = fixture.Bridge.SendRequestAsync(queued ? "health" : "hold", cancellationToken: cancellation.Token);
                 Require(PendingCount(fixture.Bridge) == 1, "Cancellation fixture did not register its request.");
+                // Pending registration alone does not mean the frame was sent.
+                // Acquire the gate after the writer to prove WriteLine/Flush finished.
+                if (!queued)
+                {
+                    Require(await writeLock.WaitAsync(Deadline), "Response-only fixture did not finish writing.");
+                    writeLock.Release();
+                    Require(PendingCount(fixture.Bridge) == 1, "Response-only fixture unexpectedly completed.");
+                }
                 cancellation.Cancel();
                 try
                 {
@@ -241,6 +249,72 @@ internal static class BridgeClientTests
             finally { if (queued) writeLock.Release(); }
             using var timeout = new CancellationTokenSource(Deadline);
             await fixture.Bridge.SendRequestAsync("health", cancellationToken: timeout.Token);
+        }
+    }
+
+    private sealed class InterruptedInput(bool blockFlush) : Stream
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Writes { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override void Write(byte[] buffer, int offset, int count) => Writes++;
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            Writes++;
+            if (!blockFlush)
+            {
+                Entered.TrySetResult();
+                await Task.Delay(System.Threading.Timeout.Infinite, token);
+            }
+        }
+        public override async Task FlushAsync(CancellationToken token)
+        {
+            if (blockFlush)
+            {
+                Entered.TrySetResult();
+                await Task.Delay(System.Threading.Timeout.Infinite, token);
+            }
+        }
+    }
+
+    public static async Task InterruptedFrameAsync()
+    {
+        foreach (var blockFlush in new[] { false, true })
+        {
+            using var input = new InterruptedInput(blockFlush);
+            await using var fixture = new Fixture("healthy", controlledInput: input);
+            using var cancellation = new CancellationTokenSource();
+            using var queuedTimeout = new CancellationTokenSource(Deadline);
+            var active = fixture.Bridge.SendRequestAsync("inspect",
+                new Dictionary<string, object?> { ["fixture"] = new string('x', 65536) }, cancellation.Token);
+            await input.Entered.Task.WaitAsync(Deadline);
+            var queued = fixture.Bridge.SendRequestAsync("health", cancellationToken: queuedTimeout.Token);
+            cancellation.Cancel();
+            try
+            {
+                await active.WaitAsync(Deadline);
+                throw new InvalidOperationException("Interrupted request unexpectedly succeeded.");
+            }
+            catch (OperationCanceledException exception)
+            {
+                Require(exception.CancellationToken == cancellation.Token, "Caller cancellation lost its token.");
+            }
+            var failure = await ExpectBridgeFailureAsync(queued);
+            Require(failure.Code == "runtime_protocol_error", "Queued writer must observe interrupted transport failure.");
+            var writes = input.Writes;
+            var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health"));
+            Require(retry.Code == failure.Code && input.Writes == writes, "Retired transport accepted another frame.");
+            Require(PendingCount(fixture.Bridge) == 0, "Interrupted frame left pending requests.");
+            await fixture.Bridge.DisposeAsync().AsTask().WaitAsync(Deadline);
+            Require(input.Writes == writes, "Shutdown appended a frame to an uncertain stream.");
         }
     }
 
@@ -290,11 +364,12 @@ internal static class BridgeClientTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly StreamReader? _originalOutput;
+        private readonly StreamWriter? _originalInput;
         private readonly AnonymousPipeClientStream? _outputWriter;
         public Process Process { get; }
         public BridgeClient Bridge { get; }
 
-        public Fixture(string mode, bool controlledOutput = false)
+        public Fixture(string mode, bool controlledOutput = false, Stream? controlledInput = null)
         {
             var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable is unavailable.");
             var info = new ProcessStartInfo(executable)
@@ -320,6 +395,12 @@ internal static class BridgeClientTests
                 _outputWriter = new AnonymousPipeClientStream(PipeDirection.Out, output.ClientSafePipeHandle);
                 typeof(Process).GetField("_standardOutput", PrivateInstance)!.SetValue(Process, new StreamReader(output));
             }
+            if (controlledInput is not null)
+            {
+                _originalInput = Process.StandardInput;
+                typeof(Process).GetField("_standardInput", PrivateInstance)!.SetValue(Process,
+                    new StreamWriter(controlledInput, new UTF8Encoding(false), 1024, leaveOpen: true));
+            }
             // Production Start still requires a pinned verified Runtime layout.
             Bridge = (BridgeClient)typeof(BridgeClient).GetConstructor(PrivateInstance, null,
                 new[] { typeof(Process) }, null)!.Invoke(new object[] { Process });
@@ -334,6 +415,7 @@ internal static class BridgeClientTests
             {
                 _outputWriter?.Dispose();
                 _originalOutput?.Dispose();
+                _originalInput?.Dispose();
             }
         }
     }
