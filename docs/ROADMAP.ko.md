@@ -43,6 +43,36 @@ TeamForge는 대체로 다음 원칙 순서로 개발합니다.
 
 기존 [개발 우선순위](#개발-우선순위)를 약화시키지 않으면서 **모든 중요한 품질을 함께 검토**하기 위한 기준입니다. 실제 구조는 [architecture.md](architecture.md), 현재 기능과 실기기 검증 상태는 [STATUS.ko.md](STATUS.ko.md), 정확한 패키지·프로토콜 선택은 `release-contract.json`이 관리합니다. 완료된 Phase를 다시 열거나 NAT 자동 연결, WebSocket over HTTP/2·3, WP6 Component 동기화, 전체 오프라인 협업, 영구 Session 복구가 구현된 것으로 취급하지 않습니다.
 
+## 상위 제품 로드맵 — 일반 Unity 작업 그대로 공동 편집 (2026-12-01)
+
+**사용자 승인 방향:** 일반 Unity 메뉴, Hierarchy, Inspector, Asset 도구를 평소처럼 사용하면서 멀티플레이처럼 협업하도록 한다. TeamForge 전용 대체 기능 사용을 강요하지 않는다. 내장 및 사용자 정의 작업 흐름을 폭넓게 지원하되 모든 내부 Editor·Runtime 상태를 보장하지 않는다. 로컬 작업을 보존하고 실시간 동기화, 검증된 저장/게시 동기화, 로컬 전용, 미지원 상태를 명확히 구분한다.
+
+기존 Authority, Identity, Revision, Lock, Recovery, RemoteApplyScope, Project Peer 기반을 재사용한다. 하나의 직렬화 방식이나 전면 재작성 대신 작은 공통 타입 기반 변경 계약, 의미별 어댑터, 검증된 파일 전송을 비교한다. 각 작업의 식별·스키마·권한·의존성·순서·재시도·부수효과·복구를 검증한다. 어댑터나 범용 API 자체는 지원 증거가 아니다. 대표적인 실제 종단 간 기능부터 검증하고 지원 범위를 확대한다.
+
+| 단계 | 사용자 기능 및 범위 | 완료 및 실패 검증 기준 |
+| --- | --- | --- |
+| 01 · 기존 기반 완성 | M1–M5 통합, 일반 Unity 편집, 서명된 Project 갱신, 기존 Active와 확정/미확정 작업 보존. | 실제 Editor/Coordinator/Peer 통합, Durable epoch 전환, Guest 검토/활성화, 롤백, 오래된 Revision, 중단·재시작 검증. 실기기/패키지 검증은 실행 전 완료 처리 금지. |
+| 02 · 공통 협업 코어 | 공통 타입 기반 속성·구조 작업, 안정적 Object/Component 식별, 참조 해결, Authority/Revision, 자신의 조건부 Undo와 복구. | 기존 Collider 외 다른 내장 및 사용자 정의 Component를 실제 Editor와 서버에서 검증. 스키마·타입·참조 불일치, 중복/오래된 명령, 지연 이벤트 루프, 부분 적용 거부/복구와 기존 동작 보존. |
+| 03 · 일반 Unity 공동 편집 | 일반 Inspector, Component 수명주기, 객체 생성·복제·삭제, 다중 선택, 검증된 배열·참조, M6 다중 Scene 및 M7/M8 속성 범위. | 작업/타입/버전별 지원표, 저장·재오픈, 늦은 참가, 충돌, 동일 타입 복수 Component, 누락 참조, 다중 객체 원자적 승인 및 Editor 적용 복구, Scene 간 Identity 이전 검증. |
+| 04 · 프로젝트 전체 협업 | Asset과 .meta/GUID, Prefab 배치/Override/Variant, Script, Package, ProjectSettings, 컴파일/Reload 조율. M5 선행 작업 완료 및 M7/M8 확대. | 서명된 변경 바이트·의존성, 안전한 Staging/활성화, 기준 버전 일치, Dirty 작업 충돌 보호, 실행 가능 Script/Package의 명시적 신뢰, Import/Compile/Reload 실패와 롤백/재개. 부분 Revision의 완료 광고 금지. |
+| 05 · 전문 편집 기능 확대 | Terrain, Tilemap, Animation/Animator, Timeline, UI, Lighting/NavMesh, Shader/VFX/Visual 그래프 및 외부 도구. 공통 경로·의미별 어댑터·저장 Asset 경로 활용. | 지원을 주장하는 기능별 실제 일반 작업 흐름, 수렴, 의존 Asset/참조 무결성, 동시 편집 및 복구. 사용자 필요 우선, 임의 기능 개수나 모든 기능 호환 보장 금지. |
+| 06 · 사용성 및 연결 | U1/U2/N: 쉬운 Host/Guest, 범위 제한·폐기 가능한 초대, 진단, 자가 운영/직접/VPN 및 선택적 인증 Relay, 검색 가능한 설정과 Auto/사용자 지정/수동 및 실제 적용값. | 신규 사용자 일반 Unity 작업 흐름, 초대 만료/폐기, 재접속, 연결 실패, 이기종 환경, 잘못된 설정, 권한 및 안전한 재시작. 관리형 서비스 강제 금지. |
+| 07 · 집중 안정화 및 유지보수 | 전 제품 버그 탐색·재현·패치, 근거 있는 리팩터링, 중복·불일치·기술 부채, 의존성·빌드·CI·문서 유지보수, 보안, 수명주기, 자원 누수, UX/오류 복구. | 위험도순 발견 사항, 변경 전후 회귀 증거, 가능한 독립 리뷰, 예외·동시성·복구 검증, 의도한 지원 범위에 치명적 손실/보안/정확성 차단 요인 없음. 남은 위험 기록. 임의 버그 건수 목표나 재작성 자체를 목표로 하지 않음. |
+| 08 · 본격 성능 및 확장성 개선 | 실제 작업 프로파일링, CPU/GC/I/O·지연 감소, 적응형 로컬/네트워크 동시성, 메모리·저장공간 예산, 대용량 메타데이터. | 동일 조건 변경 전후 비교, 응답성·처리량·메모리/디스크·실패 동작 검증, 사용자 설정 가능한 안전한 기본값, 무결성/내구성 유지. [#814](https://github.com/Eun-si123/teamforge-unity-collab/issues/814) 및 연결 이슈 참고. |
+| 09 · 통합 검증 및 배포 | 정확한 패키지, 실제 Windows 다중 Editor 및 지원 플랫폼, 설치/업데이트/제거, 재접속, 장시간·다양한 환경 검증, 지원 범위 내 배포. | 실제 배포 파일 식별과 현장 증거, 회귀/복구 검증표, 미지원 범위 명시, 필수 검증 미완료 시 승격 금지. 현재 준비 상태는 STATUS가 관리. |
+
+**진행 원칙:** 01–05의 기능 기반을 본격 성능 튜닝보다 우선한다. 07은 기능·사용성 개발 후 집중 검토하는 단계이며, 이미 확인된 버그·데이터 손실·보안·필수 리팩터링·테스트를 미루는 이유가 아니다. U1/U2/N, 독립 플랫폼 작업, 검증·유지보수는 병행 가능하다. 구조적 확장성 선행 조건(제한된 서명 메타데이터 처리, 기능 협상, 스키마/Identity 진화 등)은 필요한 시점에 해결한다. 전체 설정 재작성, 특정 제어기 또는 모든 현장 검증을 독립 기능 개발의 일률적 선행 조건으로 삼지 않는다. 08은 본격 튜닝 단계이며 실제 기능/신뢰성 차단 요인을 해결하거나 명시적 우선순위가 있는 경우만 앞당긴다. 09는 배포 검증 조건이지 배포 약속이나 중간 테스트 후보 금지가 아니다. 단계 수와 의존 관계는 증거에 따라 재평가한다.
+
+**자료 조사에서 도출한 설계 검증 조건 (구현 완료 주장이 아님):**
+- Unity 6.3 LTS [ObjectChangeEvents](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/ObjectChangeEvents-changesPublished.html)는 Undo 추적 변경 중심이지 모든 변경 기록이 아니다. 변경 추적과 재조사를 병행하고 직접 Script/Custom Editor 변경, 지연 콜백을 시험한다.
+- [SerializedObject](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/serializedobject)는 범용 필드 편집 API지만 Setter 검증을 우회하고 다중 대상 읽기에서 첫 대상 값만 반환할 수 있다. 타입 스키마, 개별 값과 적용 결과를 검증한다. [OnValidate](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/MonoBehaviour.OnValidate.html)는 격리 경계가 아니다. 부수효과를 시험하고 불일치 시 거부/복구한다. 임의 Reflection 호출이나 서버 승인만으로 실제 Unity 적용을 가정하지 않는다.
+- [GlobalObjectId](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/GlobalObjectId.html)는 Scene 식별 제약이 있다. 논리 ID와 명시적 Scene 간 이전을 유지한다. [Prefab 기록](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/PrefabUtility.RecordPrefabInstancePropertyModifications.html)은 인스턴스/Asset 의미가 맞아야 한다. 구조 작업과 단순 속성 패치를 구분하고 저장 결과를 검증한다.
+- Unity [Asset Database refresh](https://docs.unity3d.com/6000.3/Documentation/Manual/AssetDatabaseRefreshing.html)는 컴파일/Import/Reload를 포함한다. Revision·세대 검증과 복구/재스냅샷을 사용하고 Reload를 넘는 무제한 메모리 큐에 의존하지 않는다. Script/Package는 실행될 수 있으므로 해시 검증과 별도로 신뢰를 확인한다.
+- Epic [Multi-User Editing](https://dev.epicgames.com/documentation/en-us/unreal-engine/multi-user-editing-overview-for-unreal-engine)은 실시간 트랜잭션과 저장 Asset을 구분하고 동일 출발 데이터를 요구한다. 의미별 동기화 경로 비교 근거이지 Unreal 복제나 모든 Unity 기능 실시간 지원의 증명은 아니다.
+- 실제 지원은 작업 흐름·연산·환경·증거별 기록한다. 임의 프로젝트 크기, Worker 개수, 50ms 배치 강제를 피하되 자원 상한과 필수 안전 검증을 유지한다. [#812](https://github.com/Eun-si123/teamforge-unity-collab/issues/812), [#813](https://github.com/Eun-si123/teamforge-unity-collab/issues/813), #814에서 설정/적응 정책 및 실험을 추적한다. Runtime/Play Mode 시뮬레이션과 비직렬화 외부 확장 상태는 별도 연구 영역이다.
+
+아래 기존 마일스톤과 연구는 세부 개발 과제 및 역사적 맥락으로 유지한다. 위 상위 방향을 대체하거나 구현 완료를 의미하지 않는다. 실제 상태는 [STATUS.ko.md](STATUS.ko.md)를 확인한다.
+
 ## 지금 — 배포 후보 검증과 Component/Project 통합 협업 확장
 
 ### 선택한 배포 후보의 검증과 남은 실기기 과제 완료
@@ -62,7 +92,7 @@ TeamForge는 대체로 다음 원칙 순서로 개발합니다.
 
 현재 정확한 Evidence와 남은 Release gate의 상세 내용은 이 Roadmap이 아니라 [STATUS.ko.md](STATUS.ko.md)가 소유합니다.
 
-### 승인된 기능 마일스톤: 실제 Collider 공동 편집에서 Project 협업으로
+### 기존 M1–M8 세부 마일스톤: 실제 Collider 공동 편집에서 Project 협업으로
 
 첫 목표는 **저장된 non-Prefab Scene의 Box/SphereCollider를 두 Editor에서
 계속 편집하고, 충돌·Undo·재접속 후에도 수렴시키는 것**입니다. Windows LAN,
