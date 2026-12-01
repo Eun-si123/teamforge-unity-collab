@@ -11,7 +11,7 @@
             <TextBox x:Name="RequestBox" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="4096"
                      Height="150" VerticalScrollBarVisibility="Auto"/>
             <StackPanel x:Name="CopyOptions" Visibility="Collapsed" Margin="0,10,0,0">
-                <TextBlock Text="Signed version to copy"/>
+                <TextBlock x:Name="VersionLabel" Text="Signed version to copy"/>
                 <ComboBox x:Name="TargetSideBox" Margin="0,5,0,0">
                     <ComboBoxItem Content="Previous version"/>
                     <ComboBoxItem Content="Candidate version"/>

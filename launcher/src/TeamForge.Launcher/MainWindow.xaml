@@ -56,6 +56,9 @@
                 <Button x:Name="InspectTransitionButton" Content="Inspect saved project recovery…" HorizontalAlignment="Left"
                         Margin="0,8,0,0" Click="InspectTransition_Click" IsEnabled="False"
                         ToolTip="Check saved files against the Host's exact transition request without receiving or changing a project." />
+                <Button x:Name="ReviewRetainedVersionsButton" Content="Review retained project versions…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="ReviewRetainedVersions_Click" IsEnabled="False"
+                        ToolTip="Verify both retained signed project versions without switching either one." />
                 <Button x:Name="CreateRecoveryCopyButton" Content="Create separate recovery copy…" HorizontalAlignment="Left"
                         Margin="0,8,0,0" Click="CreateRecoveryCopy_Click" IsEnabled="False"
                         ToolTip="Create a new copy of a verified cached signed baseline, leaving the original untouched." />

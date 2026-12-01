@@ -9,13 +9,22 @@ public partial class TransitionInspectionDialog : Window
     public TransitionInspectionRequest? Request { get; private set; }
 
     public string? TargetSide { get; private set; }
-    private readonly bool _copyMode;
+    private readonly bool _chooseVersion;
 
-    public TransitionInspectionDialog(bool copyMode = false)
+    public TransitionInspectionDialog(bool copyMode = false, bool reviewVersions = false)
     {
         InitializeComponent();
-        _copyMode = copyMode;
-        if (!copyMode) return;
+        _chooseVersion = copyMode || reviewVersions;
+        if (!_chooseVersion) return;
+        if (reviewVersions)
+        {
+            Title = HeadingText.Text = "Review retained project versions";
+            InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the Host's exact transition request. Both retained versions will be checked without selecting or modifying either.";
+            VersionLabel.Text = "Signed version to review";
+            CopyOptions.Visibility = Visibility.Visible;
+            InspectButton.Content = "Verify retained versions";
+            return;
+        }
         Title = HeadingText.Text = "Create separate recovery copy";
         InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the Host's exact transition request. Choose a signed version; local edits remain in the original project.";
         CopyOptions.Visibility = Visibility.Visible;
@@ -29,14 +38,14 @@ public partial class TransitionInspectionDialog : Window
             ErrorText.Text = "Save and close Unity and stop other project writers before inspection.";
             return;
         }
-        if (_copyMode && TargetSideBox.SelectedIndex is not (0 or 1))
+        if (_chooseVersion && TargetSideBox.SelectedIndex is not (0 or 1))
         {
             ErrorText.Text = "Choose the previous or candidate signed version.";
             return;
         }
         try
         {
-            TargetSide = _copyMode ? (TargetSideBox.SelectedIndex == 0 ? "previous" : "candidate") : null;
+            TargetSide = _chooseVersion ? (TargetSideBox.SelectedIndex == 0 ? "previous" : "candidate") : null;
             Request = TransitionInspectionRequest.Parse(RequestBox.Text);
             RequestBox.Clear();
             DialogResult = true;

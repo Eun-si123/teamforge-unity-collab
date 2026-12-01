@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
     ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
+    ("M5 retained version review rejects forged scope and permissions", TestRetainedVersionReviewAsync),
     ("M5 separate recovery copy binds exact review and local output location", TestRecoveryCopyReviewAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
@@ -1234,6 +1235,58 @@ static Task TestRecoveryCopyReviewAsync()
             .Contains("No copy was created", StringComparison.Ordinal));
     }
     finally { Directory.Delete(parent, recursive: true); }
+    return Task.CompletedTask;
+}
+
+static Task TestRetainedVersionReviewAsync()
+{
+    var request = new TransitionInspectionRequest("project", Guid.NewGuid().ToString("D"),
+        Guid.NewGuid().ToString("D"), new string('a', 64), new string('b', 64));
+    var review = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_transition_rebind",
+        ["projectId"] = request.ProjectId, ["projectUuid"] = request.ProjectUuid,
+        ["transitionId"] = request.TransitionId, ["previousDescriptorHash"] = request.PreviousDescriptorHash,
+        ["candidateDescriptorHash"] = request.CandidateDescriptorHash,
+        ["targetSide"] = "previous", ["fromDescriptorHash"] = request.CandidateDescriptorHash,
+        ["targetDescriptorHash"] = request.PreviousDescriptorHash, ["targetRevision"] = 1,
+        ["retainedSavedTreesMatch"] = true, ["editorResumePermitted"] = false,
+    };
+    var response = new Dictionary<string, object?>
+    {
+        ["status"] = "guest_transition_rebind_review", ["transitionId"] = request.TransitionId,
+        ["targetDescriptorHash"] = request.PreviousDescriptorHash, ["review"] = review,
+        ["editorResumePermitted"] = false, ["automaticActivationPermitted"] = false,
+        ["automaticRollbackPermitted"] = false, ["unsavedEditorStateVerified"] = false,
+    };
+    RetainedVersionReview Parse(Dictionary<string, object?> fields) =>
+        RetainedVersionReview.FromResponse(JsonSerializer.SerializeToElement(fields), request, "previous");
+    True(Parse(response).Summary.Contains("No version was switched", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["status"] = "guest_transition_rebound", ["transitionId"] = "other",
+        ["targetDescriptorHash"] = request.CandidateDescriptorHash,
+        ["editorResumePermitted"] = true, ["automaticActivationPermitted"] = true,
+        ["automaticRollbackPermitted"] = true, ["unsavedEditorStateVerified"] = true,
+        ["activePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(response) { [change.Key] = change.Value }));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 2, ["kind"] = "other", ["projectId"] = "other", ["projectUuid"] = "other",
+        ["transitionId"] = "other", ["previousDescriptorHash"] = request.CandidateDescriptorHash,
+        ["candidateDescriptorHash"] = request.PreviousDescriptorHash,
+        ["targetSide"] = "candidate", ["fromDescriptorHash"] = new string('c', 64),
+        ["targetDescriptorHash"] = request.CandidateDescriptorHash, ["targetRevision"] = 0,
+        ["retainedSavedTreesMatch"] = false, ["editorResumePermitted"] = true, ["privatePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(response) { ["review"] = new Dictionary<string, object?>(review) { [change.Key] = change.Value } }));
+    foreach (var key in response.Keys)
+    {
+        var missing = new Dictionary<string, object?>(response);
+        missing.Remove(key);
+        Throws<InvalidDataException>(() => Parse(missing));
+    }
     return Task.CompletedTask;
 }
 

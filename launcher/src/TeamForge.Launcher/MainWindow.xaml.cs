@@ -918,6 +918,7 @@ public partial class MainWindow : Window
         InspectTransitionButton.IsEnabled = interactive && _runtimeReady && !_receiving &&
             _previewOperation is null && !string.IsNullOrWhiteSpace(DestinationTextBox.Text);
         CreateRecoveryCopyButton.IsEnabled = InspectTransitionButton.IsEnabled;
+        ReviewRetainedVersionsButton.IsEnabled = InspectTransitionButton.IsEnabled;
         PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !_pauseCommandPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;

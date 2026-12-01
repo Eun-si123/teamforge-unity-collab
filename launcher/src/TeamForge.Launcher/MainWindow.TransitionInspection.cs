@@ -44,4 +44,38 @@ public partial class MainWindow
         }
         finally { FinishUnityOperation(operation); }
     }
+
+    private async void ReviewRetainedVersions_Click(object sender, RoutedEventArgs e)
+    {
+        var bridge = _bridge;
+        if (bridge is null || !_runtimeReady || _receiving || _previewOperation is not null) return;
+        var operation = BeginUnityOperation();
+        if (operation is null) return;
+        try
+        {
+            var root = RequireManagedRoot();
+            var dialog = new TransitionInspectionDialog(reviewVersions: true) { Owner = this };
+            if (dialog.ShowDialog() != true || dialog.Request is not { } request ||
+                dialog.TargetSide is not { } side || !IsCurrentUnityOperation(operation)) return;
+            var fields = request.BridgeFields(root, _userPaths.StateDirectory);
+            fields["targetSide"] = side;
+            StatusText.Text = "Verifying both retained signed versions without changing the selected project…";
+            var result = await bridge.SendRequestAsync("preview_transition_rebind", fields, operation.Token);
+            if (!IsCurrentUnityOperation(operation) || !ReferenceEquals(bridge, _bridge)) return;
+            var review = RetainedVersionReview.FromResponse(result, request, side);
+            StatusText.Text = review.Summary;
+            AppendDiagnostic("retained_version_review_completed");
+            MessageBox.Show(this, review.Summary, "Retained project versions",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            InvalidOperationException or BridgeException or OperationCanceledException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            StatusText.Text = "Both versions could not be verified. Keep all existing files. If saved files differ, review a separate recovery copy with your Host. No version was selected.";
+            AppendDiagnostic("retained_version_review_unavailable");
+        }
+        finally { FinishUnityOperation(operation); }
+    }
 }
