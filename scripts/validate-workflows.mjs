@@ -84,6 +84,18 @@ export function assertReviewedGitleaksWorkflow(source) {
     "Gitleaks pull_request_target workflow changed; security review and digest update required.");
 }
 
+// Reviewed write-token workflow_run exception: trusted default-branch
+// controller, fixed GitHub API endpoints, no PR checkout or artifact execution.
+export function assertReviewedUnityRetryWorkflow(workflow, controller) {
+  for (const [source, digest] of [
+    [workflow, "674a85c7a6c69c82cb4b21a8cd0dfb4bb3f7ee66c316c4171df5d0f9910ba74f"],
+    [controller, "7f1c61b5ce238224f7b7aae5d8f079c26a13092b20554b81fe2f55d377f77ee3"],
+  ]) {
+    assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), digest,
+      "Unity license retry workflow or controller changed; security review and digest update required.");
+  }
+}
+
 for (const name of workflowNames) {
   const relativePath = `.github/workflows/${name}`;
   const text = await readFile(join(workflowDir, name), "utf8");
@@ -117,6 +129,14 @@ for (const name of workflowNames) {
         "Identity audit must never checkout attacker-controlled PR code.");
       assert.match(text, /node scripts\/check-commit-identity\.mjs/u);
     }
+  }
+
+  if (/^  workflow_run:\s*$/mu.test(eventSection) && /^\s+actions:\s*write\s*$/mu.test(text)) {
+    assert.equal(relativePath, ".github/workflows/unity-license-retry.yml",
+      "Privileged workflow_run requires explicit security review.");
+  }
+  if (relativePath === ".github/workflows/unity-license-retry.yml") {
+    assertReviewedUnityRetryWorkflow(text, await readFile(join(root, "scripts/unity-license-retry.py"), "utf8"));
   }
 
   for (const match of text.matchAll(/^(?: {4}| {8})uses:\s*([^\s#]+)(?:\s+#.*)?$/gmu)) {

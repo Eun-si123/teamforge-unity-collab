@@ -68,6 +68,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("execution alias root rejects ownership field type mismatches", ExecutionAliasMarkerTests.WrongTypesAsync),
     ("execution alias root preserves semantic ownership rejection", ExecutionAliasMarkerTests.SemanticFailuresAsync),
     ("execution alias root distinguishes new and unrelated directories", ExecutionAliasMarkerTests.NewAndUnrelatedRootAsync),
+    ("execution alias root publication preserves failures and concurrent identity", ExecutionAliasMarkerTests.RootPublicationFailureAndCompetitionAsync),
     ("execution alias owner preserves valid records", ExecutionAliasMarkerTests.ValidOwnerRecordAsync),
     ("execution alias owner rejects malformed JSON", ExecutionAliasMarkerTests.MalformedOwnerJsonAsync),
     ("execution alias owner rejects missing or empty required fields", ExecutionAliasMarkerTests.InvalidOwnerFieldsAsync),
@@ -78,9 +79,28 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
+// Platform-specific tests must never report a successful execution
+// when the native operation was not run.
+var windowsOnly = new HashSet<Func<Task>>
+{
+    TestRiskyExistingActiveLaunchPreparationAsync,
+    TestExecutionAliasLifecycleAsync,
+    TestExecutionAliasStagingFailureAsync,
+    TestExecutionAliasAttackAsync,
+    TestRiskyActiveLaunchPreparationAsync,
+};
 var failures = new List<string>();
+var skipped = 0;
+var executed = 0;
 foreach (var test in tests)
 {
+    if (!OperatingSystem.IsWindows() && windowsOnly.Contains(test.Run))
+    {
+        skipped++;
+        Console.WriteLine($"SKIP {test.Name}: Windows required");
+        continue;
+    }
+    executed++;
     try
     {
         await test.Run();
@@ -93,8 +113,9 @@ foreach (var test in tests)
     }
 }
 
-Console.WriteLine($"RESULT {tests.Length - failures.Count}/{tests.Length} passed");
-if (failures.Count != 0)
+Console.WriteLine($"RESULT {executed - failures.Count}/{executed} passed");
+Console.WriteLine($"EVIDENCE registered={tests.Length} executed={executed} skipped={skipped} failed={failures.Count}");
+if (failures.Count != 0 || executed == 0)
 {
     Environment.ExitCode = 1;
 }
@@ -870,7 +891,6 @@ static async Task TestWp5ExistingActiveAsync()
 
 static async Task TestRiskyExistingActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     const string projectUuid = "123e4567-e89b-42d3-a456-426614174000";
     var manifest = new string('a', 64);
     await using var fixture = await ActiveFixture.CreateAsync(
@@ -1002,7 +1022,6 @@ static Task TestToolchainEnvironmentAsync()
 
 static async Task TestExecutionAliasLifecycleAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var root = Path.Combine(scratch, "aliases");
@@ -1030,7 +1049,6 @@ static async Task TestExecutionAliasLifecycleAsync()
 
 static async Task TestExecutionAliasStagingFailureAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-alias-stage-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var root = Path.Combine(scratch, "aliases");
@@ -1094,7 +1112,6 @@ static async Task TestExecutionAliasStagingFailureAsync()
 
 static async Task TestExecutionAliasAttackAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-negative-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var unrelatedRoot = Path.Combine(scratch, "unrelated");
@@ -1122,7 +1139,6 @@ static async Task TestExecutionAliasAttackAsync()
 
 static async Task TestRiskyActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     await using var fixture = await ActiveFixture.CreateAsync(rootPadding: new string('길', 90));
     var project = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
     True(PathBudgetAnalyzer.AssessActivePath(project.ActivePath).HighRisk);
