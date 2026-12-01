@@ -94,6 +94,9 @@ jobs:
       - name: Validate GitHub Actions policy
         run: npm run validate:workflows
 
+      - name: Test resolved Docker Compose security defaults
+        run: python3 scripts/test_compose_defaults.py
+
       - name: Test release C# source contract
         run: node --test scripts/release-csharp-contract.test.mjs
 

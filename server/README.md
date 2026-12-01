@@ -53,6 +53,14 @@ The packaged Host flow keeps the local bind address separate from the concrete G
 
 A non-loopback listener requires authentication according to current policy. The shared access-code model is intended for a trusted team/LAN/VPN environment, not an untrusted public-Internet identity system.
 
+## Docker Compose (legacy in-memory Coordinator)
+
+Compose requires a nonempty `TEAMFORGE_AUTH_TOKEN` in the operator's environment or private local environment file. Do not commit or share that file. The published port defaults to IPv4 loopback (`127.0.0.1:5080`); the container itself listens on its internal network. Set `TEAMFORGE_PUBLISH_HOST` to the intended LAN interface only when authenticated LAN access is required. The port can be overridden with `TEAMFORGE_PORT`.
+
+Run `docker compose up --build` from the server directory after configuring the access code. The default Compose service is read-only, drops Linux capabilities and disables privilege escalation; its existing image runs as the non-root node user. Direct source execution on loopback remains available for deliberate unauthenticated local development.
+
+This Compose profile is memory-resident. It does not enable Collider admission or durable Session storage. Those features require separately reviewed writable database mounts, an existing managed Project store and correct permissions. Do not use this profile to claim durable restart recovery. Treat resolved Compose configuration and container environment inspection as credential-bearing; do not share their output.
+
 ## Authority / state boundary
 
 - Session authority and Project Coordinator registries are memory-resident during operation. Opt-in M4 recovery stores committed Session state and its signed Project publication record in SQLite.
