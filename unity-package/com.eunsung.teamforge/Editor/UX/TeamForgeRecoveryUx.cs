@@ -120,23 +120,25 @@ namespace EunSung.TeamForge
         {
             var settings = TeamForgeConnectionService.Settings;
             var descriptor = TeamForgeProjectService.Descriptor;
+            var endpoint = settings?.ServerAddress ?? string.Empty;
+            string Share(string value) => SafeForShare(value, endpoint);
             var builder = new StringBuilder();
-            builder.AppendLine("TeamForge Diagnostics (current run, secrets redacted)");
+            builder.AppendLine("TeamForge Diagnostics (current run, default privacy redaction)");
             builder.AppendLine($"Timestamp UTC: {DateTime.UtcNow:O}");
             builder.AppendLine($"TeamForge product: {TeamForgeProjectContract.ProductVersion}");
-            builder.AppendLine($"Role: {Safe(role)}");
-            builder.AppendLine($"Operation: {Safe(operation)}");
-            builder.AppendLine($"Stable error code: {Safe(code)}");
-            builder.AppendLine($"Detailed error: {Safe(detail)}");
-            builder.AppendLine($"Project: {ShortIdentity(descriptor?.projectUuid)}");
+            builder.AppendLine($"Role: {Share(role)}");
+            builder.AppendLine($"Operation: {Share(operation)}");
+            builder.AppendLine($"Stable error code: {Share(code)}");
+            builder.AppendLine($"Detailed error: {Share(detail)}");
+            builder.AppendLine($"Project: {ShortIdentity(Share(descriptor?.projectUuid))}");
             builder.AppendLine($"Current Baseline revision: {descriptor?.baselineRevision ?? 0}");
-            builder.AppendLine($"Endpoint: {Safe(settings?.ServerAddress)}");
-            builder.AppendLine($"Process ownership: {Safe(TeamForgeHostFlow.ProcessOwnershipState)}");
-            builder.AppendLine($"Coordinator / Seed health: {Safe(TeamForgeHostFlow.HealthIdentity)}");
+            builder.AppendLine($"Endpoint: {Share(settings?.ServerAddress)}");
+            builder.AppendLine($"Process ownership: {Share(TeamForgeHostFlow.ProcessOwnershipState)}");
+            builder.AppendLine($"Coordinator / Seed health: {Share(TeamForgeHostFlow.HealthIdentity)}");
             builder.AppendLine($"Previous verified Active available: {(previousVerifiedActiveAvailable ? "yes" : "no")}");
             builder.AppendLine("History:");
-            foreach (var entry in History) builder.AppendLine(Safe(entry));
-            return Safe(builder.ToString());
+            foreach (var entry in History) builder.AppendLine(Share(entry));
+            return Bound(builder.ToString());
         }
 
         private static string ShortIdentity(string value)
@@ -146,14 +148,40 @@ namespace EunSung.TeamForge
             return trimmed.Length <= 13 ? trimmed : trimmed.Substring(0, 8) + "…" + trimmed.Substring(trimmed.Length - 4);
         }
 
-        private static string Safe(string value)
+        private static string RedactCredentials(string value)
         {
             var result = (value ?? string.Empty).Replace('\0', ' ');
             var token = TeamForgeConnectionService.Settings?.EffectiveAuthenticationToken ?? string.Empty;
             if (!string.IsNullOrEmpty(token)) result = result.Replace(token, "[redacted]");
-            result = Regex.Replace(result, "(?i)(authorization\\s*:\\s*bearer\\s+)[^\\s]+", "$1[redacted]");
-            result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|token|secret|private[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
-            return result.Length <= 65536 ? result : result.Substring(0, 65536) + "…";
+            // Authentication schemes beyond Bearer (Basic, Digest, custom) can also carry secrets.
+            // Remove the full header value, including comma/space-separated parameters.
+            result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
+            // HTTP Cookie/Set-Cookie headers can carry session credentials, including folded values.
+            result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
+            result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
+            return result;
         }
+
+        private static string Safe(string value) => Bound(RedactCredentials(value));
+
+        private static string SafeForShare(string value, string endpoint)
+        {
+            // The configured address can be a bare hostname, without a URL scheme.
+            var result = value ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(endpoint)) result = result.Replace(endpoint, "[redacted]");
+            result = RedactCredentials(result);
+            result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
+            result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
+            result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
+            result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[A-F0-9]{1,4})?(?:%[A-Za-z0-9_.-]+)?(?![A-F0-9:])",
+                match => System.Net.IPAddress.TryParse(match.Value, out var address) &&
+                    address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[ip]" : match.Value);
+            result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
+            result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
+            return Bound(result);
+        }
+
+        private static string Bound(string value) =>
+            value.Length <= 65536 ? value : value.Substring(0, 65536) + "…";
     }
 }

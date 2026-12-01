@@ -1138,6 +1138,43 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void SharedEditorDiagnosticsMaskPersonalDataAndLocalDiagnosticsKeepEndpoint()
+        {
+            var settings = TeamForgeConnectionSettings.instance;
+            var previousAddress = settings.ServerAddress;
+            const string endpoint = "fixture-private-host.example:5080";
+            const string email = "fixture@example.invalid";
+            const string basic = "fixture-basic-auth";
+            const string cookie = "fixture-cookie-auth";
+            const string folded = "fixture-folded-auth";
+            const string password = "fixture-password";
+            const string apiKey = "fixture-api-key";
+            var addressForms = new[] { "192.0.2.77", "2001:db8::1234", "::1", "::ffff:192.0.2.77", "2001:db8:0:1:2:3:4:5" };
+            var privatePath = @"C:\" + "Users" + @"\fixture\private-project";
+            try
+            {
+                settings.ServerAddress = endpoint;
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "Authorization: Basic " + basic + "\r\nnext=safe");
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "Cookie: session=" + cookie + "\n\tcontinuation=" + folded + "\nnext=safe");
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "password=" + password + " apiKey=" + apiKey);
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "email=" + email + " host=" + endpoint + " " + string.Join(" ", addressForms));
+                var report = TeamForgeRecoveryUx.BuildCopyDiagnostics("Guest", "receive", "fixture_error",
+                    "file=" + privatePath, true);
+                foreach (var forbidden in addressForms)
+                    Assert.That(report, Does.Not.Contain(forbidden));
+                foreach (var forbidden in new[] { email, endpoint, basic, cookie, folded, password, apiKey, privatePath })
+                    Assert.That(report, Does.Not.Contain(forbidden));
+                Assert.That(report, Does.Contain("Stable error code: fixture_error"));
+                Assert.That(report, Does.Contain("next=safe"));
+                Assert.That(report, Does.Contain("Previous verified Active available: yes"));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText(endpoint), Does.Contain(endpoint));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText("password=" + password + " apiKey=" + apiKey), Does.Not.Contain(password));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText("apiKey=" + apiKey), Does.Not.Contain(apiKey));
+            }
+            finally { settings.ServerAddress = previousAddress; }
+        }
+
+        [Test]
         public void HostFailureDiagnosticDetailPreservesBackendMessageAndRedactsBridgeSecrets()
         {
             var settings = TeamForgeConnectionSettings.instance;
