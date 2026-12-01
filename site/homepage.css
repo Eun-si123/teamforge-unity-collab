@@ -3,6 +3,8 @@
  * Editorial comic-poster energy: ink, bone paper, industrial orange; no neon or glows.
  * No images/third-party code are copied from reference galleries.
  */
+/* Match the fixed homepage canvas in no-script mode as well. */
+:root:has(> body.site-home) {color-scheme:dark;background:#0d141a}
 .site-home {
   /* Scoped homepage tokens also keep locale-picker/demo chrome consistent
      when the device chooses light mode for documentation pages. */
@@ -38,7 +40,7 @@
 .site-home .brand {font:850 21px/1 system-ui,sans-serif;letter-spacing:-.065em;color:#faf5e9;display:inline-flex;align-items:center}
 .site-home .brand::before {
   content:"TF";display:inline-flex;align-items:center;justify-content:center;
-  width:33px;height:33px;margin-right:12px;background:var(--forge-ember);
+  width:33px;height:33px;margin-inline-end:12px;background:var(--forge-ember);
   color:var(--forge-ink);font:900 14px/1 var(--tfc-head);letter-spacing:-.055em;
   transform:skew(-9deg);
 }
@@ -215,6 +217,7 @@
   --text:#eef2ea;--muted:#ced7d3;--quiet:#b3c2c3;
   --line:#4d6470;--line-strong:#8599a0;
   --accent:#ffb286;--good:#bcdec5;--warn:#ffb986;
+  color:var(--text);color-scheme:dark;
   box-shadow:12px 12px 0 #d1cbbf;
 }
 .site-home #proof {background:#131e26;color:#f3efe6}

@@ -917,6 +917,22 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void HomeConfigurationIsEditableOnlyWhenConnectionAndHostAreIdle()
+        {
+            foreach (TeamForgeConnectionState connection in Enum.GetValues(typeof(TeamForgeConnectionState)))
+            foreach (TeamForgeHostFlowState host in Enum.GetValues(typeof(TeamForgeHostFlowState)))
+            foreach (var desired in new[] { false, true })
+            foreach (var busy in new[] { false, true })
+            {
+                var expected = !desired && !busy &&
+                    (connection == TeamForgeConnectionState.Disconnected || connection == TeamForgeConnectionState.Faulted) &&
+                    (host == TeamForgeHostFlowState.Idle || host == TeamForgeHostFlowState.NeedsAction);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(connection, desired, host, busy),
+                    Is.EqualTo(expected), $"{connection}/{host}/{desired}/{busy}");
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting, "Host", true)]
         [TestCase(TeamForgeHostFlowState.Preflighting, "Guest", true)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation, "Host", true)]
@@ -1255,6 +1271,43 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void SharedEditorDiagnosticsMaskPersonalDataAndLocalDiagnosticsKeepEndpoint()
+        {
+            var settings = TeamForgeConnectionSettings.instance;
+            var previousAddress = settings.ServerAddress;
+            const string endpoint = "fixture-private-host.example:5080";
+            const string email = "fixture@example.invalid";
+            const string basic = "fixture-basic-auth";
+            const string cookie = "fixture-cookie-auth";
+            const string folded = "fixture-folded-auth";
+            const string password = "fixture-password";
+            const string apiKey = "fixture-api-key";
+            var addressForms = new[] { "192.0.2.77", "2001:db8::1234", "::1", "::ffff:192.0.2.77", "2001:db8:0:1:2:3:4:5" };
+            var privatePath = @"C:\" + "Users" + @"\fixture\private-project";
+            try
+            {
+                settings.ServerAddress = endpoint;
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "Authorization: Basic " + basic + "\r\nnext=safe");
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "Cookie: session=" + cookie + "\n\tcontinuation=" + folded + "\nnext=safe");
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "password=" + password + " apiKey=" + apiKey);
+                TeamForgeRecoveryUx.Record("receive", "fixture_error", "email=" + email + " host=" + endpoint + " " + string.Join(" ", addressForms));
+                var report = TeamForgeRecoveryUx.BuildCopyDiagnostics("Guest", "receive", "fixture_error",
+                    "file=" + privatePath, true);
+                foreach (var forbidden in addressForms)
+                    Assert.That(report, Does.Not.Contain(forbidden));
+                foreach (var forbidden in new[] { email, endpoint, basic, cookie, folded, password, apiKey, privatePath })
+                    Assert.That(report, Does.Not.Contain(forbidden));
+                Assert.That(report, Does.Contain("Stable error code: fixture_error"));
+                Assert.That(report, Does.Contain("next=safe"));
+                Assert.That(report, Does.Contain("Previous verified Active available: yes"));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText(endpoint), Does.Contain(endpoint));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText("password=" + password + " apiKey=" + apiKey), Does.Not.Contain(password));
+                Assert.That(TeamForgeRecoveryUx.SanitizeDiagnosticText("apiKey=" + apiKey), Does.Not.Contain(apiKey));
+            }
+            finally { settings.ServerAddress = previousAddress; }
+        }
+
+        [Test]
         public void HostFailureDiagnosticDetailPreservesBackendMessageAndRedactsBridgeSecrets()
         {
             var settings = TeamForgeConnectionSettings.instance;
@@ -1313,6 +1366,79 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 clear.Invoke(null, null);
+            }
+        }
+
+        [Test]
+        public void HostBridgeAuthenticationUsesExactSettingsWithoutParentFallback()
+        {
+            var type = typeof(TeamForgeHostFlow);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var configure = type.GetMethod("SetBridgeAuthentication", flags);
+            var matches = type.GetMethod("BridgeTokenMatches", flags);
+            using (var bridge = new System.Diagnostics.Process())
+            {
+                const string key = "TEAMFORGE_AUTH_TOKEN";
+                bridge.StartInfo.EnvironmentVariables[key] = "public-parent-fixture";
+                configure.Invoke(null, new object[] { bridge.StartInfo, string.Empty });
+                Assert.That(bridge.StartInfo.EnvironmentVariables.ContainsKey(key), Is.False);
+                Assert.That(matches.Invoke(null, new object[] { bridge, "" }), Is.EqualTo(true));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-parent-fixture" }), Is.EqualTo(false));
+                configure.Invoke(null, new object[] { bridge.StartInfo, "public-first-fixture" });
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-first-fixture" }), Is.EqualTo(true));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-second-fixture" }), Is.EqualTo(false));
+                Assert.That(matches.Invoke(null, new object[] { bridge, "PUBLIC-FIRST-FIXTURE" }), Is.EqualTo(false));
+                configure.Invoke(null, new object[] { bridge.StartInfo, "public-second-fixture" });
+                Assert.That(matches.Invoke(null, new object[] { bridge, "public-second-fixture" }), Is.EqualTo(true));
+                configure.Invoke(null, new object[] { bridge.StartInfo, null });
+                Assert.That(bridge.StartInfo.EnvironmentVariables.ContainsKey(key), Is.False);
+            }
+        }
+
+        [Test]
+        public void RetiredHostBridgeCallbacksCannotAffectSuccessor()
+        {
+            var type = typeof(TeamForgeHostFlow);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var field = type.GetField("_bridge", flags);
+            var runtime = type.GetField("_bridgeRuntime", flags);
+            var pending = (System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>)
+                type.GetField("Pending", flags).GetValue(null);
+            var previous = field.GetValue(null);
+            var previousRuntime = runtime.GetValue(null);
+            var old = new System.Diagnostics.Process();
+            var next = new System.Diagnostics.Process();
+            var key = Guid.NewGuid().ToString("N");
+            var completion = new System.Threading.Tasks.TaskCompletionSource<string>();
+            try
+            {
+                field.SetValue(null, old);
+                type.GetMethod("RetireBridge", flags).Invoke(null, new object[] { old });
+                Assert.That(field.GetValue(null), Is.Null);
+                field.SetValue(null, next);
+                Assert.That(pending.TryAdd(key, completion), Is.True);
+                var before = (string)type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null);
+                type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
+                    new object[] { old, "{\"requestId\":\"" + key + "\"}" });
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old, "retired fixture stderr" });
+                type.GetMethod("HandleBridgeExit", flags).Invoke(null, new object[] { old });
+                TeamForgeHostFlow.MarkUnexpectedBridgeExit(old);
+                Assert.That(field.GetValue(null), Is.SameAs(next));
+                Assert.That(completion.Task.IsCompleted, Is.False);
+                Assert.That(type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null), Is.EqualTo(before));
+                type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
+                    new object[] { next, "{\"requestId\":\"" + key + "\"}" });
+                Assert.That(completion.Task.IsCompleted, Is.True);
+            }
+            finally
+            {
+                pending.TryRemove(key, out _);
+                field.SetValue(null, previous);
+                runtime.SetValue(null, previousRuntime);
+                old.Dispose();
+                next.Dispose();
             }
         }
 

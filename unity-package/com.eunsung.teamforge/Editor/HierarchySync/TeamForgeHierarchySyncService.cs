@@ -902,13 +902,9 @@ namespace EunSung.TeamForge
                             SendDurableLocalReparent(currentState, previousState, recoveryTarget);
                             return; // A preserved move must not look like unrelated sibling reorder operations.
                         }
-                        if (!ValidateEditableTarget(currentObjects, currentState, out var editError) ||
-                            ParentLockedByOther(currentState.SceneId, currentState.ParentObjectId))
+                        if (RejectUnsafeParentEdit(currentObjects, currentState,
+                            "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
-                            RevertUnsafeLocalChange(
-                                editError ?? "Reparent was blocked by another editor's parent lock.",
-                                currentState.SceneId,
-                                currentState.ObjectId);
                             return;
                         }
                         SendOperation(CreateOperation("reparent_object", currentState, previousState));
@@ -955,13 +951,9 @@ namespace EunSung.TeamForge
                             SendDurableLocalSibling(sceneId, previousState.ParentObjectId, previous);
                             return;
                         }
-                        if (!ValidateEditableTarget(currentObjects, currentState, out var editError) ||
-                            ParentLockedByOther(currentState.SceneId, currentState.ParentObjectId))
+                        if (RejectUnsafeParentEdit(currentObjects, currentState,
+                            "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
-                            RevertUnsafeLocalChange(
-                                editError ?? "Sibling reorder was blocked by another editor's parent lock.",
-                                currentState.SceneId,
-                                currentState.ObjectId);
                             return;
                         }
                         SendOperation(CreateOperation("reorder_sibling", currentState, previousState));
@@ -1077,6 +1069,23 @@ namespace EunSung.TeamForge
                 error = $"Hierarchy edit is locked by {lockState.ownerDisplayName}.";
                 return false;
             }
+            return true;
+        }
+
+        private static bool RejectUnsafeParentEdit(
+            Dictionary<string, GameObject> currentObjects,
+            TeamForgeHierarchyState state,
+            string parentLockReason)
+        {
+            // Target validation and parent ownership are separate refusal
+            // conditions. A successful target check returns an empty error.
+            if (!ValidateEditableTarget(currentObjects, state, out var error))
+            {
+                RevertUnsafeLocalChange(error, state.SceneId, state.ObjectId);
+                return true;
+            }
+            if (!ParentLockedByOther(state.SceneId, state.ParentObjectId)) return false;
+            RevertUnsafeLocalChange(parentLockReason, state.SceneId, state.ObjectId);
             return true;
         }
 

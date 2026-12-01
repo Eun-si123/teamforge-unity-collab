@@ -51,6 +51,36 @@ test("malformed / accessory metadata never elevates task readiness", () => {
   const issue = makeIssue(9, '<!-- teamforge-task-v1 {"priority":"p0","readiness":"invalid","area":"unity"} -->');
   assert.equal(planQueue([issue])[0].selection, "NOT_AUTO_SELECTABLE");
 });
+test("truncated task marker cannot be overridden by ready labels", () => {
+  const labels = ["priority:p1", "agent:agent-ready"];
+  for (const body of [
+    '<!-- teamforge-task-v1 {"priority":"p1"',
+    '<!-- teamforge-task-v1 broken -->',
+    '<!-- teamforge-task-v1\n{"priority":"p1","readiness":"agent-ready"} -->',
+    marker() + '\n<!-- teamforge-task-v1 truncated',
+  ]) {
+    const row = planQueue([makeIssue(9, body, labels)])[0];
+    assert.equal(row.selection, "NOT_AUTO_SELECTABLE");
+    assert.equal(row.metadataConflict, true);
+  }
+});
+
+test("truncated claim or release cannot appear to be an idle task", () => {
+  const issue = makeIssue(44, marker());
+  for (const body of [
+    '<!-- teamforge-agent-claim-v1 {"agent":"runner-1"',
+    '<!-- teamforge-agent-claim-v1 broken -->',
+    '<!-- teamforge-agent-release-v1\n{"agent":"runner-1"} -->',
+    claim("claim").body + '\n<!-- teamforge-agent-release-v1 truncated',
+  ]) {
+    const comments = [{ id: 1, created_at: time, body }];
+    const result = checkIssue(issue, [], comments, time);
+    assert.equal(result.result, "NOT_READY_OR_UNCERTAIN");
+    assert.ok(result.rejectedEvents > 0);
+    assert.equal(summarizeAudit([issue], [], { "44": comments }, time).counts.noClaimObserved, 0);
+  }
+});
+
 test("legacy resume entry points carry explicit archival warning", () => {
   for (const path of ["CURRENT_STATE.md", "NEXT_SESSION.md", "CHANGED_FILES.md", "PROJECT_CONTEXT.md", "TEST_EVIDENCE.md"]) {
     const text = readFileSync(new URL("../docs/work-state/" + path, import.meta.url), "utf8");
@@ -226,4 +256,18 @@ test("simultaneous independent same-branch claims remain visible as a collision"
   const state = evaluateClaims([second, first], "2026-10-20T11:00:00Z");
   assert.deepEqual(state.activeClaims.map(x => x.agent), ["agent-one", "agent-two"]);
   assert.equal(state.exclusiveOwnershipGuaranteed, false);
+});
+test("same-second release follows comment ID, not input order or another claimant", () => {
+  const at = "2026-10-20T10:00:00Z", until = "2026-10-20T12:00:00Z";
+  const first = claimBy(101, "agent-one", at, until);
+  const release = claimBy(102, "agent-one", at, until, "release");
+  const other = claimBy(103, "agent-two", at, until);
+  const reclaim = claimBy(104, "agent-one", at, until);
+  assert.deepEqual(evaluateClaims([release, first, other], time).activeClaims.map(x=>x.agent), ["agent-two"]);
+  assert.deepEqual(evaluateClaims([reclaim, other, release, first], time).activeClaims.map(x=>x.agent).sort(), ["agent-one","agent-two"]);
+  assert.equal(evaluateClaims([{...release,id:100},first],time).activeClaims.length,1);
+  assert.throws(()=>evaluateClaims([first,{...release,id:first.id}],time), /invalid claim comments/i);
+  assert.throws(()=>evaluateClaims([first,{...other,id:0}],time), /invalid claim comments/i);
+  // Multiple markers in one comment do not establish a later comment order.
+  assert.equal(evaluateClaims([{...first,body:first.body+"\n"+release.body}],time).activeClaims.length,1);
 });

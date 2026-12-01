@@ -355,6 +355,9 @@ async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publicati
 }
 
 export class TeamForgeHostOrchestrator {
+  #transition = null;
+  #requiresStop = false;
+
   constructor({ workspaceRoot, lifecycleManager = undefined } = {}) {
     if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
       throw new TeamForgePeerError("invalid_lifecycle_config", "Host orchestrator requires an absolute workspace root.");
@@ -390,8 +393,27 @@ export class TeamForgeHostOrchestrator {
     });
   }
 
+  #transitionFailure(operationId, operation, requireStopped) {
+    if (this.#transition) {
+      return failureResult(operationId, operation, {
+        code: "host_transition_busy",
+        message: "A Host operation is in progress. Retry after it finishes.",
+      });
+    }
+    if (requireStopped && this.#requiresStop) {
+      return failureResult(operationId, operation, {
+        code: "host_stop_required",
+        message: "Stop the current Host and confirm cleanup before planning or publishing again.",
+      });
+    }
+    return null;
+  }
+
   async planHost({ launchSettingsPath, forceNewRevision = false } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "planHost", true);
+    if (blocked) return blocked;
+    this.#transition = "planHost";
     try {
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
@@ -413,6 +435,8 @@ export class TeamForgeHostOrchestrator {
       });
     } catch (error) {
       return failureResult(operationId, "planHost", error);
+    } finally {
+      this.#transition = null;
     }
   }
 
@@ -425,6 +449,8 @@ export class TeamForgeHostOrchestrator {
     preferredSeedPort = DEFAULT_LAN_SEED_PORT,
   } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "commitHost", true);
+    if (blocked) return blocked;
     const plan = this.plans.get(planId);
     if (!plan || plan.fingerprint !== reviewFingerprint || confirmation !== "PUBLISH") {
       return failureResult(operationId, "commitHost", {
@@ -433,6 +459,8 @@ export class TeamForgeHostOrchestrator {
       });
     }
     this.plans.clear();
+    this.#transition = "commitHost";
+    this.#requiresStop = true;
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
@@ -680,8 +708,11 @@ export class TeamForgeHostOrchestrator {
       this.healthContext = null;
       // Handles whose stop is not confirmed stay set, so a later stop() can
       // retry instead of reporting Idle over a live owned child (#667).
-      await this.#stopOwnedChildren();
+      const { complete } = await this.#stopOwnedChildren();
+      this.#requiresStop = !complete;
       return failureResult(operationId, "commitHost", error, stage);
+    } finally {
+      this.#transition = null;
     }
   }
 
@@ -795,6 +826,11 @@ export class TeamForgeHostOrchestrator {
 
   async stop() {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "stop", false);
+    if (blocked) return blocked;
+    this.#transition = "stop";
+    this.plans.clear();
+    this.#requiresStop = true;
     try {
       this.ready = null;
       this.healthContext = null;
@@ -805,6 +841,7 @@ export class TeamForgeHostOrchestrator {
           "An owned Host process did not confirm shutdown. Retry Stop before treating the Host as stopped.",
         );
       }
+      this.#requiresStop = false;
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
@@ -814,6 +851,8 @@ export class TeamForgeHostOrchestrator {
       });
     } catch (error) {
       return failureResult(operationId, "stop", error);
+    } finally {
+      this.#transition = null;
     }
   }
 }

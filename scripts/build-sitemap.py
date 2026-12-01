@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from site_git import git_output
 from urllib.parse import urlparse
 
 from verify_localized_doc_revisions import verify_localized_doc_revisions
@@ -115,15 +116,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("repo_root", type=Path)
     parser.add_argument("site_root", type=Path)
     return parser.parse_args()
-
-
-def git_output(repo_root: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", *args],
-        cwd=repo_root,
-        text=True,
-        stderr=subprocess.STDOUT,
-    ).strip()
 
 
 def head_date(repo_root: Path) -> str:

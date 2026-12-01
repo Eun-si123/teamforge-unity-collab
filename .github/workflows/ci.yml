@@ -94,12 +94,23 @@ jobs:
       - name: Validate GitHub Actions policy
         run: npm run validate:workflows
 
+      - name: Test resolved Docker Compose security defaults
+        run: python3 scripts/test_compose_defaults.py
+
+      - name: Test release C# source contract
+        run: node --test scripts/release-csharp-contract.test.mjs
+
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
+      - name: Test bounded Unity license retry decisions
+        run: python3 -m unittest discover -s scripts -p test_unity_license_retry.py
       - name: Test production Collider E2E evidence rejection paths
         run: python3 -m unittest discover -s scripts -p test_verify_component_e2e_results.py
       - name: Test production Collider lifecycle evidence rejection paths
         run: python3 -m unittest discover -s scripts -p test_verify_component_structure_e2e_results.py
+
+      - name: Test Agent identity CLI on the checked-out revision
+        run: node --test scripts/preflight-push-identity.test.mjs
 
       - name: Validate Test Lab scenario contract and regressions
         run: |
@@ -262,7 +273,6 @@ jobs:
           cache-dependency-path: |
             server/package-lock.json
             project-peer/package-lock.json
-            project-peer/package-lock.json
 
       - name: Install locked integration dependencies
         run: npm run install:all
@@ -334,6 +344,9 @@ jobs:
       - name: Source and policy checks
         run: npm --prefix project-peer run check
 
+      - name: Verify Publish discovery closes on Windows
+        run: node --test --test-reporter=spec project-peer/test/publish-discovery-cleanup.test.mjs
+
       - name: Verify pinned Unity ProjectVersion reads on Windows
         run: node --test --test-reporter=spec project-peer/test/unity-version-file-safety.test.mjs
 
@@ -346,9 +359,6 @@ jobs:
       - name: Verify Project identity and interrupted activation recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
 
-      - name: Run bounded Guest SSH field adapter tests
-        run: npm run test:field-realtime
-
       - name: Verify bounded Guest Launcher NDJSON input on Windows
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
 
@@ -359,10 +369,13 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs
 
       - name: Verify bounded owned Seed availability and repair on Windows
-        run: node --test --test-reporter=spec --test-name-pattern='#666' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
+        run: node --test --test-reporter=spec --test-name-pattern='#666|#745' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
 
       - name: Verify publication approval and metadata crash recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs project-peer/test/publication-metadata.test.mjs
+
+      - name: Verify concurrent Peer client identity on Windows
+        run: node --test --test-reporter=spec project-peer/test/peer-client-identity.test.mjs
 
       - name: Verify failed Chunk write cleanup on Windows
         run: node --test --test-reporter=spec project-peer/test/content-store.test.mjs
@@ -426,6 +439,10 @@ jobs:
 
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
+      - name: Verify bounded release archive stream reads
+        shell: pwsh
+        run: ./scripts/test-bounded-archive-read.ps1
 
       - name: Run diagnostics support bundle safety tests
         run: dotnet run --project launcher/tests/TeamForge.Diagnostics.Tests/TeamForge.Diagnostics.Tests.csproj -c Release

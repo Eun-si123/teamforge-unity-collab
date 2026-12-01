@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createInvite, loadInvite, saveInvite } from "../src/invite.mjs";
-import { generateIdentity } from "../src/identity.mjs";
+import { createInvite, loadInvite, saveInvite, validateInvite } from "../src/invite.mjs";
+import { generateIdentity, signText } from "../src/identity.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { cleanup, temporaryRoot } from "./helpers.mjs";
 
@@ -187,4 +187,45 @@ test("saved invite rejects a FIFO without blocking the loader", { skip: process.
   } finally {
     await cleanup(root);
   }
+});
+
+test("signed invite identity is canonical before creating managed Project state", async () => {
+  const root = await temporaryRoot();
+  try {
+    const owner = generateIdentity("Fixture Owner");
+    const initial = signedInvite(owner, "abcdef12-1234-4234-8234-abcdef123456");
+    const managedRoot = path.join(root, "managed");
+    const engine = new ProjectPeerEngine({ managedRoot });
+    // Generate independently signed input, not just a broken signature.
+    for (const change of [
+      { projectUuid: initial.projectUuid.toUpperCase() },
+      { projectId: " " + initial.projectId },
+      { sessionId: "session-one " },
+      { sessionId: "session" + String.fromCharCode(0x85) + "one" },
+      { projectId: "fixture" + String.fromCharCode(0xd800) },
+      { sessionId: "fixture" + String.fromCharCode(0x2028) + "one" },
+    ]) {
+      const candidate = { ...initial, ...change };
+      candidate.ownerSignature = signText(owner, [
+        candidate.format, candidate.serverAddress, candidate.realtimePath,
+        candidate.projectId, candidate.projectUuid, candidate.sessionId, candidate.ownerKeyId,
+      ].join("\n"));
+      assert.throws(() => validateInvite(candidate), { code: "invalid_invite" });
+      await assert.rejects(engine.importInviteValue({ invite: candidate }), { code: "invalid_invite" });
+      assert.deepEqual(await readdir(root), []);
+    }
+    const valid = signedInvite(owner, initial.projectUuid, "협업 🚀");
+    assert.deepEqual(validateInvite(valid), valid);
+    const imported = await engine.importInviteValue({ invite: valid });
+    assert.equal(imported.project.projectUuid, valid.projectUuid);
+    assert.deepEqual(await engine.storedInvite(valid.projectUuid), valid);
+    const refreshed = signedInvite(owner, valid.projectUuid, "다음 세션");
+    await engine.importInviteValue({ invite: refreshed });
+    assert.deepEqual(await engine.storedInvite(valid.projectUuid), refreshed);
+    assert.throws(() => createInvite({
+      serverAddress: valid.serverAddress, realtimePath: valid.realtimePath,
+      projectId: valid.projectId, projectUuid: valid.projectUuid,
+      sessionId: " not-canonical ", ownerIdentity: owner,
+    }), { code: "invalid_invite" });
+  } finally { await cleanup(root); }
 });

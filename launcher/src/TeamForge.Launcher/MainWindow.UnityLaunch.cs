@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private async void ChooseUnity_Click(object sender, RoutedEventArgs e)
     {
-        if (_closing || _unityOperation is not null) return;
+        if (!CanMutateRecovery) return;
         var context = _unityProjectContext;
         var requiredUnityVersion = _readyProject?.UnityVersion ?? _existingVerifiedProject?.UnityVersion;
         if (string.IsNullOrWhiteSpace(requiredUnityVersion))
@@ -31,7 +31,7 @@ public partial class MainWindow
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true || _closing || !ReferenceEquals(context, _unityProjectContext)) return;
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
         await VerifyChosenUnityEditorAsync(dialog.FileName, requiredUnityVersion);
     }
 
@@ -50,6 +50,14 @@ public partial class MainWindow
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion, Operation = "unity_editor_verified" };
             AppendDiagnostic($"unity_editor_verified: {requiredUnityVersion}");
             ClearFailure();
+            if (_readyProject is null && _existingVerifiedProject is not null)
+            {
+                // The verified Editor resolves only the executable problem.
+                // The previous Active still needs an explicit offline open.
+                _offerExistingRecovery = true;
+                StatusText.Text = "Exact Unity Editor verified. Open the existing verified project without joining the failed session.";
+                UpdateExistingRecoveryAction();
+            }
         }
         catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
@@ -66,7 +74,7 @@ public partial class MainWindow
 
     private async Task TryOpenExistingProjectAsync()
     {
-        if (_closing || _unityOperation is not null) return;
+        if (_closing || _receiving || _unityOperation is not null) return;
         var source = _existingVerifiedProject;
         if (source is null)
         {
@@ -212,7 +220,7 @@ public partial class MainWindow
 
     private UnityLaunchOperation? BeginUnityOperation()
     {
-        if (_closing || _unityOperation is not null) return null;
+        if (!CanMutateRecovery) return null;
         var operation = new UnityLaunchOperation(_unityProjectContext);
         _unityOperation = operation;
         UpdateButtons();

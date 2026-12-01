@@ -44,3 +44,15 @@ test("envelope rejects control characters in message type without changing valid
     assert.equal(validateEnvelope({ type, protocolVersion: 1 }), "Message type is invalid.");
   }
 });
+
+test("protocol text rejects ill-formed Unicode without rejecting supplementary characters", () => {
+  for (const value of ["fixture"+String.fromCharCode(0xd800), String.fromCharCode(0xdc00)+"fixture"]) {
+    assert.ok(validateText(value, "identity", 128));
+    assert.ok(validateTextOrEmpty(value, "activity", 128));
+    assert.equal(validateEnvelope({type:value, protocolVersion:1}), "Message type is invalid.");
+  }
+  for (const value of ["한글 🚀", "👩‍💻", "  fixture  "]) {
+    assert.equal(validateText(value, "identity", 128), null);
+    assert.equal(validateTextOrEmpty(value, "activity", 128), null);
+  }
+});

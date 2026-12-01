@@ -30,7 +30,8 @@ public static partial class PathSafety
             return false;
         }
 
-        return candidateFull.StartsWith(parentFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        var prefix = Path.EndsInDirectorySeparator(parentFull) ? parentFull : parentFull + Path.DirectorySeparatorChar;
+        return candidateFull.Length > prefix.Length && candidateFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     public static void RequireContainedBy(string candidate, string parent, string fieldName)

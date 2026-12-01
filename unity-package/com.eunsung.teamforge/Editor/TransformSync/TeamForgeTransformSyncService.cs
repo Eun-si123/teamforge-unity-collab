@@ -145,7 +145,7 @@ namespace EunSung.TeamForge
                     if (state.SceneId == _selectedSceneId && state.ObjectId == _selectedObjectId)
                     {
                         _selectedParentObjectId = state.ParentObjectId;
-                        _syncBlocked = false;
+                        RestoreTransformConflictBlock();
                     }
                     else if (canMatchActiveSelection &&
                              state.SceneId == activeSceneId &&
@@ -219,7 +219,7 @@ namespace EunSung.TeamForge
             {
                 HierarchyBlockedKeys.Remove(ObjectKey(sceneId, objectId));
                 _selectedParentObjectId = trackedParentObjectId;
-                _syncBlocked = false;
+                RestoreTransformConflictBlock();
                 _nextIdentityValidationAt = 0;
                 ValidateTrackedTargetOrSuspend();
                 ClearHierarchyRecovery(sceneId, objectId);
@@ -767,10 +767,10 @@ namespace EunSung.TeamForge
             _stateAtLockRequest = _hierarchyRecoveryLockRequestState?.Clone();
             _selectedLockGranted = false;
             _dirty = false;
-            _syncBlocked = false;
+            RestoreTransformConflictBlock();
             _nextTransformSendAt = 0;
             _nextIdentityValidationAt = 0;
-            SetStatus("Hierarchy reconciliation in progress; Transform authority is paused.");
+            if (!_syncBlocked) SetStatus("Hierarchy reconciliation in progress; Transform authority is paused.");
             return true;
         }
 
@@ -857,11 +857,22 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        private static bool SelectedHasProtectedConflict() =>
+            ProtectedConflictKeys.Contains(ObjectKey(_selectedSceneId, _selectedObjectId));
+
+        private static void RestoreTransformConflictBlock()
+        {
+            // Hierarchy reconciliation is not a decision about a rejected pose.
+            _syncBlocked = SelectedHasProtectedConflict();
+            if (_syncBlocked)
+                SetStatus("Unresolved local Transform conflict; sending is blocked.");
+        }
+
         private static bool SendLockRequest(bool renewal)
         {
             if (_selectedObject == null ||
                 string.IsNullOrWhiteSpace(_selectedObjectId) ||
-                _syncBlocked ||
+                _syncBlocked || SelectedHasProtectedConflict() ||
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 IsHierarchyReconciliationInProgress())
@@ -970,8 +981,9 @@ namespace EunSung.TeamForge
                 if (!_selectedLockGranted && string.IsNullOrEmpty(_pendingLockRequestId)) SendLockRequest(false);
             }
 
-            if (_syncBlocked)
+            if (_syncBlocked || SelectedHasProtectedConflict())
             {
+                _syncBlocked = true;
                 TryRecoverSelectedLockRequiredConflict();
                 return;
             }
@@ -1042,7 +1054,7 @@ namespace EunSung.TeamForge
         {
             if (!_selectedLockGranted ||
                 _selectedObject == null ||
-                _syncBlocked ||
+                _syncBlocked || SelectedHasProtectedConflict() ||
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 IsHierarchyReconciliationInProgress())
@@ -1671,8 +1683,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (_syncBlocked)
+            if (_syncBlocked || SelectedHasProtectedConflict())
             {
+                _syncBlocked = true;
                 SendLockReleaseFor(lockState.sceneId, lockState.objectId);
                 _selectedLockGranted = false;
                 _selectedLockExpiresAt = 0;
@@ -1808,9 +1821,9 @@ namespace EunSung.TeamForge
 
         private static void RefreshSelectedLockFromRegistry(long serverTimestampUnixMs = 0)
         {
-            if (_syncBlocked &&
-                ProtectedConflictKeys.Contains(ObjectKey(_selectedSceneId, _selectedObjectId)))
+            if (SelectedHasProtectedConflict())
             {
+                _syncBlocked = true;
                 if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var blockedLock) &&
                     blockedLock.ownerConnectionId == Authority.ConnectionId)
                 {

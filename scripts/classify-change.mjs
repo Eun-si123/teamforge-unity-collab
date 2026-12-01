@@ -39,17 +39,21 @@ const positional = args.filter((arg, index) => {
 
 const files = [...new Set((useStdin ? await readStdin() : positional.map(normalize)).filter(Boolean))].sort();
 const matchedRules = new Set();
+const unmatchedFiles = [];
 const gates = new Set(["engineering-policy"]);
 let risk = "low";
 
 for (const path of files) {
+  let matched = false;
   for (const rule of config.rules) {
     if (!matchesRule(path, rule)) continue;
+    matched = true;
     matchedRules.add(rule.id);
     risk = maxRisk(risk, rule.risk);
     for (const gate of rule.requires) gates.add(gate);
   }
 
+  if (!matched) unmatchedFiles.push(path);
   const lower = path.toLowerCase();
   if (config.highRiskFragments.some((fragment) => lower.includes(fragment.toLowerCase()))) {
     risk = "high";
@@ -69,9 +73,10 @@ const result = {
   schemaVersion: config.schemaVersion,
   risk,
   changedFiles: files,
+  unmatchedFiles,
   matchedRules: [...matchedRules].sort(),
   gates: gateDetails,
-  note: "Path classification routes review and validation. It does not prove that required evidence passed, and semantic risk may require stronger testing than the path alone suggests."
+  note: "Path classification routes review and validation. It does not prove that required evidence passed, and semantic risk may require stronger testing than the path alone suggests. Unmatched files require explicit review; Windows commands require a suitable Windows runner."
 };
 
 const json = JSON.stringify(result, null, 2);

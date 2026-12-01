@@ -546,3 +546,25 @@ test("POSIX runner interruption kills its detached command group and skips later
     removeFixtureRoot(root);
   }
 });
+
+test("timeout followed by interrupt uses a single cleanup deadline", {skip:process.platform==="win32"}, () => {
+  // Inject an interrupt immediately after the real timeout callback returns,
+  // before the real child's close event is delivered. No wall-clock race.
+  const preload = [
+    "const schedule = globalThis.setTimeout;",
+    "globalThis.setTimeout = (fn, delay, ...args) => {",
+    "  if (delay === 2000) console.log('fixture-cleanup-timer');",
+    "  if (delay === 137) return schedule((...values)=>{fn(...values);process.emit('SIGINT');}, delay, ...args);",
+    "  return schedule(fn, delay, ...args);",
+    "};",
+  ].join("\n");
+  const result = executeFixture({ race: {description:"Timeout then interrupt",steps:[
+    {id:"hang",kind:"command",command:process.execPath,args:["-e","setInterval(()=>{},1000)"],timeoutMs:137},
+    {id:"after",kind:"command",command:process.execPath,args:["-e","process.exit(0)"]},
+  ]}}, "run","race",{preload});
+  assert.equal(result.status,1,result.stderr);
+  assert.equal(result.summary?.steps[0].timedOut,true);
+  assert.equal(result.summary?.steps[0].interruptedSignal,"SIGINT");
+  assert.equal(result.summary?.steps[1].status,"not-run");
+  assert.equal((result.stdout.match(/fixture-cleanup-timer/g)||[]).length,1);
+});

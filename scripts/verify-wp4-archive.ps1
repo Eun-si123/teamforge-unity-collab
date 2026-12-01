@@ -11,6 +11,7 @@ if (-not [System.IO.File]::Exists($archive)) {
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+. (Join-Path $PSScriptRoot 'bounded-archive-read.ps1')
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
 try {
     $fileEntries = @{}
@@ -43,7 +44,7 @@ try {
         }
         $canonicalKinds[$objectKey] = $objectKind
         foreach ($part in $parts) {
-            if ($part -match '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)') {
+            if ($part -match '^(?i:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)') {
                 throw "Windows reserved ZIP entry name: $name"
             }
         }
@@ -65,6 +66,7 @@ try {
         }
         $totalBytes += $entry.Length
         if ($totalBytes -gt 1500MB) { throw "WP4 ZIP uncompressed total is unexpectedly large." }
+        if ($isDirectoryEntry) { Assert-EmptyZipDirectory $entry }
         if (-not $isDirectoryEntry) {
             $relative = ($parts | Select-Object -Skip 1) -join "/"
             if ([string]::IsNullOrWhiteSpace($relative)) { throw "File cannot be the candidate root itself." }
@@ -87,12 +89,9 @@ try {
     if (-not $fileEntries.ContainsKey("release-contract.json")) { throw "release-contract.json is missing from the candidate." }
     $contractEntry = $fileEntries["release-contract.json"]
     if ($contractEntry.Length -gt 1MB) { throw "Release contract is too large." }
-    $contractReader = [System.IO.StreamReader]::new($contractEntry.Open(), [System.Text.Encoding]::UTF8, $true)
-    try { $contract = ($contractReader.ReadToEnd() | ConvertFrom-Json) } finally { $contractReader.Dispose() }
+    $contract = Read-ZipJson $contractEntry 1MB "Release contract"
     $manifestEntry = $fileEntries["release-manifest.json"]
-    if ($manifestEntry.Length -gt 5MB) { throw "Release manifest is too large." }
-    $reader = [System.IO.StreamReader]::new($manifestEntry.Open(), [System.Text.Encoding]::UTF8, $true)
-    try { $manifest = ($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+    $manifest = Read-ZipJson $manifestEntry 5MB "Release manifest"
     if ($contract.schemaVersion -ne 1 -or
         $contract.product -cne "Unity TeamForge" -or
         ([string]$contract.productVersion) -cnotmatch '^\d+\.\d+\.\d+$' -or
@@ -146,12 +145,7 @@ try {
         }
     }
 
-    $runtimeContractReader = [System.IO.StreamReader]::new(
-        $fileEntries["unity-package/com.eunsung.teamforge/Runtime~/runtime-manifest.json"].Open(),
-        [System.Text.Encoding]::UTF8,
-        $true)
-    try { $runtimeContract = ($runtimeContractReader.ReadToEnd() | ConvertFrom-Json) }
-    finally { $runtimeContractReader.Dispose() }
+    $runtimeContract = Read-ZipJson $fileEntries["unity-package/com.eunsung.teamforge/Runtime~/runtime-manifest.json"] 8MB "Runtime manifest"
     if ($runtimeContract.schemaVersion -ne $contract.protocols.runtimeManifest -or
         $runtimeContract.productVersion -cne $contract.productVersion -or
         $runtimeContract.nodeVersion -cne $contract.node.version -or
@@ -160,12 +154,7 @@ try {
         throw "Nested Runtime identity differs from release-contract.json."
     }
 
-    $launcherContractReader = [System.IO.StreamReader]::new(
-        $fileEntries["launcher/win-x64/launcher-manifest.json"].Open(),
-        [System.Text.Encoding]::UTF8,
-        $true)
-    try { $launcherContract = ($launcherContractReader.ReadToEnd() | ConvertFrom-Json) }
-    finally { $launcherContractReader.Dispose() }
+    $launcherContract = Read-ZipJson $fileEntries["launcher/win-x64/launcher-manifest.json"] 8MB "Launcher manifest"
     if ($launcherContract.schemaVersion -ne $contract.protocols.launcherManifest -or
         $launcherContract.productVersion -cne $contract.productVersion -or
         $launcherContract.target -cne $contract.target -or
@@ -194,26 +183,17 @@ try {
     }
 
     $actualHashes = @{}
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        foreach ($relative in $fileEntries.Keys) {
-            if ($relative -ceq "release-manifest.json") { continue }
-            $key = $relative.ToLowerInvariant()
-            if (-not $expected.ContainsKey($key)) { throw "Unmanifested archive file: $relative" }
-            $record = $expected[$key]
-            if ([string]$record.path -cne $relative) { throw "Archive path case differs from release manifest: $relative" }
-            $entry = $fileEntries[$relative]
-            if ([long]$record.size -ne $entry.Length) { throw "Archive size mismatch: $relative" }
-            $stream = $entry.Open()
-            try {
-                $actual = ([BitConverter]::ToString($sha256.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
-            }
-            finally { $stream.Dispose() }
-            if ($actual -cne [string]$record.sha256) { throw "Archive hash mismatch: $relative" }
-            $actualHashes[$relative] = $actual
-        }
-    } finally {
-        $sha256.Dispose()
+    foreach ($relative in $fileEntries.Keys) {
+        if ($relative -ceq "release-manifest.json") { continue }
+        $key = $relative.ToLowerInvariant()
+        if (-not $expected.ContainsKey($key)) { throw "Unmanifested archive file: $relative" }
+        $record = $expected[$key]
+        if ([string]$record.path -cne $relative) { throw "Archive path case differs from release manifest: $relative" }
+        $entry = $fileEntries[$relative]
+        if ([long]$record.size -ne $entry.Length) { throw "Archive size mismatch: $relative" }
+        $actual = Get-BoundedEntrySha256 $entry 400MB
+        if ($actual -cne [string]$record.sha256) { throw "Archive hash mismatch: $relative" }
+        $actualHashes[$relative] = $actual
     }
 
     $unityRuntimeManifest = "unity-package/com.eunsung.teamforge/Runtime~/runtime-manifest.json"
