@@ -68,18 +68,39 @@ var tests = new (string Name, Func<Task> Run)[]
     ("execution alias root rejects ownership field type mismatches", ExecutionAliasMarkerTests.WrongTypesAsync),
     ("execution alias root preserves semantic ownership rejection", ExecutionAliasMarkerTests.SemanticFailuresAsync),
     ("execution alias root distinguishes new and unrelated directories", ExecutionAliasMarkerTests.NewAndUnrelatedRootAsync),
+    ("execution alias root publication preserves failures and concurrent identity", ExecutionAliasMarkerTests.RootPublicationFailureAndCompetitionAsync),
     ("execution alias owner preserves valid records", ExecutionAliasMarkerTests.ValidOwnerRecordAsync),
     ("execution alias owner rejects malformed JSON", ExecutionAliasMarkerTests.MalformedOwnerJsonAsync),
     ("execution alias owner rejects missing or empty required fields", ExecutionAliasMarkerTests.InvalidOwnerFieldsAsync),
     ("execution alias owner rejects field type mismatches", ExecutionAliasMarkerTests.WrongOwnerTypesAsync),
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
+    ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
+// Platform-specific tests must never report a successful execution
+// when the native operation was not run.
+var windowsOnly = new HashSet<Func<Task>>
+{
+    TestRiskyExistingActiveLaunchPreparationAsync,
+    TestExecutionAliasLifecycleAsync,
+    TestExecutionAliasStagingFailureAsync,
+    TestExecutionAliasAttackAsync,
+    TestRiskyActiveLaunchPreparationAsync,
+};
 var failures = new List<string>();
+var skipped = 0;
+var executed = 0;
 foreach (var test in tests)
 {
+    if (!OperatingSystem.IsWindows() && windowsOnly.Contains(test.Run))
+    {
+        skipped++;
+        Console.WriteLine($"SKIP {test.Name}: Windows required");
+        continue;
+    }
+    executed++;
     try
     {
         await test.Run();
@@ -92,8 +113,9 @@ foreach (var test in tests)
     }
 }
 
-Console.WriteLine($"RESULT {tests.Length - failures.Count}/{tests.Length} passed");
-if (failures.Count != 0)
+Console.WriteLine($"RESULT {executed - failures.Count}/{executed} passed");
+Console.WriteLine($"EVIDENCE registered={tests.Length} executed={executed} skipped={skipped} failed={failures.Count}");
+if (failures.Count != 0 || executed == 0)
 {
     Environment.ExitCode = 1;
 }
@@ -869,7 +891,6 @@ static async Task TestWp5ExistingActiveAsync()
 
 static async Task TestRiskyExistingActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     const string projectUuid = "123e4567-e89b-42d3-a456-426614174000";
     var manifest = new string('a', 64);
     await using var fixture = await ActiveFixture.CreateAsync(
@@ -1001,7 +1022,6 @@ static Task TestToolchainEnvironmentAsync()
 
 static async Task TestExecutionAliasLifecycleAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var root = Path.Combine(scratch, "aliases");
@@ -1027,9 +1047,71 @@ static async Task TestExecutionAliasLifecycleAsync()
     }
 }
 
+static async Task TestExecutionAliasStagingFailureAsync()
+{
+    var scratch = Path.Combine(Path.GetTempPath(), "teamforge-alias-stage-tests", Guid.NewGuid().ToString("N"));
+    var target = Path.Combine(scratch, "target");
+    var root = Path.Combine(scratch, "aliases");
+    Directory.CreateDirectory(target);
+    var sentinel = Path.Combine(target, "fixture.txt");
+    File.WriteAllText(sentinel, "preserve canonical fixture");
+    var identity = new ExecutionAliasIdentity("123e4567-e89b-42d3-a456-426614174000", 7, new string('a', 64));
+    var final = Path.Combine(root, PathAliasAllocator.Allocate(identity.ProjectUuid, identity.Revision, identity.ManifestSha256, Array.Empty<string>()));
+    string? failedStage = null;
+    PreparedExecutionAlias? prepared = null;
+    try
+    {
+        await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, _) =>
+        {
+            failedStage = stage;
+            Directory.CreateDirectory(stage);
+            throw new System.ComponentModel.Win32Exception(5, "fixture native open failure");
+        }));
+        False(Directory.Exists(final));
+        True(failedStage is not null && Directory.Exists(failedStage));
+        prepared = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        Equal(final, prepared.AliasPath);
+        var again = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        False(again.WasCreated);
+        True(Directory.Exists(failedStage!));
+        Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
+        prepared = null;
+
+        // Simulate a competitor claiming the final path while our staged
+        // junction is created. Neither its directory nor its owner file may
+        // be deleted by our failed publication.
+        var competitor = final + ".owner.json";
+        string? contenderStage = null;
+        try
+        {
+            await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, dest) =>
+            {
+                contenderStage = stage;
+                WindowsJunction.Create(stage, dest);
+                Directory.CreateDirectory(final);
+                File.WriteAllText(Path.Combine(final, "foreign.txt"), "foreign data");
+                File.WriteAllText(competitor, "foreign record");
+            }));
+            Equal("foreign data", File.ReadAllText(Path.Combine(final, "foreign.txt")));
+            Equal("foreign record", File.ReadAllText(competitor));
+            Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        }
+        finally
+        {
+            if (contenderStage is not null && WindowsJunction.TryInspect(contenderStage, out _, out _))
+                Directory.Delete(contenderStage);
+        }
+    }
+    finally
+    {
+        if (prepared is not null) await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
+        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+    }
+}
+
 static async Task TestExecutionAliasAttackAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-negative-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var unrelatedRoot = Path.Combine(scratch, "unrelated");
@@ -1057,7 +1139,6 @@ static async Task TestExecutionAliasAttackAsync()
 
 static async Task TestRiskyActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     await using var fixture = await ActiveFixture.CreateAsync(rootPadding: new string('길', 90));
     var project = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
     True(PathBudgetAnalyzer.AssessActivePath(project.ActivePath).HighRisk);
