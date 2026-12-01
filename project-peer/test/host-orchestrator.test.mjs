@@ -198,6 +198,77 @@ test("WP3 plans, explicitly commits through the WP2 manager, returns a signed in
   }
 });
 
+test("#745 Ready Host refuses repeat publication without disturbing the owned Seed", {timeout: 60000}, async () => {
+  const root = await temporaryRoot("teamforge-ready-republish-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const portOpen = port => new Promise(resolve => {
+    const socket = net.createConnection({host:"127.0.0.1", port});
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => { socket.destroy(); resolve(false); });
+    socket.setTimeout(1000, () => { socket.destroy(); resolve(false); });
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const preferredSeedPort = await unusedPort();
+    const plan = () => orchestrator.planHost({launchSettingsPath:fixture.launchPath});
+    const commit = review => orchestrator.commitHost({planId:review.planId,
+      reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH",preferredSeedPort});
+    const pendingPlan = plan();
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    assert.equal((await orchestrator.stop()).failure.rawCode,"host_transition_busy");
+    const firstPlan = await pendingPlan;
+    const pendingCommit = commit(firstPlan);
+    assert.equal((await commit(firstPlan)).failure.rawCode,"host_transition_busy");
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    const ready = await pendingCommit;
+    assert.equal(ready.state,"host_ready",JSON.stringify(ready.failure));
+    const seed = orchestrator.seedHandle;
+    const records = [...orchestrator.lifecycle.records.keys()];
+    assert.equal(records.length,2);
+    assert.equal(await portOpen(seed.endpoint.port),true);
+    for (const change of [false,true]) {
+      if(change) await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"new saved revision\n");
+      const denied = await plan();
+      assert.equal(denied.failure?.rawCode,"host_stop_required");
+      assert.equal((await commit(firstPlan)).failure?.rawCode,"host_stop_required");
+      assert.strictEqual(orchestrator.ready,ready);
+      assert.strictEqual(orchestrator.seedHandle,seed);
+      assert.deepEqual([...orchestrator.lifecycle.records.keys()],records);
+      assert.equal((await orchestrator.health()).baseline.revision,1);
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    }
+    const stopSeed = orchestrator.lifecycle.stopSeed.bind(orchestrator.lifecycle);
+    const stopAll = orchestrator.lifecycle.stopAll.bind(orchestrator.lifecycle);
+    try {
+      orchestrator.lifecycle.stopSeed = async()=>{throw new Error("fixture stop failure");};
+      orchestrator.lifecycle.stopAll = async()=>{throw new Error("fixture stop failure");};
+      assert.equal((await orchestrator.stop()).failure.rawCode,"host_stop_incomplete");
+      assert.equal((await plan()).failure.rawCode,"host_stop_required");
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    } finally {
+      orchestrator.lifecycle.stopSeed = stopSeed;
+      orchestrator.lifecycle.stopAll = stopAll;
+    }
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(seed.endpoint.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+    const obsolete = await plan();
+    assert.equal(obsolete.state,"awaiting_publish_confirmation");
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal((await commit(obsolete)).failure.rawCode,"publish_cancelled");
+    const next = await commit(await plan());
+    assert.equal(next.state,"host_ready",JSON.stringify(next.failure));
+    assert.equal(next.baseline.revision,2);
+    assert.equal(orchestrator.lifecycle.records.size,2);
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(next.seed.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
 test("Host health proves the exact Direct Seed and detects owned Seed loss", async () => {
   const root = await temporaryRoot("teamforge-host-health-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
