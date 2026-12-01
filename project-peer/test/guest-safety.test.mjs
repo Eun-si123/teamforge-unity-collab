@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
   GUEST_MANAGED_ROOT_MARKER,
   inspectGuestDestination,
@@ -291,5 +295,126 @@ test("Guest trust is state-root scoped, exact-bound, and corrupt data never auto
     assert.equal((await readGuestTrustPin(state.guestRoot, projectUuid)).state, "invalid");
   } finally {
     await cleanup(root);
+  }
+});
+
+test("Guest initialization waits for an in-flight marker and preserves the winning root ID", {timeout:15000}, async t => {
+  const root = await temporaryRoot();
+  const destination = path.join(await realpath(root),"projects");
+  let release, reached;
+  const gate = new Promise(resolve => { release = resolve; });
+  const atLink = new Promise(resolve => { reached = resolve; });
+  const original = fs.promises.link;
+  const originalRead = fs.promises.readdir;
+  let held = false, observed = 0, first, second, watchdog;
+  try {
+    t.mock.method(fs.promises,"link",async (source,target) => {
+      if (!held && path.basename(target) === GUEST_MANAGED_ROOT_MARKER && path.relative(destination,path.dirname(target)) === "") {
+        held = true; reached(); await gate;
+      }
+      return original(source,target);
+    });
+    t.mock.method(fs.promises,"readdir",async (candidate,...args) => {
+      const entries = await originalRead(candidate,...args);
+      if (held && path.relative(destination,candidate) === "" && ++observed === 2) release();
+      return entries;
+    });
+    syncBuiltinESMExports();
+    first = prepareGuestDestination({destinationRoot:destination});
+    await Promise.race([atLink, first.then(()=>assert.fail("marker was not intercepted"))]);
+    second = prepareGuestDestination({destinationRoot:destination});
+    const inspection = inspectGuestDestination({destinationRoot:destination});
+    const settled = Promise.allSettled([first,second,inspection]);
+    // Release only after both competing calls actually enumerate the folder.
+    // The watchdog prevents a broken fixture from retaining its own process.
+    watchdog = setTimeout(release,1000);
+    const results = await settled;
+    assert.ok(observed >= 2);
+    for (const result of results) assert.equal(result.status,"fulfilled",String(result.reason));
+    const ids = results.map(result=>result.value.marker.rootId);
+    assert.equal(new Set(ids).size,1);
+    assert.deepEqual(await readdir(destination),[GUEST_MANAGED_ROOT_MARKER]);
+  } finally {
+    clearTimeout(watchdog);
+    release(); await Promise.allSettled([first,second]);
+    t.mock.restoreAll();syncBuiltinESMExports();await cleanup(root);
+  }
+});
+
+test("parallel Guest processes share one root identity without leftover staged files", {timeout:60000}, async t=>{
+  const root = await temporaryRoot();
+  t.after(()=>cleanup(root));
+  const destination = path.join(root,"parallel");
+  const url=new URL("../src/guest-destination.mjs",import.meta.url).href;
+  const script=`import {prepareGuestDestination} from ${JSON.stringify(url)}; const r=await prepareGuestDestination({destinationRoot:process.argv[1]}); console.log(r.marker.rootId);`;
+  const run=()=>promisify(execFile)(process.execPath,["--input-type=module","-e",script,destination],{timeout:15000,windowsHide:true,encoding:"utf8"});
+  const results=await Promise.allSettled(Array.from({length:8},run));
+  for(const result of results) assert.equal(result.status,"fulfilled",String(result.reason));
+  const marker=JSON.parse(await readFile(path.join(destination,GUEST_MANAGED_ROOT_MARKER),"utf8"));
+  for(const result of results) assert.equal(result.value.stdout.trim(),marker.rootId);
+  assert.deepEqual(await readdir(destination),[GUEST_MANAGED_ROOT_MARKER]);
+});
+
+test("Guest initialization interruption refuses abandoned staging and preserves all files", {timeout:15000}, async t=>{
+  const root=await temporaryRoot();t.after(()=>cleanup(root));
+  const destination=path.join(root,"interrupted");
+  const url=new URL("../src/guest-destination.mjs",import.meta.url).href;
+  const script=`import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module"; fs.promises.link=async()=>process.exit(97); syncBuiltinESMExports(); const {prepareGuestDestination}=await import(${JSON.stringify(url)}); await prepareGuestDestination({destinationRoot:process.argv[1]});`;
+  await assert.rejects(promisify(execFile)(process.execPath,["--input-type=module","-e",script,destination],{timeout:10000,windowsHide:true}),{code:97});
+  const entries=await readdir(destination);
+  assert.equal(entries.length,1);
+  assert.notEqual(entries[0],GUEST_MANAGED_ROOT_MARKER);
+  const staged=path.join(destination,entries[0]);
+  const bytes=await readFile(staged);
+  await assert.rejects(prepareGuestDestination({destinationRoot:destination}),{code:"destination_contains_unmanaged_content"});
+  assert.deepEqual(await readFile(staged),bytes);
+  assert.deepEqual(await readdir(destination),entries);
+  // A foreign file must never become admissible just by resembling staging.
+  await writeFile(path.join(destination,"keep.txt"),"user content");
+  await assert.rejects(inspectGuestDestination({destinationRoot:destination}),{code:"destination_contains_unmanaged_content"});
+  assert.equal(await readFile(path.join(destination,"keep.txt"),"utf8"),"user content");
+});
+
+test("Guest marker publication failure cleans only its own staging file", async t=>{
+  const root=await temporaryRoot();
+  const destination=path.join(root,"projects");
+  try {
+    t.mock.method(fs.promises,"link",async()=>{throw Object.assign(new Error("fixture denied"),{code:"EPERM"});});
+    syncBuiltinESMExports();
+    await assert.rejects(prepareGuestDestination({destinationRoot:destination}),{code:"EPERM"});
+    assert.deepEqual(await readdir(destination),[]);
+  } finally {
+    t.mock.restoreAll();syncBuiltinESMExports();await cleanup(root);
+  }
+});
+
+test("Guest late foreign content remains rejected without rolling back published identity", async t=>{
+  const root=await temporaryRoot();
+  const destination=path.join(await realpath(root),"projects");
+  const foreign=path.join(destination,"keep.txt");
+  const markerPath=path.join(destination,GUEST_MANAGED_ROOT_MARKER);
+  const original=fs.promises.link;
+  let injected=false;
+  try {
+    t.mock.method(fs.promises,"link",async (source,target)=>{
+      if(path.basename(target)===GUEST_MANAGED_ROOT_MARKER && path.relative(destination,path.dirname(target))==="" && !injected){
+        injected=true;
+        await writeFile(foreign,"user content");
+      }
+      return original(source,target);
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(prepareGuestDestination({destinationRoot:destination}),{code:"destination_contains_unmanaged_content"});
+    assert.equal(injected,true);
+    const published=await readFile(markerPath,"utf8");
+    await assert.rejects(inspectGuestDestination({destinationRoot:destination}),{code:"destination_contains_unmanaged_content"});
+    assert.equal(await readFile(foreign,"utf8"),"user content");
+    assert.equal(await readFile(markerPath,"utf8"),published);
+    assert.deepEqual((await readdir(destination)).sort(),[GUEST_MANAGED_ROOT_MARKER,"keep.txt"].sort());
+    // Explicitly remove only the synthetic test file to simulate user review.
+    await rm(foreign);
+    assert.equal((await prepareGuestDestination({destinationRoot:destination})).marker.rootId,JSON.parse(published).rootId);
+  } finally {
+    t.mock.restoreAll();syncBuiltinESMExports();await cleanup(root);
   }
 });

@@ -414,3 +414,40 @@ test("a real Coordinator child with no readiness exits through authenticated sta
 test("a real unresponsive Coordinator child is reaped by the owned force fallback", { timeout: 15_000 }, async (t) => {
   await checkForkedStartupCleanup(t, { ignoreStop: true });
 });
+
+test("#731 authorized failed-start cleanup can escalate after a shared ordinary stop fails", { timeout: 3000 }, async (t) => {
+  const { manager, spawned } = fixture(t, { onStop() {} });
+  const startup = manager.ensureCoordinator({ port: 0, timeoutMilliseconds: 25 });
+  const failed = startup.then(() => assert.fail("unexpected ready"), error => error);
+  const child = await spawned;
+  const ordinary = manager.stopAll({ timeoutMilliseconds: 120 });
+  // The startup deadline expires while the ordinary Stop still owns its shared
+  // promise. The cleanup caller must not lose its authorized fallback.
+  const outcomes = await ordinary;
+  assert.equal(outcomes[0].stopped, false);
+  const error = await failed;
+  assert.equal(error.code, "coordinator_start_timeout");
+  assert.equal(error.details?.cleanupFailed, undefined);
+  assert.deepEqual(child.signals, ["SIGKILL"]);
+  assert.equal(child.connected, false);
+  assert.equal(manager.records.size, 0);
+  assert.deepEqual(await manager.stopAll(), []);
+});
+
+test("#731 shared successful startup Stop does not escalate", { timeout: 3000 }, async (t) => {
+  const { manager, spawned } = fixture(t, {
+    onStop(child, message, reply) {
+      setTimeout(() => { reply(child, message); child.close(); }, 70);
+    },
+  });
+  const startup = manager.ensureCoordinator({ port: 0, timeoutMilliseconds: 25 });
+  const failed = startup.then(() => assert.fail("unexpected ready"), error => error);
+  const child = await spawned;
+  const outcomes = await manager.stopAll({ timeoutMilliseconds: 120 });
+  assert.equal(outcomes[0].stopped, true);
+  const error = await failed;
+  assert.equal(error.code, "coordinator_start_timeout");
+  assert.equal(error.details?.cleanupFailed, undefined);
+  assert.deepEqual(child.signals, []);
+  assert.equal(manager.records.size, 0);
+});

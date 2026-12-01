@@ -15,7 +15,8 @@ function hasCompleteClaimComments(comments) {
     comment && typeof comment === "object" && !Array.isArray(comment) &&
     typeof comment.body === "string" &&
     Number.isSafeInteger(comment.id) && comment.id > 0 &&
-    typeof comment.created_at === "string" && Number.isFinite(Date.parse(comment.created_at)));
+    typeof comment.created_at === "string" && Number.isFinite(Date.parse(comment.created_at))) &&
+    new Set(comments.map(comment => comment.id)).size === comments.length;
 }
 
 function asMetadata(body = "", labels = []) {
@@ -98,10 +99,11 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
       const key = branch + "\0" + actor;
       const previous = byClaimant.get(key);
       if (match[1] === "release") {
-        if (previous && previous.created < created) byClaimant.delete(key);
+        if (previous && (previous.created < created ||
+          (previous.created === created && previous.commentId < comment.id))) byClaimant.delete(key);
       } else {
         // A comment is an advisory coordination signal, not an authenticated lease.
-        byClaimant.set(key, { branch, agent: actor, created, expiresAt: event.expiresAt,
+        byClaimant.set(key, { branch, agent: actor, created, commentId: comment.id, expiresAt: event.expiresAt,
           commentUrl: comment.html_url || null });
       }
     }

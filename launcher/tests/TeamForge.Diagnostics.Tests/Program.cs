@@ -70,11 +70,16 @@ try
     const string bareHost = "fixture-private-host.example:5080";
     history.Add("receive", "fixture_error", $"password={password} apiKey={apiKey}");
     history.Add("receive", "fixture_error", $"host={bareHost} mail={email} ip={rawIpv6}");
+    var ipv6Forms = new[] { "2001:db8::1234", "::1", "::ffff:192.0.2.77", "2001:db8:0:1:2:3:4:5" };
+    history.Add("receive", "fixture_error", string.Join(" ", ipv6Forms));
+    history.Add("receive", "fixture_error", "clock=12:34:56");
     context = context with { Endpoint = bareHost, RuntimeManifestIdentity = manifestSecret };
     var copied = history.BuildCopyBundle(context, secret, manifestSecret);
     foreach (var forbidden in new[] { secret, email, rawIp, rawIpv6, activePath, managedRoot, stagingPath,
         endpoint, bareHost, password, apiKey, manifestSecret, "raw-token" })
         NotContains(copied, forbidden, "copy bundle");
+    foreach (var form in ipv6Forms) NotContains(copied, form, "copy IPv6");
+    True(copied.Contains("clock=12:34:56", StringComparison.Ordinal), "copy retains ordinary clock");
     True(copied.Contains("peer_http_error", StringComparison.Ordinal), "copy retains stable code");
     True(copied.Contains("Current Baseline revision: 9", StringComparison.Ordinal), "copy retains revision");
     var timestamp = copied.Split('\n').Single(line => line.StartsWith("Timestamp UTC: ", StringComparison.Ordinal));
@@ -138,6 +143,8 @@ try
     NotContains(allText, email, "email address");
     NotContains(allText, rawIp, "raw IPv4 address");
     NotContains(allText, rawIpv6, "raw IPv6 address");
+    foreach (var form in ipv6Forms) NotContains(allText, form, "archive IPv6");
+    True(allText.Contains("clock=12:34:56", StringComparison.Ordinal), "archive retains ordinary clock");
     NotContains(allText, activePath, "raw Active path");
     NotContains(allText, managedRoot, "raw managed root");
     NotContains(allText, stagingPath, "raw staging path");

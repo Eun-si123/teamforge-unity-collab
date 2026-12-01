@@ -61,6 +61,90 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("reparent_object", "parent")]
+        [TestCase("reorder_sibling", "parent")]
+        [TestCase("reparent_object", "target")]
+        [TestCase("reorder_sibling", "unlocked")]
+        [TestCase("reparent_object", "missing-authority")]
+        public void ParentEditRefusalPreservesReasonAndUnrelatedWork(string kind, string mode)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Parent, out var parentId), Is.True);
+                var original = scenario.Original.Clone();
+                if (kind == "reorder_sibling")
+                {
+                    scenario.Target.transform.SetParent(scenario.Parent.transform, false);
+                    scenario.Decoy.transform.SetParent(scenario.Parent.transform, false);
+                    original.ParentObjectId = parentId;
+                    original.SiblingIndex = 0;
+                    original.Transform = TeamForgeTransformState.Capture(scenario.Target.transform);
+                    scenario.Registry.Upsert(original);
+                    scenario.Target.transform.SetSiblingIndex(1);
+                }
+                else scenario.EditTarget(kind);
+
+                var current = original.Clone();
+                current.ParentObjectId = parentId;
+                current.SiblingIndex = scenario.Target.transform.GetSiblingIndex();
+                current.Transform = TeamForgeTransformState.Capture(scenario.Target.transform);
+                var objects = new Dictionary<string, GameObject>
+                {
+                    [scenario.SceneId + "\n" + scenario.TargetId] = scenario.Target,
+                };
+                var locks = new List<TeamForgeLockRecord>();
+                if (mode != "unlocked")
+                {
+                    locks.Add(new TeamForgeLockRecord
+                    {
+                        sceneId = scenario.SceneId, objectId = parentId,
+                        ownerUserId = "fixture-user", ownerConnectionId = "fixture-parent-owner",
+                        ownerDisplayName = "Parent owner", ownerColor = "#E57373",
+                        expiresAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60000,
+                    });
+                }
+                if (mode == "target")
+                {
+                    locks.Add(new TeamForgeLockRecord
+                    {
+                        sceneId = scenario.SceneId, objectId = scenario.TargetId,
+                        ownerUserId = "fixture-user", ownerConnectionId = "fixture-target-owner",
+                        ownerDisplayName = "Target owner", ownerColor = "#E57373",
+                        expiresAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60000,
+                    });
+                }
+                Assert.That(TeamForgeAuthorityView.ReplaceLocks(locks, out var lockError), Is.True, lockError);
+                if (mode == "missing-authority") scenario.Registry.Remove(scenario.SceneId, scenario.TargetId, false);
+                scenario.MakeUnrelatedEdit();
+                var reason = kind == "reparent_object" ? "Reparent was blocked by another editor's parent lock."
+                    : "Sibling reorder was blocked by another editor's parent lock.";
+                var method = typeof(TeamForgeHierarchySyncService).GetMethod("RejectUnsafeParentEdit", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(method, Is.Not.Null);
+                var refused = (bool)method.Invoke(null, new object[] { objects, current, reason });
+                Assert.That(refused, Is.EqualTo(mode != "unlocked"));
+                if (mode == "unlocked")
+                {
+                    Assert.That(scenario.Target.transform.GetSiblingIndex(), Is.EqualTo(1));
+                }
+                else
+                {
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "target" ? "Hierarchy edit is locked by Target owner." : reason));
+                    if (mode == "missing-authority")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(scenario.Target.transform.parent, Is.SameAs(scenario.Parent.transform));
+                    }
+                    else
+                    {
+                        Assert.That(scenario.Target.transform.parent, Is.EqualTo(kind == "reorder_sibling" ? scenario.Parent.transform : null));
+                        Assert.That(scenario.Target.transform.GetSiblingIndex(), Is.EqualTo(original.SiblingIndex));
+                    }
+                }
+                scenario.AssertUnrelatedEditPreserved();
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RejectedReparentRestoresLatestServerTransformInsteadOfOldHierarchyCoordinates(bool switchSelection)

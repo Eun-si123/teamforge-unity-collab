@@ -301,24 +301,31 @@ async function runCommandStep(step, directory, keepLogs) {
     child.on("error", recordSpawnError);
     child.once("exit", () => { commandExitedAtMs = Date.now(); });
     child.on("close", finish);
-    const interrupt = (signal) => {
-      if (settled || interruptedSignal) return;
-      interruptedSignal = signal;
-      clearTimeout(deadline);
-      record(Buffer.from("\n[Test Lab command interrupted by " + signal + "]\n"), process.stderr);
-      if (process.platform === "win32") {
-        stopWindowsCommandTree(child.pid, launchedAtMs, commandExitedAtMs, () => {
-          if (!settled) record(Buffer.from("\n[Test Lab Windows interrupt cleanup could not be verified]\n"), process.stderr);
-        });
-      } else {
-        try { process.kill(-child.pid, "SIGKILL"); }
-        catch { try { child.kill("SIGKILL"); } catch {} }
-      }
+    // The first stop reason owns the one bounded cleanup window. A later
+    // interrupt may update evidence, but must not start another process-tree
+    // cleanup or replace the timer before finish can clear it.
+    const beginCleanup = (signal, errorLabel) => {
+      if (settled || cleanup !== undefined) return;
       cleanup = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
         finish(null, signal);
       }, process.platform === "win32" ? windowsTimeoutCleanupGraceMs : timeoutCleanupGraceMs);
+      if (process.platform === "win32") {
+        stopWindowsCommandTree(child.pid, launchedAtMs, commandExitedAtMs, () => {
+          if (!settled) record(Buffer.from("\n[Test Lab Windows " + errorLabel + " cleanup could not be verified]\n"), process.stderr);
+        });
+      } else {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch { try { child.kill("SIGKILL"); } catch {} }
+      }
+    };
+    const interrupt = (signal) => {
+      if (settled || interruptedSignal) return;
+      interruptedSignal = signal;
+      clearTimeout(deadline);
+      record(Buffer.from("\n[Test Lab command interrupted by " + signal + "]\n"), process.stderr);
+      beginCleanup(signal, "interrupt");
     };
     onSigint = () => interrupt("SIGINT");
     onSigterm = () => interrupt("SIGTERM");
@@ -329,22 +336,10 @@ async function runCommandStep(step, directory, keepLogs) {
       process.on("SIGHUP", onSighup);
     }
     deadline = setTimeout(() => {
+      if (settled || interruptedSignal) return;
       timedOut = true;
       record(Buffer.from(`\n[Test Lab command timed out after ${step.timeoutMs ?? defaultCommandTimeoutMs} ms]\n`), process.stderr);
-      if (process.platform === "win32") {
-        stopWindowsCommandTree(child.pid, launchedAtMs, commandExitedAtMs, () => {
-          if (!settled) record(Buffer.from("\n[Test Lab Windows process-tree cleanup could not be verified]\n"), process.stderr);
-        });
-      } else {
-        try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
-      }
-      // Descendants can retain pipes even after direct child exit. Allow the
-      // Windows CIM cleanup a bounded interval before force-closing streams.
-      cleanup = setTimeout(() => {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        finish(null, "TIMEOUT");
-      }, process.platform === "win32" ? windowsTimeoutCleanupGraceMs : timeoutCleanupGraceMs);
+      beginCleanup("TIMEOUT", "process-tree");
     }, step.timeoutMs ?? defaultCommandTimeoutMs);
   });
 

@@ -3,13 +3,14 @@ import { constants } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { fail } from "./errors.mjs";
+import { isPathInsideOrEqual as isInside } from "./filesystem-safety.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_INVALID_SEGMENT_CHARACTERS = /[<>:"|?*]/u;
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const EXCLUDED_DIRECTORY_NAMES = new Set([
   "library", "temp", "logs", "obj", "usersettings", ".git", ".vs", ".idea",
   ".vscode", "build", "builds", "crash", "crashes", "memorycaptures",
@@ -47,11 +48,6 @@ const SCRIPT_EXTENSIONS = new Set([
   ".cs", ".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".bash", ".ps1",
   ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".asmdef", ".asmref", ".rsp",
 ]);
-
-function isInside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-}
 
 async function requireRegularFile(filePath, code, label) {
   const info = await lstat(filePath).catch((error) => {
