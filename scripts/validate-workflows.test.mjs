@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow } from "./validate-workflows.mjs";
+import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow } from "./validate-workflows.mjs";
 
 const reviewedGitleaksWorkflow = await readFile(
   new URL("../.github/workflows/gitleaks.yml", import.meta.url), "utf8");
@@ -347,4 +347,13 @@ test("Collider lifecycle requires its own actual Editor case, fixture and unskip
 test("source-contract CI executes Collider lifecycle evidence rejection fixtures", async () => {
   const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /- name: Test production Collider lifecycle evidence rejection paths\r?\n        run: python3 -m unittest discover -s scripts -p test_verify_component_structure_e2e_results\.py/u);
+});
+
+const retryWorkflow = await readFile(new URL("../.github/workflows/unity-license-retry.yml", import.meta.url), "utf8");
+const retryController = await readFile(new URL("./unity-license-retry.py", import.meta.url), "utf8");
+test("privileged Unity retry binds the reviewed default-branch workflow and controller", () => {
+  assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController));
+  assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace(/\n/gu, "\r\n"), retryController));
+  assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace("github.sha", "github.event.workflow_run.head_sha"), retryController), /security review/u);
+  assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController.replace('run.get("run_attempt") == 1', 'True')), /security review/u);
 });
