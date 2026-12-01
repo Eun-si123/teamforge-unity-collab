@@ -1908,3 +1908,50 @@ test("actual Host and Guest operator CLIs reconcile a rollback through reviewed 
   assert.equal(runtime.ready,true);
   assert.deepEqual(await readFile(f.managed.currentPath),exactPointer);
 });
+
+test("signed selection bridge requires fresh exact review and explicit attestations; never emits a launch handoff",async t=>{
+  const {f,store,request,opts,d,prior}=await enrolledReconciliationFixture(t);
+  await rollbackOfflineHostTransition({store,managedRoot:opts.managedRoot,request});
+  const {challenge}=await beginOfflineGuestReconciliation(opts);
+  const fields={managedRoot:request.managedRoot,stateRoot:request.stateRoot,challenge};
+  const pointer=await readFile(f.managed.currentPath);
+  async function invoke(type,extra={}){
+    const output=new PassThrough();let text="";
+    output.on("data",b=>text+=b);
+    await runGuestBridge({input:Readable.from([JSON.stringify({id:"selection",type,...fields,...extra})+"\n"]),output});
+    assert.equal(text.includes(f.root),false);
+    return JSON.parse(text);
+  }
+  const preview=await invoke("preview_transition_selection");
+  assert.equal(preview.result.status,"guest_transition_selection_review");
+  assertFenced(preview.result);
+  const review=preview.result.review;
+  assert.equal(review.fromDescriptorHash,d.descriptorHash);
+  assert.equal(review.targetDescriptorHash,prior.descriptorHash);
+  const consent={review,currentHostDecisionAttested:true,allWritersStoppedAttested:true};
+  assert.deepEqual(await readFile(f.managed.currentPath),pointer);
+  await assert.rejects(readFile(intentPath({...f,request})),{code:"ENOENT"});
+  assert.equal((await invoke("select_transition_version",{...consent,currentHostDecisionAttested:false})).event,"error");
+  assert.equal((await invoke("select_transition_version",{...consent,review:{...review,roundId:randomUUID()}})).result.status,"guest_transition_selection_review_changed");
+  const altered=JSON.parse(pointer);altered.activatedAtUnixMs++;
+  await writeFile(f.managed.currentPath,JSON.stringify(altered));
+  const stale=await invoke("select_transition_version",consent);
+  assert.equal(stale.result.status,"guest_transition_selection_review_changed");
+  assert.deepEqual(JSON.parse(await readFile(f.managed.currentPath)),altered);
+  await writeFile(f.managed.currentPath,pointer);
+  const dirty=path.join((await f.managed.validatedCurrent()).activePath,"Assets","Test.txt");
+  await writeFile(dirty,"keep this");
+  assert.equal((await invoke("select_transition_version",consent)).event,"error");
+  assert.equal(await readFile(dirty,"utf8"),"keep this");
+  await writeFile(dirty,"candidate asset\n");
+  const selected=await invoke("select_transition_version",consent);
+  assert.equal(selected.result.status,"guest_transition_rebound");
+  assertFenced(selected.result);
+  assert.equal(Object.hasOwn(selected.result,"activePath"),false);
+  assert.equal((await f.managed.validatedCurrent()).descriptorHash,prior.descriptorHash);
+  assert.equal((await invoke("select_transition_version",consent)).result.status,"guest_transition_selection_review_changed");
+  const exact=await invoke("preview_transition_selection");
+  const retry=await invoke("select_transition_version",{...consent,review:exact.result.review});
+  assert.equal(retry.result.replayed,true);
+  assert.equal(store.listProjectTransitionJournals().length,1);
+});

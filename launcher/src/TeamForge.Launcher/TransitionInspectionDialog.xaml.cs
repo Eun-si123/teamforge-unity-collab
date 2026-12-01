@@ -4,7 +4,7 @@ using TeamForge.Launcher.Core;
 
 namespace TeamForge.Launcher;
 
-public enum TransitionInspectionMode { Inspect, Copy, ReviewVersions, Receipt }
+public enum TransitionInspectionMode { Inspect, Copy, ReviewVersions, Receipt, SelectVersion }
 
 public partial class TransitionInspectionDialog : Window
 {
@@ -20,10 +20,15 @@ public partial class TransitionInspectionDialog : Window
         InitializeComponent();
         _mode = mode;
         _chooseVersion = mode is TransitionInspectionMode.Copy or TransitionInspectionMode.ReviewVersions;
-        if (mode == TransitionInspectionMode.Receipt)
+        if (mode is TransitionInspectionMode.Receipt or TransitionInspectionMode.SelectVersion)
         {
             Title = HeadingText.Text = "Review signed Host recovery round";
             InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the exact signed Host round. The enrolled local key can sign a receipt only when the selected saved version matches.";
+            if (mode == TransitionInspectionMode.SelectVersion)
+            {
+                Title = HeadingText.Text = "Select a retained recovery version";
+                InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the exact signed Host round. Verify both retained versions and confirm the current decision with your Host before selecting. Both versions will be retained.";
+            }
             RequestBox.MaxLength = ReconciliationReceiptRequest.MaximumInputCharacters;
             InspectButton.Content = "Verify Host round";
             return;
@@ -59,7 +64,7 @@ public partial class TransitionInspectionDialog : Window
         try
         {
             TargetSide = _chooseVersion ? (TargetSideBox.SelectedIndex == 0 ? "previous" : "candidate") : null;
-            if (_mode == TransitionInspectionMode.Receipt)
+            if (_mode is TransitionInspectionMode.Receipt or TransitionInspectionMode.SelectVersion)
                 ReceiptRequest = ReconciliationReceiptRequest.Parse(RequestBox.Text);
             else
                 Request = TransitionInspectionRequest.Parse(RequestBox.Text);

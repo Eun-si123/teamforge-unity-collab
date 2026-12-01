@@ -125,4 +125,67 @@ public partial class MainWindow
         }
         finally { FinishUnityOperation(operation); }
     }
+
+    private async void SelectRecoveryVersion_Click(object sender, RoutedEventArgs e)
+    {
+        var bridge = _bridge;
+        if (bridge is null || !_runtimeReady || _receiving || _previewOperation is not null) return;
+        var operation = BeginUnityOperation();
+        if (operation is null) return;
+        var attempted = false;
+        try
+        {
+            var root = RequireManagedRoot();
+            var dialog = new TransitionInspectionDialog(TransitionInspectionMode.SelectVersion) { Owner = this };
+            if (dialog.ShowDialog() != true || dialog.ReceiptRequest is not { } request ||
+                !IsCurrentUnityOperation(operation)) return;
+            var fields = new Dictionary<string, object?>
+            {
+                ["managedRoot"] = root, ["stateRoot"] = _userPaths.StateDirectory, ["challenge"] = request.Challenge,
+            };
+            StatusText.Text = "Checking both retained versions and the signed Host decision…";
+            var preview = await bridge.SendRequestAsync("preview_transition_selection", fields, operation.Token);
+            if (!IsCurrentUnityOperation(operation) || !ReferenceEquals(bridge, _bridge)) return;
+            var review = RecoverySelectionReview.FromResponse(preview, request);
+            if (MessageBox.Show(this, review.Summary + "\n\nI confirm all other writers are stopped, I checked the current decision directly with the Host, and I want to select this exact version.",
+                "Confirm offline recovery selection", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes || !IsCurrentUnityOperation(operation) ||
+                !ReferenceEquals(bridge, _bridge))
+            {
+                if (IsCurrentUnityOperation(operation)) StatusText.Text = "Recovery selection declined.";
+                return;
+            }
+            fields["review"] = review.ApprovedReview;
+            fields["currentHostDecisionAttested"] = true;
+            fields["allWritersStoppedAttested"] = true;
+            // Any uncertain outcome may have changed the durable pointer. Retire
+            // all prior launch/preview state before this operation releases UI.
+            attempted = true;
+            StatusText.Text = "Rechecking the exact recovery decision before selection…";
+            var result = await bridge.SendRequestAsync("select_transition_version", fields, operation.Token);
+            if (!IsCurrentUnityOperation(operation) || !ReferenceEquals(bridge, _bridge)) return;
+            StatusText.Text = review.ValidateResult(result);
+            AppendDiagnostic("transition_selection_reviewed");
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            InvalidOperationException or BridgeException or OperationCanceledException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            StatusText.Text = "Recovery selection could not complete or be confirmed. Keep Unity closed, preserve both versions and inspect the recovery state with your Host.";
+            AppendDiagnostic("transition_selection_unavailable");
+        }
+        finally
+        {
+            if (attempted && !_closing)
+            {
+                // Invalidation cancels the completed operation but must occur
+                // before FinishUnityOperation enables any launch action again.
+                InvalidateReadyProject();
+                InviteTextBox.Clear();
+                ClearFailure();
+            }
+            FinishUnityOperation(operation);
+        }
+    }
 }

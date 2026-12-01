@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
     ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
+    ("M5 recovery selection review binds Host scope, exact observation and fenced result", TestRecoverySelectionReviewAsync),
     ("M5 signed receipt review rejects mismatched scope and private output", TestReconciliationReceiptReviewAsync),
     ("M5 retained version review rejects forged scope and permissions", TestRetainedVersionReviewAsync),
     ("M5 separate recovery copy binds exact review and local output location", TestRecoveryCopyReviewAsync),
@@ -1359,6 +1360,82 @@ static Task TestReconciliationReceiptReviewAsync()
         ["signature"] = "bad", ["privateKey"] = "secret", ["activePath"] = "secret",
     })
         Throws<InvalidDataException>(() => Receipt(new(receipt) { [change.Key] = change.Value }));
+    return Task.CompletedTask;
+}
+
+static Task TestRecoverySelectionReviewAsync()
+{
+    var uuid = Guid.NewGuid().ToString("D");
+    var transition = Guid.NewGuid().ToString("D");
+    var round = Guid.NewGuid().ToString("D");
+    var previous = new string('a',64);
+    var candidate = new string('b',64);
+    var participant = new string('c',64);
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+    var body = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-v1",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition,
+        ["previousDescriptorHash"] = previous, ["candidateDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = previous, ["targetBaselineRevision"] = 1,
+        ["sqliteStage"] = "sqlite_rolled_back", ["journalHash"] = new string('d',64),
+        ["hostPointerHash"] = new string('e',64), ["ownerKeyId"] = new string('1',64),
+        ["publisherKeyId"] = new string('2',64), ["roundId"] = round, ["nonce"] = new string('3',64),
+        ["issuedAtUnixMs"] = expiry-180000, ["expiresAtUnixMs"] = expiry,
+        ["participants"] = new[] { new { participantId = participant, keyId = participant, publicKey = "test-key" } },
+    };
+    var request = ReconciliationReceiptRequest.Parse(JsonSerializer.Serialize(new
+        { body, ownerPublicKey = "test-owner", signature = Convert.ToBase64String(new byte[64]) }));
+    var review = new Dictionary<string,object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_transition_rebind", ["projectId"] = "project",
+        ["projectUuid"] = uuid, ["transitionId"] = transition, ["previousDescriptorHash"] = previous,
+        ["candidateDescriptorHash"] = candidate, ["targetSide"] = "previous", ["fromDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = previous, ["targetRevision"] = 1, ["retainedSavedTreesMatch"] = true,
+        ["editorResumePermitted"] = false, ["selectionObservationHash"] = new string('4',64),
+        ["roundId"] = round, ["participantId"] = participant, ["expiresAtUnixMs"] = expiry,
+        ["challengeHash"] = new string('5',64), ["requiresCurrentHostDecisionAttestation"] = true,
+        ["requiresAllWritersStoppedAttestation"] = true,
+    };
+    var envelope = new Dictionary<string,object?>
+    {
+        ["status"] = "guest_transition_selection_review", ["transitionId"] = transition,
+        ["targetDescriptorHash"] = previous, ["editorResumePermitted"] = false,
+        ["automaticActivationPermitted"] = false, ["automaticRollbackPermitted"] = false,
+        ["unsavedEditorStateVerified"] = false,
+    };
+    RecoverySelectionReview Parse(Dictionary<string,object?> fields) => RecoverySelectionReview.FromResponse(
+        JsonSerializer.SerializeToElement(new Dictionary<string,object?>(envelope){["review"] = fields}), request);
+    var parsed = Parse(review);
+    True(parsed.Summary.Contains("revoked",StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string,object?>
+    {
+        ["roundId"] = "other", ["targetSide"] = "candidate", ["targetDescriptorHash"] = candidate,
+        ["fromDescriptorHash"] = new string('6',64), ["targetRevision"] = 2, ["participantId"] = new string('7',64),
+        ["expiresAtUnixMs"] = expiry+1, ["selectionObservationHash"] = "bad", ["challengeHash"] = "bad",
+        ["requiresCurrentHostDecisionAttestation"] = false, ["requiresAllWritersStoppedAttestation"] = false,
+        ["editorResumePermitted"] = true, ["retainedSavedTreesMatch"] = false, ["activePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(review){[change.Key] = change.Value}));
+    var result = new Dictionary<string,object?>(envelope)
+    {
+        ["status"] = "guest_transition_rebound", ["pointerChanged"] = true,
+        ["replayed"] = false, ["selectedBaselineRevision"] = 1,
+    };
+    string Result(Dictionary<string,object?> fields) => parsed.ValidateResult(JsonSerializer.SerializeToElement(fields));
+    True(Result(result).Contains("Keep Unity closed",StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string,object?>
+    {
+        ["targetDescriptorHash"] = candidate, ["transitionId"] = "other", ["editorResumePermitted"] = true,
+        ["automaticActivationPermitted"] = true, ["automaticRollbackPermitted"] = true,
+        ["unsavedEditorStateVerified"] = true, ["pointerChanged"] = false, ["replayed"] = true,
+        ["selectedBaselineRevision"] = 2, ["activePath"] = "unexpected", ["status"] = "guest_ready",
+    })
+        Throws<InvalidDataException>(() => Result(new(result){[change.Key] = change.Value}));
+    True(Result(new(envelope){["status"] = "guest_transition_selection_review_changed"}).Contains("Review again",StringComparison.Ordinal));
+    var already = Parse(new(review){["fromDescriptorHash"] = previous});
+    True(already.ValidateResult(JsonSerializer.SerializeToElement(new Dictionary<string,object?>(envelope)
+        {["status"] = "guest_transition_already_selected", ["pointerChanged"] = false})).Contains("Keep Unity closed",StringComparison.Ordinal));
     return Task.CompletedTask;
 }
 

@@ -59,6 +59,9 @@
                 <Button x:Name="ReviewRetainedVersionsButton" Content="Review retained project versions…" HorizontalAlignment="Left"
                         Margin="0,8,0,0" Click="ReviewRetainedVersions_Click" IsEnabled="False"
                         ToolTip="Verify both retained signed project versions without switching either one." />
+                <Button x:Name="SelectRecoveryVersionButton" Content="Select retained recovery version…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="SelectRecoveryVersion_Click" IsEnabled="False"
+                        ToolTip="Review a current signed Host decision before selecting a retained version. Does not open Unity." />
                 <Button x:Name="ReviewReconciliationReceiptButton" Content="Review signed recovery receipt…" HorizontalAlignment="Left"
                         Margin="0,8,0,0" Click="ReviewReconciliationReceipt_Click" IsEnabled="False"
                         ToolTip="Verify the Host's signed round, then explicitly sign and copy a public receipt without switching versions." />

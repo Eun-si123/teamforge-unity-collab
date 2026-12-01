@@ -17,6 +17,7 @@ import {ManagedProjectStore} from "./managed-project.mjs";
 import {withProcessBoundLock} from "./process-bound-lock.mjs";
 import {writeJsonAtomic,writeJsonExclusive,syncMetadataDirectory} from "./persistent-metadata.mjs";
 import {fail} from "./errors.mjs";
+import {sha256} from "./hash.mjs";
 
 const uuid=v=>typeof v==="string" && UUID_PATTERN.test(v) && v===v.toLowerCase();
 const hash=v=>typeof v==="string" && SHA256_PATTERN.test(v);
@@ -51,7 +52,7 @@ async function assertSavedMatches(active,signal){
       "Saved files differ from their signed baseline. Preserve local work and use separate-copy review.");
 }
 
-export async function rebindOfflineGuestTransition({request,targetSide,approve,signal,forbiddenRoots=[],validateDecision=()=>{}}={}){
+export async function rebindOfflineGuestTransition({request,targetSide,approve,signal,forbiddenRoots=[],validateDecision=()=>{},bindObservation=false}={}){
   if(!request || !root(request.managedRoot) || !root(request.stateRoot) ||
       !id(request.projectId) || !uuid(request.projectUuid) || !uuid(request.transitionId) ||
       !hash(request.previousDescriptorHash) || !hash(request.candidateDescriptorHash) ||
@@ -127,7 +128,11 @@ export async function rebindOfflineGuestTransition({request,targetSide,approve,s
   const comparable=({store,...rest})=>rest;
   const approval=Object.freeze({...identity,fromDescriptorHash:before.currentPointer.descriptorHash,
     targetDescriptorHash:targetHash,targetRevision:before.target.baselineRevision,
-    retainedSavedTreesMatch:true,editorResumePermitted:false});
+    retainedSavedTreesMatch:true,editorResumePermitted:false,
+    ...(bindObservation?{selectionObservationHash:sha256(JSON.stringify({
+      currentPointer:before.currentPointer,intent:before.intent,trust:before.trust,
+      rootMarker:before.rootMarker,stateMarker:before.stateMarker,
+    }))}:{})});
   if(await approve(approval)!==true) return result("guest_transition_rebind_declined");
   signal?.throwIfAborted();
   return await withProcessBoundLock(before.store.activationLockPath,async()=>{

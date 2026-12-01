@@ -920,6 +920,7 @@ public partial class MainWindow : Window
         CreateRecoveryCopyButton.IsEnabled = InspectTransitionButton.IsEnabled;
         ReviewRetainedVersionsButton.IsEnabled = InspectTransitionButton.IsEnabled;
         ReviewReconciliationReceiptButton.IsEnabled = InspectTransitionButton.IsEnabled;
+        SelectRecoveryVersionButton.IsEnabled = InspectTransitionButton.IsEnabled;
         PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !_pauseCommandPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;

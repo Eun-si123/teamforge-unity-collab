@@ -5,7 +5,7 @@ import {previewOfflineGuestRebind} from "./guest-transition-rebind.mjs";
 import {createGuestTransitionRecoveryCopy} from "./guest-transition-recovery-copy.mjs";
 import { fileURLToPath } from "node:url";
 import {inspectGuestTransition} from "./guest-transition-inspection.mjs";
-import {prepareGuestParticipantIdentity,reviewOrSignLocalGuestReceipt} from "./guest-participant-identity.mjs";
+import {prepareGuestParticipantIdentity,reviewOrSignLocalGuestReceipt,selectLocalGuestRecoveryVersion} from "./guest-participant-identity.mjs";
 import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
@@ -14,6 +14,8 @@ const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
   prepare_transition_identity: ["id","type","managedRoot","stateRoot","projectUuid","baselineRevision","manifestHash"],
+  preview_transition_selection: ["id","type","managedRoot","stateRoot","challenge"],
+  select_transition_version: ["id","type","managedRoot","stateRoot","challenge","review","currentHostDecisionAttested","allWritersStoppedAttested"],
   preview_transition_receipt: ["id","type","managedRoot","stateRoot","challenge"],
   sign_transition_receipt: ["id","type","managedRoot","stateRoot","challenge","review"],
   inspect_transition: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"],
@@ -210,6 +212,36 @@ export async function runGuestBridge({
                 "Could not prepare the local participant identity. Existing keys were preserved.");
             }finally{localOperationBusy=false;}
             break;
+          case "preview_transition_selection":
+          case "select_transition_version": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            receiptCancellation=new AbortController();
+            try{
+              const preview=frame.type==="preview_transition_selection";
+              if(!preview&&(frame.currentHostDecisionAttested!==true||frame.allWritersStoppedAttested!==true))
+                fail("guest_transition_selection_review_required","Explicit offline recovery confirmation is required.");
+              let review;
+              const selected=await selectLocalGuestRecoveryVersion({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                challenge:frame.challenge,forbiddenRoots,signal:receiptCancellation.signal,
+                approve:async summary=>{
+                  review=summary;
+                  return !preview&&isDeepStrictEqual(summary,frame.review);
+                }});
+              if(preview&&selected.status==="guest_transition_rebind_declined"&&review)
+                result={...selected,status:"guest_transition_selection_review",review};
+              else if(!preview&&selected.status==="guest_transition_rebind_declined")
+                result={...selected,status:"guest_transition_selection_review_changed"};
+              else if(!preview&&["guest_transition_rebound","guest_transition_already_selected"].includes(selected.status))
+                result=selected;
+              else fail("guest_transition_selection_review_required","The exact offline review is unavailable.");
+            }catch{
+              fail("guest_transition_selection_unavailable",
+                "Selection could not complete or be confirmed. Preserve both versions, keep writers stopped and inspect recovery with your Host.");
+            }finally{receiptCancellation=null;localOperationBusy=false;}
+            break;
+          }
           case "preview_transition_receipt":
           case "sign_transition_receipt": {
             if(activeStartId||localOperationBusy||orchestrator.active)

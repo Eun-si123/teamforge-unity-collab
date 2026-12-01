@@ -16,6 +16,7 @@ import {signPausedGuestChallenge} from "./paused-guest-challenge.mjs";
 import {verifyGuestReconciliationChallenge,reviewGuestReconciliationReceipt,signGuestReconciliationReceipt} from "./guest-transition-proof.mjs";
 import {rebindOfflineGuestTransition} from "./guest-transition-rebind.mjs";
 import {fail} from "./errors.mjs";
+import {sha256} from "./hash.mjs";
 
 const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(v);
 const hash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/u.test(v);
@@ -135,15 +136,15 @@ export async function reviewOrSignLocalGuestReceipt({review,sign=false,...option
 // with the stopped Host independently. No automatic recovery or resume.
 export async function selectLocalGuestRecoveryVersion({approve,...options}={}){
   if(typeof approve!=="function") refuse();
-  return withLocalReconciliationParticipant({...options,requireSelected:false},async({body,request,identity,verify,signal,forbiddenRoots})=>{
+  return withLocalReconciliationParticipant({...options,requireSelected:false},async({challenge,body,request,identity,verify,signal,forbiddenRoots})=>{
     const targetSide=body.sqliteStage==="sqlite_rolled_back"?"previous":"candidate";
     return rebindOfflineGuestTransition({request,targetSide,signal,forbiddenRoots,
-      validateDecision:verify,
+      validateDecision:verify,bindObservation:true,
       approve:async summary=>{
         verify();
         if(summary.targetDescriptorHash!==body.targetDescriptorHash||summary.targetRevision!==body.targetBaselineRevision) refuse();
         const review=Object.freeze({...summary,roundId:body.roundId,participantId:identity.keyId,
-          expiresAtUnixMs:body.expiresAtUnixMs,requiresCurrentHostDecisionAttestation:true,
+          expiresAtUnixMs:body.expiresAtUnixMs,challengeHash:sha256(JSON.stringify(challenge)),requiresCurrentHostDecisionAttestation:true,
           requiresAllWritersStoppedAttestation:true});
         const accepted=await approve(review);
         verify();
