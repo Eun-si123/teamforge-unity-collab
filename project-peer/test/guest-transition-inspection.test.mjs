@@ -1595,3 +1595,316 @@ test("retained rebind preview rejects missing materialized version and excludes 
   assert.deepEqual(await readFile(f.managed.currentPath),pointer);
   await assert.rejects(readFile(intentPath(f)),{code:"ENOENT"});
 });
+
+async function enrolledReconciliationFixture(t){
+  const f=await fixture(t);
+  await f.activate(f.candidate);
+  const current=await f.managed.validatedCurrent();
+  const local={...f.request,baselineRevision:current.baselineRevision,manifestHash:current.manifestHash};
+  const enrollment=await prepareGuestParticipantIdentity(local);
+  const {participantId,keyId,publicKey}=enrollment;
+  const hostRoot=path.join(f.root,"host-managed");
+  const d=f.candidate.descriptor,prior=f.previous.descriptor;
+  const pointer={schemaVersion:1,projectUuid:d.projectUuid,baselineRevision:d.baselineRevision,
+    manifestHash:d.manifestHash,descriptorHash:d.descriptorHash,ownerKeyId:d.ownerKeyId,approvedAtUnixMs:Date.now()};
+  await writeFile(path.join(hostRoot,d.projectUuid,"metadata","published.json"),JSON.stringify(pointer));
+  const sqlitePath=path.join(f.root,"receipt.sqlite");
+  const store=openDurableSessionStore({filePath:sqlitePath}); f.ownHandle(store);
+  const scope={projectId:d.projectId,projectUuid:d.projectUuid,sessionId:"receipt-session"};
+  const epoch=randomUUID(),session=createSessionState();session.revision=1;
+  const checkpoint={version:1,lineageId:randomUUID(),project:prior,
+    publication:{publishedByUserId:"host",publishedByConnectionId:"connection",publishedAtUnixMs:1000},
+    realtime:captureRealtimeCheckpoint(session),components:null};
+  const saved=store.commit({scope,epoch,baseRevision:0,revision:1,checkpoint,operation:null});
+  const next=structuredClone(checkpoint);next.project=d;next.publication.publishedAtUnixMs=2000;
+  store.transitionProjectCheckpoints({projectId:d.projectId,projectUuid:d.projectUuid,
+    previousDescriptorHash:prior.descriptorHash,candidateDescriptorHash:d.descriptorHash,
+    guestParticipants:[{participantId,keyId,publicKey}],
+    sessions:[{scope,previousEpoch:epoch,nextEpoch:randomUUID(),revision:1,expectedChecksum:saved.checksum,checkpoint:next}]});
+  const journal=store.listProjectTransitionJournals()[0];
+  const request={...f.request,transitionId:journal.transitionId};
+  const opts={store,managedRoot:hostRoot,request,ownerIdentity:f.previous.ownerIdentity};
+  return {f,store,request,opts,sqlitePath,current,d,prior,participantId,keyId,publicKey,scope};
+}
+
+test("enrolled local Guest reviews and signs the actual Host round through the bridge without changing project or key",async t=>{
+  const {f,store,request,opts,current,d,participantId,keyId,publicKey}=await enrolledReconciliationFixture(t);
+  const round=await beginOfflineGuestReconciliation(opts);
+  const fields={managedRoot:request.managedRoot,stateRoot:request.stateRoot,challenge:round.challenge};
+  const identityFile=path.join(f.state.guestRoot,"participants",d.projectUuid+"-"+d.ownerKeyId+".json");
+  const keyBytes=await readFile(identityFile);
+  const key=await loadIdentity(identityFile);
+  const before=await readFile(f.managed.currentPath);
+  async function invoke(type,extra={},forbiddenRoots=[]){
+    const output=new PassThrough();let text="";
+    output.on("data",chunk=>text+=chunk);
+    await runGuestBridge({input:Readable.from([JSON.stringify({id:"receipt",type,...fields,...extra})+"\n"]),output,forbiddenRoots});
+    assert.equal(text.includes(key.privateKey),false);
+    assert.equal(text.includes(f.root),false);
+    return JSON.parse(text);
+  }
+  const preview=(await invoke("preview_transition_receipt"));
+  assert.equal(preview.result?.status,"guest_transition_receipt_review",JSON.stringify(preview));
+  const review=preview.result.review;
+  assert.equal(review.participantId,keyId);
+  assert.equal(review.targetDescriptorHash,d.descriptorHash);
+  assert.equal(review.editorResumePermitted,false);
+  assert.equal(Object.hasOwn(review,"signature"),false);
+  for(const extra of [{review:{...review,roundHash:"f".repeat(64)}},{review:null},
+    {review:{...review,editorResumePermitted:true}}])
+    assert.equal((await invoke("sign_transition_receipt",extra)).event,"error");
+  const forged=structuredClone(round.challenge);forged.body.targetBaselineRevision++;
+  assert.equal((await invoke("preview_transition_receipt",{challenge:forged})).event,"error");
+  const expired=createGuestReconciliationChallenge({context:round.challenge.body,
+    participants:[{participantId,keyId,publicKey}],ownerIdentity:f.previous.ownerIdentity,
+    nowUnixMs:Date.now()-10000,lifetimeMs:10});
+  assert.equal((await invoke("preview_transition_receipt",{challenge:expired})).event,"error");
+  const unrelated=generateIdentity("Unrelated participant");
+  const wrongRoster=createGuestReconciliationChallenge({context:round.challenge.body,
+    participants:[{participantId:unrelated.keyId,keyId:unrelated.keyId,publicKey:unrelated.publicKey}],
+    ownerIdentity:f.previous.ownerIdentity});
+  assert.equal((await invoke("preview_transition_receipt",{challenge:wrongRoster})).event,"error");
+  const falseOwner=generateIdentity("Untrusted owner");
+  const wrongOwner=createGuestReconciliationChallenge({context:{...round.challenge.body,ownerKeyId:falseOwner.keyId},
+    participants:[{participantId,keyId,publicKey}],ownerIdentity:falseOwner});
+  assert.equal((await invoke("preview_transition_receipt",{challenge:wrongOwner})).event,"error");
+  const alternate=await beginOfflineGuestReconciliation(opts);
+  assert.equal((await invoke("sign_transition_receipt",{challenge:alternate.challenge,review})).event,"error");
+  assert.equal((await invoke("preview_transition_receipt",{},[request.stateRoot])).event,"error");
+  const file=path.join(current.activePath,"Assets","Test.txt");
+  await writeFile(file,"local work");
+  assert.equal((await invoke("sign_transition_receipt",{review})).event,"error");
+  assert.equal(await readFile(file,"utf8"),"local work");
+  await writeFile(file,"candidate asset\n");
+  const signed=await invoke("sign_transition_receipt",{review});
+  assert.equal(signed.result?.status,"guest_transition_receipt_signed",JSON.stringify(signed));
+  assert.equal(signed.result.editorResumePermitted,false);
+  const receipt=signed.result.receipt;
+  assert.equal((await round.inspectReceipts([receipt])).status,"all_enrolled_guests_reported");
+  assert.equal((await round.recordReceipts([receipt])).status,"guest_evidence_recorded");
+  assert.equal(store.listProjectTransitionJournals().length,1);
+  assert.deepEqual(await readFile(f.managed.currentPath),before);
+  assert.deepEqual(await readFile(identityFile),keyBytes);
+  const input=new PassThrough(),output=new PassThrough();let text="";
+  output.on("data",chunk=>text+=chunk);
+  const run=runGuestBridge({input,output});
+  input.end([
+    {id:"review",type:"preview_transition_receipt",...fields},
+    {id:"sign",type:"sign_transition_receipt",...fields,review},
+    {id:"receive",type:"start",invite:"{}",managedRoot:fields.managedRoot,stateRoot:fields.stateRoot},
+  ].map(frame=>JSON.stringify(frame)+"\n").join(""));
+  await run;
+  const frames=text.trim().split("\n").map(JSON.parse);
+  assert.equal(frames.find(x=>x.id==="review").event,"complete");
+  for(const id of ["sign","receive"])assert.equal(frames.find(x=>x.id===id).error.code,"guest_operation_busy");
+  // Reconciliation evidence has not cleared the journal; even the valid
+  // receipt is not sufficient without the Host's explicit final approval.
+  const finalized=await round.finalizeCandidate([receipt],{approve:async()=>false});
+  assert.equal(finalized.status,"offline_finalization_declined");
+  assert.equal(store.listProjectTransitionJournals().length,1);
+  // Actual enrolled-key receipt can complete the existing offline Host
+  // finalization in disposable storage; the guest still has no resume token.
+  const completed=await round.finalizeCandidate([receipt],{approve:async()=>true});
+  assert.equal(completed.status,"offline_transition_finalized");
+  assert.equal(store.listProjectTransitionJournals().length,0);
+  const archive=store.readFinalizedProjectTransition(request.transitionId);
+  assert.deepEqual(archive.finalization.evidence.receipts,[receipt]);
+  assert.deepEqual(await readFile(f.managed.currentPath),before);
+  assert.deepEqual(await readFile(identityFile),keyBytes);
+});
+
+async function startOfflineHostCli(t,f){
+  const cli=fileURLToPath(new URL("../../server/scripts/reconcile-transition-guests.mjs",import.meta.url));
+  const child=spawn(process.execPath,[cli,f.sqlitePath,f.options.managedRoot,f.request.transitionId,
+    "--all-writers-stopped"],{stdio:["pipe","pipe","pipe"]});
+  let stdout="",stderr="";
+  child.stderr.on("data",b=>stderr+=b);
+  const done=once(child,"close");
+  const issued=new Promise((resolve,reject)=>{
+    child.stdout.on("data",b=>{
+      stdout+=b;
+      if(stdout.includes("\n")){
+        try{resolve(JSON.parse(stdout.split("\n")[0]));}catch(e){reject(e);}
+      }
+    });
+    done.then(([code])=>reject(new Error("Host CLI exited before issue: "+code+" "+stderr)),reject);
+  });
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await done;});
+  const first=await issued;
+  assert.equal(first.status,"offline_guest_round_issued");
+  assert.equal(first.editorResumePermitted,false);
+  const finish=async(value)=>{
+    child.stdin.end(value===undefined?undefined:JSON.stringify(value));
+    const [code,signal]=await done;
+    assert.equal(stdout.includes(f.f.root),false);
+    assert.equal(stderr.includes(f.f.root),false);
+    assert.equal(stdout.includes(f.options.ownerIdentity.privateKey),false);
+    assert.equal(stderr.includes(f.options.ownerIdentity.privateKey),false);
+    return {code,signal,frames:stdout.trim().split("\n").map(JSON.parse)};
+  };
+  return {child,done,challenge:first.challenge,finish};
+}
+const hostConfirmation=(round,receipts)=>({schemaVersion:1,roundId:round.challenge.body.roundId,
+  receipts,completeRosterAttested:true,allWritersStoppedAttested:true});
+
+test("offline Host CLI rejects missing confirmation, incomplete roster, replay and concurrent authority", {timeout:30000},async t=>{
+  const f=await reconciliationFixture(t,{forwardFence:true});
+  const journal=f.store.listProjectTransitionJournals()[0];
+  f.store.close();
+  const first=await startOfflineHostCli(t,f);
+  const a=await f.receipt(first),b=await f.receipt(first,"b");
+  assert.throws(()=>openDurableSessionStore({filePath:f.sqlitePath}));
+  const declined=await first.finish();
+  assert.equal(declined.code,0);
+  assert.equal(declined.frames.at(-1).status,"offline_finalization_declined");
+  const second=await startOfflineHostCli(t,f);
+  const replay=await second.finish(hostConfirmation(second,[a,b]));
+  assert.equal(replay.code,1);
+  const third=await startOfflineHostCli(t,f);
+  const pending=await third.finish(hostConfirmation(third,[await f.receipt(third)]));
+  assert.equal(pending.code,1);
+  assert.equal(pending.frames.at(-1).status,"guest_receipts_pending");
+  const fourth=await startOfflineHostCli(t,f);
+  const denied=await fourth.finish({...hostConfirmation(fourth,[await f.receipt(fourth),await f.receipt(fourth,"b")]),allWritersStoppedAttested:false});
+  assert.equal(denied.code,1);
+  const fifth=await startOfflineHostCli(t,f);
+  fifth.child.kill("SIGTERM");
+  const [exit,signal]=await fifth.done;
+  assert.ok(exit===1||signal==="SIGTERM");
+  const reopened=f.f.ownHandle(openDurableSessionStore({filePath:f.sqlitePath}));
+  assert.deepEqual(reopened.listProjectTransitionJournals(),[journal]);
+  assert.deepEqual(JSON.parse(await readFile(path.join(path.dirname(f.published),"host-transition-recovery.json"),"utf8")),journal.hostForwardFence);
+});
+
+for(const side of ["candidate","previous"]){
+  test("offline Host CLI finalizes "+side+" with complete receipts and releases exact recovery fence", {timeout:30000},async t=>{
+    const f=await reconciliationFixture(t,{forwardFence:true});
+    if(side==="previous"){
+      await rollbackOfflineHostTransition({store:f.store,managedRoot:f.options.managedRoot,request:f.request});
+      await rebind(f.f,"previous",async()=>true,f.request);
+      await rebindOfflineGuestTransition({request:f.guestTwoRequest,targetSide:"previous",approve:async()=>true});
+    }
+    const journal=f.store.listProjectTransitionJournals()[0];
+    const expected=f.store.load(f.scope).checkpoint;
+    f.store.close();
+    const round=await startOfflineHostCli(t,f);
+    const receipts=[await f.receipt(round),await f.receipt(round,"b")];
+    const completed=await round.finish(hostConfirmation(round,receipts));
+    assert.equal(completed.code,0);
+    assert.equal(completed.frames.at(-1).status,"offline_transition_finalized");
+    assert.equal(completed.frames.at(-1).editorResumePermitted,false);
+    const reopened=f.f.ownHandle(openDurableSessionStore({filePath:f.sqlitePath}));
+    assert.deepEqual(reopened.listProjectTransitionJournals(),[]);
+    assert.deepEqual(reopened.readFinalizedProjectTransition(f.request.transitionId).journal,journal);
+    assert.deepEqual(reopened.load(f.scope).checkpoint,expected);
+    await assert.rejects(readFile(path.join(path.dirname(f.published),"host-transition-recovery.json")),{code:"ENOENT"});
+    reopened.close();
+    const runtime=f.f.ownHandle(new DurableSessionRuntime({filePath:f.sqlitePath,managedRoot:f.options.managedRoot,
+      authority:createSessionAuthority(configFromEnv({})),coordinator:{projects:new Map()},components:null}));
+    await runtime.restore();
+    assert.equal(runtime.ready,true);
+  });
+}
+
+test("actual Host and Guest operator CLIs reconcile a rollback through reviewed selection, signed receipt, archive and restart", {timeout:30000},async t=>{
+  const x=await enrolledReconciliationFixture(t),{f,store,request,opts,sqlitePath,d,prior,scope}=x;
+  await rollbackOfflineHostTransition({store,managedRoot:opts.managedRoot,request});
+  const expected=store.load(scope).checkpoint;
+  const journal=store.listProjectTransitionJournals()[0];
+  const before=await readFile(f.managed.currentPath);
+  const trustPath=path.join(f.state.guestRoot,"trust",d.projectUuid+".json");
+  const keyPath=path.join(f.state.guestRoot,"participants",d.projectUuid+"-"+d.ownerKeyId+".json");
+  const trust=await readFile(trustPath),key=await readFile(keyPath);
+  store.close();
+  const host=await startOfflineHostCli(t,{f,request,sqlitePath,options:opts});
+  const challengePath=path.join(f.root,"public-round.json");
+  await writeFile(challengePath,JSON.stringify(host.challenge));
+  const cli=fileURLToPath(new URL("../src/guest-transition-select-cli.mjs",import.meta.url));
+  const args=[cli,request.managedRoot,request.stateRoot,challengePath,"--all-writers-stopped"];
+  const execute=async (approve,expectReview=true)=>{
+    const child=spawn(process.execPath,args,{stdio:["pipe","pipe","pipe"]});
+    let stdout="",stderr="",review;
+    child.stderr.on("data",b=>stderr+=b);
+    const done=once(child,"close");
+    t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await done;});
+    const responded=new Promise((resolve,reject)=>{
+      child.stdout.on("data",b=>{
+        stdout+=b;
+        if(!review&&stdout.includes("\n")){
+          try{
+            const first=JSON.parse(stdout.split("\n")[0]);review=first.review;
+            if(!review)throw Error("Missing review");
+            Promise.resolve().then(()=>approve(review)).then(value=>{
+              child.stdin.end(value===undefined?undefined:JSON.stringify(value));resolve();
+            },reject);
+          }catch(e){reject(e);}
+        }
+      });
+      done.then(()=>resolve(),reject);
+    });
+    await responded;
+    const [code]=await done;
+    assert.equal(Boolean(review),expectReview,stderr);
+    assert.equal(stdout.includes(f.root),false);
+    assert.equal(stderr.includes(f.root),false);
+    return {code,review,frames:stdout.trim()?stdout.trim().split("\n").map(JSON.parse):[]};
+  };
+  const consent=review=>({review,currentHostDecisionAttested:true,allWritersStoppedAttested:true});
+  const declined=await execute(()=>undefined);
+  assert.equal(declined.code,0);
+  assert.equal(declined.frames.at(-1).status,"guest_transition_rebind_declined");
+  assert.deepEqual(await readFile(f.managed.currentPath),before);
+  const tampered=await execute(review=>consent({...review,roundId:randomUUID()}));
+  assert.equal(tampered.code,1);
+  assert.deepEqual(await readFile(f.managed.currentPath),before);
+  const active=await f.managed.validatedCurrent();
+  const asset=path.join(active.activePath,"Assets","Test.txt");
+  const dirty=await execute(async review=>{
+    await writeFile(asset,"saved during review");
+    return consent(review);
+  });
+  assert.equal(dirty.code,1);
+  assert.equal(await readFile(asset,"utf8"),"saved during review");
+  assert.deepEqual(await readFile(f.managed.currentPath),before);
+  await writeFile(asset,"candidate asset\n");
+  const forged=structuredClone(host.challenge);forged.body.targetBaselineRevision++;
+  await writeFile(challengePath,JSON.stringify(forged));
+  assert.equal((await execute(()=>assert.fail("forged round reached review"),false)).code,1);
+  await writeFile(challengePath,JSON.stringify(host.challenge));
+  const selected=await execute(consent);
+  assert.equal(selected.code,0);
+  assert.equal(selected.frames.at(-1).status,"guest_transition_rebound");
+  assert.equal(selected.frames.at(-1).targetDescriptorHash,prior.descriptorHash);
+  assertFenced(selected.frames.at(-1));
+  const exactPointer=await readFile(f.managed.currentPath);
+  assert.equal(JSON.parse(exactPointer).descriptorHash,prior.descriptorHash);
+  const retry=await execute(consent);
+  assert.equal(retry.code,0);
+  assert.equal(retry.frames.at(-1).replayed,true);
+  assert.deepEqual(await readFile(f.managed.currentPath),exactPointer);
+  assert.deepEqual(await readFile(trustPath),trust);
+  assert.deepEqual(await readFile(keyPath),key);
+  async function bridge(type,extra={}){
+    const output=new PassThrough();let text="";
+    output.on("data",b=>text+=b);
+    await runGuestBridge({input:Readable.from([JSON.stringify({id:"receipt",type,managedRoot:request.managedRoot,
+      stateRoot:request.stateRoot,challenge:host.challenge,...extra})+"\n"]),output});
+    const frame=JSON.parse(text);assert.equal(frame.event,"complete",text);return frame.result;
+  }
+  const review=(await bridge("preview_transition_receipt")).review;
+  const receipt=(await bridge("sign_transition_receipt",{review})).receipt;
+  const finalized=await host.finish(hostConfirmation(host,[receipt]));
+  assert.equal(finalized.code,0);
+  assert.equal(finalized.frames.at(-1).status,"offline_transition_finalized");
+  const reopened=f.ownHandle(openDurableSessionStore({filePath:sqlitePath}));
+  assert.deepEqual(reopened.listProjectTransitionJournals(),[]);
+  assert.deepEqual(reopened.readFinalizedProjectTransition(request.transitionId).journal,journal);
+  assert.deepEqual(reopened.load(scope).checkpoint,expected);
+  await assert.rejects(readFile(path.join(opts.managedRoot,d.projectUuid,"metadata","host-transition-recovery.json")),{code:"ENOENT"});
+  reopened.close();
+  const runtime=f.ownHandle(new DurableSessionRuntime({filePath:sqlitePath,managedRoot:opts.managedRoot,
+    authority:createSessionAuthority(configFromEnv({})),coordinator:{projects:new Map()},components:null}));
+  await runtime.restore();
+  assert.equal(runtime.ready,true);
+  assert.deepEqual(await readFile(f.managed.currentPath),exactPointer);
+});

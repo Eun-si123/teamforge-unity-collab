@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
     ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
+    ("M5 signed receipt review rejects mismatched scope and private output", TestReconciliationReceiptReviewAsync),
     ("M5 retained version review rejects forged scope and permissions", TestRetainedVersionReviewAsync),
     ("M5 separate recovery copy binds exact review and local output location", TestRecoveryCopyReviewAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
@@ -1287,6 +1288,77 @@ static Task TestRetainedVersionReviewAsync()
         missing.Remove(key);
         Throws<InvalidDataException>(() => Parse(missing));
     }
+    return Task.CompletedTask;
+}
+
+static Task TestReconciliationReceiptReviewAsync()
+{
+    var uuid = Guid.NewGuid().ToString("D");
+    var transition = Guid.NewGuid().ToString("D");
+    var round = Guid.NewGuid().ToString("D");
+    var key = new string('c', 64);
+    var previous = new string('a', 64);
+    var candidate = new string('b', 64);
+    var signature = Convert.ToBase64String(new byte[64]);
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+    var body = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-v1",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition,
+        ["previousDescriptorHash"] = previous, ["candidateDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = candidate, ["targetBaselineRevision"] = 2,
+        ["sqliteStage"] = "sqlite_committed", ["journalHash"] = new string('d', 64),
+        ["hostPointerHash"] = new string('e', 64), ["ownerKeyId"] = new string('1', 64),
+        ["publisherKeyId"] = new string('2', 64), ["roundId"] = round, ["nonce"] = new string('3', 64),
+        ["issuedAtUnixMs"] = expiry - 180000, ["expiresAtUnixMs"] = expiry,
+        ["participants"] = new[] { new { participantId = key, keyId = key, publicKey = "test-public-key" } },
+    };
+    string Challenge(Dictionary<string, object?> fields) =>
+        JsonSerializer.Serialize(new { body = fields, ownerPublicKey = "test-owner-key", signature });
+    var request = ReconciliationReceiptRequest.Parse(Challenge(body));
+    Throws<InvalidDataException>(() => ReconciliationReceiptRequest.Parse(Challenge(new(body) { ["localPath"] = "secret" })));
+    Throws<InvalidDataException>(() => ReconciliationReceiptRequest.Parse(Challenge(new(body) { ["participants"] =
+        new[] { new { participantId = key, keyId = key, publicKey = "test", privateKey = "secret" } } })));
+    var review = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_reconciliation_receipt_review",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition, ["roundId"] = round,
+        ["roundHash"] = new string('4', 64), ["participantId"] = key, ["keyId"] = key,
+        ["ownerKeyId"] = body["ownerKeyId"], ["publisherKeyId"] = body["publisherKeyId"],
+        ["targetDescriptorHash"] = candidate, ["targetBaselineRevision"] = 2,
+        ["sqliteStage"] = "sqlite_committed", ["expiresAtUnixMs"] = expiry,
+        ["savedManifestMatches"] = true, ["unsavedEditorStateVerified"] = false, ["editorResumePermitted"] = false,
+    };
+    ReconciliationReceiptReview Review(Dictionary<string, object?> fields) =>
+        ReconciliationReceiptReview.FromResponse(JsonSerializer.SerializeToElement(new
+            { status = "guest_transition_receipt_review", review = fields, editorResumePermitted = false }), request);
+    var parsed = Review(review);
+    True(parsed.Summary.Contains("does not switch versions", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["roundId"] = "other", ["roundHash"] = "bad", ["participantId"] = "other", ["keyId"] = new string('5',64),
+        ["targetDescriptorHash"] = previous, ["targetBaselineRevision"] = 1, ["sqliteStage"] = "sqlite_rolled_back",
+        ["expiresAtUnixMs"] = expiry + 1, ["savedManifestMatches"] = false,
+        ["unsavedEditorStateVerified"] = true, ["editorResumePermitted"] = true, ["privateKey"] = "secret",
+    })
+        Throws<InvalidDataException>(() => Review(new(review) { [change.Key] = change.Value }));
+    var receipt = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-receipt-v1",
+        ["roundHash"] = review["roundHash"], ["participantId"] = key, ["keyId"] = key,
+        ["activeDescriptorHash"] = candidate, ["activeBaselineRevision"] = 2,
+        ["savedManifestMatches"] = true, ["signature"] = signature,
+    };
+    string Receipt(Dictionary<string, object?> fields) => parsed.ValidateAndSerializeReceipt(
+        JsonSerializer.SerializeToElement(new { status = "guest_transition_receipt_signed", receipt = fields, editorResumePermitted = false }));
+    True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(receipt), JsonSerializer.Deserialize<JsonElement>(Receipt(receipt))));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["roundHash"] = new string('5',64), ["participantId"] = "other", ["keyId"] = new string('5',64),
+        ["activeDescriptorHash"] = previous, ["activeBaselineRevision"] = 1, ["savedManifestMatches"] = false,
+        ["signature"] = "bad", ["privateKey"] = "secret", ["activePath"] = "secret",
+    })
+        Throws<InvalidDataException>(() => Receipt(new(receipt) { [change.Key] = change.Value }));
     return Task.CompletedTask;
 }
 

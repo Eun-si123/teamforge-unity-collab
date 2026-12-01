@@ -54,7 +54,7 @@ public partial class MainWindow
         try
         {
             var root = RequireManagedRoot();
-            var dialog = new TransitionInspectionDialog(reviewVersions: true) { Owner = this };
+            var dialog = new TransitionInspectionDialog(TransitionInspectionMode.ReviewVersions) { Owner = this };
             if (dialog.ShowDialog() != true || dialog.Request is not { } request ||
                 dialog.TargetSide is not { } side || !IsCurrentUnityOperation(operation)) return;
             var fields = request.BridgeFields(root, _userPaths.StateDirectory);
@@ -75,6 +75,53 @@ public partial class MainWindow
             if (!IsCurrentUnityOperation(operation)) return;
             StatusText.Text = "Both versions could not be verified. Keep all existing files. If saved files differ, review a separate recovery copy with your Host. No version was selected.";
             AppendDiagnostic("retained_version_review_unavailable");
+        }
+        finally { FinishUnityOperation(operation); }
+    }
+
+    private async void ReviewReconciliationReceipt_Click(object sender, RoutedEventArgs e)
+    {
+        var bridge = _bridge;
+        if (bridge is null || !_runtimeReady || _receiving || _previewOperation is not null) return;
+        var operation = BeginUnityOperation();
+        if (operation is null) return;
+        try
+        {
+            var root = RequireManagedRoot();
+            var dialog = new TransitionInspectionDialog(TransitionInspectionMode.Receipt) { Owner = this };
+            if (dialog.ShowDialog() != true || dialog.ReceiptRequest is not { } request ||
+                !IsCurrentUnityOperation(operation)) return;
+            var fields = new Dictionary<string, object?>
+            {
+                ["managedRoot"] = root, ["stateRoot"] = _userPaths.StateDirectory, ["challenge"] = request.Challenge,
+            };
+            StatusText.Text = "Verifying the signed Host round and selected saved project…";
+            var preview = await bridge.SendRequestAsync("preview_transition_receipt", fields, operation.Token);
+            if (!IsCurrentUnityOperation(operation) || !ReferenceEquals(bridge, _bridge)) return;
+            var review = ReconciliationReceiptReview.FromResponse(preview, request);
+            if (MessageBox.Show(this, review.Summary + "\n\nSign and copy this public receipt to share with the Host?",
+                "Review signed recovery receipt", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes || !IsCurrentUnityOperation(operation) ||
+                !ReferenceEquals(bridge, _bridge))
+            {
+                if (IsCurrentUnityOperation(operation)) StatusText.Text = "Receipt declined. No project was changed.";
+                return;
+            }
+            fields["review"] = review.ApprovedReview;
+            StatusText.Text = "Rechecking saved files before signing…";
+            var result = await bridge.SendRequestAsync("sign_transition_receipt", fields, operation.Token);
+            if (!IsCurrentUnityOperation(operation) || !ReferenceEquals(bridge, _bridge)) return;
+            Clipboard.SetText(review.ValidateAndSerializeReceipt(result));
+            StatusText.Text = "Signed receipt copied. Share it with the Host for verification. Keep Unity closed until recovery is resolved.";
+            AppendDiagnostic("transition_receipt_copied");
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            InvalidOperationException or BridgeException or OperationCanceledException or COMException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            StatusText.Text = "Could not verify or copy a signed receipt. Keep existing files and request a fresh Host round if needed. No version was selected.";
+            AppendDiagnostic("transition_receipt_unavailable");
         }
         finally { FinishUnityOperation(operation); }
     }

@@ -1,4 +1,4 @@
-// Internal offline Guest transition primitive. No production/wire caller.
+// Offline Guest transition primitive. No network or automatic caller.
 // The trusted caller must stop Unity, Launcher and all competing writers and
 // obtain the exact Host transition decision. Local approval is not a signed
 // participant ACK or proof of a stopped Editor. No source directories removed.
@@ -51,12 +51,12 @@ async function assertSavedMatches(active,signal){
       "Saved files differ from their signed baseline. Preserve local work and use separate-copy review.");
 }
 
-export async function rebindOfflineGuestTransition({request,targetSide,approve,signal,forbiddenRoots=[]}={}){
+export async function rebindOfflineGuestTransition({request,targetSide,approve,signal,forbiddenRoots=[],validateDecision=()=>{}}={}){
   if(!request || !root(request.managedRoot) || !root(request.stateRoot) ||
       !id(request.projectId) || !uuid(request.projectUuid) || !uuid(request.transitionId) ||
       !hash(request.previousDescriptorHash) || !hash(request.candidateDescriptorHash) ||
       request.previousDescriptorHash===request.candidateDescriptorHash ||
-      !["previous","candidate"].includes(targetSide) || typeof approve!=="function") refuse();
+      !["previous","candidate"].includes(targetSide) || typeof approve!=="function" || typeof validateDecision!=="function") refuse();
   request=Object.freeze({...request});
   const identity={schemaVersion:1,kind:"guest_transition_rebind",projectId:request.projectId,
     projectUuid:request.projectUuid,transitionId:request.transitionId,
@@ -133,6 +133,7 @@ export async function rebindOfflineGuestTransition({request,targetSide,approve,s
   return await withProcessBoundLock(before.store.activationLockPath,async()=>{
     const locked=await snapshot();
     if(!equal(comparable(before),comparable(locked))) refuse();
+    validateDecision();
     let intent=locked.intent;
     if(!intent && locked.currentPointer.descriptorHash===targetHash)
       return result("guest_transition_already_selected",{pointerChanged:false});
@@ -149,6 +150,7 @@ export async function rebindOfflineGuestTransition({request,targetSide,approve,s
     if(!equal(await readStoredMetadataJson(locked.intentPath,STORED_PROJECT_MAX_BYTES),intent) ||
         !equal(await readStoredMetadataJson(locked.store.currentPath,STORED_PROJECT_MAX_BYTES),locked.currentPointer)) refuse();
     signal?.throwIfAborted();
+    validateDecision();
     const pointerChanged=!equal(locked.currentPointer,intent.to);
     if(pointerChanged) await writeJsonAtomic(locked.store.currentPath,intent.to);
     else {

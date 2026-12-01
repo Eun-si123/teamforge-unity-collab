@@ -17,7 +17,7 @@ public partial class MainWindow
         try
         {
             var root = RequireManagedRoot();
-            var dialog = new TransitionInspectionDialog(copyMode: true) { Owner = this };
+            var dialog = new TransitionInspectionDialog(TransitionInspectionMode.Copy) { Owner = this };
             if (dialog.ShowDialog() != true || dialog.Request is not { } request ||
                 dialog.TargetSide is not { } side || !IsCurrentUnityOperation(operation)) return;
             var folder = new OpenFolderDialog

@@ -85,14 +85,14 @@ function receiptBody(v){
 // Always inspect the actual local Active; no caller-supplied success report.
 // Signed result attests what this Guest reports, not independent proof of
 // arbitrary remote disk contents, an unsaved Editor state or process stop.
-export async function signGuestReconciliationReceipt({challenge,request,participantId,identity,signal}={}){
+async function observeGuestReconciliation({challenge,request,participantId,identity,signal,forbiddenRoots=[]}={}){
   if(!request||typeof request.managedRoot!=="string"||typeof request.stateRoot!=="string") reject();
   request=Object.freeze({...request});
   challenge=structuredClone(challenge);
   identity=Object.freeze({...validateIdentity(identity)});
   const localTrust=async()=>{
-    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot});
-    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination});
+    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot,forbiddenRoots});
+    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination,forbiddenRoots});
     if(!state.managed) reject();
     const trust=await readGuestTrustPin(state.guestRoot,request.projectUuid);
     if(trust.state!=="valid"||!trust.pin) reject();
@@ -104,7 +104,7 @@ export async function signGuestReconciliationReceipt({challenge,request,particip
   if(!participant||participant.keyId!==identity.keyId||participant.publicKey!==identity.publicKey||
     body.publisherKeyId!==trust.publisherKeyId||
     !["projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"].every(k=>body[k]===request[k])) reject();
-  const report=await inspectGuestTransition({...request,signal});
+  const report=await inspectGuestTransition({...request,signal,forbiddenRoots});
   signal?.throwIfAborted();
   if(report.status!=="guest_saved_manifest_matches"||report.trustState!=="match"||
     report.activeDescriptorHash!==body.targetDescriptorHash||
@@ -112,7 +112,30 @@ export async function signGuestReconciliationReceipt({challenge,request,particip
   assertFresh(body,Date.now());
   const receipt=receiptBody({roundHash:roundHash(body),participantId,keyId:identity.keyId,
     activeDescriptorHash:report.activeDescriptorHash,activeBaselineRevision:report.activeBaselineRevision});
-  return {...receipt,signature:signText(identity,JSON.stringify(receipt))};
+  return {body,receipt,identity};
+}
+
+function publicReceiptReview({body,receipt}){
+  return {schemaVersion:1,kind:"guest_reconciliation_receipt_review",
+    projectId:body.projectId,projectUuid:body.projectUuid,transitionId:body.transitionId,
+    roundId:body.roundId,roundHash:receipt.roundHash,participantId:receipt.participantId,
+    keyId:receipt.keyId,ownerKeyId:body.ownerKeyId,publisherKeyId:body.publisherKeyId,
+    targetDescriptorHash:body.targetDescriptorHash,targetBaselineRevision:body.targetBaselineRevision,
+    sqliteStage:body.sqliteStage,expiresAtUnixMs:body.expiresAtUnixMs,
+    savedManifestMatches:true,unsavedEditorStateVerified:false,editorResumePermitted:false};
+}
+
+// No receipt is issued by preview. The local bridge must compare the exact
+// observed review again when the user explicitly asks to sign.
+export async function reviewGuestReconciliationReceipt(options){
+  return publicReceiptReview(await observeGuestReconciliation(options));
+}
+export async function signGuestReconciliationReceipt(options={}){
+  const observation=await observeGuestReconciliation(options);
+  if(Object.hasOwn(options,"review")&&!equal(options.review,publicReceiptReview(observation))) reject();
+  options.signal?.throwIfAborted();
+  assertFresh(observation.body,Date.now());
+  return {...observation.receipt,signature:signText(observation.identity,JSON.stringify(observation.receipt))};
 }
 export function verifyGuestReconciliationReceipts({challenge,trustedOwnerKeyId,receipts,nowUnixMs=Date.now()}={}){
   const body=verifyGuestReconciliationChallenge(challenge,{trustedOwnerKeyId,nowUnixMs});

@@ -5,7 +5,7 @@ import {previewOfflineGuestRebind} from "./guest-transition-rebind.mjs";
 import {createGuestTransitionRecoveryCopy} from "./guest-transition-recovery-copy.mjs";
 import { fileURLToPath } from "node:url";
 import {inspectGuestTransition} from "./guest-transition-inspection.mjs";
-import {prepareGuestParticipantIdentity} from "./guest-participant-identity.mjs";
+import {prepareGuestParticipantIdentity,reviewOrSignLocalGuestReceipt} from "./guest-participant-identity.mjs";
 import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
@@ -14,6 +14,8 @@ const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
   prepare_transition_identity: ["id","type","managedRoot","stateRoot","projectUuid","baselineRevision","manifestHash"],
+  preview_transition_receipt: ["id","type","managedRoot","stateRoot","challenge"],
+  sign_transition_receipt: ["id","type","managedRoot","stateRoot","challenge","review"],
   inspect_transition: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"],
   preview_transition_rebind: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","targetSide"],
   preview_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide"],
@@ -125,6 +127,7 @@ export async function runGuestBridge({
   let activeStartId = "";
   let localOperationBusy=false;
   let copyCancellation=null;
+  let receiptCancellation=null;
   let closing = false;
   let closeResolve;
   const closed = new Promise((resolve) => { closeResolve = resolve; });
@@ -207,6 +210,24 @@ export async function runGuestBridge({
                 "Could not prepare the local participant identity. Existing keys were preserved.");
             }finally{localOperationBusy=false;}
             break;
+          case "preview_transition_receipt":
+          case "sign_transition_receipt": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            receiptCancellation=new AbortController();
+            try{
+              const sign=frame.type==="sign_transition_receipt";
+              const data=await reviewOrSignLocalGuestReceipt({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                challenge:frame.challenge,review:frame.review,sign,forbiddenRoots,signal:receiptCancellation.signal});
+              result=sign?{status:"guest_transition_receipt_signed",receipt:data,editorResumePermitted:false}
+                :{status:"guest_transition_receipt_review",review:data,editorResumePermitted:false};
+            }catch{
+              fail("guest_transition_receipt_unavailable",
+                "Could not verify the signed Host round and selected saved version with the enrolled local key. No Project change was attempted.");
+            }finally{receiptCancellation=null;localOperationBusy=false;}
+            break;
+          }
           case "inspect_transition":
             if(activeStartId||localOperationBusy||orchestrator.active)
               fail("guest_operation_busy","Finish the current Guest operation first.");
@@ -292,6 +313,7 @@ export async function runGuestBridge({
           case "cancel": result = orchestrator.cancel(); break;
           case "shutdown":
             copyCancellation?.abort();
+            receiptCancellation?.abort();
             result = orchestrator.cancel();
             closing = true;
             break;

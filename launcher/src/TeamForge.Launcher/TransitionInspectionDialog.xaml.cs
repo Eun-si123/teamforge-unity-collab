@@ -4,19 +4,32 @@ using TeamForge.Launcher.Core;
 
 namespace TeamForge.Launcher;
 
+public enum TransitionInspectionMode { Inspect, Copy, ReviewVersions, Receipt }
+
 public partial class TransitionInspectionDialog : Window
 {
     public TransitionInspectionRequest? Request { get; private set; }
 
     public string? TargetSide { get; private set; }
+    public ReconciliationReceiptRequest? ReceiptRequest { get; private set; }
+    private readonly TransitionInspectionMode _mode;
     private readonly bool _chooseVersion;
 
-    public TransitionInspectionDialog(bool copyMode = false, bool reviewVersions = false)
+    public TransitionInspectionDialog(TransitionInspectionMode mode = TransitionInspectionMode.Inspect)
     {
         InitializeComponent();
-        _chooseVersion = copyMode || reviewVersions;
+        _mode = mode;
+        _chooseVersion = mode is TransitionInspectionMode.Copy or TransitionInspectionMode.ReviewVersions;
+        if (mode == TransitionInspectionMode.Receipt)
+        {
+            Title = HeadingText.Text = "Review signed Host recovery round";
+            InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the exact signed Host round. The enrolled local key can sign a receipt only when the selected saved version matches.";
+            RequestBox.MaxLength = ReconciliationReceiptRequest.MaximumInputCharacters;
+            InspectButton.Content = "Verify Host round";
+            return;
+        }
         if (!_chooseVersion) return;
-        if (reviewVersions)
+        if (mode == TransitionInspectionMode.ReviewVersions)
         {
             Title = HeadingText.Text = "Review retained project versions";
             InstructionsText.Text = "Save and close Unity and stop other project writers. Paste the Host's exact transition request. Both retained versions will be checked without selecting or modifying either.";
@@ -46,7 +59,10 @@ public partial class TransitionInspectionDialog : Window
         try
         {
             TargetSide = _chooseVersion ? (TargetSideBox.SelectedIndex == 0 ? "previous" : "candidate") : null;
-            Request = TransitionInspectionRequest.Parse(RequestBox.Text);
+            if (_mode == TransitionInspectionMode.Receipt)
+                ReceiptRequest = ReconciliationReceiptRequest.Parse(RequestBox.Text);
+            else
+                Request = TransitionInspectionRequest.Parse(RequestBox.Text);
             RequestBox.Clear();
             DialogResult = true;
         }

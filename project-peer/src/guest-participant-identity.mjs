@@ -13,6 +13,8 @@ import {generateIdentity,loadIdentity,saveIdentity} from "./identity.mjs";
 import {assertNoRedirectedDirectorySegments} from "./filesystem-safety.mjs";
 import {withProcessBoundLock} from "./process-bound-lock.mjs";
 import {signPausedGuestChallenge} from "./paused-guest-challenge.mjs";
+import {verifyGuestReconciliationChallenge,reviewGuestReconciliationReceipt,signGuestReconciliationReceipt} from "./guest-transition-proof.mjs";
+import {rebindOfflineGuestTransition} from "./guest-transition-rebind.mjs";
 import {fail} from "./errors.mjs";
 
 const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(v);
@@ -76,4 +78,76 @@ export function signGuestParticipantProof({local,context,challenge,forbiddenRoot
     local.projectId!==context.projectId) refuse();
   return withParticipantIdentity({...local,forbiddenRoots},false,identity=>
     signPausedGuestChallenge({challenge,context:{...context,participantId:identity.keyId},identity}));
+}
+
+// Offline receipt operation. Local roots and the current signed Active are
+// resolved independently of the challenge; only an existing key may sign.
+async function withLocalReconciliationParticipant({managedRoot,stateRoot,challenge,requireSelected,forbiddenRoots=[],signal},action){
+  challenge=structuredClone(challenge);
+  const projectUuid=challenge?.body?.projectUuid;
+  if(!uuid(projectUuid)) refuse();
+  signal?.throwIfAborted();
+  const destination=await inspectGuestDestination({destinationRoot:managedRoot,forbiddenRoots});
+  const state=await inspectGuestStateRoot({stateRoot,destinationRoot:destination.destination,forbiddenRoots});
+  if(!state.managed||!destination.projects.some(p=>p.projectUuid===projectUuid)) refuse();
+  const trust=await readGuestTrustPin(state.guestRoot,projectUuid);
+  if(trust.state!=="valid") refuse();
+  const body=verifyGuestReconciliationChallenge(challenge,{trustedOwnerKeyId:trust.pin.ownerKeyId});
+  if(body.publisherKeyId!==trust.pin.publisherKeyId) refuse();
+  const metadata=path.join(destination.destination,projectUuid,"metadata");
+  await assertNoRedirectedDirectorySegments(metadata);
+  const store=new ManagedProjectStore({managedRoot:destination.destination,projectUuid,
+    chunkStore:new ChunkStore(path.join(metadata,"chunks"))});
+  const current=await store.validatedCurrent();
+  if(!current||current.descriptor.projectId!==body.projectId||
+    ![body.previousDescriptorHash,body.candidateDescriptorHash].includes(current.descriptorHash)||
+    (requireSelected&&(current.descriptorHash!==body.targetDescriptorHash||current.baselineRevision!==body.targetBaselineRevision))||
+    compareGuestTrustPin(trust,current.descriptor)!=="match") refuse();
+  const local={managedRoot:destination.destination,stateRoot:state.launcherRoot,projectUuid,
+    projectId:body.projectId,baselineRevision:current.baselineRevision,manifestHash:current.manifestHash,
+    descriptorHash:current.descriptorHash,activePath:current.activePath,
+    ownerKeyId:current.descriptor.ownerKeyId,publisherKeyId:current.descriptor.publisherKeyId,forbiddenRoots};
+  const request={managedRoot:local.managedRoot,stateRoot:local.stateRoot,projectId:body.projectId,projectUuid,
+    transitionId:body.transitionId,previousDescriptorHash:body.previousDescriptorHash,candidateDescriptorHash:body.candidateDescriptorHash};
+  return withParticipantIdentity(local,false,identity=>{
+    const verify=()=>{
+      signal?.throwIfAborted();
+      const fresh=verifyGuestReconciliationChallenge(challenge,{trustedOwnerKeyId:trust.pin.ownerKeyId});
+      if(!fresh.participants.some(p=>p.participantId===identity.keyId&&p.keyId===identity.keyId&&p.publicKey===identity.publicKey)) refuse();
+      return fresh;
+    };
+    verify();
+    return action({challenge,body,request,identity,verify,signal,forbiddenRoots});
+  });
+}
+
+export async function reviewOrSignLocalGuestReceipt({review,sign=false,...options}={}){
+  review=structuredClone(review);
+  if(typeof sign!=="boolean"||(sign&&(!review||typeof review!=="object"||Array.isArray(review)))) refuse();
+  return withLocalReconciliationParticipant({...options,requireSelected:true},({challenge,request,identity,signal,forbiddenRoots})=>{
+    const input={challenge,request,participantId:identity.keyId,identity,signal,forbiddenRoots};
+    return sign?signGuestReconciliationReceipt({...input,review}):reviewGuestReconciliationReceipt(input);
+  });
+}
+
+// Trusted offline operator only: the signed round cannot prove that the Host
+// has not revoked it. The local operator must confirm the current decision
+// with the stopped Host independently. No automatic recovery or resume.
+export async function selectLocalGuestRecoveryVersion({approve,...options}={}){
+  if(typeof approve!=="function") refuse();
+  return withLocalReconciliationParticipant({...options,requireSelected:false},async({body,request,identity,verify,signal,forbiddenRoots})=>{
+    const targetSide=body.sqliteStage==="sqlite_rolled_back"?"previous":"candidate";
+    return rebindOfflineGuestTransition({request,targetSide,signal,forbiddenRoots,
+      validateDecision:verify,
+      approve:async summary=>{
+        verify();
+        if(summary.targetDescriptorHash!==body.targetDescriptorHash||summary.targetRevision!==body.targetBaselineRevision) refuse();
+        const review=Object.freeze({...summary,roundId:body.roundId,participantId:identity.keyId,
+          expiresAtUnixMs:body.expiresAtUnixMs,requiresCurrentHostDecisionAttestation:true,
+          requiresAllWritersStoppedAttestation:true});
+        const accepted=await approve(review);
+        verify();
+        return accepted===true;
+      }});
+  });
 }

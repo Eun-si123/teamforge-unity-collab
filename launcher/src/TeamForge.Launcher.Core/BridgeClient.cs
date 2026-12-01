@@ -65,7 +65,7 @@ public static class RuntimeProcessPolicy
 public sealed class BridgeClient : IAsyncDisposable
 {
     private const int MaximumBridgeLineCharacters = 1024 * 1024;
-    private const int MaximumBridgeFrameBytes = 1_048_576;
+    internal const int MaximumBridgeFrameBytes = 1_048_576;
     private readonly Process _process;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pending = new(StringComparer.Ordinal);
