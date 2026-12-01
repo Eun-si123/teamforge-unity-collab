@@ -9,6 +9,7 @@ namespace EunSung.TeamForge
             new Dictionary<string, ProjectPeerRecord>(StringComparer.Ordinal);
 
         private ProjectBaselineRecord _baseline;
+        internal string ProjectUuid { get; private set; } = string.Empty;
 
         public event Action Changed;
 
@@ -19,6 +20,12 @@ namespace EunSung.TeamForge
         public bool ReplaceAll(
             ProjectBaselineRecord baseline,
             IEnumerable<ProjectPeerRecord> peers,
+            out string error) => ReplaceAll(baseline, peers, null, out error);
+
+        internal bool ReplaceAll(
+            ProjectBaselineRecord baseline,
+            IEnumerable<ProjectPeerRecord> peers,
+            string routingProjectUuid,
             out string error)
         {
             if (baseline != null && !TeamForgeProjectValidation.TryValidateBaseline(baseline, out error))
@@ -28,7 +35,17 @@ namespace EunSung.TeamForge
 
             var replacement = new Dictionary<string, ProjectPeerRecord>(StringComparer.Ordinal);
             var userIds = new HashSet<string>(StringComparer.Ordinal);
-            var expectedProjectUuid = baseline?.projectUuid ?? string.Empty;
+            var expectedProjectUuid = routingProjectUuid ?? baseline?.projectUuid ?? string.Empty;
+            if (expectedProjectUuid.Length != 0 &&
+                !TeamForgeProjectValidation.TryValidateCanonicalProjectUuid(expectedProjectUuid, out error))
+            {
+                return false;
+            }
+            if (baseline != null && !string.Equals(expectedProjectUuid, baseline.projectUuid, StringComparison.Ordinal))
+            {
+                error = "Project baseline UUID does not match the registry routing UUID.";
+                return false;
+            }
             if (peers != null)
             {
                 foreach (var peer in peers)
@@ -64,6 +81,7 @@ namespace EunSung.TeamForge
             }
 
             _baseline = CopyBaseline(baseline);
+            ProjectUuid = expectedProjectUuid;
             _peers.Clear();
             foreach (var pair in replacement)
             {
@@ -84,6 +102,13 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            // The registry remains bound even when the last peer leaves.
+            if (ProjectUuid.Length != 0 && !string.Equals(ProjectUuid, peer.projectUuid, StringComparison.Ordinal))
+            {
+                error = "Project registry contains more than one Project UUID.";
+                return false;
+            }
+
             string supersededConnectionId = null;
             foreach (var pair in _peers)
             {
@@ -99,6 +124,7 @@ namespace EunSung.TeamForge
                 _peers.Remove(supersededConnectionId);
             }
             _peers[peer.connectionId] = CopyPeer(peer);
+            ProjectUuid = peer.projectUuid;
             error = string.Empty;
             Version += 1;
             Changed?.Invoke();
@@ -132,8 +158,15 @@ namespace EunSung.TeamForge
                 }
             }
 
+            if (ProjectUuid.Length != 0 && !string.Equals(ProjectUuid, baseline.projectUuid, StringComparison.Ordinal))
+            {
+                error = "Project baseline UUID does not match the existing Project registry.";
+                return false;
+            }
+
             var revisionChanged = _baseline == null || baseline.baselineRevision != _baseline.baselineRevision;
             _baseline = CopyBaseline(baseline);
+            ProjectUuid = baseline.projectUuid;
             if (revisionChanged)
             {
                 // Existing rank/verification metadata was calculated against the old
@@ -196,12 +229,13 @@ namespace EunSung.TeamForge
 
         public void Clear()
         {
-            if (_baseline == null && _peers.Count == 0)
+            if (_baseline == null && _peers.Count == 0 && ProjectUuid.Length == 0)
             {
                 return;
             }
 
             _baseline = null;
+            ProjectUuid = string.Empty;
             _peers.Clear();
             Version += 1;
             Changed?.Invoke();
