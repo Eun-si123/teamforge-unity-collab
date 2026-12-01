@@ -99,6 +99,8 @@ jobs:
 
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
+      - name: Test bounded Unity license retry decisions
+        run: python3 -m unittest discover -s scripts -p test_unity_license_retry.py
       - name: Test production Collider E2E evidence rejection paths
         run: python3 -m unittest discover -s scripts -p test_verify_component_e2e_results.py
       - name: Test production Collider lifecycle evidence rejection paths
