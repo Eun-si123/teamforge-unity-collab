@@ -227,3 +227,17 @@ test("simultaneous independent same-branch claims remain visible as a collision"
   assert.deepEqual(state.activeClaims.map(x => x.agent), ["agent-one", "agent-two"]);
   assert.equal(state.exclusiveOwnershipGuaranteed, false);
 });
+test("same-second release follows comment ID, not input order or another claimant", () => {
+  const at = "2026-10-20T10:00:00Z", until = "2026-10-20T12:00:00Z";
+  const first = claimBy(101, "agent-one", at, until);
+  const release = claimBy(102, "agent-one", at, until, "release");
+  const other = claimBy(103, "agent-two", at, until);
+  const reclaim = claimBy(104, "agent-one", at, until);
+  assert.deepEqual(evaluateClaims([release, first, other], time).activeClaims.map(x=>x.agent), ["agent-two"]);
+  assert.deepEqual(evaluateClaims([reclaim, other, release, first], time).activeClaims.map(x=>x.agent).sort(), ["agent-one","agent-two"]);
+  assert.equal(evaluateClaims([{...release,id:100},first],time).activeClaims.length,1);
+  assert.throws(()=>evaluateClaims([first,{...release,id:first.id}],time), /invalid claim comments/i);
+  assert.throws(()=>evaluateClaims([first,{...other,id:0}],time), /invalid claim comments/i);
+  // Multiple markers in one comment do not establish a later comment order.
+  assert.equal(evaluateClaims([{...first,body:first.body+"\n"+release.body}],time).activeClaims.length,1);
+});

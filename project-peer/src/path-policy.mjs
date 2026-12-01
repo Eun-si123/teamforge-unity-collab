@@ -9,7 +9,7 @@ const WINDOWS_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_INVALID_SEGMENT_CHARACTERS = /[<>:"|?*]/u;
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const EXCLUDED_DIRECTORY_NAMES = new Set([
   "library", "temp", "logs", "obj", "usersettings", ".git", ".vs", ".idea",
   ".vscode", "build", "builds", "crash", "crashes", "memorycaptures",
