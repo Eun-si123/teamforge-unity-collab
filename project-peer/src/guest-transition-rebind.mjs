@@ -51,7 +51,7 @@ async function assertSavedMatches(active,signal){
       "Saved files differ from their signed baseline. Preserve local work and use separate-copy review.");
 }
 
-export async function rebindOfflineGuestTransition({request,targetSide,approve,signal}={}){
+export async function rebindOfflineGuestTransition({request,targetSide,approve,signal,forbiddenRoots=[]}={}){
   if(!request || !root(request.managedRoot) || !root(request.stateRoot) ||
       !id(request.projectId) || !uuid(request.projectUuid) || !uuid(request.transitionId) ||
       !hash(request.previousDescriptorHash) || !hash(request.candidateDescriptorHash) ||
@@ -69,9 +69,9 @@ export async function rebindOfflineGuestTransition({request,targetSide,approve,s
     automaticRollbackPermitted:false,unsavedEditorStateVerified:false});
   const snapshot=async()=>{
     signal?.throwIfAborted();
-    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot});
+    const destination=await inspectGuestDestination({destinationRoot:request.managedRoot,forbiddenRoots});
     if(!destination.projects.some(p=>p.projectUuid===request.projectUuid&&p.projectId===request.projectId)) refuse();
-    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination});
+    const state=await inspectGuestStateRoot({stateRoot:request.stateRoot,destinationRoot:destination.destination,forbiddenRoots});
     if(!state.managed) refuse();
     const metadata=path.join(destination.destination,request.projectUuid,"metadata");
     for(const name of [metadata,path.join(metadata,"descriptors"),path.join(metadata,"manifests")])
@@ -165,4 +165,17 @@ export async function rebindOfflineGuestTransition({request,targetSide,approve,s
     return result("guest_transition_rebound",{pointerChanged,replayed:!pointerChanged,
       selectedBaselineRevision:verified.baselineRevision});
   },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress."});
+}
+
+// Read-only observation for local reconciliation review. The existing
+// approval boundary always declines; this cannot authorize a later rebind.
+export async function previewOfflineGuestRebind(options={}){
+  let review;
+  const result=await rebindOfflineGuestTransition({
+    request:options.request,targetSide:options.targetSide,
+    signal:options.signal,forbiddenRoots:options.forbiddenRoots,
+    approve:async summary=>{review=summary;return false;},
+  });
+  if(result.status!=="guest_transition_rebind_declined" || !review) refuse();
+  return {...result,status:"guest_transition_rebind_review",review};
 }

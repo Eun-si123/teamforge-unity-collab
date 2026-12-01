@@ -1526,3 +1526,72 @@ test("Launcher recovery preview excludes concurrent receives and copy commands",
   for(const id of ["duplicate","receive","create"])
     assert.equal(frames.find(frame=>frame.id===id).error.code,"guest_operation_busy");
 });
+
+test("offline retained-version review through bridge and CLI never selects a version or creates intent",async t=>{
+  const f=await fixture(t),old=await f.managed.validatedCurrent();
+  await f.activate(f.candidate);
+  const pointer=await readFile(f.managed.currentPath);
+  const entries=await readdir(f.managed.metadataRoot);
+  const trustPath=path.join(f.state.guestRoot,"trust",f.request.projectUuid+".json");
+  const trust=await readFile(trustPath);
+  const fields={...f.request,targetSide:"previous"};
+  async function invoke(extra={},forbiddenRoots=[]){
+    const output=new PassThrough();let text="";
+    output.on("data",chunk=>text+=chunk);
+    await runGuestBridge({input:Readable.from([JSON.stringify({id:"review",type:"preview_transition_rebind",...fields,...extra})+"\n"]),output,forbiddenRoots});
+    assert.equal(text.includes(f.root),false);
+    return JSON.parse(text);
+  }
+  const response=await invoke();
+  assert.equal(response.event,"complete",JSON.stringify(response));
+  const result=response.result;
+  assert.equal(result.status,"guest_transition_rebind_review");
+  assert.equal(result.review.targetDescriptorHash,f.request.previousDescriptorHash);
+  assert.equal(result.review.fromDescriptorHash,f.request.candidateDescriptorHash);
+  assert.equal(result.review.retainedSavedTreesMatch,true);
+  assertFenced(result);
+  const {managedRoot,stateRoot,projectId,projectUuid,transitionId,previousDescriptorHash,candidateDescriptorHash}=f.request;
+  const cli=fileURLToPath(new URL("../src/guest-transition-rebind-preview-cli.mjs",import.meta.url));
+  const args=[managedRoot,stateRoot,projectId,projectUuid,transitionId,previousDescriptorHash,candidateDescriptorHash,"previous"];
+  const run=()=>spawnSync(process.execPath,[cli,...args],{encoding:"utf8",timeout:15000});
+  const cliResult=run();
+  assert.equal(cliResult.status,0,cliResult.stderr);
+  assert.deepEqual(JSON.parse(cliResult.stdout),result);
+  assert.equal((await invoke({approve:true})).event,"error");
+  assert.equal((await invoke({},[managedRoot])).event,"error");
+  assert.equal((await invoke({},[stateRoot])).event,"error");
+  const dirty=path.join(old.activePath,"Assets","Test.txt");
+  await writeFile(dirty,"local changes preserved");
+  assert.equal((await invoke()).error.code,"guest_transition_saved_work_review_required");
+  const refused=run();
+  assert.equal(refused.status,1);assert.equal(refused.stdout,"");
+  assert.equal(refused.stderr.includes(f.root),false);
+  assert.equal(await readFile(dirty,"utf8"),"local changes preserved");
+  assert.deepEqual(await readFile(f.managed.currentPath),pointer);
+  assert.deepEqual(await readFile(trustPath),trust);
+  assert.deepEqual(await readdir(f.managed.metadataRoot),entries);
+  await assert.rejects(readFile(intentPath(f)),{code:"ENOENT"});
+});
+
+test("retained rebind preview rejects missing materialized version and excludes overlapping bridge commands",async t=>{
+  const f=await fixture(t);
+  await f.cache(f.candidate);
+  const pointer=await readFile(f.managed.currentPath);
+  const input=new PassThrough(),output=new PassThrough();let text="";
+  output.on("data",chunk=>text+=chunk);
+  const run=runGuestBridge({input,output});
+  const fields={...f.request,targetSide:"candidate"};
+  input.end([
+    {id:"review",type:"preview_transition_rebind",...fields},
+    {id:"duplicate",type:"preview_transition_rebind",...fields},
+    {id:"receive",type:"start",invite:"{}",managedRoot:f.request.managedRoot,stateRoot:f.request.stateRoot},
+    {id:"copy",type:"preview_recovery_copy",...fields,recoveryParent:f.root},
+  ].map(frame=>JSON.stringify(frame)+"\n").join(""));
+  await run;
+  const frames=text.trim().split("\n").map(line=>JSON.parse(line));
+  assert.equal(frames.find(frame=>frame.id==="review").error.code,"guest_transition_rebind_review_unavailable");
+  for(const id of ["duplicate","receive","copy"])
+    assert.equal(frames.find(frame=>frame.id===id).error.code,"guest_operation_busy");
+  assert.deepEqual(await readFile(f.managed.currentPath),pointer);
+  await assert.rejects(readFile(intentPath(f)),{code:"ENOENT"});
+});

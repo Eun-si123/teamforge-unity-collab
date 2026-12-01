@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import {isDeepStrictEqual} from "node:util";
+import {previewOfflineGuestRebind} from "./guest-transition-rebind.mjs";
 import {createGuestTransitionRecoveryCopy} from "./guest-transition-recovery-copy.mjs";
 import { fileURLToPath } from "node:url";
 import {inspectGuestTransition} from "./guest-transition-inspection.mjs";
@@ -14,6 +15,7 @@ const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
   prepare_transition_identity: ["id","type","managedRoot","stateRoot","projectUuid","baselineRevision","manifestHash"],
   inspect_transition: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"],
+  preview_transition_rebind: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","targetSide"],
   preview_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide"],
   create_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide","review"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
@@ -219,6 +221,25 @@ export async function runGuestBridge({
                 "Could not inspect the saved Project transition. No repair was attempted.");
             }finally{localOperationBusy=false;}
             break;
+          case "preview_transition_rebind": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              const {managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                previousDescriptorHash,candidateDescriptorHash,targetSide}=frame;
+              result=await previewOfflineGuestRebind({
+                request:{managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                  previousDescriptorHash,candidateDescriptorHash},targetSide,forbiddenRoots,
+              });
+            }catch(error){
+              if(error?.code==="guest_transition_saved_work_review_required")
+                fail(error.code,"Saved files differ. Preserve local work and use separate-copy review.");
+              fail("guest_transition_rebind_review_unavailable",
+                "Could not verify both retained Project versions. No selection or repair was attempted.");
+            }finally{localOperationBusy=false;}
+            break;
+          }
           case "preview_recovery_copy":
           case "create_recovery_copy": {
             if(activeStartId||localOperationBusy||orchestrator.active)
