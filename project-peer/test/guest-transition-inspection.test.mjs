@@ -11,6 +11,9 @@ import path from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {once} from "node:events";
+import {WebSocket} from "ws";
+import {createTeamForgeServer} from "../../server/src/teamforge-server.mjs";
+import {descriptorFields} from "../../server/src/project-coordinator.mjs";
 import test from "node:test";
 import {temporaryRoot,cleanup,createUnityProject} from "./helpers.mjs";
 import {prepareGuestDestination} from "../src/guest-destination.mjs";
@@ -1955,3 +1958,110 @@ test("signed selection bridge requires fresh exact review and explicit attestati
   assert.equal(retry.result.replayed,true);
   assert.equal(store.listProjectTransitionJournals().length,1);
 });
+
+// Real loopback clients prove the restored authority accepts only the new
+// epoch and the announced selected baseline. This is not Unity execution.
+for(const side of ["candidate","previous"]){
+  test("finalized "+side+" reconnects over real WebSocket and rejects retired epoch/announced wrong baseline",{timeout:30000},async t=>{
+    const f=await reconciliationFixture(t,{forwardFence:true});
+    if(side==="previous"){
+      await rollbackOfflineHostTransition({store:f.store,managedRoot:f.options.managedRoot,request:f.request});
+      await rebind(f.f,"previous",async()=>true,f.request);
+      await rebindOfflineGuestTransition({request:f.guestTwoRequest,targetSide:"previous",approve:async()=>true});
+    }
+    const selected=side==="previous"?f.f.previous.descriptor:f.f.candidate.descriptor;
+    const wrong=side==="previous"?f.f.candidate.descriptor:f.f.previous.descriptor;
+    const round=await beginOfflineGuestReconciliation(f.options);
+    const receipts=[await f.receipt(round),await f.receipt(round,"b")];
+    const before=f.store.load(f.scope);
+    const config={host:"127.0.0.1",port:0,componentProjectManagedRoot:f.options.managedRoot,
+      durableSessionDatabasePath:f.sqlitePath,logger:{info(){},warn(){},error(){}}};
+    f.store.close();
+    const blocked=createTeamForgeServer(config);
+    try{await assert.rejects(blocked.start(),/unresolved/);}
+    finally{await blocked.stop();}
+    const store=f.f.ownHandle(openDurableSessionStore({filePath:f.sqlitePath}));
+    const freshRound=await beginOfflineGuestReconciliation({...f.options,store});
+    const currentReceipts=[await f.receipt(freshRound),await f.receipt(freshRound,"b")];
+    assert.notEqual(freshRound.challenge.body.roundId,round.challenge.body.roundId);
+    const finalize=side==="previous"?freshRound.finalizeRollback:freshRound.finalizeCandidate;
+    await assert.rejects(finalize(receipts,{approve:async()=>true}));
+    assert.equal((await finalize(currentReceipts,{approve:async()=>true})).status,"offline_transition_finalized");
+    store.close();
+    const servers=[],sockets=[];
+    try {
+      async function start(){
+        const server=createTeamForgeServer(config);servers.push(server);
+        const endpoint=await server.start();return {server,url:"ws://127.0.0.1:"+endpoint.port+endpoint.wsPath};
+      }
+      async function connect(url,userId){
+        const socket=new WebSocket(url,{handshakeTimeout:5000});sockets.push(socket);
+        const inbox=[];let error;
+        socket.on("error",e=>{error=e;});
+        socket.on("message",bytes=>inbox.push(JSON.parse(bytes.toString("utf8"))));
+        const next=async predicate=>{
+          const end=Date.now()+5000;
+          while(Date.now()<end){
+            if(error)throw error;
+            const index=inbox.findIndex(predicate);
+            if(index>=0)return inbox.splice(index,1)[0];
+            await new Promise(resolve=>setTimeout(resolve,5));
+          }
+          assert.fail("Timed out waiting for scoped recovery frame: "+JSON.stringify(inbox.map(x=>[x.type,x.code,x.requestId])));
+        };
+        await once(socket,"open");
+        let sequence=0;
+        const send=async(type,fields={})=>{
+          const requestId=userId+"-"+(++sequence);
+          socket.send(JSON.stringify({type,protocolVersion:1,requestId,userId,...fields}));
+          return next(m=>m.requestId===requestId);
+        };
+        const ack=await send("hello",{projectId:f.scope.projectId,sessionId:f.scope.sessionId,userName:userId,userColor:"#AABBCC",
+          supportsPresence:true,supportsTransformSync:true,supportsHierarchySync:true,supportsProjectTransfer:true,
+          supportsDurableSessionRecovery:true});
+        assert.equal(ack.type,"hello_ack",JSON.stringify(ack));
+        const registry=await next(m=>m.type==="project_registry_snapshot");
+        const snapshot=await next(m=>m.type==="transform_snapshot");
+        return {socket,ack,registry,snapshot,send,next};
+      }
+      const runtime=await start();
+      const guest=await connect(runtime.url,"recovered-guest");
+      assert.equal(guest.registry.baseline.descriptorHash,selected.descriptorHash);
+      assert.equal(guest.snapshot.serverRevision,before.revision);
+      assert.equal(guest.ack.durableSessionId,before.checkpoint.lineageId);
+      assert.notEqual(guest.ack.authorityEpoch,before.epoch);
+      const announce=async descriptor=>guest.send("project_peer_announce",{
+        ...Object.fromEntries(descriptorFields().filter(k=>Object.hasOwn(descriptor,k)).map(k=>[k,descriptor[k]])),
+        completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:"",
+      });
+      const stale=await announce(wrong);
+      assert.equal(stale.type,"project_peer_joined",JSON.stringify(stale));
+      const target={sceneId:"recovered-test-scene",objectId:"recovered-test-object"};
+      assert.equal((await guest.send("lock_request",{...target,authorityEpoch:before.epoch})).code,"authority_epoch_mismatch");
+      assert.equal((await guest.send("lock_request",{...target,authorityEpoch:guest.ack.authorityEpoch})).code,"project_sync_required");
+      const staleEdit=await guest.send("transform_update",{...target,authorityEpoch:guest.ack.authorityEpoch,
+        operationId:randomUUID(),baseRevision:before.revision,
+        localPosition:{x:99,y:99,z:99},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+      assert.equal(staleEdit.code,"project_sync_required");
+      const updated=await announce(selected);
+      assert.equal(updated.type,"project_peer_updated",JSON.stringify(updated));
+      assert.equal((await guest.send("lock_request",{...target,authorityEpoch:guest.ack.authorityEpoch})).type,"lock_granted");
+      const edit=await guest.send("transform_update",{...target,authorityEpoch:guest.ack.authorityEpoch,
+        operationId:randomUUID(),baseRevision:before.revision,
+        localPosition:{x:3,y:2,z:1},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+      assert.equal(edit.type,"transform_applied",JSON.stringify(edit));
+      assert.equal(edit.serverRevision,before.revision+1);
+      guest.socket.terminate();
+      await runtime.server.stop();
+      const restarted=await start();
+      const again=await connect(restarted.url,"recovered-guest");
+      assert.equal(again.registry.baseline.descriptorHash,selected.descriptorHash);
+      assert.equal(again.snapshot.serverRevision,edit.serverRevision);
+      assert.equal(again.snapshot.transforms.length,1);
+      assert.deepEqual(again.snapshot.transforms[0].localPosition,{x:3,y:2,z:1});
+      assert.notEqual(again.ack.authorityEpoch,guest.ack.authorityEpoch);
+      assert.equal(again.ack.durableSessionId,before.checkpoint.lineageId);
+      assert.equal(again.snapshot.locks.length,0);
+    } finally {for(const socket of sockets)socket.terminate();for(const server of servers)await server.stop();}
+  });
+}
