@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { fail } from "./errors.mjs";
+import { isPathInsideOrEqual as isInside } from "./filesystem-safety.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/;
@@ -47,11 +48,6 @@ const SCRIPT_EXTENSIONS = new Set([
   ".cs", ".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".bash", ".ps1",
   ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".asmdef", ".asmref", ".rsp",
 ]);
-
-function isInside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-}
 
 async function requireRegularFile(filePath, code, label) {
   const info = await lstat(filePath).catch((error) => {
