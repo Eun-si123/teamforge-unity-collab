@@ -129,6 +129,7 @@ namespace EunSung.TeamForge
             // A token scoped to the previous server must never follow an unverified
             // invite to a new endpoint. The user must explicitly enter a new token.
             settings.AuthenticationToken = string.Empty;
+            TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
             settings.ResumeAfterAssemblyReload = false;
         }
     }

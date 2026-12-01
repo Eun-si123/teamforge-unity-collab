@@ -201,6 +201,66 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void GuestTransientCredentialIsBoundToExactTargetAndClearedByInvitation()
+        {
+            var settings = TeamForgeConnectionSettings.instance;
+            var server = settings.ServerAddress;
+            var realtime = settings.RealtimePath;
+            var project = settings.ProjectId;
+            var session = settings.SessionId;
+            var stored = settings.AuthenticationToken;
+            var resume = settings.ResumeAfterAssemblyReload;
+            var lab = Environment.GetEnvironmentVariable("TEAMFORGE_TESTLAB");
+            try
+            {
+                Environment.SetEnvironmentVariable("TEAMFORGE_TESTLAB", null);
+                settings.ServerAddress = "https://fixture.example";
+                settings.RealtimePath = "ws";
+                settings.ProjectId = "fixture-project";
+                settings.SessionId = "fixture-session";
+                settings.AuthenticationToken = string.Empty;
+                Assert.That(TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken("fixture-only", out var error), Is.True, error);
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo("fixture-only"));
+                settings.ServerAddress = "https://other.example";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty);
+                settings.ServerAddress = "https://fixture.example";
+                settings.RealtimePath = "other";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty);
+                settings.RealtimePath = "ws";
+                settings.ProjectId = "other-project";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty);
+                settings.ProjectId = "fixture-project";
+                settings.SessionId = "other-session";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty);
+                settings.SessionId = "fixture-session";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo("fixture-only"));
+                TeamForgeConnectionSettings.ClearTestLabGuestAuthenticationOverride();
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo("fixture-only"));
+                var invitation = ValidInvitation();
+                TeamForgeProjectInvitationPolicy.ApplyConnectionFields(invitation, settings);
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty);
+                settings.ServerAddress = "https://fixture.example";
+                settings.RealtimePath = "ws";
+                settings.ProjectId = "fixture-project";
+                settings.SessionId = "fixture-session";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty, "Invitation must retire the old token, not merely hide it.");
+                Assert.That(TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken("fixture-new", out error), Is.True, error);
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo("fixture-new"));
+            }
+            finally
+            {
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                settings.ServerAddress = server;
+                settings.RealtimePath = realtime;
+                settings.ProjectId = project;
+                settings.SessionId = session;
+                settings.AuthenticationToken = stored;
+                settings.ResumeAfterAssemblyReload = resume;
+                Environment.SetEnvironmentVariable("TEAMFORGE_TESTLAB", lab);
+            }
+        }
+
+        [Test]
         public void InvitationPolicyAllowsOnlyFullyStoppedConnectionStates()
         {
             Assert.That(
