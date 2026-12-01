@@ -94,6 +94,9 @@ jobs:
       - name: Validate GitHub Actions policy
         run: npm run validate:workflows
 
+      - name: Test resolved Docker Compose security defaults
+        run: python3 scripts/test_compose_defaults.py
+
       - name: Test release C# source contract
         run: node --test scripts/release-csharp-contract.test.mjs
 
@@ -363,7 +366,7 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs
 
       - name: Verify bounded owned Seed availability and repair on Windows
-        run: node --test --test-reporter=spec --test-name-pattern='#666' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
+        run: node --test --test-reporter=spec --test-name-pattern='#666|#745' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
 
       - name: Verify publication approval and metadata crash recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs project-peer/test/publication-metadata.test.mjs
