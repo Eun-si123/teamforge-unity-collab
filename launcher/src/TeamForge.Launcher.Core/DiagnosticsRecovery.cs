@@ -144,12 +144,16 @@ public static class RecoveryUx
                 break;
             case "runtime_integrity_failed":
             case "runtime_missing":
-            case "runtime_protocol_error":
-            case "runtime_exited":
                 title = "TeamForge Runtime is damaged";
                 message = string.IsNullOrWhiteSpace(state.RuntimeVerificationStage)
                     ? "TeamForge stopped safely. Reinstall this exact Launcher package."
                     : $"Runtime verification stopped at: {state.RuntimeVerificationStage}. Reinstall this exact Launcher package.";
+                break;
+            case "runtime_protocol_error":
+            case "runtime_exited":
+                title = "TeamForge Runtime stopped responding";
+                message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
+                AddExistingAction(actions, state);
                 break;
             case "direct_transfer_unavailable":
             case "peer_http_error":
