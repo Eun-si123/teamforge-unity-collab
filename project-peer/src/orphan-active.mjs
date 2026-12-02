@@ -6,6 +6,7 @@ import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { sha256 } from "./hash.mjs";
 import { sameSourceIdentity } from "./path-policy.mjs";
+import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
 import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "./unity-project-descriptor.mjs";
 
 const POSIX = process.platform !== "win32";
@@ -39,7 +40,7 @@ async function inspectOrphan(signal, action) {
   }
 }
 
-function expectedTree(descriptor, manifest, signal) {
+function expectedTree(descriptor, manifest, assetFolders, signal) {
   const root = new Map([["Assets", { children: new Map() }]]);
   // Use the same serialization as writeUnityProjectDescriptor.
   const generated = Buffer.from(`${JSON.stringify(unityProjectDescriptorFromBaseline(descriptor), null, 2)}\n`, "utf8");
@@ -49,7 +50,7 @@ function expectedTree(descriptor, manifest, signal) {
     size: generated.length,
     executable: false,
   };
-  for (const { path: relativePath, fileHash, size, executable } of [...manifest.files, generatedFile]) {
+  const add = (relativePath, entry) => {
     throwIfDownloadCancelled(signal);
     const segments = relativePath.split("/");
     const fileName = segments.pop();
@@ -60,7 +61,13 @@ function expectedTree(descriptor, manifest, signal) {
       if (!children) refuseOrphanActive();
     }
     if (children.has(fileName)) refuseOrphanActive();
-    children.set(fileName, { fileHash, size, executable });
+    children.set(fileName, entry);
+  };
+  for (const { path: relativePath, fileHash, size, executable } of [...manifest.files, generatedFile]) {
+    add(relativePath, { fileHash, size, executable });
+  }
+  for (const folder of assetFolders) {
+    add(folder, { children: new Map() });
   }
   return { children: root };
 }
@@ -132,7 +139,7 @@ async function verifyFile(destination, file, identity, buffer, captured, signal)
 
 // A normal Active project may contain local edits. Orphan adoption is stricter:
 // only the complete, untouched materialization of the approved Baseline can be reused.
-export async function verifyOrphanActive({ activePath, descriptor, manifest, signal }) {
+export async function verifyOrphanActive({ activePath, descriptor, manifest, signal, restoredAssetFolders = false }) {
   return inspectOrphan(signal, async () => {
     await assertNoRedirectedDirectorySegments(activePath, OCCUPIED);
     // Windows may expand an 8.3 spelling in an ordinary ancestor. Anchor the
@@ -140,11 +147,30 @@ export async function verifyOrphanActive({ activePath, descriptor, manifest, sig
     const activeParent = path.dirname(activePath);
     const canonicalParent = await realpath(activeParent);
     const candidate = path.join(canonicalParent, path.basename(activePath));
-    const pending = [{ relativePath: "", destination: candidate, entry: expectedTree(descriptor, manifest, signal) }];
     const witnesses = [];
     const metadata = new Map();
     const buffer = Buffer.allocUnsafe(64 * 1024);
     const rootIdentity = await entryIdentity(candidate);
+    const assetFolders = [];
+    if (restoredAssetFolders) {
+      const folderCandidates = assetFolderCandidates(manifest);
+      for (const file of manifest.files) {
+        const folder = folderCandidates.get(file.path);
+        if (folder === undefined) continue;
+        throwIfDownloadCancelled(signal);
+        const destination = path.join(candidate, ...file.path.split("/"));
+        await assertNoRedirectedDirectorySegments(path.dirname(destination), OCCUPIED);
+        const identity = await entryIdentity(destination);
+        if (identity.dev !== rootIdentity.dev) refuseOrphanActive();
+        const captured = Buffer.allocUnsafe(file.size);
+        await verifyFile(destination, file, identity, buffer, captured, signal);
+        if (isUnityFolderMetadata(captured)) assetFolders.push(folder);
+      }
+      if (assetFolders.length === 0) refuseOrphanActive();
+    }
+    const pending = [{
+      relativePath: "", destination: candidate, entry: expectedTree(descriptor, manifest, assetFolders, signal),
+    }];
     while (pending.length > 0) {
       throwIfDownloadCancelled(signal);
       const { relativePath, destination, entry } = pending.pop();

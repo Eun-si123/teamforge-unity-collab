@@ -679,6 +679,57 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeDoctor.Summary(results), Is.EqualTo("1 problem(s), 1 warning(s)"));
         }
 
+        [TestCase(TeamForgeProjectBootstrapState.CapabilityUnavailable, TeamForgeDoctorLevel.Warning, "no Project Transfer")]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineUnavailable, TeamForgeDoctorLevel.Warning, "No verified baseline")]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineAvailableNoSeed, TeamForgeDoctorLevel.Warning, "no direct Seed")]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorMissing, TeamForgeDoctorLevel.Warning, "open a verified Project copy")]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorInvalid, TeamForgeDoctorLevel.Fail, "descriptor rejected")]
+        [TestCase(TeamForgeProjectBootstrapState.WaitingForRegistry, TeamForgeDoctorLevel.Warning, "Waiting for Project registry")]
+        [TestCase(TeamForgeProjectBootstrapState.Ready, TeamForgeDoctorLevel.Pass, "a direct Seed is advertised")]
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, TeamForgeDoctorLevel.Warning, "Managed staging sync required")]
+        [TestCase(TeamForgeProjectBootstrapState.ProjectUuidMismatch, TeamForgeDoctorLevel.Fail, "open the correct Project copy")]
+        [TestCase(TeamForgeProjectBootstrapState.InvitationMismatch, TeamForgeDoctorLevel.Fail, "activation are blocked")]
+        public void DoctorExplainsEachConnectedProjectTransferState(TeamForgeProjectBootstrapState state,
+            TeamForgeDoctorLevel expectedLevel, string messageFragment)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, true);
+            Assert.That(result.Level, Is.EqualTo(expectedLevel));
+            Assert.That(result.Message, Does.Contain(messageFragment));
+        }
+
+        [TestCase(TeamForgeConnectionState.Disconnected, false, TeamForgeDoctorLevel.Info)]
+        [TestCase(TeamForgeConnectionState.Disconnected, true, TeamForgeDoctorLevel.Warning)]
+        [TestCase(TeamForgeConnectionState.Reconnecting, false, TeamForgeDoctorLevel.Warning)]
+        [TestCase(TeamForgeConnectionState.Faulted, false, TeamForgeDoctorLevel.Warning)]
+        public void DoctorDistinguishesOfflineUseFromConnectionProblems(TeamForgeConnectionState connection,
+            bool transferExpected, TeamForgeDoctorLevel expectedLevel)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.Offline,
+                connection, transferExpected);
+            Assert.That(result.Level, Is.EqualTo(expectedLevel));
+            Assert.That(result.Message, Does.Contain("connect to check the Project baseline"));
+        }
+
+        [TestCase(TeamForgeProjectBootstrapState.CapabilityUnavailable)]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineUnavailable)]
+        [TestCase(TeamForgeProjectBootstrapState.BaselineAvailableNoSeed)]
+        public void DoctorTreatsProjectTransferAsOptionalWithoutAProjectInvite(TeamForgeProjectBootstrapState state)
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, false);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Info));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Is.EqualTo("Checks complete"));
+            Assert.That(TeamForgeDoctor.BuildReport(new[] { result }), Does.Contain("[Info] Project Bootstrap"));
+        }
+
+        [Test]
+        public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
+        {
+            var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.SyncRequired,
+                TeamForgeConnectionState.Connected, true, syncReason: "baseline_outdated");
+            Assert.That(result.Message, Does.Contain("baseline_outdated"));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Is.EqualTo("Checks complete · 1 warning(s) to review"));
+        }
+
         [Test]
         public void HostFlowExposesExplicitReviewReadyAndOwnedStopStates()
         {
@@ -1333,39 +1384,34 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostBridgeStandardErrorBufferKeepsOnlyABoundedRecentTail()
+        public async System.Threading.Tasks.Task HostBridgeDrainsUnterminatedStandardErrorWithoutRetainingIt()
         {
             var hostFlow = typeof(TeamForgeHostFlow);
-            var clear = hostFlow.GetMethod(
-                "ClearStandardError",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var append = hostFlow.GetMethod(
-                "AppendStandardError",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var snapshot = hostFlow.GetMethod(
-                "StandardErrorSnapshot",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            Assert.That(clear, Is.Not.Null);
-            Assert.That(append, Is.Not.Null);
-            Assert.That(snapshot, Is.Not.Null);
-
-            try
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var drain = hostFlow.GetMethod("DrainBridgeDiagnosticsAsync", flags);
+            var snapshot = hostFlow.GetMethod("StandardErrorSnapshot", flags);
+            var bridgeField = hostFlow.GetField("_bridge", flags);
+            var reportedField = hostFlow.GetField("_bridgeReportedStandardError", flags);
+            var previousBridge = bridgeField.GetValue(null);
+            var previousReported = reportedField.GetValue(null);
+            using (var bridge = new System.Diagnostics.Process())
+            using (var stderr = new System.IO.MemoryStream(Encoding.UTF8.GetBytes("PUBLIC-FIXTURE:" + new string('x', 512 * 1024))))
             {
-                clear.Invoke(null, null);
-                for (var index = 0; index < 300; index += 1)
+                try
                 {
-                    append.Invoke(null, new object[] { "ENTRY-" + index.ToString("D4") + ":" + new string('x', 96) });
+                    bridgeField.SetValue(null, bridge);
+                    reportedField.SetValue(null, false);
+                    await (System.Threading.Tasks.Task)drain.Invoke(null, new object[] { bridge, stderr });
+                    Assert.That(stderr.Position, Is.EqualTo(stderr.Length));
+                    Assert.That(snapshot.Invoke(null, null),
+                        Is.EqualTo("The Host runtime reported a diagnostic. Raw output is private."));
                 }
-                append.Invoke(null, new object[] { "TAIL-MARKER" });
-
-                var captured = (string)snapshot.Invoke(null, null);
-                Assert.That(captured.Length, Is.LessThanOrEqualTo(16384));
-                Assert.That(captured, Does.Contain("TAIL-MARKER"));
-                Assert.That(captured, Does.Not.Contain("ENTRY-0000:"));
-            }
-            finally
-            {
-                clear.Invoke(null, null);
+                finally
+                {
+                    bridgeField.SetValue(null, previousBridge);
+                    reportedField.SetValue(null, previousReported);
+                }
             }
         }
 
@@ -1404,25 +1450,38 @@ namespace EunSung.TeamForge.Tests
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var field = type.GetField("_bridge", flags);
             var runtime = type.GetField("_bridgeRuntime", flags);
+            var output = type.GetField("_bridgeOutput", flags);
+            var error = type.GetField("_bridgeError", flags);
+            var reported = type.GetField("_bridgeReportedStandardError", flags);
             var pending = (System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>)
                 type.GetField("Pending", flags).GetValue(null);
             var previous = field.GetValue(null);
             var previousRuntime = runtime.GetValue(null);
+            var previousOutput = output.GetValue(null);
+            var previousError = error.GetValue(null);
+            var previousReported = reported.GetValue(null);
             var old = new System.Diagnostics.Process();
             var next = new System.Diagnostics.Process();
+            var oldStdout = new System.IO.MemoryStream();
+            var oldStderr = new System.IO.MemoryStream();
             var key = Guid.NewGuid().ToString("N");
             var completion = new System.Threading.Tasks.TaskCompletionSource<string>();
             try
             {
                 field.SetValue(null, old);
+                output.SetValue(null, new System.IO.StreamReader(oldStdout));
+                error.SetValue(null, new System.IO.StreamReader(oldStderr));
                 type.GetMethod("RetireBridge", flags).Invoke(null, new object[] { old });
                 Assert.That(field.GetValue(null), Is.Null);
+                Assert.That(oldStdout.CanRead, Is.False);
+                Assert.That(oldStderr.CanRead, Is.False);
                 field.SetValue(null, next);
+                type.GetMethod("ClearStandardError", flags).Invoke(null, null);
                 Assert.That(pending.TryAdd(key, completion), Is.True);
                 var before = (string)type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null);
                 type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
                     new object[] { old, "{\"requestId\":\"" + key + "\"}" });
-                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old, "retired fixture stderr" });
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old });
                 type.GetMethod("HandleBridgeExit", flags).Invoke(null, new object[] { old });
                 TeamForgeHostFlow.MarkUnexpectedBridgeExit(old);
                 Assert.That(field.GetValue(null), Is.SameAs(next));
@@ -1431,12 +1490,20 @@ namespace EunSung.TeamForge.Tests
                 type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
                     new object[] { next, "{\"requestId\":\"" + key + "\"}" });
                 Assert.That(completion.Task.IsCompleted, Is.True);
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { next });
+                Assert.That(type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null),
+                    Is.EqualTo("The Host runtime reported a diagnostic. Raw output is private."));
             }
             finally
             {
                 pending.TryRemove(key, out _);
                 field.SetValue(null, previous);
                 runtime.SetValue(null, previousRuntime);
+                output.SetValue(null, previousOutput);
+                error.SetValue(null, previousError);
+                reported.SetValue(null, previousReported);
+                oldStdout.Dispose();
+                oldStderr.Dispose();
                 old.Dispose();
                 next.Dispose();
             }

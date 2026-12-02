@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import test from "node:test";
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { calculateManifestHash } from "../src/manifest.mjs";
 import { createDescriptor } from "../src/descriptor.mjs";
+import { generateIdentity } from "../src/identity.mjs";
 import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
 
 function withoutFile(fixture, relativePath, revision) {
@@ -97,6 +99,57 @@ test("an already cancelled activation does not create managed directories or pro
   } finally {
     await cleanup(root);
   }
+});
+
+test("native destination name limits preserve Active and allow a signed retry (#674)", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({ managedRoot: path.join(root, "managed"),
+    projectUuid: fixture.projectUuid, chunkStore: fixture.store });
+  const oldActive = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const pointerBefore = await readFile(managed.currentPath);
+  const oldLocal = path.join(oldActive.activePath, "Assets", "Local.txt");
+  await writeFile(oldLocal, "local work\n");
+
+  function renameAsset(relativePath) {
+    const manifest = structuredClone(fixture.manifest);
+    manifest.baselineRevision = 2;
+    manifest.files.find(file => file.path === "Assets/Test.txt").path = relativePath;
+    manifest.manifestHash = calculateManifestHash(manifest);
+    return { manifest, descriptor: createDescriptor({ projectId: fixture.projectId, projectUuid: fixture.projectUuid,
+      baselineRevision: 2, manifestHash: manifest.manifestHash, unityVersion: fixture.descriptor.unityVersion,
+      ownerIdentity: fixture.owner }) };
+  }
+
+  const longSegment = "가".repeat(86);
+  for (const relativePath of [`Assets/${longSegment}`, `Assets/${longSegment}/Nested.txt`]) {
+    const reported = [];
+    let stagingPath;
+    await assert.rejects(managed.activate({ ...renameAsset(relativePath),
+      onActivationProgress: progress => reported.push(progress),
+      trustApproval: async () => assert.fail("An unwritable path must stop before activation approval."),
+    }), error => {
+      assert.equal(error.code, "project_destination_name_too_long");
+      assert.doesNotMatch(error.message, /가/u);
+      stagingPath = error.details.stagingPath;
+      return true;
+    });
+    const status = JSON.parse(await readFile(path.join(stagingPath, "status.json"), "utf8"));
+    assert.equal(status.code, "project_destination_name_too_long");
+    assert.doesNotMatch(status.message, /가/u);
+    assert.deepEqual(reported.map(event => [event.state, event.completedFiles]), [["Materializing", 0]]);
+    assert.deepEqual(await readFile(managed.currentPath), pointerBefore);
+    assert.equal(await readFile(oldLocal, "utf8"), "local work\n");
+  }
+
+  const supportedPath = `Assets/${"가".repeat(85)}`;
+  const retry = await managed.activate({ ...renameAsset(supportedPath), trustApproval: async () => true });
+  assert.equal(retry.baselineRevision, 2);
+  await access(path.join(retry.activePath, supportedPath));
+  assert.equal(await readFile(oldLocal, "utf8"), "local work\n");
 });
 
 test("managed activation retains AwaitingTrust, then atomically activates with a secret-free Unity descriptor", async () => {
@@ -366,4 +419,52 @@ test("an incompatible embedded TeamForge Package is refused before it replaces a
   } finally {
     await cleanup(root);
   }
+});
+
+test("a different signed descriptor is never an exact Active retry (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({
+    managedRoot: path.join(root, "managed"), projectUuid: fixture.projectUuid, chunkStore: fixture.store,
+  });
+  const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const other = createDescriptor({
+    projectId: fixture.projectId, projectUuid: fixture.projectUuid, baselineRevision: first.baselineRevision,
+    manifestHash: first.manifestHash, unityVersion: fixture.descriptor.unityVersion,
+    ownerIdentity: generateIdentity("Other synthetic owner"),
+  });
+  assert.notEqual(other.descriptorHash, first.descriptorHash);
+  await assert.rejects(managed.activate({ ...fixture, descriptor: other, trustApproval: async () => true }),
+    { code: "project_update_stale" });
+  assert.equal((await managed.current()).descriptorHash, first.descriptorHash);
+  assert.equal((await managed.activate({ ...fixture })).alreadyActive, true);
+});
+
+test("diagnostic and lock cleanup failures cannot reject a committed Active (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({
+    managedRoot: path.join(root, "managed"), projectUuid: fixture.projectUuid, chunkStore: fixture.store,
+  });
+  const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const candidate = withoutFile(fixture, "Assets/Test.txt", 2);
+  const activated = await managed.activate({
+    ...candidate,
+    trustApproval: async () => true,
+    onActivationCommitStart: () => {
+      const download = readdirSync(managed.stagingRoot).find((name) => name !== path.basename(first.stagingPath));
+      const statusPath = path.join(managed.stagingRoot, download, "status.json");
+      for (const file of [statusPath, managed.activationLockPath]) {
+        unlinkSync(file);
+        mkdirSync(file);
+      }
+    },
+  });
+  assert.equal(activated.state, "Complete");
+  assert.deepEqual(activated.warnings, ["activation_status_write_failed", "activation_lock_cleanup_failed"]);
+  assert.equal((await managed.current()).descriptorHash, candidate.descriptor.descriptorHash);
+  await access(path.join(first.activePath, "Assets", "Test.txt"));
+  assert.equal((await managed.activate({ ...candidate })).alreadyActive, true);
 });

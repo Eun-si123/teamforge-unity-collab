@@ -10,7 +10,9 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
-import { readPublicationMetadata, writePublicationMetadata } from "./publication-metadata.mjs";
+import {
+  assertPublicationMetadataFits, readPublicationMetadata, writePublicationMetadata,
+} from "./publication-metadata.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { buildManifest, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import {
@@ -255,36 +257,51 @@ export class ProjectPeerEngine {
     });
   }
 
-  async findProject(projectId) {
+  async findProject(projectId, { projectUuid } = {}) {
+    if (projectUuid !== undefined && (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid))) {
+      fail("invalid_project_uuid", "Project UUID is invalid.");
+    }
+    const requestedId = projectId.trim();
+    const pinnedUuid = projectUuid?.toLowerCase();
     await mkdir(this.managedRoot, { recursive: true });
     let found = null;
+    let unidentifiedRecord = null;
     for (const entry of await readdir(this.managedRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || !UUID_PATTERN.test(entry.name)) {
         continue;
       }
-      try {
-        const metadata = JSON.parse(await readFile(
-          path.join(this.managedRoot, entry.name, "metadata", "project.json"),
-          "utf8",
-        ));
-        if (metadata.schemaVersion !== 1 || metadata.productVersion !== PRODUCT_VERSION ||
-            metadata.projectUuid !== entry.name || metadata.projectUuid !== metadata.projectUuid.toLowerCase() ||
-            typeof metadata.projectId !== "string" || metadata.projectId.trim().length === 0 ||
-            metadata.projectId.length > 128 || !Number.isSafeInteger(metadata.createdAtUnixMs)) {
-          fail("invalid_project_metadata", `Managed Project metadata is invalid for ${entry.name}.`);
-        }
-        if (metadata.projectId.trim() === projectId.trim()) {
-          if (found && found.projectUuid !== metadata.projectUuid) {
-            fail("project_uuid_conflict", "Multiple stored Project UUIDs have the same Project ID.");
-          }
-          found = metadata;
-        }
-      } catch (error) {
-        if (error.code !== "ENOENT") {
+      const record = await readPublicationMetadata(path.join(this.managedRoot, entry.name, "metadata", "project.json"))
+        .catch((error) => {
+          if (error.code === "ENOENT") return null;
           throw error;
-        }
+        });
+      if (!record) continue;
+      const metadata = record.value;
+      const id = typeof metadata?.projectId === "string" && metadata.projectId.length <= 128
+        ? metadata.projectId.trim() : "";
+      const hasStoredIdentity = metadata?.schemaVersion === 1 && metadata.projectUuid === entry.name &&
+        entry.name === entry.name.toLowerCase() && id.length > 0;
+      if (!hasStoredIdentity || metadata.productVersion !== PRODUCT_VERSION || !Number.isSafeInteger(metadata.createdAtUnixMs)) {
+        const issue = new TeamForgePeerError("invalid_project_metadata",
+          `Managed Project metadata for ${entry.name} is damaged or unsupported. Restore it from a verified backup.`,
+          { projectUuid: entry.name });
+        // A damaged target, or another record claiming the requested ID,
+        // still blocks both name lookup and explicitly pinned lookup.
+        if (entry.name.toLowerCase() === pinnedUuid || id === requestedId) throw issue;
+        if (!hasStoredIdentity) unidentifiedRecord ??= issue;
+        continue;
+      }
+      if (id === requestedId) {
+        if (found) fail("project_uuid_conflict", "Multiple stored Project UUIDs have the same Project ID.");
+        found = metadata;
       }
     }
+    if (found && pinnedUuid && found.projectUuid !== pinnedUuid) {
+      fail("project_uuid_conflict", "Stored Project UUID conflicts with the requested identity.");
+    }
+    // When an unreadable record may hide the same ID, only reopen a known
+    // exact identity. A name-only lookup or registration stays fail-closed.
+    if (unidentifiedRecord && !(found && pinnedUuid)) throw unidentifiedRecord;
     return found;
   }
 
@@ -301,13 +318,8 @@ export class ProjectPeerEngine {
   }
 
   async #ensureProjectIdentity({ projectId, projectUuid }) {
-    const existing = await this.findProject(projectId.trim());
-    if (existing) {
-      if (projectUuid && existing.projectUuid !== projectUuid.toLowerCase()) {
-        fail("project_uuid_conflict", "Stored Project UUID conflicts with the requested identity.");
-      }
-      return existing;
-    }
+    const existing = await this.findProject(projectId, { projectUuid });
+    if (existing) return existing;
     const identity = (projectUuid ?? randomUUID()).toLowerCase();
     if (!UUID_PATTERN.test(identity)) {
       fail("invalid_project_uuid", "Project UUID is invalid.");
@@ -728,6 +740,7 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
+    assertPublicationMetadataFits({ manifest, descriptor });
     const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
       const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
       return withProcessBoundLock(managed.activationLockPath, async () => {
@@ -780,6 +793,7 @@ export class ProjectPeerEngine {
   }) {
     const { project, manifest, descriptor, store } = publication;
     await assertNoPendingHostRecovery(this.metadataRoot(project.projectUuid));
+    assertPublicationMetadataFits({ manifest, descriptor });
     const effectiveSessionId = sessionId ?? coordinatorOptions?.sessionId;
     const transferServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
@@ -846,13 +860,9 @@ export class ProjectPeerEngine {
         const announceAvailability = async () => {
           const counts = verified.snapshot();
           const completeBaseline = counts.availableChunkCount === counts.totalChunkCount;
-          const { peer } = await client.announce({
+          await client.announce({
             descriptor, ...counts, completeBaseline, endpoint, transferToken, ownerProofSignature,
           });
-          if (peer.completeBaseline !== completeBaseline ||
-              peer.availableChunkCount !== counts.availableChunkCount || peer.totalChunkCount !== counts.totalChunkCount) {
-            fail("invalid_announce_acknowledgement", "Coordinator did not acknowledge the exact Seed availability.");
-          }
         };
         await announceAvailability();
         if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed registration.");
@@ -949,6 +959,7 @@ export class ProjectPeerEngine {
     snapshot,
     trustApproval,
     reviewProjectUpdate = undefined,
+    requireLaunchableProject = false,
     host = LEGACY_TRANSFER_DEFAULTS.host,
     port = LEGACY_TRANSFER_DEFAULTS.port,
     advertisedEndpoint = undefined,
@@ -966,6 +977,7 @@ export class ProjectPeerEngine {
     onProgress = () => {},
     onDiagnostic = () => {},
     onActivationCommitStart = undefined,
+    onActivationProgress = undefined,
     signal = undefined,
   }) {
     throwIfDownloadCancelled(signal);
@@ -981,16 +993,54 @@ export class ProjectPeerEngine {
     if (invite && invite.ownerKeyId !== baseline.ownerKeyId) {
       fail("untrusted_owner", "Coordinator baseline conflicts with the signed invite Owner key.");
     }
-    const seeds = snapshot.peers
-      .filter((peer) => peer.projectUuid === project.projectUuid &&
-        peer.baselineRevision === baseline.baselineRevision &&
-        peer.manifestHash === baseline.manifestHash &&
-        peer.seedRank < 99 && peer.endpoint && peer.transferToken)
-      .sort((left, right) => left.seedRank - right.seedRank ||
-        String(left.connectionId).localeCompare(String(right.connectionId)));
-    if (seeds.length === 0) {
-      throw new TeamForgePeerError("baseline_unavailable", "Published baseline has no direct Project Peer.");
-    }
+    const matchesSelectedBaseline = (candidate, fallbackUuid) => candidate &&
+      (candidate.projectUuid ?? fallbackUuid) === project.projectUuid &&
+      candidate.baselineRevision === baseline.baselineRevision && candidate.manifestHash === baseline.manifestHash &&
+      candidate.descriptorHash === baseline.descriptorHash && candidate.ownerKeyId === baseline.ownerKeyId &&
+      candidate.publisherKeyId === baseline.publisherKeyId;
+    const assertSelectedBaseline = latest => {
+      if (!matchesSelectedBaseline(latest?.baseline, latest?.projectUuid)) {
+        fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
+      }
+    };
+    const availableSeeds = () => {
+      const latest = coordinator ? coordinator.snapshot : snapshot;
+      assertSelectedBaseline(latest);
+      // Older snapshots may omit per-Peer descriptor hashes. Discovery still
+      // has to verify a signed descriptor matching the selected Baseline.
+      return latest.peers
+        .filter((peer) => peer?.projectUuid === project.projectUuid &&
+          (!coordinator || peer.connectionId !== coordinator.connectionId) &&
+          peer.baselineRevision === baseline.baselineRevision && peer.manifestHash === baseline.manifestHash &&
+          (peer.descriptorHash === undefined || peer.descriptorHash === baseline.descriptorHash) &&
+          peer.seedRank < 99 && peer.endpoint && peer.transferToken)
+        .sort((left, right) => left.seedRank - right.seedRank ||
+          String(left.connectionId).localeCompare(String(right.connectionId)));
+    };
+    const withLiveSeedRetry = async operation => {
+      const seeds = availableSeeds();
+      if (seeds.length === 0) {
+        fail("baseline_unavailable", "Published baseline has no direct Project Peer.");
+      }
+      try {
+        return await operation(seeds);
+      } catch (error) {
+        if (!coordinator || error?.code !== "direct_transfer_unavailable") throw error;
+        throwIfDownloadCancelled(signal);
+        const latest = availableSeeds();
+        // Retry one bounded round only when the exact publication has a new
+        // source or a Seed announced more data. The downloader reuses its
+        // verified cache and obtains fresh inventories for this round.
+        const previous = new Map(seeds.map(peer => [peer.connectionId, peer]));
+        const changed = latest.some(peer => {
+          const old = previous.get(peer.connectionId);
+          return !old || old.endpoint !== peer.endpoint || old.transferToken !== peer.transferToken ||
+            peer.availableChunkCount > old.availableChunkCount || (peer.completeBaseline && !old.completeBaseline);
+        });
+        if (!changed) throw error;
+        return operation(latest);
+      }
+    };
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const downloader = new SwarmDownloader({
@@ -1005,7 +1055,7 @@ export class ProjectPeerEngine {
       onProgress,
       onDiagnostic,
     });
-    const discovered = await downloader.discover({
+    const discovered = await withLiveSeedRetry(seeds => downloader.discover({
       seeds,
       projectId,
       projectUuid: project.projectUuid,
@@ -1013,36 +1063,27 @@ export class ProjectPeerEngine {
       sessionId: effectiveSessionId,
       trustedOwnerKeyId: invite?.ownerKeyId,
       signal,
-    });
+    }));
     const { descriptor, manifest } = discovered;
     throwIfDownloadCancelled(signal);
+    if (!matchesSelectedBaseline(descriptor)) {
+      fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
+    }
+    assertPublicationMetadataFits({ manifest, descriptor });
     const managed = new ManagedProjectStore({
       managedRoot: this.managedRoot,
       projectUuid: project.projectUuid,
       chunkStore: store,
     });
-    const matchesReviewedBaseline = (candidate, fallbackUuid) => candidate &&
-      (candidate.projectUuid ?? fallbackUuid) === descriptor.projectUuid &&
-      candidate.baselineRevision === descriptor.baselineRevision && candidate.manifestHash === descriptor.manifestHash &&
-      candidate.descriptorHash === descriptor.descriptorHash && candidate.ownerKeyId === descriptor.ownerKeyId &&
-      candidate.publisherKeyId === descriptor.publisherKeyId;
-    const assertReviewedBaseline = latest => {
-      if (!matchesReviewedBaseline(latest?.baseline, latest?.projectUuid)) {
-        fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
-      }
-    };
     // The first receive and retries have the same publication boundary as
     // reviewed updates. A disconnected Coordinator has no current snapshot.
-    const verifyActivationPublication = () => assertReviewedBaseline(coordinator ? coordinator.snapshot : snapshot);
+    const verifyActivationPublication = () => assertSelectedBaseline(coordinator ? coordinator.snapshot : snapshot);
     let expectedCurrent;
     let verifyReviewedBaseline;
     if (reviewProjectUpdate) {
-      if (!matchesReviewedBaseline(baseline)) {
-        fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
-      }
       expectedCurrent = await managed.validatedCurrent();
       throwIfDownloadCancelled(signal);
-      if (expectedCurrent && !matchesReviewedBaseline(expectedCurrent.descriptor)) {
+      if (expectedCurrent && !matchesSelectedBaseline(expectedCurrent.descriptor)) {
         if (expectedCurrent.descriptor.projectId !== projectId ||
             expectedCurrent.descriptor.ownerKeyId !== descriptor.ownerKeyId ||
             descriptor.baselineRevision <= expectedCurrent.baselineRevision) {
@@ -1055,7 +1096,7 @@ export class ProjectPeerEngine {
         verifyReviewedBaseline = async () => {
           const latest = coordinator ? await coordinator.connect() : snapshot;
           throwIfDownloadCancelled(signal);
-          assertReviewedBaseline(latest);
+          assertSelectedBaseline(latest);
         };
         await verifyReviewedBaseline();
       }
@@ -1071,27 +1112,51 @@ export class ProjectPeerEngine {
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
-    let lastAnnounceAt = 0;
     const chunks = uniqueManifestChunks(manifest);
-    downloader.onPartialSeed = async () => {
-      if (!coordinator || Date.now() - lastAnnounceAt < 500) {
-        return;
-      }
-      lastAnnounceAt = Date.now();
-      const available = await store.inventory(chunks.map((chunk) => chunk.hash));
-      await coordinator.announce({
-        descriptor,
-        completeBaseline: available.length === chunks.length,
-        availableChunkCount: available.length,
-        totalChunkCount: chunks.length,
-        endpoint,
-        transferToken,
-        ownerProofSignature: "",
-      });
+    const availability = coordinator && new SeedAvailability(chunks, store);
+    let auditTimer;
+    let partialUpdatesStopped = false;
+    let lastAnnouncedCount = 0;
+    const canUpdatePartialSeed = () => Boolean(availability) && !partialUpdatesStopped && !signal?.aborted &&
+      matchesSelectedBaseline(coordinator.snapshot?.baseline, coordinator.snapshot?.projectUuid);
+    const stopPartialUpdates = () => {
+      partialUpdatesStopped = true;
+      clearTimeout(auditTimer);
     };
+    const schedulePartialAudit = delay => {
+      if (!canUpdatePartialSeed() || chunks.length === 0) return;
+      auditTimer = setTimeout(async () => {
+        try {
+          // Reconcile cached, removed or corrupted chunks in bounded batches.
+          // The worker hot path only records its verified write.
+          await availability.refresh(canUpdatePartialSeed);
+          const counts = availability.snapshot();
+          if (!canUpdatePartialSeed() || counts.availableChunkCount === lastAnnouncedCount) return;
+          // The Coordinator sends synchronously on its current socket. On
+          // completion no older partial update can follow the final announce.
+          await coordinator.announce({ ...counts, descriptor, endpoint, transferToken, completeBaseline: false });
+          lastAnnouncedCount = counts.availableChunkCount;
+        } catch {
+          if (!canUpdatePartialSeed()) return;
+          // A lost acknowledgement may have followed a successful update.
+          // Publish the currently verified count again, even if it decreased.
+          lastAnnouncedCount = null;
+          try {
+            Promise.resolve(onDiagnostic({ operation: "partial_seed_announce", errorKind: "partial_seed_announce_failed" }))
+              .catch(() => {});
+          } catch { /* Diagnostics must not interrupt live transfers. */ }
+        } finally {
+          schedulePartialAudit(SEED_AUDIT_INTERVAL_MS);
+        }
+      }, delay);
+      auditTimer.unref?.();
+    };
+    downloader.onPartialSeed = ({ hash }) => availability?.recordVerifiedWrite(hash);
 
     try {
-      const download = await downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal });
+      schedulePartialAudit(0);
+      const download = await withLiveSeedRetry(seeds => downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal }));
+      stopPartialUpdates();
       throwIfDownloadCancelled(signal);
       if (coordinator) {
         await coordinator.announce({
@@ -1112,13 +1177,16 @@ export class ProjectPeerEngine {
           return typeof trustApproval === "function" && trustApproval(summary);
         } : trustApproval,
         expectedCurrent,
+        requireLaunchableProject,
         verifyActivationPublication,
         onActivationCommitStart,
+        onActivationProgress,
         signal,
         sourcePeers: download.peers.filter((peer) => peer.successes > 0).map((peer) => peer.id),
       });
       return { project, descriptor, manifest, download, activation, partialServer, endpoint, transferToken };
     } catch (error) {
+      stopPartialUpdates();
       const existingStagingPath = error instanceof TeamForgePeerError
         ? error.details?.stagingPath
         : "";
@@ -1139,8 +1207,8 @@ export class ProjectPeerEngine {
     }
   }
 
-  async status({ projectId, verbose = false }) {
-    const project = await this.findProject(projectId);
+  async status({ projectId, projectUuid, verbose = false }) {
+    const project = await this.findProject(projectId, { projectUuid });
     if (!project) {
       return { initialized: false, projectId };
     }

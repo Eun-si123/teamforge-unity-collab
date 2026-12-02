@@ -1,10 +1,12 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { REALTIME_PROTOCOL_VERSION, UUID_PATTERN } from "./constants.mjs";
+import { REALTIME_PROTOCOL_VERSION, SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
 import { LEGACY_CONNECTION_DEFAULTS } from "./policy-profile.mjs";
 import { websocketUrl } from "./url-policy.mjs";
+
+const MAXIMUM_COORDINATOR_MESSAGE_BYTES = 1_048_576;
 
 // Coordinator errors arrive over the network and may later be shown in
 // reconnect diagnostics. Do not propagate unbounded or control-filled text.
@@ -87,7 +89,7 @@ export class CoordinatorClient extends EventEmitter {
     const headers = this.authenticationToken
       ? { authorization: `Bearer ${this.authenticationToken}` }
       : undefined;
-    const socket = new WebSocket(this.url, { headers, perMessageDeflate: false, maxPayload: 1_048_576 });
+    const socket = new WebSocket(this.url, { headers, perMessageDeflate: false, maxPayload: MAXIMUM_COORDINATOR_MESSAGE_BYTES });
     this.socket = socket;
     this.connectionId = "";
     this.projectTransferEnabled = false;
@@ -226,8 +228,9 @@ export class CoordinatorClient extends EventEmitter {
       if (message.type === "project_baseline_changed") {
         this.snapshot = this.snapshot ? { ...this.snapshot, projectUuid: message.baseline?.projectUuid, baseline: message.baseline } : this.snapshot;
         this.#resolveRequest(message.requestId, message, "publish");
-      } else if (message.type === "project_peer_joined" || message.type === "project_peer_updated") {
-        this.#resolveRequest(message.requestId, message, "announce");
+      } else if (message.type !== "project_sync_required") {
+        this.#updatePeerSnapshot(message);
+        if (message.type !== "project_peer_left") this.#resolveRequest(message.requestId, message, "announce");
       }
       this.emit(message.type, message);
       return;
@@ -252,6 +255,32 @@ export class CoordinatorClient extends EventEmitter {
         this.pendingConnect.reject(error);
       }
     }
+  }
+
+  #updatePeerSnapshot({ type, peer }) {
+    const current = this.snapshot;
+    if (!current || !peer || !UUID_PATTERN.test(current.projectUuid) ||
+        peer.projectUuid !== current.projectUuid || !boundedCoordinatorText(peer.connectionId, 128) || !peer.connectionId) return;
+    const peers = current.peers.filter((entry) =>
+      typeof entry?.connectionId === "string" && entry.connectionId !== peer.connectionId);
+    if (type !== "project_peer_left") {
+      if (peer.descriptorVerified !== true || !SHA256_PATTERN.test(peer.descriptorHash) ||
+          !SHA256_PATTERN.test(peer.manifestHash) || !Number.isSafeInteger(peer.baselineRevision) ||
+          peer.baselineRevision < 1 || ![0, 1, 2, 3, 99].includes(peer.seedRank)) return;
+      peers.push(peer);
+      peers.sort((left, right) => left.seedRank - right.seedRank ||
+        left.observedLatencyMilliseconds - right.observedLatencyMilliseconds ||
+        left.connectionId.localeCompare(right.connectionId));
+    } else if (peers.length === current.peers.length) {
+      return;
+    }
+    const next = { ...current, peers };
+    // Updates share the same byte budget as an initial registry snapshot.
+    if (Buffer.byteLength(JSON.stringify(next)) > MAXIMUM_COORDINATOR_MESSAGE_BYTES) {
+      this.socket?.close(1009, "project_snapshot_too_large");
+      return;
+    }
+    this.snapshot = next;
   }
 
   #send(message) {
@@ -329,7 +358,8 @@ export class CoordinatorClient extends EventEmitter {
       if (!peer || peer.projectUuid !== descriptor.projectUuid ||
           peer.baselineRevision !== descriptor.baselineRevision ||
           peer.manifestHash !== descriptor.manifestHash || peer.endpoint !== endpoint ||
-          peer.transferToken !== transferToken) {
+          peer.transferToken !== transferToken || peer.completeBaseline !== completeBaseline ||
+          peer.availableChunkCount !== availableChunkCount || peer.totalChunkCount !== totalChunkCount) {
         throw new TeamForgePeerError(
           "invalid_announce_acknowledgement",
           "Coordinator acknowledged a different Project Peer advertisement.",

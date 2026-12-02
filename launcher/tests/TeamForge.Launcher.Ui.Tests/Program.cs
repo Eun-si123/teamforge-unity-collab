@@ -471,6 +471,16 @@ internal static class Program
             var context = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             Require(context.TransferState == "verifying", "Support diagnostics must retain the actual phase.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":2,"totalFiles":5,"percent":100}""");
+            Require(!progress.IsIndeterminate && progress.Value == 40, "File preparation must use verified file counts.");
+            Require(status.Text.Contains("2 of 5 verified", StringComparison.Ordinal), "Show the counts with the current stage.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":9,"totalFiles":5}""");
+            Require(progress.IsIndeterminate, "Invalid file counts must stay indeterminate.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":5,"totalFiles":5}""");
+            Require(!progress.IsIndeterminate && progress.Value == 100, "The full count applies only to verified files.");
+            PresentEvent(window, "progress", """{"state":"Activating"}""");
+            Require(progress.IsIndeterminate && status.Text.Contains("Activating", StringComparison.Ordinal),
+                "A full file count must still be followed by a distinct activation stage.");
             PresentEvent(window, "progress", """{"percent":"NaN"}""");
             Require(progress.IsIndeterminate && double.IsFinite(progress.Value), "Non-finite progress must not enter WPF controls.");
         });

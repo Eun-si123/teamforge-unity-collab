@@ -7,3 +7,5 @@ dd5cadd5d6954c544a1514c7a41b1f585a6371b7:server/test/project-coordinator.test.mj
 15cd529c629a8df8695e2ed2519541f27f475777:server/test/project-coordinator-core.test.mjs:generic-api-key:83
 # Historical test fixture: server/test/project-coordinator.test.mjs (line 241)
 15cd529c629a8df8695e2ed2519541f27f475777:server/test/project-coordinator.test.mjs:generic-api-key:241
+# Historical offline-rebind loopback fixture using a synthetic transfer token
+4e9b87ad5149c744cc1f3646a193bffd6699f083:project-peer/test/guest-transition-inspection.test.mjs:generic-api-key:2035

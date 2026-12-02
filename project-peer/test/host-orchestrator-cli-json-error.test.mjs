@@ -47,6 +47,39 @@ test("Host bridge malformed JSON cannot echo input, and following valid requests
   assert.equal(responses[3].failure.message, "Dependency repair requires explicit confirmation.");
 });
 
+test("Host bridge exit status reports unconfirmed owned process shutdown (#667)", { timeout: 10_000 }, async (t) => {
+  const orchestratorUrl = new URL("../src/host-orchestrator.mjs", import.meta.url).href;
+  const privateDetail = "SYNTHETIC_PRIVATE_SHUTDOWN_DETAIL";
+  for (const [outcome, stop] of [
+    ["idle", 'return {state:"idle"};'],
+    ["incomplete", `return {state:"needs_action",failure:{message:${JSON.stringify(privateDetail)}}};`],
+    ["rejected", `throw new Error(${JSON.stringify(privateDetail)});`],
+  ]) {
+    await t.test(outcome, async () => {
+      const preload = `import { TeamForgeHostOrchestrator } from ${JSON.stringify(orchestratorUrl)};
+        TeamForgeHostOrchestrator.prototype.stop = async function () { ${stop} };`;
+      const child = spawn(process.execPath, [
+        "--import", `data:text/javascript,${encodeURIComponent(preload)}`, cliPath,
+        "--workspace-root", path.resolve(os.tmpdir()),
+      ], { stdio: ["pipe", "pipe", "pipe"] });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      const closed = once(child, "close");
+      // Create the real bridge's orchestrator and then close its input.
+      // Only its stop result is injected, so no real listener is started.
+      child.stdin.end('{"requestId":"health-before-close","operation":"health"}\n');
+      const [code, signal] = await closed;
+      assert.equal(signal, null);
+      assert.equal(JSON.parse(stdout).requestId, "health-before-close");
+      assert.equal(code, outcome === "idle" ? 0 : 1);
+      assert.equal(stderr, outcome === "idle" ? "" : "TeamForge Host bridge stopped: host_stop_incomplete\n");
+      assert.equal(stdout.includes(privateDetail), false);
+    });
+  }
+});
+
 test("Host bridge rejects an oversized unterminated frame without dispatching it, then recovers", async () => {
   const marker = "SYNTHETIC_OVERSIZED_HOST_REQUEST";
   const child = spawn(process.execPath, [cliPath, "--workspace-root", path.resolve(os.tmpdir())], {

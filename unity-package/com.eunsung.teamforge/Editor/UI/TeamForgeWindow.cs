@@ -424,7 +424,8 @@ namespace EunSung.TeamForge
                 : serviceState == TeamForgeConnectionState.Connected
                     ? "Not supported by server"
                     : "Offline";
-            _projectBootstrapValue.text = ProjectStateSummary(projectState);
+            _projectBootstrapValue.text = TeamForgeQuickStartUtility.ProjectBootstrapSummary(
+                projectState, TeamForgeProjectService.SyncReason);
             _projectBootstrapValue.style.color =
                 projectState == TeamForgeProjectBootstrapState.Ready
                     ? new Color(0.3f, 0.8f, 0.4f)
@@ -866,39 +867,6 @@ namespace EunSung.TeamForge
             catch
             {
                 return false;
-            }
-        }
-
-        private static string ProjectStateSummary(TeamForgeProjectBootstrapState state)
-        {
-            switch (state)
-            {
-                case TeamForgeProjectBootstrapState.Offline:
-                    return "Offline · import an invite or connect";
-                case TeamForgeProjectBootstrapState.CapabilityUnavailable:
-                    return "Server has no Project Transfer capability";
-                case TeamForgeProjectBootstrapState.DescriptorMissing:
-                    return "Local descriptor missing · managed download is available";
-                case TeamForgeProjectBootstrapState.DescriptorInvalid:
-                    return "Local descriptor rejected · current Project is protected";
-                case TeamForgeProjectBootstrapState.WaitingForRegistry:
-                    return "Waiting for Project registry snapshot";
-                case TeamForgeProjectBootstrapState.BaselineUnavailable:
-                    return "No verified baseline has been published";
-                case TeamForgeProjectBootstrapState.BaselineAvailableNoSeed:
-                    return "Verified baseline exists · no direct seed is online";
-                case TeamForgeProjectBootstrapState.Ready:
-                    return "Identity and baseline metadata match";
-                case TeamForgeProjectBootstrapState.SyncRequired:
-                    return string.IsNullOrWhiteSpace(TeamForgeProjectService.SyncReason)
-                        ? "Managed staging sync required"
-                        : $"Managed staging sync required · {TeamForgeProjectService.SyncReason}";
-                case TeamForgeProjectBootstrapState.ProjectUuidMismatch:
-                    return "Project UUID mismatch · never overwrite this open Project";
-                case TeamForgeProjectBootstrapState.InvitationMismatch:
-                    return "Invitation identity mismatch · download/activation blocked";
-                default:
-                    return state.ToString();
             }
         }
 

@@ -266,6 +266,69 @@ async function assertNoUpdateWrites(fixture) {
   });
 }
 
+test("Launcher receives an established signed Project alongside a damaged sibling (#678)", async (t) => {
+  const { host, managedRoot, stateRoot, secondSession, metadataRoot } = await updateFixture(t);
+  const guest = new ProjectPeerEngine({ managedRoot });
+  const sibling = await guest.ensureProject({ projectId: "unrelated-project" });
+  const siblingRecord = path.join(guest.metadataRoot(sibling.projectUuid), "project.json");
+  await writeFile(siblingRecord, "{");
+  const invite = JSON.stringify(secondSession.bootstrapInvite);
+  const options = { managedRoot, stateRoot, invite };
+  const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: secondSession.coordinatorFactory });
+  trustDecision(orchestrator, []);
+
+  assert.equal((await orchestrator.inspect(options)).activeRevision, 1);
+  const received = await orchestrator.start(options);
+  assert.equal(received.baselineRevision, 2);
+  assert.equal(await readFile(siblingRecord, "utf8"), "{");
+  await assert.rejects(orchestrator.inspect({ ...options, managedRoot: path.dirname(metadataRoot) }),
+    { code: "destination_is_project_directory" });
+
+  const unrelatedFile = path.join(managedRoot, "unmanaged.txt");
+  await writeFile(unrelatedFile, "user-owned data");
+  await assert.rejects(orchestrator.inspect(options), { code: "destination_contains_unmanaged_content" });
+  await rm(unrelatedFile);
+
+  const unrelatedInvite = createInvite({
+    serverAddress: "http://127.0.0.1:5080", realtimePath: "ws",
+    projectId: "new-project", projectUuid: randomUUID(), sessionId: "session-two",
+    ownerIdentity: generateIdentity("Different synthetic owner"),
+  });
+  await assert.rejects(orchestrator.inspect({ ...options, invite: JSON.stringify(unrelatedInvite) }),
+    { code: "destination_contains_unmanaged_content" });
+
+  await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0" }));
+  assert.equal((await orchestrator.inspect(options)).activeRevision, 2);
+  await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0", projectId: host.projectId }));
+  await assert.rejects(orchestrator.inspect(options), { code: "invite_conflict" });
+  await writeFile(siblingRecord, JSON.stringify(sibling));
+  await writeFile(path.join(metadataRoot, "project.json"), "");
+  await assert.rejects(orchestrator.inspect(options), { code: "invalid_project_metadata" });
+});
+
+test("Launcher refuses a signed revision without TeamForge before replacing the verified Active (#651)", async (t) => {
+  const fixture = await updateFixture(t);
+  const { host, managedRoot, stateRoot, first, currentPath, currentBefore, seeds } = fixture;
+  const packages = path.join(host.sourceRoot, "Packages");
+  await rm(path.join(packages, "com.eunsung.teamforge"), { recursive: true });
+  await writeFile(path.join(packages, "manifest.json"), JSON.stringify({ dependencies: {} }));
+  const publication = await publish(host, 3, "revision with no TeamForge package\n");
+  const session = await sessionFixture(publication, "session-without-package");
+  seeds.push(session.seed);
+  const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: session.coordinatorFactory });
+  const events = [];
+  trustDecision(orchestrator, events);
+  await assert.rejects(orchestrator.start({
+    invite: JSON.stringify(session.bootstrapInvite), managedRoot, stateRoot,
+  }), { code: "active_teamforge_package_missing" });
+  assert.deepEqual(await readFile(currentPath), currentBefore);
+  assert.equal(await readFile(path.join(first.result.activePath, "Assets", "LocalOnly.txt"), "utf8"),
+    "guest's new local asset\n");
+  assert.equal(orchestrator.diagnostics().previousVerifiedActiveAvailable, true);
+  assert.equal(events.some(event => event.state === "Complete"), false);
+  assert.equal((await readdir(path.join(managedRoot, host.projectUuid, "active"))).length, 1);
+});
+
 test("signed Project invite refresh accepts only the same Project UUID and Owner", async () => {
   const root = await temporaryRoot();
   try {
@@ -397,7 +460,7 @@ test("rev2 signed refresh activates a new immutable Active and preserves rev1", 
 
 test("reviewed refresh shows signed changes, reuses verified chunks and keeps local edits in the old Active", { timeout: 10_000 }, async (t) => {
   const fixture = await updateFixture(t);
-  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
   assert.equal(review.currentRevision, 1);
   assert.equal(review.proposedRevision, 2);
   assert.equal(review.currentManifestHash, fixture.revision1.manifest.manifestHash);
@@ -421,6 +484,15 @@ test("reviewed refresh shows signed changes, reuses verified chunks and keeps lo
   });
   const fresh = await completion;
   assert.equal(fresh.baselineRevision, 2);
+  const progress = events.filter(event => event.event === "progress");
+  const copies = progress.filter(event => event.state === "Materializing");
+  const fileCount = fixture.revision2.manifest.totalFiles;
+  assert.equal(copies[0]?.completedFiles, 0);
+  assert.equal(copies.at(-1).completedFiles, fileCount);
+  assert(copies.every((event, index) => event.totalFiles === fileCount && event.totalBytes === undefined &&
+    (index === 0 || copies[index - 1].completedFiles < event.completedFiles)));
+  assert.equal(progress[progress.indexOf(copies.at(-1)) + 1].state, "Verifying");
+  assert.equal(progress.at(-1).state, "Activating");
   const oldChunks = new Set(fixture.revision1.manifest.files.flatMap((file) => file.chunks.map((chunk) => chunk.hash)));
   const missingChunks = new Set(fixture.revision2.manifest.files
     .flatMap((file) => file.chunks.map((chunk) => chunk.hash)).filter((hash) => !oldChunks.has(hash)));
@@ -495,6 +567,22 @@ test("cancelling during revision review invalidates the challenge before any Pro
   });
   await assert.rejects(completion, { code: "guest_cancelled" });
   await assertNoUpdateWrites(fixture);
+});
+
+test("the Guest can cancel file preparation without activating the signed update", { timeout: 10_000 }, async (t) => {
+  const fixture = await updateFixture(t);
+  const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
+  let cancellation;
+  orchestrator.on("guestEvent", event => {
+    if (event.event === "progress" && event.state === "Materializing") cancellation = orchestrator.cancel();
+  });
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+  await assert.rejects(completion, { code: "guest_cancelled" });
+  assert.equal(cancellation?.accepted, true);
+  assert.equal(events.some(event => event.state === "Activating" || event.state === "Complete"), false);
+  assert.deepEqual(await readFile(fixture.currentPath), fixture.currentBefore);
+  assert.equal(await readFile(path.join(fixture.first.result.activePath, "Assets", "LocalOnly.txt"), "utf8"),
+    "guest's new local asset\n");
 });
 
 test("cancel and pause are refused once a reviewed Project activation starts its irreversible commit", { timeout: 10_000 }, async (t) => {

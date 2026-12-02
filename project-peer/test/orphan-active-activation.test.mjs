@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import filesystem, { cp, link, lstat, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import filesystem, { cp, link, lstat, mkdir, readFile, readdir, rename, rmdir, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
@@ -35,7 +35,7 @@ async function publishRevision(fixture, baselineRevision) {
   return { manifest, descriptor };
 }
 
-async function activationFixture(t, { interruption = "after rename" } = {}) {
+async function activationFixture(t, { interruption = "after rename", withAssetFolder = false } = {}) {
   const root = await temporaryRoot("teamforge-orphan-active-");
   t.after(() => cleanup(root));
   const fixture = await publicationFixture(root);
@@ -48,6 +48,12 @@ async function activationFixture(t, { interruption = "after rename" } = {}) {
   const priorAssetPath = path.join(first.activePath, "Assets", "Test.txt");
   await writeFile(priorAssetPath, localWork);
   await writeFile(path.join(fixture.projectRoot, "Assets", "Test.txt"), nextAsset);
+  if (withAssetFolder) {
+    const folder = path.join(fixture.projectRoot, "Assets", "Empty");
+    await mkdir(folder);
+    await writeFile(`${folder}.meta`,
+      "fileFormatVersion: 2\nguid: 4de54eeac9fc4819a65da2bfc951242c\nfolderAsset: yes\nDefaultImporter:\n");
+  }
   const next = await publishRevision(fixture, 2);
   const activeName = `2-${next.manifest.manifestHash.slice(0, 12)}`;
   const activePath = path.join(managed.activeRoot, activeName);
@@ -184,6 +190,44 @@ test("a pristine legacy Active revision without an interrupted transaction stays
   await assertPriorActive(fixture);
   assert.equal(await readFile(assetPath, "utf8"), nextAsset);
   await assertNoStagedProject(fixture);
+});
+
+test("interrupted activation verifies signed empty folders and accepts the legacy layout (#674)", async (t) => {
+  for (const mode of ["complete folder", "missing folder", "changed folder metadata", "legacy intent"]) {
+    await t.test(mode, async (t) => {
+      const fixture = await activationFixture(t, { withAssetFolder: true });
+      const { retry, next, activePath, intentPath } = fixture;
+      const folder = path.join(activePath, "Assets", "Empty");
+      const intent = JSON.parse(await readFile(intentPath, "utf8"));
+      assert.equal(intent.restoredAssetFolders, true);
+      assert.deepEqual(await readdir(folder), []);
+      if (mode === "missing folder" || mode === "legacy intent") await rmdir(folder);
+      const metadataPath = `${folder}.meta`;
+      const changedMetadata = (await readFile(metadataPath, "utf8")).replace("4de54e", "5de54e");
+      if (mode === "changed folder metadata") await writeFile(metadataPath, changedMetadata);
+      if (mode === "legacy intent") {
+        // Simulate the earlier materialization algorithm and intent shape.
+        delete intent.restoredAssetFolders;
+        await writeFile(intentPath, JSON.stringify(intent));
+      }
+
+      if (mode === "missing folder" || mode === "changed folder metadata") {
+        await assert.rejects(retry.activate({ ...next, trustApproval: approve }), { code: "active_revision_exists" });
+        await assertPriorActive(fixture);
+      } else {
+        const result = await retry.activate({ ...next, trustApproval: approve });
+        assert.equal(result.activePath, activePath);
+        assert.equal((await retry.current()).descriptorHash, next.descriptor.descriptorHash);
+      }
+      assert.equal(fixture.cacheReads(), 0);
+      if (mode === "missing folder" || mode === "legacy intent") {
+        await assert.rejects(lstat(folder), { code: "ENOENT" });
+      } else {
+        assert.deepEqual(await readdir(folder), []);
+      }
+      if (mode === "changed folder metadata") assert.equal(await readFile(metadataPath, "utf8"), changedMetadata);
+    });
+  }
 });
 
 test("an ENOSPC pointer commit preserves the prior Active and leaves the signed candidate recoverable (#648)", async (t) => {

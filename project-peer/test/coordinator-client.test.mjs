@@ -331,6 +331,7 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
       serverTimestampUnixMs: Date.now(),
     };
     const received = [];
+    let differentAvailability = false;
     harness = await coordinatorHarness((socket, message) => {
       received.push(message);
       if (message.type === "hello") {
@@ -354,6 +355,9 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
             manifestHash: message.manifestHash,
             endpoint: message.endpoint,
             transferToken: message.transferToken,
+            completeBaseline: differentAvailability ? false : message.completeBaseline,
+            availableChunkCount: differentAvailability ? message.availableChunkCount - 1 : message.availableChunkCount,
+            totalChunkCount: message.totalChunkCount,
           },
           serverTimestampUnixMs: Date.now(),
         }));
@@ -376,7 +380,7 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
     for (const forbidden of ["descriptorSchemaVersion", "files", "chunks", "payload", "bytes"]) {
       assert.equal(Object.hasOwn(sent, forbidden), false);
     }
-    await client.announce({
+    const advertisement = {
       descriptor: fixture.descriptor,
       completeBaseline: true,
       availableChunkCount: 4,
@@ -384,7 +388,10 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
       endpoint: "http://127.0.0.1:5091/teamforge-transfer/v1",
       transferToken: "ephemeral-transfer-token-value",
       ownerProofSignature: "proof-signature",
-    });
+    };
+    await client.announce(advertisement);
+    differentAvailability = true;
+    await assert.rejects(client.announce(advertisement), { code: "invalid_announce_acknowledgement" });
     const announce = received.find((message) => message.type === "project_peer_announce");
     assert(announce);
     assert.equal(announce.baselineRevision, fixture.descriptor.baselineRevision);
@@ -473,6 +480,44 @@ test("Coordinator M5 transition preview never changes the published pointer or a
   } finally {
     client.close();
     await harness.stop();
+  }
+});
+
+test("Coordinator applies verified Peer updates by connection within the cached Project", { timeout: 3_000 }, async () => {
+  const root = await temporaryRoot();
+  let harness;
+  let client;
+  try {
+    const fixture = await publicationFixture(root);
+    const baseline = descriptorCoordinatorFields(fixture.descriptor);
+    const snapshot = { ...emptySnapshot(), projectUuid: fixture.projectUuid, baseline };
+    harness = await coordinatorHarness((socket, message) => {
+      if (message.type === "hello") handshake(socket, message, snapshot);
+    });
+    client = new CoordinatorClient(options(harness.address));
+    const initial = await client.connect();
+    const socket = [...harness.server.clients][0];
+    const peer = { ...baseline, connectionId: "seed", descriptorVerified: true, seedRank: 2,
+      observedLatencyMilliseconds: 0, availableChunkCount: 1 };
+    const event = async (type, advertisement) => {
+      const received = new Promise((resolve) => client.once(type, resolve));
+      socket.send(JSON.stringify({ type, protocolVersion: 1, peer: advertisement }));
+      await received;
+      return (await client.connect()).peers;
+    };
+    assert.deepEqual(await event("project_peer_joined", { ...peer, projectUuid: "ca1ae088-5d2f-451f-b314-4f98b62cabf4" }), []);
+    assert.deepEqual(await event("project_peer_joined", { ...peer, descriptorVerified: false }), []);
+    assert.deepEqual(await event("project_peer_joined", peer), [peer]);
+    assert.deepEqual(await event("project_peer_joined", peer), [peer]);
+    const grown = { ...peer, availableChunkCount: 2 };
+    assert.deepEqual(await event("project_peer_updated", grown), [grown]);
+    assert.deepEqual(initial.peers, []);
+    assert.deepEqual(await event("project_peer_left", grown), []);
+    assert.deepEqual(await event("project_peer_left", grown), []);
+  } finally {
+    client?.close();
+    await harness?.stop();
+    await cleanup(root);
   }
 });
 

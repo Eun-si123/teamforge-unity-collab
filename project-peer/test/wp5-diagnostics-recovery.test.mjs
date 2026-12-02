@@ -185,7 +185,8 @@ test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted cop
   assert.match(hostFlow, /failure\.message/u);
   assert.match(hostFlow, /DiagnosticDetail/u);
   assert.match(hostFlow, /FailureGeneration/u);
-  assert.match(hostFlow, /MaximumStandardErrorCharacters = 16384/u);
+  assert.match(hostFlow, /DrainBridgeDiagnosticsAsync[\s\S]*new byte\[TeamForgeHostBridgeOutput\.BufferBytes\][\s\S]*HandleBridgeError\(bridge\)/u);
+  assert.doesNotMatch(hostFlow, /Begin(Output|Error)ReadLine/u);
   assert.match(hostFlow, /DiagnosticDetail => BuildHostDiagnosticDetail\(_diagnosticDetail, StandardErrorSnapshot\(\)\)/u);
   assert.match(hostFlow, /failure\.message[\s\S]*backendDetail/u);
   assert.match(hostFlow, /exception\.Code,[\s\S]*exception\.Message/u);
