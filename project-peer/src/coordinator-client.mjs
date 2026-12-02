@@ -352,7 +352,8 @@ export class CoordinatorClient extends EventEmitter {
       if (!peer || peer.projectUuid !== descriptor.projectUuid ||
           peer.baselineRevision !== descriptor.baselineRevision ||
           peer.manifestHash !== descriptor.manifestHash || peer.endpoint !== endpoint ||
-          peer.transferToken !== transferToken) {
+          peer.transferToken !== transferToken || peer.completeBaseline !== completeBaseline ||
+          peer.availableChunkCount !== availableChunkCount || peer.totalChunkCount !== totalChunkCount) {
         throw new TeamForgePeerError(
           "invalid_announce_acknowledgement",
           "Coordinator acknowledged a different Project Peer advertisement.",
