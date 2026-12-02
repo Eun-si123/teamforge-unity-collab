@@ -269,36 +269,51 @@ export class ProjectPeerEngine {
     });
   }
 
-  async findProject(projectId) {
+  async findProject(projectId, { projectUuid } = {}) {
+    if (projectUuid !== undefined && (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid))) {
+      fail("invalid_project_uuid", "Project UUID is invalid.");
+    }
+    const requestedId = projectId.trim();
+    const pinnedUuid = projectUuid?.toLowerCase();
     await mkdir(this.managedRoot, { recursive: true });
     let found = null;
+    let unidentifiedRecord = null;
     for (const entry of await readdir(this.managedRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || !UUID_PATTERN.test(entry.name)) {
         continue;
       }
-      try {
-        const metadata = JSON.parse(await readFile(
-          path.join(this.managedRoot, entry.name, "metadata", "project.json"),
-          "utf8",
-        ));
-        if (metadata.schemaVersion !== 1 || metadata.productVersion !== PRODUCT_VERSION ||
-            metadata.projectUuid !== entry.name || metadata.projectUuid !== metadata.projectUuid.toLowerCase() ||
-            typeof metadata.projectId !== "string" || metadata.projectId.trim().length === 0 ||
-            metadata.projectId.length > 128 || !Number.isSafeInteger(metadata.createdAtUnixMs)) {
-          fail("invalid_project_metadata", `Managed Project metadata is invalid for ${entry.name}.`);
-        }
-        if (metadata.projectId.trim() === projectId.trim()) {
-          if (found && found.projectUuid !== metadata.projectUuid) {
-            fail("project_uuid_conflict", "Multiple stored Project UUIDs have the same Project ID.");
-          }
-          found = metadata;
-        }
-      } catch (error) {
-        if (error.code !== "ENOENT") {
+      const record = await readPublicationMetadata(path.join(this.managedRoot, entry.name, "metadata", "project.json"))
+        .catch((error) => {
+          if (error.code === "ENOENT") return null;
           throw error;
-        }
+        });
+      if (!record) continue;
+      const metadata = record.value;
+      const id = typeof metadata?.projectId === "string" && metadata.projectId.length <= 128
+        ? metadata.projectId.trim() : "";
+      const hasStoredIdentity = metadata?.schemaVersion === 1 && metadata.projectUuid === entry.name &&
+        entry.name === entry.name.toLowerCase() && id.length > 0;
+      if (!hasStoredIdentity || metadata.productVersion !== PRODUCT_VERSION || !Number.isSafeInteger(metadata.createdAtUnixMs)) {
+        const issue = new TeamForgePeerError("invalid_project_metadata",
+          `Managed Project metadata for ${entry.name} is damaged or unsupported. Restore it from a verified backup.`,
+          { projectUuid: entry.name });
+        // A damaged target, or another record claiming the requested ID,
+        // still blocks both name lookup and explicitly pinned lookup.
+        if (entry.name.toLowerCase() === pinnedUuid || id === requestedId) throw issue;
+        if (!hasStoredIdentity) unidentifiedRecord ??= issue;
+        continue;
+      }
+      if (id === requestedId) {
+        if (found) fail("project_uuid_conflict", "Multiple stored Project UUIDs have the same Project ID.");
+        found = metadata;
       }
     }
+    if (found && pinnedUuid && found.projectUuid !== pinnedUuid) {
+      fail("project_uuid_conflict", "Stored Project UUID conflicts with the requested identity.");
+    }
+    // When an unreadable record may hide the same ID, only reopen a known
+    // exact identity. A name-only lookup or registration stays fail-closed.
+    if (unidentifiedRecord && !(found && pinnedUuid)) throw unidentifiedRecord;
     return found;
   }
 
@@ -315,13 +330,8 @@ export class ProjectPeerEngine {
   }
 
   async #ensureProjectIdentity({ projectId, projectUuid }) {
-    const existing = await this.findProject(projectId.trim());
-    if (existing) {
-      if (projectUuid && existing.projectUuid !== projectUuid.toLowerCase()) {
-        fail("project_uuid_conflict", "Stored Project UUID conflicts with the requested identity.");
-      }
-      return existing;
-    }
+    const existing = await this.findProject(projectId, { projectUuid });
+    if (existing) return existing;
     const identity = (projectUuid ?? randomUUID()).toLowerCase();
     if (!UUID_PATTERN.test(identity)) {
       fail("invalid_project_uuid", "Project UUID is invalid.");
@@ -1183,8 +1193,8 @@ export class ProjectPeerEngine {
     }
   }
 
-  async status({ projectId, verbose = false }) {
-    const project = await this.findProject(projectId);
+  async status({ projectId, projectUuid, verbose = false }) {
+    const project = await this.findProject(projectId, { projectUuid });
     if (!project) {
       return { initialized: false, projectId };
     }

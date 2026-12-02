@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import test from "node:test";
 import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { calculateManifestHash } from "../src/manifest.mjs";
 import { createDescriptor } from "../src/descriptor.mjs";
+import { generateIdentity } from "../src/identity.mjs";
 import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
 
 function withoutFile(fixture, relativePath, revision) {
@@ -311,4 +313,52 @@ test("an incompatible embedded TeamForge Package is refused before it replaces a
   } finally {
     await cleanup(root);
   }
+});
+
+test("a different signed descriptor is never an exact Active retry (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({
+    managedRoot: path.join(root, "managed"), projectUuid: fixture.projectUuid, chunkStore: fixture.store,
+  });
+  const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const other = createDescriptor({
+    projectId: fixture.projectId, projectUuid: fixture.projectUuid, baselineRevision: first.baselineRevision,
+    manifestHash: first.manifestHash, unityVersion: fixture.descriptor.unityVersion,
+    ownerIdentity: generateIdentity("Other synthetic owner"),
+  });
+  assert.notEqual(other.descriptorHash, first.descriptorHash);
+  await assert.rejects(managed.activate({ ...fixture, descriptor: other, trustApproval: async () => true }),
+    { code: "project_update_stale" });
+  assert.equal((await managed.current()).descriptorHash, first.descriptorHash);
+  assert.equal((await managed.activate({ ...fixture })).alreadyActive, true);
+});
+
+test("diagnostic and lock cleanup failures cannot reject a committed Active (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({
+    managedRoot: path.join(root, "managed"), projectUuid: fixture.projectUuid, chunkStore: fixture.store,
+  });
+  const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const candidate = withoutFile(fixture, "Assets/Test.txt", 2);
+  const activated = await managed.activate({
+    ...candidate,
+    trustApproval: async () => true,
+    onActivationCommitStart: () => {
+      const download = readdirSync(managed.stagingRoot).find((name) => name !== path.basename(first.stagingPath));
+      const statusPath = path.join(managed.stagingRoot, download, "status.json");
+      for (const file of [statusPath, managed.activationLockPath]) {
+        unlinkSync(file);
+        mkdirSync(file);
+      }
+    },
+  });
+  assert.equal(activated.state, "Complete");
+  assert.deepEqual(activated.warnings, ["activation_status_write_failed", "activation_lock_cleanup_failed"]);
+  assert.equal((await managed.current()).descriptorHash, candidate.descriptor.descriptorHash);
+  await access(path.join(first.activePath, "Assets", "Test.txt"));
+  assert.equal((await managed.activate({ ...candidate })).alreadyActive, true);
 });

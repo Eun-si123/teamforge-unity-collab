@@ -65,6 +65,8 @@ export const LEGACY_TRANSFER_DEFAULTS = Object.freeze({
   maxBytesPerSecond: 0,
 });
 
+export const MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND = 65_536;
+
 export function legacyProjectPeerProfile({ connection = {}, transfer = {} } = {}) {
   return new TeamForgeProfile({
     connectionPolicy: new ConnectionPolicy({ ...LEGACY_CONNECTION_DEFAULTS, ...connection }),

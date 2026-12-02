@@ -36,6 +36,30 @@ async function runningServer(fixture, overrides = {}) {
   return { server, transferToken, endpoint: bound.endpoint };
 }
 
+test("concurrent Guest chunks finish at the minimum paced Seed rate (#675)", { timeout: 12_000 }, async (t) => {
+  const root = await temporaryRoot();
+  let running;
+  t.after(async () => {
+    await running?.server.stop();
+    await cleanup(root);
+  });
+  const bytes = Buffer.alloc(131_072, 7);
+  const fixture = await publicationFixture(root, {
+    assetFiles: { "Assets/Paced.bin": bytes }, chunkSize: bytes.length,
+  });
+  running = await runningServer(fixture, { maxBytesPerSecond: 65_536 });
+  const client = new DirectTransferClient({
+    endpoint: running.endpoint,
+    transferToken: running.transferToken,
+    sessionId: "editors",
+    projectUuid: fixture.projectUuid,
+    manifestHash: fixture.manifest.manifestHash,
+    timeoutMilliseconds: 1_500,
+  });
+  const copies = await Promise.all([1, 2].map(() => client.chunk(sha256(bytes), bytes.length)));
+  for (const copy of copies) assert.deepEqual(copy, bytes);
+});
+
 test("root-mounted Direct Transfer uses one path separator for all authenticated routes", async () => {
   const root = await temporaryRoot();
   let running;
@@ -924,6 +948,7 @@ test("20+ pipelined throttled requests share one socket abort listener pair with
       assert.equal(running.server.requestContexts.size, 0);
       assert.equal(running.server.sockets.size, 0);
       assert.equal(running.server.socketContexts.size, 0);
+      assert.equal(running.server.bandwidthWaiters.size, 0);
       assert.equal(await connectionCount(running.server), 0);
       assert.deepEqual(maxListenerWarnings, []);
       socket.destroy();
