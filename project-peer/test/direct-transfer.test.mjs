@@ -948,6 +948,7 @@ test("20+ pipelined throttled requests share one socket abort listener pair with
       assert.equal(running.server.requestContexts.size, 0);
       assert.equal(running.server.sockets.size, 0);
       assert.equal(running.server.socketContexts.size, 0);
+      assert.equal(running.server.bandwidthWaiters.size, 0);
       assert.equal(await connectionCount(running.server), 0);
       assert.deepEqual(maxListenerWarnings, []);
       socket.destroy();
