@@ -397,7 +397,7 @@ test("rev2 signed refresh activates a new immutable Active and preserves rev1", 
 
 test("reviewed refresh shows signed changes, reuses verified chunks and keeps local edits in the old Active", { timeout: 10_000 }, async (t) => {
   const fixture = await updateFixture(t);
-  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
   assert.equal(review.currentRevision, 1);
   assert.equal(review.proposedRevision, 2);
   assert.equal(review.currentManifestHash, fixture.revision1.manifest.manifestHash);
@@ -421,6 +421,15 @@ test("reviewed refresh shows signed changes, reuses verified chunks and keeps lo
   });
   const fresh = await completion;
   assert.equal(fresh.baselineRevision, 2);
+  const progress = events.filter(event => event.event === "progress");
+  const copies = progress.filter(event => event.state === "Materializing");
+  const fileCount = fixture.revision2.manifest.totalFiles;
+  assert.equal(copies[0]?.completedFiles, 0);
+  assert.equal(copies.at(-1).completedFiles, fileCount);
+  assert(copies.every((event, index) => event.totalFiles === fileCount && event.totalBytes === undefined &&
+    (index === 0 || copies[index - 1].completedFiles < event.completedFiles)));
+  assert.equal(progress[progress.indexOf(copies.at(-1)) + 1].state, "Verifying");
+  assert.equal(progress.at(-1).state, "Activating");
   const oldChunks = new Set(fixture.revision1.manifest.files.flatMap((file) => file.chunks.map((chunk) => chunk.hash)));
   const missingChunks = new Set(fixture.revision2.manifest.files
     .flatMap((file) => file.chunks.map((chunk) => chunk.hash)).filter((hash) => !oldChunks.has(hash)));
@@ -495,6 +504,22 @@ test("cancelling during revision review invalidates the challenge before any Pro
   });
   await assert.rejects(completion, { code: "guest_cancelled" });
   await assertNoUpdateWrites(fixture);
+});
+
+test("the Guest can cancel file preparation without activating the signed update", { timeout: 10_000 }, async (t) => {
+  const fixture = await updateFixture(t);
+  const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
+  let cancellation;
+  orchestrator.on("guestEvent", event => {
+    if (event.event === "progress" && event.state === "Materializing") cancellation = orchestrator.cancel();
+  });
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+  await assert.rejects(completion, { code: "guest_cancelled" });
+  assert.equal(cancellation?.accepted, true);
+  assert.equal(events.some(event => event.state === "Activating" || event.state === "Complete"), false);
+  assert.deepEqual(await readFile(fixture.currentPath), fixture.currentBefore);
+  assert.equal(await readFile(path.join(fixture.first.result.activePath, "Assets", "LocalOnly.txt"), "utf8"),
+    "guest's new local asset\n");
 });
 
 test("cancel and pause are refused once a reviewed Project activation starts its irreversible commit", { timeout: 10_000 }, async (t) => {

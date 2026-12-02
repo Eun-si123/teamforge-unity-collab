@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { calculateManifestHash } from "../src/manifest.mjs";
@@ -97,6 +97,57 @@ test("an already cancelled activation does not create managed directories or pro
   } finally {
     await cleanup(root);
   }
+});
+
+test("native destination name limits preserve Active and allow a signed retry (#674)", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const managed = new ManagedProjectStore({ managedRoot: path.join(root, "managed"),
+    projectUuid: fixture.projectUuid, chunkStore: fixture.store });
+  const oldActive = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const pointerBefore = await readFile(managed.currentPath);
+  const oldLocal = path.join(oldActive.activePath, "Assets", "Local.txt");
+  await writeFile(oldLocal, "local work\n");
+
+  function renameAsset(relativePath) {
+    const manifest = structuredClone(fixture.manifest);
+    manifest.baselineRevision = 2;
+    manifest.files.find(file => file.path === "Assets/Test.txt").path = relativePath;
+    manifest.manifestHash = calculateManifestHash(manifest);
+    return { manifest, descriptor: createDescriptor({ projectId: fixture.projectId, projectUuid: fixture.projectUuid,
+      baselineRevision: 2, manifestHash: manifest.manifestHash, unityVersion: fixture.descriptor.unityVersion,
+      ownerIdentity: fixture.owner }) };
+  }
+
+  const longSegment = "가".repeat(86);
+  for (const relativePath of [`Assets/${longSegment}`, `Assets/${longSegment}/Nested.txt`]) {
+    const reported = [];
+    let stagingPath;
+    await assert.rejects(managed.activate({ ...renameAsset(relativePath),
+      onActivationProgress: progress => reported.push(progress),
+      trustApproval: async () => assert.fail("An unwritable path must stop before activation approval."),
+    }), error => {
+      assert.equal(error.code, "project_destination_name_too_long");
+      assert.doesNotMatch(error.message, /가/u);
+      stagingPath = error.details.stagingPath;
+      return true;
+    });
+    const status = JSON.parse(await readFile(path.join(stagingPath, "status.json"), "utf8"));
+    assert.equal(status.code, "project_destination_name_too_long");
+    assert.doesNotMatch(status.message, /가/u);
+    assert.deepEqual(reported.map(event => [event.state, event.completedFiles]), [["Materializing", 0]]);
+    assert.deepEqual(await readFile(managed.currentPath), pointerBefore);
+    assert.equal(await readFile(oldLocal, "utf8"), "local work\n");
+  }
+
+  const supportedPath = `Assets/${"가".repeat(85)}`;
+  const retry = await managed.activate({ ...renameAsset(supportedPath), trustApproval: async () => true });
+  assert.equal(retry.baselineRevision, 2);
+  await access(path.join(retry.activePath, supportedPath));
+  assert.equal(await readFile(oldLocal, "utf8"), "local work\n");
 });
 
 test("managed activation retains AwaitingTrust, then atomically activates with a secret-free Unity descriptor", async () => {

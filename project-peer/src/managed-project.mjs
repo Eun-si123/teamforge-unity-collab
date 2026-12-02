@@ -36,6 +36,7 @@ const CURRENT_POINTER_KEYS = Object.freeze([
   "schemaVersion",
 ]);
 const MAXIMUM_METADATA_BYTES = 2_097_152;
+const MATERIALIZATION_PROGRESS_INTERVAL_MS = 100;
 
 function sameCurrentPointer(expected, actual) {
   if (expected === null || actual === null) return expected === actual;
@@ -107,6 +108,13 @@ function safeProjectDirectory(root, relativePath) {
     fail("staging_path_escape", `Manifest path escaped staging: ${relativePath}.`);
   }
   return destination;
+}
+
+function rethrowStagedPathError(error) {
+  if (error.code === "ENAMETOOLONG") {
+    fail("project_destination_name_too_long", "A Project path exceeds the destination filesystem's name or path length limit.");
+  }
+  throw error;
 }
 
 async function writeJsonAtomic(destination, value, { flush = false } = {}) {
@@ -413,15 +421,19 @@ export class ManagedProjectStore {
     });
   }
 
-  async #materialize(projectPath, manifest, signal) {
+  async #materialize(projectPath, manifest, signal, onActivationProgress) {
+    const totalFiles = manifest.files.length;
+    let completedFiles = 0;
+    let lastReport = performance.now();
+    onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
     throwIfDownloadCancelled(signal);
-    await mkdir(projectPath, { recursive: false });
-    await mkdir(path.join(projectPath, "Assets"), { recursive: true });
+    await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
+    await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
-      await mkdir(path.dirname(destination), { recursive: true });
-      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644);
+      await mkdir(path.dirname(destination), { recursive: true }).catch(rethrowStagedPathError);
+      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644).catch(rethrowStagedPathError);
       const fileHasher = createHash("sha256");
       let position = 0;
       try {
@@ -447,6 +459,14 @@ export class ManagedProjectStore {
       }
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
+      }
+      completedFiles += 1;
+      if (onActivationProgress) {
+        const now = performance.now();
+        if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
+          lastReport = now;
+          onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+        }
       }
     }
   }
@@ -491,7 +511,7 @@ export class ManagedProjectStore {
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined,
-    onActivationCommitStart = undefined }) {
+    onActivationCommitStart = undefined, onActivationProgress = undefined }) {
     throwIfDownloadCancelled(signal);
     await this.initialize();
     throwIfDownloadCancelled(signal);
@@ -539,7 +559,10 @@ export class ManagedProjectStore {
       sourcePeers,
     });
     try {
-      if (!orphan) await this.#materialize(stagedProjectPath, manifest, signal);
+      if (!orphan) await this.#materialize(stagedProjectPath, manifest, signal, onActivationProgress);
+      throwIfDownloadCancelled(signal);
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Verifying });
+      throwIfDownloadCancelled(signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
       await this.#verifyUnityProject(verifiedProjectPath, descriptor, manifest, orphan?.readVerifiedMetadata);
       // A missing package stays a launch-time (validatedCurrent) refusal; a
@@ -586,6 +609,8 @@ export class ManagedProjectStore {
         };
       }
 
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Activating });
+      throwIfDownloadCancelled(signal);
       await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Activating, { downloadId, ...trustSummary });
       // The lock is released by the OS if this process dies, so a killed
       // activation no longer blocks every retry (#648).
