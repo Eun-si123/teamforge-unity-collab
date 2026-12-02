@@ -1345,7 +1345,7 @@ namespace EunSung.TeamForge
             {
                 if (_bridgeResponseFailure != null) throw _bridgeResponseFailure;
                 bridge = _bridge;
-                if (bridge == null || bridge.HasExited || _bridgeRetiring)
+                if (bridge == null || bridge.HasExited || _bridgeRetiring || _bridgePipeSetupFailed)
                 {
                     if (operation == "stop")
                         throw new TeamForgeRuntimeException(HostStopUnconfirmed,
