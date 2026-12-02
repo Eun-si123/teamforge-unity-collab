@@ -97,6 +97,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "The Project cannot be stored inside the TeamForge application folder.",
     "Choose Documents/TeamForge Projects or another normal folder.",
   ],
+  project_destination_name_too_long: [
+    "A Project path is too long for the destination filesystem.",
+    "Try a shorter Projects folder path. If a file or folder name is too long for the drive, ask the Host to shorten it in Unity and publish again.",
+  ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
     "Keep the Host online and try again; completed verified data will be reused.",
@@ -837,6 +841,10 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
             totalChunks: progress.totalChunks,
             resumedChunks: progress.resumedChunks,
           });
+        },
+        onActivationProgress: ({ state, completedFiles, totalFiles }) => {
+          if (transferSignal.aborted) return;
+          this.#event(active, { event: "progress", state, completedFiles, totalFiles });
         },
         onActivationCommitStart: () => {
           // Shared exactly with ManagedProjectStore's final pre-rename gate.

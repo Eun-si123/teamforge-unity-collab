@@ -14,6 +14,7 @@ export const UUID_PATTERN =
 export const DOWNLOAD_STATES = Object.freeze({
   Discovering: "Discovering",
   Downloading: "Downloading",
+  Materializing: "Materializing",
   Verifying: "Verifying",
   AwaitingTrust: "AwaitingTrust",
   Activating: "Activating",

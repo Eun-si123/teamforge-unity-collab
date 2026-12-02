@@ -38,6 +38,7 @@ const CURRENT_POINTER_KEYS = Object.freeze([
   "publisherKeyId",
   "schemaVersion",
 ]);
+const MATERIALIZATION_PROGRESS_INTERVAL_MS = 100;
 
 function sameCurrentPointer(expected, actual) {
   if (expected === null || actual === null) return expected === actual;
@@ -109,6 +110,13 @@ function safeProjectDirectory(root, relativePath) {
     fail("staging_path_escape", `Manifest path escaped staging: ${relativePath}.`);
   }
   return destination;
+}
+
+function rethrowStagedPathError(error) {
+  if (error.code === "ENAMETOOLONG") {
+    fail("project_destination_name_too_long", "A Project path exceeds the destination filesystem's name or path length limit.");
+  }
+  throw error;
 }
 
 async function writeJsonAtomic(destination, value, { flush = false } = {}) {
@@ -416,17 +424,21 @@ export class ManagedProjectStore {
     });
   }
 
-  async #materialize(projectPath, manifest, signal) {
+  async #materialize(projectPath, manifest, signal, onActivationProgress) {
+    const totalFiles = manifest.files.length;
+    let completedFiles = 0;
+    let lastReport = performance.now();
+    onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
     throwIfDownloadCancelled(signal);
-    await mkdir(projectPath, { recursive: false });
-    await mkdir(path.join(projectPath, "Assets"), { recursive: true });
+    await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
+    await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
     const folderCandidates = assetFolderCandidates(manifest);
     const assetFolders = [];
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
-      await mkdir(path.dirname(destination), { recursive: true });
-      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644);
+      await mkdir(path.dirname(destination), { recursive: true }).catch(rethrowStagedPathError);
+      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644).catch(rethrowStagedPathError);
       const fileHasher = createHash("sha256");
       const folder = folderCandidates.get(file.path);
       const metaParts = folder === undefined ? null : [];
@@ -457,12 +469,20 @@ export class ManagedProjectStore {
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
       }
+      completedFiles += 1;
+      if (onActivationProgress) {
+        const now = performance.now();
+        if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
+          lastReport = now;
+          onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+        }
+      }
     }
     for (const folder of assetFolders) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, folder);
       await assertNoRedirectedDirectorySegments(path.dirname(destination));
-      await mkdir(destination);
+      await mkdir(destination).catch(rethrowStagedPathError);
     }
     return assetFolders.length > 0;
   }
@@ -507,7 +527,7 @@ export class ManagedProjectStore {
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined,
-    onActivationCommitStart = undefined, requireLaunchableProject = false }) {
+    onActivationCommitStart = undefined, onActivationProgress = undefined, requireLaunchableProject = false }) {
     throwIfDownloadCancelled(signal);
     await this.initialize();
     throwIfDownloadCancelled(signal);
@@ -563,7 +583,10 @@ export class ManagedProjectStore {
     });
     let committedActivation;
     try {
-      const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal);
+      const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal, onActivationProgress);
+      throwIfDownloadCancelled(signal);
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Verifying });
+      throwIfDownloadCancelled(signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
       await this.#verifyUnityProject(verifiedProjectPath, descriptor, manifest, orphan?.readVerifiedMetadata);
       // Launcher receives must be ready for handoff before replacing Active.
@@ -610,6 +633,8 @@ export class ManagedProjectStore {
         };
       }
 
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Activating });
+      throwIfDownloadCancelled(signal);
       await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Activating, { downloadId, ...trustSummary });
       // The lock is released by the OS if this process dies, so a killed
       // activation no longer blocks every retry (#648).

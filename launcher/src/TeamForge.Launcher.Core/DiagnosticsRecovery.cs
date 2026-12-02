@@ -120,6 +120,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "project_destination_name_too_long":
+                title = "A Project path is too long for this drive";
+                message = "Try a shorter Projects folder. If a file or folder name is too long for this drive, ask the Host to shorten it in Unity and publish again.";
+                actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                AddExistingAction(actions, state);
+                break;
             case "unity_editor_missing":
             case "unity_executable_unavailable":
             case "unity_version_mismatch":

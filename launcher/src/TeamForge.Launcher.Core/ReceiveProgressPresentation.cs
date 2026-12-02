@@ -11,13 +11,27 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
     public static ReceiveProgressPresentation FromMessage(JsonElement message)
     {
         var phase = (ReadString(message, "state") ?? ReadString(message, "stage"))?.ToLowerInvariant();
+        if (phase == "materializing")
+        {
+            const string preparingFiles = "Writing and verifying Project files…";
+            if (ReadFileCount(message, "completedFiles", out var completedFiles) &&
+                ReadFileCount(message, "totalFiles", out var totalFiles) &&
+                totalFiles > 0 && completedFiles >= 0 && completedFiles <= totalFiles)
+            {
+                return new ReceiveProgressPresentation(phase,
+                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.",
+                    (double)completedFiles / totalFiles * 100);
+            }
+            return new ReceiveProgressPresentation(phase, preparingFiles, null);
+        }
+
         var (state, explanation) = phase switch
         {
             "discovering" => ("discovering", "Finding the Host's project data…"),
             "downloading" => ("downloading", "Receiving project data…"),
             "verifying" => ("verifying", "Project data received. Verifying files before opening Unity…"),
             "awaitingtrust" => ("awaiting_trust", "Waiting for Publisher approval…"),
-            "activating" => ("activating", "Preparing the verified Project…"),
+            "activating" => ("activating", "Activating the verified Project…"),
             "directtransferunavailable" => ("unavailable", "The Host cannot provide the remaining data. Retry to reuse verified progress."),
             "rejected" => ("rejected", "Project verification stopped. Review the error before retrying."),
             _ => ("receiving", (string?)null),
@@ -60,6 +74,13 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             property.ValueKind != JsonValueKind.String) return null;
         var value = property.GetString();
         return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static bool ReadFileCount(JsonElement message, string name, out int count)
+    {
+        count = 0;
+        return message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var property) &&
+            property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out count);
     }
 
     private static double? ReadFiniteNumber(JsonElement message, string name)

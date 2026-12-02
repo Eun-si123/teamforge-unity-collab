@@ -990,6 +990,7 @@ export class ProjectPeerEngine {
     onProgress = () => {},
     onDiagnostic = () => {},
     onActivationCommitStart = undefined,
+    onActivationProgress = undefined,
     signal = undefined,
   }) {
     throwIfDownloadCancelled(signal);
@@ -1190,6 +1191,7 @@ export class ProjectPeerEngine {
         requireLaunchableProject,
         verifyActivationPublication,
         onActivationCommitStart,
+        onActivationProgress,
         signal,
         sourcePeers: download.peers.filter((peer) => peer.successes > 0).map((peer) => peer.id),
       });

@@ -809,6 +809,17 @@ static Task TestWp5RecoveryModelAsync()
     var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
     True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
     False(identity.Actions.Contains(RecoveryActionKind.Retry));
+
+    var nameTooLong = RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(nameTooLong.Message.Contains("publish again", StringComparison.Ordinal));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.ChooseShorterProjectLocation));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext())
+        .Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     return Task.CompletedTask;
 }
 
