@@ -4,9 +4,9 @@ import {runGuestBridge} from "../src/guest-orchestrator-cli.mjs";
 import {loadIdentity} from "../src/identity.mjs";
 import {PausedGuestRoster} from "../../server/src/project-transition-paused-guest-roster.mjs";
 import {prepareGuestParticipantIdentity} from "../src/guest-participant-identity.mjs";
-import {createHash,randomUUID} from "node:crypto";
+import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
-import {mkdir,readFile,writeFile,rm,readdir,symlink} from "node:fs/promises";
+import {cp,mkdir,readFile,writeFile,rm,readdir,symlink} from "node:fs/promises";
 import path from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
@@ -583,7 +583,7 @@ test("wall-clock rollback cannot recreate a prior pointer identity during retain
   assert.deepEqual(await readPointer(f),newer);
 });
 
-async function reconciliationFixture(t,{captureRoster=true,forwardFence=false}={}){
+async function reconciliationFixture(t,{captureRoster=true,forwardFence=false,runtimeLayout=false}={}){
   const f=await fixture(t);
   await f.activate(f.candidate);
   const prior=f.previous.descriptor,candidate=f.candidate.descriptor;
@@ -593,7 +593,8 @@ async function reconciliationFixture(t,{captureRoster=true,forwardFence=false}={
     baselineRevision:candidate.baselineRevision,manifestHash:candidate.manifestHash,
     descriptorHash:candidate.descriptorHash,ownerKeyId:candidate.ownerKeyId,approvedAtUnixMs:Date.now()};
   await writeFile(published,JSON.stringify(hostPointer));
-  const sqlitePath=path.join(f.root,"reconciliation.sqlite");
+  const sqlitePath=runtimeLayout?path.join(hostRoot,".teamforge","sessions.sqlite"):path.join(f.root,"reconciliation.sqlite");
+  if(runtimeLayout) await mkdir(path.dirname(sqlitePath),{recursive:true});
   const store=openDurableSessionStore({filePath:sqlitePath});
   f.ownHandle(store);
   const scope={projectId:prior.projectId,projectUuid:prior.projectUuid,sessionId:"reconciliation-session"};
@@ -1716,10 +1717,11 @@ test("enrolled local Guest reviews and signs the actual Host round through the b
   assert.deepEqual(await readFile(identityFile),keyBytes);
 });
 
-async function startOfflineHostCli(t,f){
-  const cli=fileURLToPath(new URL("../../server/scripts/reconcile-transition-guests.mjs",import.meta.url));
-  const child=spawn(process.execPath,[cli,f.sqlitePath,f.options.managedRoot,f.request.transitionId,
-    "--all-writers-stopped"],{stdio:["pipe","pipe","pipe"]});
+async function startOfflineHostCli(t,f,{runtimeCli}={}){
+  const cli=runtimeCli??fileURLToPath(new URL("../../server/scripts/reconcile-transition-guests.mjs",import.meta.url));
+  const args=runtimeCli?["reconcile",f.options.managedRoot,f.request.transitionId,"--all-writers-stopped"]:
+    [f.sqlitePath,f.options.managedRoot,f.request.transitionId,"--all-writers-stopped"];
+  const child=spawn(process.execPath,[cli,...args],{stdio:["pipe","pipe","pipe"]});
   let stdout="",stderr="";
   child.stderr.on("data",b=>stderr+=b);
   const done=once(child,"close");
@@ -2032,7 +2034,7 @@ for(const side of ["candidate","previous"]){
       assert.notEqual(guest.ack.authorityEpoch,before.epoch);
       const announce=async descriptor=>guest.send("project_peer_announce",{
         ...Object.fromEntries(descriptorFields().filter(k=>Object.hasOwn(descriptor,k)).map(k=>[k,descriptor[k]])),
-        completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:"",
+        completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",transferToken:randomBytes(16).toString("hex"),ownerProofSignature:"",
       });
       const stale=await announce(wrong);
       assert.equal(stale.type,"project_peer_joined",JSON.stringify(stale));
@@ -2065,3 +2067,58 @@ for(const side of ["candidate","previous"]){
     } finally {for(const socket of sockets)socket.terminate();for(const server of servers)await server.stop();}
   });
 }
+
+test("shipped backend layout exposes Host inspection and explicit reconciliation without source scripts",{timeout:30000},async t=>{
+  const f=await reconciliationFixture(t,{forwardFence:true,runtimeLayout:true});
+  const root=path.join(f.f.root,"isolated-runtime","backend");
+  const source=fileURLToPath(new URL("../..",import.meta.url));
+  for(const relative of ["server/src","server/package.json","server/node_modules/ws",
+    "project-peer/src","project-peer/package.json","project-peer/node_modules/ws"]){
+    const dest=path.join(root,relative);
+    await mkdir(path.dirname(dest),{recursive:true});
+    await cp(path.join(source,relative),dest,{recursive:true});
+  }
+  const runtimeCli=path.join(root,"server","src","host-recovery-cli.mjs");
+  const journal=f.store.listProjectTransitionJournals()[0];
+  const before=f.store.load(f.scope).checkpoint;
+  f.store.close();
+  const db=await readFile(f.sqlitePath);
+  const pointer=await readFile(f.published);
+  const run=(...args)=>spawnSync(process.execPath,[runtimeCli,...args],{encoding:"utf8",cwd:root,timeout:10000});
+  const missing=path.join(f.f.root,"absent-managed-root");
+  assert.equal(run("inspect",missing).status,1);
+  await assert.rejects(readdir(missing),{code:"ENOENT"});
+  assert.equal(run("reconcile",f.options.managedRoot,f.request.transitionId).status,2);
+  const inspected=run("inspect",f.options.managedRoot);
+  assert.equal(inspected.status,0,inspected.stderr);
+  const report=JSON.parse(inspected.stdout);
+  assert.equal(report.pendingTransitionCount,1);
+  assert.equal(report.editorResumePermitted,false);
+  assert.equal(report.automaticRepairPermitted,false);
+  assert.equal(report.reports[0].transitionId,journal.transitionId);
+  const exported=run("inspect",f.options.managedRoot,"--guest-request",journal.transitionId);
+  assert.equal(exported.status,0,exported.stderr);
+  assert.deepEqual(JSON.parse(exported.stdout),{schemaVersion:1,
+    projectId:journal.projectId,projectUuid:journal.projectUuid,transitionId:journal.transitionId,
+    previousDescriptorHash:journal.previousDescriptorHash,candidateDescriptorHash:journal.candidateDescriptorHash});
+  assert.equal(run("inspect",f.options.managedRoot,"--guest-request",randomUUID()).status,1);
+  assert.deepEqual(await readFile(f.sqlitePath),db);
+  assert.deepEqual(await readFile(f.published),pointer);
+  assert.equal(inspected.stdout.includes(f.f.root),false);
+  assert.equal(inspected.stdout.includes(f.options.ownerIdentity.privateKey),false);
+  const declined=await startOfflineHostCli(t,f,{runtimeCli});
+  assert.equal((await declined.finish()).frames.at(-1).status,"offline_finalization_declined");
+  const round=await startOfflineHostCli(t,f,{runtimeCli});
+  const receipts=[await f.receipt(round),await f.receipt(round,"b")];
+  const done=await round.finish(hostConfirmation(round,receipts));
+  assert.equal(done.code,0);
+  assert.equal(done.frames.at(-1).status,"offline_transition_finalized");
+  assert.equal(done.frames.at(-1).editorResumePermitted,false);
+  const after=run("inspect",f.options.managedRoot);
+  assert.equal(after.status,0,after.stderr);
+  assert.equal(JSON.parse(after.stdout).pendingTransitionCount,0);
+  const reopened=f.f.ownHandle(openDurableSessionStore({filePath:f.sqlitePath}));
+  assert.deepEqual(reopened.readFinalizedProjectTransition(journal.transitionId).journal,journal);
+  assert.deepEqual(reopened.load(f.scope).checkpoint,before);
+  await assert.rejects(readdir(path.join(root,"server","scripts")),{code:"ENOENT"});
+});

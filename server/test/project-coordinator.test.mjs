@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   createHash,
   generateKeyPairSync,
+  randomBytes,
   sign,
 } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -238,7 +239,7 @@ function announceMessage(descriptor, {
   availableChunkCount = 10,
   totalChunkCount = 10,
   endpoint = "http://127.0.0.1:5091/teamforge-transfer/v1",
-  transferToken = "0123456789abcdef0123456789abcdef",
+  transferToken = randomBytes(16).toString("hex"),
   ...overrides
 } = {}) {
   const message = {
@@ -1167,12 +1168,13 @@ test("WebSocket lifecycle logs identify bounded client roles without leaking cli
     });
     const owner = keyMaterial();
     const descriptor = signedDescriptor({ owner });
+    const testTransferToken = randomBytes(16).toString("hex");
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
       connectionId: peer.acknowledgement.connectionId,
       owner,
       ownerProof: true,
       requestId: "role-log-peer-announce",
-      transferToken: "0123456789abcdef0123456789abcdef",
+      transferToken: testTransferToken,
     })));
     await peer.inbox.nextType("project_peer_joined");
     await waitForLog(
@@ -1190,7 +1192,7 @@ test("WebSocket lifecycle logs identify bounded client roles without leaking cli
 
     const combinedLogs = logs.join("\n");
     assert.doesNotMatch(combinedLogs, /DO_NOT_LOG_(?:EDITOR|OBSERVER|PEER)_NAME/u);
-    assert.doesNotMatch(combinedLogs, /0123456789abcdef0123456789abcdef/u);
+    assert.equal(combinedLogs.includes(testTransferToken), false);
   } finally {
     if (pendingSocket) await closeWebSocket(pendingSocket);
     await disposeConnections([editor, observer, peer]);
