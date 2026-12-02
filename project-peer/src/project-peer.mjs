@@ -993,16 +993,54 @@ export class ProjectPeerEngine {
     if (invite && invite.ownerKeyId !== baseline.ownerKeyId) {
       fail("untrusted_owner", "Coordinator baseline conflicts with the signed invite Owner key.");
     }
-    const seeds = snapshot.peers
-      .filter((peer) => peer.projectUuid === project.projectUuid &&
-        peer.baselineRevision === baseline.baselineRevision &&
-        peer.manifestHash === baseline.manifestHash &&
-        peer.seedRank < 99 && peer.endpoint && peer.transferToken)
-      .sort((left, right) => left.seedRank - right.seedRank ||
-        String(left.connectionId).localeCompare(String(right.connectionId)));
-    if (seeds.length === 0) {
-      throw new TeamForgePeerError("baseline_unavailable", "Published baseline has no direct Project Peer.");
-    }
+    const matchesSelectedBaseline = (candidate, fallbackUuid) => candidate &&
+      (candidate.projectUuid ?? fallbackUuid) === project.projectUuid &&
+      candidate.baselineRevision === baseline.baselineRevision && candidate.manifestHash === baseline.manifestHash &&
+      candidate.descriptorHash === baseline.descriptorHash && candidate.ownerKeyId === baseline.ownerKeyId &&
+      candidate.publisherKeyId === baseline.publisherKeyId;
+    const assertSelectedBaseline = latest => {
+      if (!matchesSelectedBaseline(latest?.baseline, latest?.projectUuid)) {
+        fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
+      }
+    };
+    const availableSeeds = () => {
+      const latest = coordinator ? coordinator.snapshot : snapshot;
+      assertSelectedBaseline(latest);
+      // Older snapshots may omit per-Peer descriptor hashes. Discovery still
+      // has to verify a signed descriptor matching the selected Baseline.
+      return latest.peers
+        .filter((peer) => peer?.projectUuid === project.projectUuid &&
+          (!coordinator || peer.connectionId !== coordinator.connectionId) &&
+          peer.baselineRevision === baseline.baselineRevision && peer.manifestHash === baseline.manifestHash &&
+          (peer.descriptorHash === undefined || peer.descriptorHash === baseline.descriptorHash) &&
+          peer.seedRank < 99 && peer.endpoint && peer.transferToken)
+        .sort((left, right) => left.seedRank - right.seedRank ||
+          String(left.connectionId).localeCompare(String(right.connectionId)));
+    };
+    const withLiveSeedRetry = async operation => {
+      const seeds = availableSeeds();
+      if (seeds.length === 0) {
+        fail("baseline_unavailable", "Published baseline has no direct Project Peer.");
+      }
+      try {
+        return await operation(seeds);
+      } catch (error) {
+        if (!coordinator || error?.code !== "direct_transfer_unavailable") throw error;
+        throwIfDownloadCancelled(signal);
+        const latest = availableSeeds();
+        // Retry one bounded round only when the exact publication has a new
+        // source or a Seed announced more data. The downloader reuses its
+        // verified cache and obtains fresh inventories for this round.
+        const previous = new Map(seeds.map(peer => [peer.connectionId, peer]));
+        const changed = latest.some(peer => {
+          const old = previous.get(peer.connectionId);
+          return !old || old.endpoint !== peer.endpoint || old.transferToken !== peer.transferToken ||
+            peer.availableChunkCount > old.availableChunkCount || (peer.completeBaseline && !old.completeBaseline);
+        });
+        if (!changed) throw error;
+        return operation(latest);
+      }
+    };
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const downloader = new SwarmDownloader({
@@ -1017,7 +1055,7 @@ export class ProjectPeerEngine {
       onProgress,
       onDiagnostic,
     });
-    const discovered = await downloader.discover({
+    const discovered = await withLiveSeedRetry(seeds => downloader.discover({
       seeds,
       projectId,
       projectUuid: project.projectUuid,
@@ -1025,36 +1063,26 @@ export class ProjectPeerEngine {
       sessionId: effectiveSessionId,
       trustedOwnerKeyId: invite?.ownerKeyId,
       signal,
-    });
+    }));
     const { descriptor, manifest } = discovered;
     throwIfDownloadCancelled(signal);
+    if (!matchesSelectedBaseline(descriptor)) {
+      fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
+    }
     const managed = new ManagedProjectStore({
       managedRoot: this.managedRoot,
       projectUuid: project.projectUuid,
       chunkStore: store,
     });
-    const matchesReviewedBaseline = (candidate, fallbackUuid) => candidate &&
-      (candidate.projectUuid ?? fallbackUuid) === descriptor.projectUuid &&
-      candidate.baselineRevision === descriptor.baselineRevision && candidate.manifestHash === descriptor.manifestHash &&
-      candidate.descriptorHash === descriptor.descriptorHash && candidate.ownerKeyId === descriptor.ownerKeyId &&
-      candidate.publisherKeyId === descriptor.publisherKeyId;
-    const assertReviewedBaseline = latest => {
-      if (!matchesReviewedBaseline(latest?.baseline, latest?.projectUuid)) {
-        fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
-      }
-    };
     // The first receive and retries have the same publication boundary as
     // reviewed updates. A disconnected Coordinator has no current snapshot.
-    const verifyActivationPublication = () => assertReviewedBaseline(coordinator ? coordinator.snapshot : snapshot);
+    const verifyActivationPublication = () => assertSelectedBaseline(coordinator ? coordinator.snapshot : snapshot);
     let expectedCurrent;
     let verifyReviewedBaseline;
     if (reviewProjectUpdate) {
-      if (!matchesReviewedBaseline(baseline)) {
-        fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
-      }
       expectedCurrent = await managed.validatedCurrent();
       throwIfDownloadCancelled(signal);
-      if (expectedCurrent && !matchesReviewedBaseline(expectedCurrent.descriptor)) {
+      if (expectedCurrent && !matchesSelectedBaseline(expectedCurrent.descriptor)) {
         if (expectedCurrent.descriptor.projectId !== projectId ||
             expectedCurrent.descriptor.ownerKeyId !== descriptor.ownerKeyId ||
             descriptor.baselineRevision <= expectedCurrent.baselineRevision) {
@@ -1067,7 +1095,7 @@ export class ProjectPeerEngine {
         verifyReviewedBaseline = async () => {
           const latest = coordinator ? await coordinator.connect() : snapshot;
           throwIfDownloadCancelled(signal);
-          assertReviewedBaseline(latest);
+          assertSelectedBaseline(latest);
         };
         await verifyReviewedBaseline();
       }
@@ -1102,7 +1130,7 @@ export class ProjectPeerEngine {
     };
 
     try {
-      const download = await downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal });
+      const download = await withLiveSeedRetry(seeds => downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal }));
       throwIfDownloadCancelled(signal);
       if (coordinator) {
         await coordinator.announce({
