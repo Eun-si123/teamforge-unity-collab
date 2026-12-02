@@ -142,6 +142,39 @@ namespace EunSung.TeamForge
             return (Environment.GetEnvironmentVariable("TEAMFORGE_TESTLAB_ROLE") ?? string.Empty).Trim();
         }
 
+        internal static string ProjectBootstrapSummary(TeamForgeProjectBootstrapState state, string syncReason)
+        {
+            switch (state)
+            {
+                case TeamForgeProjectBootstrapState.Offline:
+                    return "Offline · connect to check the Project baseline.";
+                case TeamForgeProjectBootstrapState.CapabilityUnavailable:
+                    return "Server has no Project Transfer capability.";
+                case TeamForgeProjectBootstrapState.DescriptorMissing:
+                    return "Local descriptor missing · open a verified Project copy.";
+                case TeamForgeProjectBootstrapState.DescriptorInvalid:
+                    return "Local descriptor rejected · current Project is protected.";
+                case TeamForgeProjectBootstrapState.WaitingForRegistry:
+                    return "Waiting for Project registry snapshot.";
+                case TeamForgeProjectBootstrapState.BaselineUnavailable:
+                    return "No verified baseline has been published.";
+                case TeamForgeProjectBootstrapState.BaselineAvailableNoSeed:
+                    return "Local baseline metadata matches · no direct Seed is online for Project Transfer.";
+                case TeamForgeProjectBootstrapState.Ready:
+                    return "Local baseline metadata matches · a direct Seed is advertised.";
+                case TeamForgeProjectBootstrapState.SyncRequired:
+                    return string.IsNullOrWhiteSpace(syncReason)
+                        ? "Managed staging sync required."
+                        : $"Managed staging sync required · {syncReason}";
+                case TeamForgeProjectBootstrapState.ProjectUuidMismatch:
+                    return "Project UUID mismatch · open the correct Project copy.";
+                case TeamForgeProjectBootstrapState.InvitationMismatch:
+                    return "Invitation identity mismatch · download and activation are blocked.";
+                default:
+                    return "Unknown Project Bootstrap state.";
+            }
+        }
+
         public static string FriendlyConnectionError(string error)
         {
             var value = error ?? string.Empty;

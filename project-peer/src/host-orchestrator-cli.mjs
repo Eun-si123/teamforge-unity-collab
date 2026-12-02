@@ -205,7 +205,12 @@ function shutdown() {
     shuttingDown = true;
     shutdownPromise = (async () => {
       await active.catch(() => {});
-      if (orchestrator) await orchestrator.stop().catch(() => {});
+      if (!orchestrator) return;
+      const result = await orchestrator.stop().catch(() => null);
+      if (result?.state !== "idle") {
+        process.exitCode = 1;
+        process.stderr.write("TeamForge Host bridge stopped: host_stop_incomplete\n");
+      }
     })();
   }
   return shutdownPromise;

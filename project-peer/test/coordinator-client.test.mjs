@@ -406,6 +406,44 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
   }
 });
 
+test("Coordinator applies verified Peer updates by connection within the cached Project", { timeout: 3_000 }, async () => {
+  const root = await temporaryRoot();
+  let harness;
+  let client;
+  try {
+    const fixture = await publicationFixture(root);
+    const baseline = descriptorCoordinatorFields(fixture.descriptor);
+    const snapshot = { ...emptySnapshot(), projectUuid: fixture.projectUuid, baseline };
+    harness = await coordinatorHarness((socket, message) => {
+      if (message.type === "hello") handshake(socket, message, snapshot);
+    });
+    client = new CoordinatorClient(options(harness.address));
+    const initial = await client.connect();
+    const socket = [...harness.server.clients][0];
+    const peer = { ...baseline, connectionId: "seed", descriptorVerified: true, seedRank: 2,
+      observedLatencyMilliseconds: 0, availableChunkCount: 1 };
+    const event = async (type, advertisement) => {
+      const received = new Promise((resolve) => client.once(type, resolve));
+      socket.send(JSON.stringify({ type, protocolVersion: 1, peer: advertisement }));
+      await received;
+      return (await client.connect()).peers;
+    };
+    assert.deepEqual(await event("project_peer_joined", { ...peer, projectUuid: "ca1ae088-5d2f-451f-b314-4f98b62cabf4" }), []);
+    assert.deepEqual(await event("project_peer_joined", { ...peer, descriptorVerified: false }), []);
+    assert.deepEqual(await event("project_peer_joined", peer), [peer]);
+    assert.deepEqual(await event("project_peer_joined", peer), [peer]);
+    const grown = { ...peer, availableChunkCount: 2 };
+    assert.deepEqual(await event("project_peer_updated", grown), [grown]);
+    assert.deepEqual(initial.peers, []);
+    assert.deepEqual(await event("project_peer_left", grown), []);
+    assert.deepEqual(await event("project_peer_left", grown), []);
+  } finally {
+    client?.close();
+    await harness?.stop();
+    await cleanup(root);
+  }
+});
+
 test("Coordinator Publish rejects server conflict/error and timeout instead of reporting success", async () => {
   const root = await temporaryRoot();
   let rejecting;

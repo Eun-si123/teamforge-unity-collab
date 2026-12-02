@@ -3,11 +3,31 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { SIGNED_PUBLICATION_METADATA_LIMIT_BYTES } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 
 const MAXIMUM_METADATA_READ_BYTES = 16 * 1024 * 1024;
 const READ_FLAGS = constants.O_RDONLY | (process.platform === "win32" ? 0
   : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+
+function serializePublicationMetadata(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function assertPublicationMetadataBytes(bytes, kind = "metadata file") {
+  if (bytes > SIGNED_PUBLICATION_METADATA_LIMIT_BYTES) {
+    fail("metadata_too_large", `Project ${kind} needs ${bytes} UTF-8 bytes when saved. ` +
+      `TeamForge supports up to ${SIGNED_PUBLICATION_METADATA_LIMIT_BYTES} bytes per signed metadata file.`);
+  }
+}
+
+export function assertPublicationMetadataFits({ manifest, descriptor }) {
+  // Guest Active validation reads the saved representation. The same JSON
+  // without indentation is smaller and fits the default HTTP response.
+  for (const [kind, value] of [["Manifest", manifest], ["Descriptor", descriptor]]) {
+    assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(value)), kind);
+  }
+}
 
 function sameContentsIdentity(before, after) {
   // Retiring the writer's temporary hard link changes ctime without changing
@@ -51,12 +71,15 @@ export async function readPublicationMetadata(destination, maximumBytes = 65_536
 }
 
 export async function writePublicationMetadata(destination, value, { repairDraft } = {}) {
-  const serialized = `${JSON.stringify(value, null, 2)}\n`;
-  const maximumBytes = Math.max(MAXIMUM_METADATA_READ_BYTES, Buffer.byteLength(serialized));
+  const serialized = serializePublicationMetadata(value);
+  assertPublicationMetadataBytes(Buffer.byteLength(serialized));
   const readExisting = async () => {
-    const existing = await readPublicationMetadata(destination, maximumBytes);
-    if (!existing.malformed && !isDeepStrictEqual(existing.value, value)) {
-      fail("metadata_hash_collision", "Existing content-addressed metadata differs from the signed publication.");
+    const existing = await readPublicationMetadata(destination, MAXIMUM_METADATA_READ_BYTES);
+    if (!existing.malformed) {
+      if (!isDeepStrictEqual(existing.value, value)) {
+        fail("metadata_hash_collision", "Existing content-addressed metadata differs from the signed publication.");
+      }
+      assertPublicationMetadataBytes(Number(existing.information.size));
     }
     return existing;
   };
