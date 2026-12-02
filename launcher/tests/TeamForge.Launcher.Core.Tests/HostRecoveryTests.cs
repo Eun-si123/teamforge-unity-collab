@@ -44,6 +44,14 @@ internal static class HostRecoveryTests
         };
         JsonElement Json(object x)=>JsonSerializer.SerializeToElement(x);
         var selected=HostRecoveryReview.ParseInspection(Json(inspection)).Single();
+        var fenceReport=new Dictionary<string,object?>{
+            ["state"]="precommit_fence",["projectUuid"]=project,["transitionId"]=transition,["editorResumePermitted"]=false,
+        };
+        var withFence=new Dictionary<string,object?>(inspection){["forwardRecoveryReports"]=new[]{fenceReport}};
+        Require(HostRecoveryReview.ParseInspection(Json(withFence)).Count==1);
+        Require(HostRecoveryReview.ReadForwardRecoveryNotice(Json(withFence)).Contains("before database commit",StringComparison.Ordinal));
+        fenceReport["editorResumePermitted"]=true;
+        Refuse(()=>HostRecoveryReview.ParseInspection(Json(withFence)));
         Require(selected.Ready&&selected.Target==previous);
         Require(TransitionInspectionRequest.Parse(HostRecoveryReview.ExportInspectionRequest(selected))==selected.Request);
         Refuse(()=>HostRecoveryReview.ParseInspection(Json(new Dictionary<string,object?>(inspection){["editorResumePermitted"]=true})));

@@ -3216,3 +3216,88 @@ test("M5 cannot freeze in the gap between signed Scene admission and its queued 
     if(interleaved?.pauseId) f.server.cancelOnlineProjectPause(projectId,interleaved.pauseId);
   }
 });
+
+for(const mode of ["cancel-precommit","finish-pointer"]){
+  test("M5 actual local recovery worker "+mode+" after interrupted forward update",{timeout:30000},async t=>{
+    const {r,result,managedRoot,candidate}=await liveRosterPlanFixture(t);
+    const metadata=path.join(managedRoot,projectUuid,"metadata");
+    const marker=path.join(metadata,HOST_RECOVERY_FENCE_NAME);
+    await mkdir(path.join(metadata,"private"),{recursive:true});
+    await writeFile(path.join(metadata,"private","owner-key.json"),JSON.stringify(r.f.publication.owner),{mode:0o600});
+    const store=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+    const before=store.loadAll(),pointer=await readPublishedBaseline({managedRoot,projectUuid});
+    const original=store.transitionProjectCheckpoints.bind(store);
+    const interrupted={...store,transitionProjectCheckpoints(input){
+      if(mode==="finish-pointer")original(input);
+      throw Error("test interruption");
+    }};
+    await assert.rejects(executeOfflineTransitionPlan({store:interrupted,managedRoot,plan:result,
+      ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner,approve:async()=>true}),/test interruption/);
+    const fence=JSON.parse(await readFile(marker,"utf8"));
+    const pending=store.listProjectTransitionJournals();
+    const retained=store.loadAll();
+    store.close();
+    const cli=new URL("../src/forward-transition-recovery-cli.mjs",import.meta.url);
+    const base=[(await import("node:url")).fileURLToPath(cli),r.f.databasePath,managedRoot,projectUuid];
+    const inspect=()=>spawnSync(process.execPath,base,{encoding:"utf8",timeout:10000});
+    const observed=inspect();
+    assert.equal(observed.status,0,observed.stderr);
+    const report=JSON.parse(observed.stdout);
+    assert.equal(report.state,mode==="finish-pointer"?"committed_pointer_pending":"precommit_fence");
+    assert.equal(report.transitionId,fence.transitionId);
+    const ordinary=spawnSync(process.execPath,[(await import("node:url")).fileURLToPath(
+      new URL("../src/inspect-transition-recovery-cli.mjs",import.meta.url)),r.f.databasePath,managedRoot],{encoding:"utf8",timeout:10000});
+    assert.equal(ordinary.status,0,ordinary.stderr);
+    const ordinaryReport=JSON.parse(ordinary.stdout);
+    assert.equal(ordinaryReport.pendingTransitionCount,mode==="finish-pointer"?1:0);
+    assert.deepEqual(ordinaryReport.forwardRecoveryReports,[Object.fromEntries(Object.entries(report).filter(([k])=>k!=="status"))]);
+    assert.equal(report.editorResumePermitted,false);
+    assert.equal(observed.stdout.includes(managedRoot),false);
+    assert.equal(observed.stdout.includes(r.f.publication.owner.privateKey),false);
+    assert.equal(spawnSync(process.execPath,[...base,mode,randomUUID(),"--all-writers-stopped"],{encoding:"utf8",timeout:10000}).status,1);
+    async function attempt(approve){
+      const child=spawn(process.execPath,[...base,mode,fence.transitionId,"--all-writers-stopped"],{stdio:["pipe","pipe","pipe"]});
+      let stdout="",stderr="",review;
+      child.stderr.on("data",b=>stderr+=b);
+      const done=once(child,"close");
+      t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await done;});
+      const started=new Promise((resolve,reject)=>{
+        child.stdout.on("data",b=>{
+          stdout+=b;
+          if(!review&&stdout.includes("\n")){
+            try{review=JSON.parse(stdout.split("\n")[0]).review;
+              assert.equal(review.observationHash,report.observationHash);
+              child.stdin.end(approve(review));resolve();}
+            catch(e){reject(e);}
+          }
+        });
+        done.then(([code])=>reject(Error("No review: "+code+" "+stderr)),reject);
+      });
+      await started;
+      const [code]=await done;
+      assert.equal(stdout.includes(managedRoot),false);
+      assert.equal(stderr.includes(managedRoot),false);
+      return {code,frames:stdout.trim().split("\n").map(JSON.parse)};
+    }
+    assert.equal((await attempt(()=>undefined)).frames.at(-1).status,"offline_transition_declined");
+    const confirmation=review=>({review,allWritersStoppedAttested:true,completeRosterAttested:true});
+    assert.equal((await attempt(review=>JSON.stringify(confirmation({...review,observationHash:"0".repeat(64)})))).code,1);
+    assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),fence);
+    assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+    const complete=await attempt(review=>JSON.stringify(confirmation(review)));
+    assert.equal(complete.code,0);
+    assert.equal(complete.frames.at(-1).editorResumePermitted,false);
+    const recovered=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+    assert.deepEqual(recovered.loadAll(),mode==="finish-pointer"?retained:before);
+    assert.deepEqual(recovered.listProjectTransitionJournals(),pending);
+    if(mode==="finish-pointer"){
+      assert.equal(complete.frames.at(-1).status,"offline_host_sqlite_candidate_selected");
+      assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,candidate.descriptorHash);
+      assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),fence);
+    }else{
+      assert.equal(complete.frames.at(-1).status,"offline_uncommitted_transition_cancelled");
+      await assert.rejects(readFile(marker),{code:"ENOENT"});
+      assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+    }
+  });
+}

@@ -2122,3 +2122,49 @@ test("shipped backend layout exposes Host inspection and explicit reconciliation
   assert.deepEqual(reopened.load(f.scope).checkpoint,before);
   await assert.rejects(readdir(path.join(root,"server","scripts")),{code:"ENOENT"});
 });
+
+test("packaged Host entry inspects and explicitly releases an archived forward fence without changing checkpoint or archive", {timeout:30000},async t=>{
+  const f=await reconciliationFixture(t,{forwardFence:true,runtimeLayout:true});
+  const round=await beginOfflineGuestReconciliation(f.options);
+  const receipts=[await f.receipt(round),await f.receipt(round,"b")];
+  const journal=f.store.listProjectTransitionJournals()[0];
+  const marker=path.join(path.dirname(f.published),"host-transition-recovery.json");
+  // Simulate interruption after signed SQLite archive commit, before marker unlink.
+  f.store.finalizeProjectTransition({projectId:f.request.projectId,transitionId:f.request.transitionId,
+    finalization:signOfflineFinalization({challenge:round.challenge,receipts,verifiedAtUnixMs:Date.now()},f.options.ownerIdentity)});
+  const archive=f.store.readFinalizedProjectTransition(journal.transitionId);
+  const selected=f.store.load(f.scope);
+  f.store.close();
+  const cli=fileURLToPath(new URL("../../server/src/host-recovery-cli.mjs",import.meta.url));
+  const run=(...args)=>spawnSync(process.execPath,[cli,...args],{encoding:"utf8",timeout:10000});
+  const root=f.options.managedRoot,uuid=f.request.projectUuid;
+  const observe=()=>run("inspect-forward",root,uuid);
+  const report=observe();assert.equal(report.status,0,report.stderr);
+  assert.equal(JSON.parse(report.stdout).state,"finalized_fence_pending");
+  assert.equal(run("recover-forward",root,uuid,"cancel-precommit",journal.transitionId,"--all-writers-stopped").status,1);
+  assert.equal(run("recover-forward",root,uuid,"release-finalized",journal.transitionId).status,2);
+  await writeFile(marker,JSON.stringify({...journal.hostForwardFence,planHash:"2".repeat(64)}));
+  assert.equal(observe().status,1);
+  await writeFile(marker,JSON.stringify(journal.hostForwardFence));
+  const child=spawn(process.execPath,[cli,"recover-forward",root,uuid,"release-finalized",journal.transitionId,"--all-writers-stopped"],{stdio:["pipe","pipe","pipe"]});
+  let stdout="",stderr="",reviewed=false;
+  const done=once(child,"close");
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await done;});
+  child.stderr.on("data",b=>stderr+=b);
+  child.stdout.on("data",b=>{
+    stdout+=b;
+    if(!reviewed&&stdout.includes("\n")){
+      reviewed=true;
+      const {review}=JSON.parse(stdout.split("\n")[0]);
+      child.stdin.end(JSON.stringify({review,allWritersStoppedAttested:true,completeRosterAttested:true}));
+    }
+  });
+  const [code]=await done;assert.equal(code,0,stderr);
+  assert.equal(JSON.parse(stdout.trim().split("\n").at(-1)).status,"offline_candidate_fence_released");
+  assert.equal(stdout.includes(root),false);
+  await assert.rejects(readFile(marker),{code:"ENOENT"});
+  assert.equal(JSON.parse(observe().stdout).state,"no_forward_fence");
+  const reopened=f.f.ownHandle(openDurableSessionStore({filePath:f.sqlitePath}));
+  assert.deepEqual(reopened.load(f.scope),selected);
+  assert.deepEqual(reopened.readFinalizedProjectTransition(journal.transitionId),archive);
+});

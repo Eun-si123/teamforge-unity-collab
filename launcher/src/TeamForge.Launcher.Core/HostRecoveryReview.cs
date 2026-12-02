@@ -22,8 +22,10 @@ public static class HostRecoveryReview
     {
         try
         {
-            TransitionInspectionRequest.RequireKeys(value, ["schemaVersion","mode","pendingTransitionCount",
-                "editorResumePermitted","automaticRepairPermitted","reports"]);
+            TransitionInspectionRequest.RequireKeys(value, value.TryGetProperty("forwardRecoveryReports",out _)
+                ? ["schemaVersion","mode","pendingTransitionCount","editorResumePermitted","automaticRepairPermitted","reports","forwardRecoveryReports"]
+                : ["schemaVersion","mode","pendingTransitionCount","editorResumePermitted","automaticRepairPermitted","reports"]);
+            _ = ReadForwardRecoveryNotice(value);
             Require(value.GetProperty("schemaVersion").GetInt32()==1 &&
                 Read(value,"mode")=="offline_read_only_snapshot" &&
                 value.GetProperty("editorResumePermitted").ValueKind==JsonValueKind.False &&
@@ -56,6 +58,44 @@ public static class HostRecoveryReview
         }
         catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException)
         { throw new InvalidDataException("Invalid Host inspection response."); }
+    }
+
+    public static string ReadForwardRecoveryNotice(JsonElement value)
+    {
+        if(!value.TryGetProperty("forwardRecoveryReports",out var reports))return "";
+        try
+        {
+            Require(reports.ValueKind==JsonValueKind.Array);
+            var messages=new List<string>();
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var report in reports.EnumerateArray())
+            {
+                var state=Read(report,"state");
+                var project=Read(report,"projectUuid");
+                Require(Guid.TryParseExact(project,"D",out _)&&seen.Add(project)&&
+                    report.GetProperty("editorResumePermitted").ValueKind==JsonValueKind.False);
+                var description=state switch
+                {
+                    "precommit_fence"=>"Interrupted before database commit; inspect the exact forward marker.",
+                    "committed_pointer_pending"=>"Database committed; Host pointer selection is incomplete.",
+                    "finalized_fence_pending"=>"Signed archive committed; final marker release is incomplete.",
+                    "rollback_fence_present"=>"Rollback marker remains; inspect recovery before starting.",
+                    "pending_without_forward_fence"=>"Expected forward marker is missing; preserve the database and both versions.",
+                    "forward_fence_unavailable"=>"Forward marker or scope could not be verified; preserve all files.",
+                    _=>throw new InvalidDataException("Unexpected forward recovery state."),
+                };
+                var details="";
+                if(report.TryGetProperty("transitionId",out var id))
+                {
+                    Require(id.ValueKind==JsonValueKind.String&&Guid.TryParseExact(id.GetString(),"D",out _));
+                    details=$", transition {id.GetString()}";
+                }
+                messages.Add($"{description} Project {project}{details}.");
+            }
+            return string.Join("\n",messages);
+        }
+        catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException)
+        {throw new InvalidDataException("Invalid forward recovery inspection.");}
     }
 
     public static string ExportInspectionRequest(HostRecoveryTransition selected)

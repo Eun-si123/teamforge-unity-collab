@@ -5,6 +5,7 @@
 import path from "node:path";
 import {openDurableSessionStore} from "./durable-session-store.mjs";
 import {inspectPendingProjectTransitions} from "./project-transition-recovery.mjs";
+import {inspectForwardRecoveryFences} from "./forward-transition-recovery-cli.mjs";
 
 export async function runOfflineTransitionInspection(args=process.argv.slice(2)) {
   const guestRequest=args.length===4 && args[2]==="--guest-request" &&
@@ -19,6 +20,7 @@ export async function runOfflineTransitionInspection(args=process.argv.slice(2))
   try {
     store=openDurableSessionStore({filePath,readOnly:true});
     const reports=await inspectPendingProjectTransitions({store,managedRoot});
+    const forwardRecoveryReports=guestRequest?[]:await inspectForwardRecoveryFences({store,managedRoot});
     store.close();
     store=null;
     if(guestRequest){
@@ -36,7 +38,7 @@ export async function runOfflineTransitionInspection(args=process.argv.slice(2))
     }
     process.stdout.write(JSON.stringify({
       schemaVersion:1,mode:"offline_read_only_snapshot",pendingTransitionCount:reports.length,
-      editorResumePermitted:false,automaticRepairPermitted:false,reports,
+      editorResumePermitted:false,automaticRepairPermitted:false,reports,forwardRecoveryReports,
     },null,2)+"\n");
   } catch(error) {
     // Avoid leaking absolute managed paths, credentials or local SQLite error

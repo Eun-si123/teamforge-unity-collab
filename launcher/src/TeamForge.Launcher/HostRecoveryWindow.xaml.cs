@@ -103,12 +103,15 @@ public partial class HostRecoveryWindow : Window
             TransitionsBox.ItemsSource=null;
             StatusText.Text="Checking the existing database and retained signed versions…";
             _worker=await HostRecoveryProcess.StartAsync(AppContext.BaseDirectory,_pins,RootBox.Text,null,token);
-            var reports=HostRecoveryReview.ParseInspection(await _worker.InspectAsync(token));
+            var observation=await _worker.InspectAsync(token);
+            var reports=HostRecoveryReview.ParseInspection(observation);
+            var forwardNotice=HostRecoveryReview.ReadForwardRecoveryNotice(observation);
             if(!await ResetRoundAsync())return;
             if(_closing)return;
             TransitionsBox.ItemsSource=reports;
             if(reports.Count==1)TransitionsBox.SelectedIndex=0;
-            StatusText.Text=reports.Count==0?"No pending transition was reported. This is not authorization to resume Unity.":"Review the pending transition. Only a verified matching Host pointer can issue a round.";
+            StatusText.Text=reports.Count==0?"No pending database journal was reported. This is not authorization to resume Unity.":"Review the pending transition. Only a verified matching Host pointer can issue a round.";
+            if(forwardNotice.Length>0)StatusText.Text+="\n"+forwardNotice+"\nUse the documented local Host recovery commands. Keep writers stopped.";
         });
     }
 
