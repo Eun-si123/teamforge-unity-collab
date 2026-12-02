@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using TeamForge.Launcher.Core;
 
 internal static class VersionProbeTests
@@ -28,20 +29,45 @@ internal static class VersionProbeTests
     public static async Task<int> RunChildAsync(string mode, string root)
     {
         if (mode == "wrong") { Console.WriteLine("6000.3.22f1"); return 0; }
+        if (mode == "exact-output")
+        {
+            var bytes = new byte[UnityLaunchPolicy.MaximumVersionProbePipeBytes];
+            Array.Fill(bytes, (byte)' ');
+            Encoding.ASCII.GetBytes(Version + "\n").CopyTo(bytes, 0);
+            var output = Console.OpenStandardOutput();
+            await output.WriteAsync(bytes);
+            await output.FlushAsync();
+            return 0;
+        }
         Console.WriteLine(Version);
         Console.Out.Flush();
         if (mode == "normal") return 0;
         if (mode == "descendant")
         {
-            using var child = Process.Start(Child("hold", root, false))!;
+            using var child = Process.Start(Child("hold-inherited-pipes", root, false))!;
             return 0;
         }
-        if (mode != "hold") return 2;
+        var excessiveOutput = mode is "stdout-over-limit" or "stderr-over-limit";
+        if (mode is not ("hold" or "hold-inherited-pipes") && !excessiveOutput) return 2;
         await File.WriteAllTextAsync(Path.Combine(root, "pid"), Environment.ProcessId.ToString());
+        if (excessiveOutput)
+        {
+            var output = mode == "stdout-over-limit" ? Console.OpenStandardOutput() : Console.OpenStandardError();
+            var bytes = new byte[UnityLaunchPolicy.MaximumVersionProbePipeBytes + 1];
+            Array.Fill(bytes, (byte)'x');
+            await output.WriteAsync(bytes);
+            await output.FlushAsync();
+        }
         // A fixture orphan is self-limiting even if the test runner is interrupted.
         var clock = Stopwatch.StartNew();
         while (!File.Exists(Path.Combine(root, "release")) && clock.Elapsed < TimeSpan.FromSeconds(15))
             await Task.Delay(20);
+        if (mode == "hold-inherited-pipes")
+        {
+            var finishing = Path.Combine(root, "finishing");
+            await File.WriteAllTextAsync(finishing, "");
+            File.Move(finishing, Path.Combine(root, "finished"));
+        }
         return 0;
     }
 
@@ -55,7 +81,7 @@ internal static class VersionProbeTests
     private static Task<VerifiedUnityEditor> Probe(string mode, string root, TimeSpan deadline, CancellationToken token = default) =>
         UnityLaunchPolicy.ProbeEditorVersionWithDeadlineAsync(Environment.ProcessPath!, Version, Child(mode, root), deadline, token);
 
-    private static async Task InFixture(Func<string, Task> run)
+    private static async Task InFixture(Func<string, Task> run, bool inheritedPipes = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-probe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -65,7 +91,17 @@ internal static class VersionProbeTests
             // Release only the fixture we created; never kill a PID from a stale file.
             await File.WriteAllTextAsync(Path.Combine(root, "release"), "");
             var pidFile = Path.Combine(root, "pid");
-            if (File.Exists(pidFile) && int.TryParse(await File.ReadAllTextAsync(pidFile), out var pid))
+            if (inheritedPipes && !OperatingSystem.IsWindows() && File.Exists(pidFile))
+            {
+                // The fixture's orphan may remain a zombie on test runners whose
+                // PID 1 does not reap. Wait for its final owned action instead.
+                var clock = Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(root, "finished")) && clock.Elapsed < TimeSpan.FromSeconds(4))
+                    await Task.Delay(20);
+                if (!File.Exists(Path.Combine(root, "finished")))
+                    throw new InvalidOperationException("The inherited-pipe fixture did not acknowledge release.");
+            }
+            else if (File.Exists(pidFile) && int.TryParse(await File.ReadAllTextAsync(pidFile), out var pid))
             {
                 try
                 {
@@ -90,7 +126,7 @@ internal static class VersionProbeTests
             var task = Probe("descendant", root, TimeSpan.FromSeconds(2));
             await ExpectAsync<TimeoutException>(task);
             if (!File.Exists(Path.Combine(root, "pid"))) throw new InvalidOperationException("Pipe holder never started.");
-        });
+        }, inheritedPipes: true);
     }
 
     public static async Task NormalAndCancelledAsync()
@@ -108,5 +144,23 @@ internal static class VersionProbeTests
             cancellation.Cancel();
             await ExpectAsync<OperationCanceledException>(pending);
         });
+    }
+
+    public static async Task OutputBudgetAsync()
+    {
+        await InFixture(async root =>
+        {
+            var verified = await Probe("exact-output", root, TimeSpan.FromSeconds(5));
+            if (verified.Version != Version) throw new InvalidOperationException("The exact output limit should pass.");
+        });
+        foreach (var mode in new[] { "stdout-over-limit", "stderr-over-limit" })
+        {
+            await InFixture(async root =>
+            {
+                await ExpectAsync<InvalidDataException>(Probe(mode, root, TimeSpan.FromSeconds(15)));
+                if (!File.Exists(Path.Combine(root, "pid")))
+                    throw new InvalidOperationException("The output fixture never started.");
+            });
+        }
     }
 }
