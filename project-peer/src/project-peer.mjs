@@ -859,13 +859,9 @@ export class ProjectPeerEngine {
         const announceAvailability = async () => {
           const counts = verified.snapshot();
           const completeBaseline = counts.availableChunkCount === counts.totalChunkCount;
-          const { peer } = await client.announce({
+          await client.announce({
             descriptor, ...counts, completeBaseline, endpoint, transferToken, ownerProofSignature,
           });
-          if (peer.completeBaseline !== completeBaseline ||
-              peer.availableChunkCount !== counts.availableChunkCount || peer.totalChunkCount !== counts.totalChunkCount) {
-            fail("invalid_announce_acknowledgement", "Coordinator did not acknowledge the exact Seed availability.");
-          }
         };
         await announceAvailability();
         if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed registration.");
@@ -1082,27 +1078,51 @@ export class ProjectPeerEngine {
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
-    let lastAnnounceAt = 0;
     const chunks = uniqueManifestChunks(manifest);
-    downloader.onPartialSeed = async () => {
-      if (!coordinator || Date.now() - lastAnnounceAt < 500) {
-        return;
-      }
-      lastAnnounceAt = Date.now();
-      const available = await store.inventory(chunks.map((chunk) => chunk.hash));
-      await coordinator.announce({
-        descriptor,
-        completeBaseline: available.length === chunks.length,
-        availableChunkCount: available.length,
-        totalChunkCount: chunks.length,
-        endpoint,
-        transferToken,
-        ownerProofSignature: "",
-      });
+    const availability = coordinator && new SeedAvailability(chunks, store);
+    let auditTimer;
+    let partialUpdatesStopped = false;
+    let lastAnnouncedCount = 0;
+    const canUpdatePartialSeed = () => Boolean(availability) && !partialUpdatesStopped && !signal?.aborted &&
+      matchesReviewedBaseline(coordinator.snapshot?.baseline, coordinator.snapshot?.projectUuid);
+    const stopPartialUpdates = () => {
+      partialUpdatesStopped = true;
+      clearTimeout(auditTimer);
     };
+    const schedulePartialAudit = delay => {
+      if (!canUpdatePartialSeed() || chunks.length === 0) return;
+      auditTimer = setTimeout(async () => {
+        try {
+          // Reconcile cached, removed or corrupted chunks in bounded batches.
+          // The worker hot path only records its verified write.
+          await availability.refresh(canUpdatePartialSeed);
+          const counts = availability.snapshot();
+          if (!canUpdatePartialSeed() || counts.availableChunkCount === lastAnnouncedCount) return;
+          // The Coordinator sends synchronously on its current socket. On
+          // completion no older partial update can follow the final announce.
+          await coordinator.announce({ ...counts, descriptor, endpoint, transferToken, completeBaseline: false });
+          lastAnnouncedCount = counts.availableChunkCount;
+        } catch {
+          if (!canUpdatePartialSeed()) return;
+          // A lost acknowledgement may have followed a successful update.
+          // Publish the currently verified count again, even if it decreased.
+          lastAnnouncedCount = null;
+          try {
+            Promise.resolve(onDiagnostic({ operation: "partial_seed_announce", errorKind: "partial_seed_announce_failed" }))
+              .catch(() => {});
+          } catch { /* Diagnostics must not interrupt live transfers. */ }
+        } finally {
+          schedulePartialAudit(SEED_AUDIT_INTERVAL_MS);
+        }
+      }, delay);
+      auditTimer.unref?.();
+    };
+    downloader.onPartialSeed = ({ hash }) => availability?.recordVerifiedWrite(hash);
 
     try {
+      schedulePartialAudit(0);
       const download = await downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal });
+      stopPartialUpdates();
       throwIfDownloadCancelled(signal);
       if (coordinator) {
         await coordinator.announce({
@@ -1130,6 +1150,7 @@ export class ProjectPeerEngine {
       });
       return { project, descriptor, manifest, download, activation, partialServer, endpoint, transferToken };
     } catch (error) {
+      stopPartialUpdates();
       const existingStagingPath = error instanceof TeamForgePeerError
         ? error.details?.stagingPath
         : "";

@@ -331,6 +331,7 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
       serverTimestampUnixMs: Date.now(),
     };
     const received = [];
+    let differentAvailability = false;
     harness = await coordinatorHarness((socket, message) => {
       received.push(message);
       if (message.type === "hello") {
@@ -354,6 +355,9 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
             manifestHash: message.manifestHash,
             endpoint: message.endpoint,
             transferToken: message.transferToken,
+            completeBaseline: differentAvailability ? false : message.completeBaseline,
+            availableChunkCount: differentAvailability ? message.availableChunkCount - 1 : message.availableChunkCount,
+            totalChunkCount: message.totalChunkCount,
           },
           serverTimestampUnixMs: Date.now(),
         }));
@@ -376,7 +380,7 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
     for (const forbidden of ["descriptorSchemaVersion", "files", "chunks", "payload", "bytes"]) {
       assert.equal(Object.hasOwn(sent, forbidden), false);
     }
-    await client.announce({
+    const advertisement = {
       descriptor: fixture.descriptor,
       completeBaseline: true,
       availableChunkCount: 4,
@@ -384,7 +388,10 @@ test("Coordinator Sidecar opts out of Presence/Transform and Publish resolves on
       endpoint: "http://127.0.0.1:5091/teamforge-transfer/v1",
       transferToken: "ephemeral-transfer-token-value",
       ownerProofSignature: "proof-signature",
-    });
+    };
+    await client.announce(advertisement);
+    differentAvailability = true;
+    await assert.rejects(client.announce(advertisement), { code: "invalid_announce_acknowledgement" });
     const announce = received.find((message) => message.type === "project_peer_announce");
     assert(announce);
     assert.equal(announce.baselineRevision, fixture.descriptor.baselineRevision);
