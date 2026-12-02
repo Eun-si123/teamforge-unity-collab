@@ -48,21 +48,14 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeProjectBootstrapPolicy.ResolveAvailability(true, true),
                 Is.EqualTo(TeamForgeProjectBootstrapState.Ready));
 
-            var summaryMethod = typeof(TeamForgeWindow).GetMethod(
-                "ProjectStateSummary",
-                BindingFlags.NonPublic | BindingFlags.Static);
-
-            Assert.That(summaryMethod, Is.Not.Null);
             Assert.That(
-                summaryMethod.Invoke(
-                    null,
-                    new object[] { TeamForgeProjectBootstrapState.BaselineUnavailable }),
-                Is.EqualTo("No verified baseline has been published"));
+                TeamForgeQuickStartUtility.ProjectBootstrapSummary(
+                    TeamForgeProjectBootstrapState.BaselineUnavailable, string.Empty),
+                Is.EqualTo("No verified baseline has been published."));
             Assert.That(
-                summaryMethod.Invoke(
-                    null,
-                    new object[] { TeamForgeProjectBootstrapState.BaselineAvailableNoSeed }),
-                Is.EqualTo("Verified baseline exists · no direct seed is online"));
+                TeamForgeQuickStartUtility.ProjectBootstrapSummary(
+                    TeamForgeProjectBootstrapState.BaselineAvailableNoSeed, string.Empty),
+                Is.EqualTo("Local baseline metadata matches · no direct Seed is online for Project Transfer."));
         }
 
         [Test]
