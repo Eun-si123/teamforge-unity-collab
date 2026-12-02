@@ -1289,12 +1289,14 @@ namespace EunSung.TeamForge.Tests
             var runtime = type.GetField("_bridgeRuntime", flags);
             var output = type.GetField("_bridgeOutput", flags);
             var error = type.GetField("_bridgeError", flags);
+            var reported = type.GetField("_bridgeReportedStandardError", flags);
             var pending = (System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>)
                 type.GetField("Pending", flags).GetValue(null);
             var previous = field.GetValue(null);
             var previousRuntime = runtime.GetValue(null);
             var previousOutput = output.GetValue(null);
             var previousError = error.GetValue(null);
+            var previousReported = reported.GetValue(null);
             var old = new System.Diagnostics.Process();
             var next = new System.Diagnostics.Process();
             var oldStdout = new System.IO.MemoryStream();
@@ -1311,6 +1313,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(oldStdout.CanRead, Is.False);
                 Assert.That(oldStderr.CanRead, Is.False);
                 field.SetValue(null, next);
+                type.GetMethod("ClearStandardError", flags).Invoke(null, null);
                 Assert.That(pending.TryAdd(key, completion), Is.True);
                 var before = (string)type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null);
                 type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
@@ -1324,6 +1327,9 @@ namespace EunSung.TeamForge.Tests
                 type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
                     new object[] { next, "{\"requestId\":\"" + key + "\"}" });
                 Assert.That(completion.Task.IsCompleted, Is.True);
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { next });
+                Assert.That(type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null),
+                    Is.EqualTo("The Host runtime reported a diagnostic. Raw output is private."));
             }
             finally
             {
@@ -1332,6 +1338,7 @@ namespace EunSung.TeamForge.Tests
                 runtime.SetValue(null, previousRuntime);
                 output.SetValue(null, previousOutput);
                 error.SetValue(null, previousError);
+                reported.SetValue(null, previousReported);
                 oldStdout.Dispose();
                 oldStderr.Dispose();
                 old.Dispose();

@@ -1206,9 +1206,10 @@ namespace EunSung.TeamForge
             try
             {
                 var buffer = new byte[TeamForgeHostBridgeOutput.BufferBytes];
-                if (await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false) == 0) return;
-                HandleBridgeError(bridge);
-                await stream.CopyToAsync(Stream.Null, buffer.Length).ConfigureAwait(false);
+                // A new operation can clear its earlier diagnostic notice.
+                // Discard the bytes while still noticing subsequent output.
+                while (await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false) != 0)
+                    HandleBridgeError(bridge);
             }
             catch (IOException) { }
             catch (ObjectDisposedException) { }
