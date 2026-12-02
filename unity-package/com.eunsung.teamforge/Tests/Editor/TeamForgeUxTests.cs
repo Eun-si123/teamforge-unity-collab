@@ -1216,39 +1216,34 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostBridgeStandardErrorBufferKeepsOnlyABoundedRecentTail()
+        public async System.Threading.Tasks.Task HostBridgeDrainsUnterminatedStandardErrorWithoutRetainingIt()
         {
             var hostFlow = typeof(TeamForgeHostFlow);
-            var clear = hostFlow.GetMethod(
-                "ClearStandardError",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var append = hostFlow.GetMethod(
-                "AppendStandardError",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var snapshot = hostFlow.GetMethod(
-                "StandardErrorSnapshot",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            Assert.That(clear, Is.Not.Null);
-            Assert.That(append, Is.Not.Null);
-            Assert.That(snapshot, Is.Not.Null);
-
-            try
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var drain = hostFlow.GetMethod("DrainBridgeDiagnosticsAsync", flags);
+            var snapshot = hostFlow.GetMethod("StandardErrorSnapshot", flags);
+            var bridgeField = hostFlow.GetField("_bridge", flags);
+            var reportedField = hostFlow.GetField("_bridgeReportedStandardError", flags);
+            var previousBridge = bridgeField.GetValue(null);
+            var previousReported = reportedField.GetValue(null);
+            using (var bridge = new System.Diagnostics.Process())
+            using (var stderr = new System.IO.MemoryStream(Encoding.UTF8.GetBytes("PUBLIC-FIXTURE:" + new string('x', 512 * 1024))))
             {
-                clear.Invoke(null, null);
-                for (var index = 0; index < 300; index += 1)
+                try
                 {
-                    append.Invoke(null, new object[] { "ENTRY-" + index.ToString("D4") + ":" + new string('x', 96) });
+                    bridgeField.SetValue(null, bridge);
+                    reportedField.SetValue(null, false);
+                    await (System.Threading.Tasks.Task)drain.Invoke(null, new object[] { bridge, stderr });
+                    Assert.That(stderr.Position, Is.EqualTo(stderr.Length));
+                    Assert.That(snapshot.Invoke(null, null),
+                        Is.EqualTo("The Host runtime reported a diagnostic. Raw output is private."));
                 }
-                append.Invoke(null, new object[] { "TAIL-MARKER" });
-
-                var captured = (string)snapshot.Invoke(null, null);
-                Assert.That(captured.Length, Is.LessThanOrEqualTo(16384));
-                Assert.That(captured, Does.Contain("TAIL-MARKER"));
-                Assert.That(captured, Does.Not.Contain("ENTRY-0000:"));
-            }
-            finally
-            {
-                clear.Invoke(null, null);
+                finally
+                {
+                    bridgeField.SetValue(null, previousBridge);
+                    reportedField.SetValue(null, previousReported);
+                }
             }
         }
 
