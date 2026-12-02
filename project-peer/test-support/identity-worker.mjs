@@ -18,8 +18,8 @@ syncBuiltinESMExports();
 const { ProjectPeerEngine } = await import("../src/project-peer.mjs");
 const engine = new ProjectPeerEngine({ managedRoot: root });
 const find = engine.findProject.bind(engine);
-engine.findProject = async (id) => {
-  const value = await find(id);
+engine.findProject = async (id, options) => {
+  const value = await find(id, options);
   await checkpoint("after-find");
   return value;
 };

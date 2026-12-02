@@ -510,6 +510,7 @@ export class ManagedProjectStore {
     throwIfDownloadCancelled(signal);
     assertReviewedCurrent(expectedCurrent, existingCurrent);
     if (existingCurrent?.manifestHash === manifest.manifestHash &&
+        existingCurrent.descriptorHash === descriptor.descriptorHash &&
         existingCurrent.baselineRevision === descriptor.baselineRevision) {
       return { state: DOWNLOAD_STATES.Complete, alreadyActive: true, ...existingCurrent };
     }
@@ -538,6 +539,7 @@ export class ManagedProjectStore {
       manifestHash: descriptor.manifestHash,
       sourcePeers,
     });
+    let committedActivation;
     try {
       if (!orphan) await this.#materialize(stagedProjectPath, manifest, signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
@@ -645,14 +647,23 @@ export class ManagedProjectStore {
         onActivationCommitStart?.();
         if (!orphan) await rename(stagedProjectPath, activePath);
         await writeJsonAtomic(this.currentPath, pointer);
-        await rm(intentPath, { force: true }).catch(() => {});
+        const warnings = [];
+        committedActivation = { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
+        await rm(intentPath, { force: true }).catch(() => warnings.push("activation_intent_cleanup_failed"));
         await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Complete, {
           downloadId,
           activeRelativePath: pointer.activeRelativePath,
-        });
-        return { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
+        }).catch(() => warnings.push("activation_status_write_failed"));
+        if (warnings.length > 0) committedActivation.warnings = warnings;
+        return committedActivation;
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     } catch (error) {
+      // Only a confirmed pointer rename reaches this result. If releasing the
+      // lock then fails, report cleanup separately from activation itself.
+      if (committedActivation) {
+        (committedActivation.warnings ??= []).push("activation_lock_cleanup_failed");
+        return committedActivation;
+      }
       await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Rejected, {
         downloadId,
         code: error.code ?? "activation_failed",

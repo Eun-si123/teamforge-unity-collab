@@ -10,7 +10,7 @@ import { uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { requireSha256, safeTokenEqual } from "./hash.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
-import { LEGACY_TRANSFER_DEFAULTS } from "./policy-profile.mjs";
+import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
 
 function normalizeBasePath(value) {
   const candidate = value ?? DEFAULT_TRANSFER_BASE_PATH;
@@ -167,10 +167,11 @@ export class DirectTransferServer {
       }
     }
     if (!Number.isInteger(maxBytesPerSecond) || maxBytesPerSecond < 0 ||
-        (maxBytesPerSecond > 0 && maxBytesPerSecond < 65_536) || maxBytesPerSecond > 1_073_741_824) {
+        (maxBytesPerSecond > 0 && maxBytesPerSecond < MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND) ||
+        maxBytesPerSecond > 1_073_741_824) {
       fail(
         "invalid_transfer_limit",
-        "maxBytesPerSecond must be 0 (unlimited) or an integer between 65536 and 1073741824.",
+        `maxBytesPerSecond must be 0 (unlimited) or an integer between ${MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND} and 1073741824.`,
       );
     }
 

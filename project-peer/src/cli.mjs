@@ -298,7 +298,7 @@ Commands:
   seed --project-id NAME --session NAME [--server URL]
   repair-source-descriptor --launch-settings FILE
   sync --invite FILE [--approve-publisher FINGERPRINT]
-  status --project-id NAME [--verbose]
+  status --project-id NAME [--project-uuid UUID] [--verbose]
   wp6-scene-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
   invite create --project-id NAME --session NAME --server URL --output FILE
   invite import --file FILE
@@ -385,6 +385,7 @@ async function main() {
   if (command === "status") {
     print(await engine.status({
       projectId: required(options, "project-id"),
+      projectUuid: options["project-uuid"],
       verbose: options.verbose === true,
     }));
     return;
@@ -715,6 +716,7 @@ async function main() {
         projectId: invite.projectId,
         activePath: synced.activation.activePath ?? "",
         stagingPath: synced.activation.stagingPath ?? "",
+        warnings: synced.activation.warnings,
         totalChunks: synced.download.totalChunks,
         transferredChunks: synced.download.transferredChunks,
         resumedChunks: synced.download.resumedChunks,

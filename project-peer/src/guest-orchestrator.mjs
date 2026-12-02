@@ -847,6 +847,9 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           current.descriptorHash !== synced.descriptor.descriptorHash) {
         fail("active_metadata_mismatch", "Verified Active Project does not match the received Baseline.");
       }
+      for (const code of synced.activation.warnings ?? []) {
+        this.#event(active, { event: "diagnostic", code, operation: "activation" });
+      }
       if (synced.activation.alreadyActive && compareGuestTrustPin(trustRecord, synced.descriptor) !== "match") {
         const summary = trustSummaryFromResult({
           projectInvite,
