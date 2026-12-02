@@ -6,7 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { createDescriptor } from "../src/descriptor.mjs";
+import { createTransferToken, DirectTransferServer } from "../src/direct-transfer-server.mjs";
+import { sha256 } from "../src/hash.mjs";
 import { generateIdentity } from "../src/identity.mjs";
+import { calculateManifestHash, validateManifest } from "../src/manifest.mjs";
+import { LEGACY_TRANSFER_DEFAULTS } from "../src/policy-profile.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { writePublicationMetadata } from "../src/publication-metadata.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
@@ -41,6 +45,84 @@ test("same-hash draft retries accept equivalent JSON and preserve a conflicting 
   await writeFile(f.manifestPath, conflicting);
   await assert.rejects(f.prepare(), { code: "metadata_hash_collision" });
   assert.equal(await readFile(f.manifestPath, "utf8"), conflicting);
+});
+
+test("Seed and Guest refuse a signed Baseline that exceeds the saved metadata limit (#674)", async (t) => {
+  const f = await draftFixture(t);
+  const emptyHash = sha256(Buffer.alloc(0));
+  const extraFiles = Array.from({ length: 7000 }, (_, i) => ({
+    path: `Assets/Budget-${String(i).padStart(4, "0")}-${"한".repeat(20)}.txt`,
+    kind: "asset",
+    size: 0,
+    fileHash: emptyHash,
+    executable: false,
+    script: false,
+    chunks: [],
+  }));
+  const files = [...extraFiles, ...f.draft.manifest.files];
+  const manifest = { ...f.draft.manifest, files, totalFiles: files.length };
+  manifest.manifestHash = calculateManifestHash(manifest);
+  validateManifest(manifest);
+  const descriptor = createDescriptor({
+    ...f.draft.descriptor, manifestHash: manifest.manifestHash, ownerIdentity: f.draft.ownerIdentity,
+  });
+  const limit = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes;
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest)) < limit, "fits on the wire");
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest, null, 2) + "\n") > limit, "too large when saved");
+
+  await t.test("before starting a Seed", async () => {
+    let seed;
+    try {
+      await assert.rejects(async () => {
+        seed = await f.engine.startSeed({ publication: { ...f.draft, manifest, descriptor }, sessionId: "budget" });
+      }, { code: "metadata_too_large" });
+      assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+    } finally {
+      await seed?.stop();
+    }
+  });
+
+  await t.test("before saving metadata from a compatible older Seed", async () => {
+    const sessionId = "budget";
+    const transferToken = createTransferToken();
+    const projectUuid = f.draft.project.projectUuid;
+    const seed = new DirectTransferServer({
+      sessionId, projectUuid, manifest, descriptor, store: f.draft.store, transferToken,
+    });
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(f.root, "guest") });
+    try {
+      const { endpoint } = await seed.start();
+      const snapshot = {
+        baseline: descriptor,
+        peers: [{ ...descriptor, connectionId: "seed", seedRank: 0, endpoint, transferToken }],
+      };
+      await assert.rejects(guest.syncFromSnapshot({
+        projectId: f.projectId, snapshot, sessionId,
+        trustApproval: async () => assert.fail("oversized metadata cannot reach trust review"),
+      }), { code: "metadata_too_large" });
+      assert.equal(await guest.publishedBaseline(projectUuid), null);
+      await assert.rejects(readFile(path.join(guest.metadataRoot(projectUuid), "current.json")), { code: "ENOENT" });
+    } finally {
+      await seed.stop();
+    }
+  });
+});
+
+test("Publication metadata accepts the exact UTF-8 limit and preserves an oversized existing file (#674)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const destination = path.join(root, "manifest.json");
+  const limit = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes;
+  const available = limit - Buffer.byteLength(JSON.stringify({ label: "" }, null, 2) + "\n");
+  const value = { label: "한".repeat(Math.floor(available / 3)) + "x".repeat(available % 3) };
+  await writePublicationMetadata(destination, value);
+  const exact = await readFile(destination, "utf8");
+  assert.equal(Buffer.byteLength(exact), limit);
+  await assert.rejects(writePublicationMetadata(destination, { label: value.label + "x" }), { code: "metadata_too_large" });
+  const oversized = exact + " ";
+  await writeFile(destination, oversized);
+  await assert.rejects(writePublicationMetadata(destination, value), { code: "metadata_too_large" });
+  assert.equal(await readFile(destination, "utf8"), oversized);
 });
 
 test("retry rebuilds a torn draft and retains the earlier bytes without approving it (#660)", async (t) => {

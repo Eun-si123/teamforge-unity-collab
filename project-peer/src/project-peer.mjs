@@ -14,7 +14,9 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
-import { readPublicationMetadata, writePublicationMetadata } from "./publication-metadata.mjs";
+import {
+  assertPublicationMetadataFits, readPublicationMetadata, writePublicationMetadata,
+} from "./publication-metadata.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { buildManifest, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import {
@@ -744,6 +746,7 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
+    assertPublicationMetadataFits({ manifest, descriptor });
     const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
       const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
       return withProcessBoundLock(managed.activationLockPath, async () => {
@@ -794,6 +797,7 @@ export class ProjectPeerEngine {
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
   }) {
     const { project, manifest, descriptor, store } = publication;
+    assertPublicationMetadataFits({ manifest, descriptor });
     const effectiveSessionId = sessionId ?? coordinatorOptions?.sessionId;
     const transferServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
@@ -1069,6 +1073,7 @@ export class ProjectPeerEngine {
     if (!matchesSelectedBaseline(descriptor)) {
       fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
     }
+    assertPublicationMetadataFits({ manifest, descriptor });
     const managed = new ManagedProjectStore({
       managedRoot: this.managedRoot,
       projectUuid: project.projectUuid,

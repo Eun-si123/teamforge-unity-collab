@@ -12,7 +12,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { DOWNLOAD_STATES, PRODUCT_VERSION, SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
+import {
+  DOWNLOAD_STATES, PRODUCT_VERSION, SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN,
+} from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
@@ -35,7 +37,6 @@ const CURRENT_POINTER_KEYS = Object.freeze([
   "publisherKeyId",
   "schemaVersion",
 ]);
-const MAXIMUM_METADATA_BYTES = 2_097_152;
 
 function sameCurrentPointer(expected, actual) {
   if (expected === null || actual === null) return expected === actual;
@@ -133,7 +134,7 @@ async function exists(destination) {
   }
 }
 
-async function readBoundedRegular(destination, maximumBytes = MAXIMUM_METADATA_BYTES, { singleLink = false } = {}) {
+async function readBoundedRegular(destination, maximumBytes = SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, { singleLink = false } = {}) {
   let information;
   try {
     information = await lstat(destination, { bigint: true });

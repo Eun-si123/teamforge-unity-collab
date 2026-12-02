@@ -1,4 +1,6 @@
-import { DEFAULT_TRANSFER_BASE_PATH, MAXIMUM_CHUNK_SIZE } from "./constants.mjs";
+import {
+  DEFAULT_TRANSFER_BASE_PATH, MAXIMUM_CHUNK_SIZE, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES,
+} from "./constants.mjs";
 
 export const PROFILE_NAME = "LegacyPhase4Compatible";
 
@@ -56,7 +58,7 @@ export const LEGACY_TRANSFER_DEFAULTS = Object.freeze({
   retryMaximumMilliseconds: 5_000,
   retryJitterRatio: 0.2,
   minimumPeerIntervalMilliseconds: 10,
-  maxJsonBytes: 2_097_152,
+  maxJsonBytes: SIGNED_PUBLICATION_METADATA_LIMIT_BYTES,
   maxChunkBytes: MAXIMUM_CHUNK_SIZE,
   maxConcurrentRequests: 8,
   rateLimitPerSecond: 120,
