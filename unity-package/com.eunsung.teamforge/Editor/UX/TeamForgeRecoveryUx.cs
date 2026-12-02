@@ -79,6 +79,14 @@ namespace EunSung.TeamForge
                         "Host Project transfer is no longer available",
                         "TeamForge can no longer prove the exact Direct Seed is advertised. Restart Host collaboration before asking Guests to retry.",
                         "Restart Host");
+                case "host_runtime_protocol_error":
+                case "host_stop_unconfirmed":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Host runtime could not confirm its state",
+                        "Check Technical Details and wait for the current runtime to exit before starting Host collaboration again. " +
+                        "Verify that the previous Seed and Coordinator have stopped.",
+                        "Copy Diagnostics");
                 case "required_revision_download_failed":
                 case "direct_transfer_unavailable":
                     return new TeamForgeRecoveryPresentation(
