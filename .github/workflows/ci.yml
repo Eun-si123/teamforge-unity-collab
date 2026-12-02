@@ -359,6 +359,9 @@ jobs:
       - name: Verify Project identity and interrupted activation recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
 
+      - name: Verify signed empty Asset folder transfer on Windows
+        run: node --test --test-reporter=spec --test-name-pattern="preserves nested empty Asset folders" project-peer/test/project-transfer-integration.test.mjs
+
       - name: Verify bounded Guest Launcher NDJSON input on Windows
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
 

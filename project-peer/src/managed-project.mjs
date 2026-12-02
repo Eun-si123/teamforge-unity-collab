@@ -22,6 +22,7 @@ import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
+import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -206,6 +207,7 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
   if (intent?.schemaVersion !== 1 || intent.descriptorHash !== descriptor.descriptorHash ||
       intent.manifestHash !== descriptor.manifestHash || intent.baselineRevision !== descriptor.baselineRevision ||
       typeof intent.downloadId !== "string" || !UUID_PATTERN.test(intent.downloadId) ||
+      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true) ||
       (intent.previous !== null && (typeof intent.previous !== "object" ||
         Object.keys(intent.previous).length !== CURRENT_POINTER_KEYS.length ||
         CURRENT_POINTER_KEYS.some((key) => !Object.hasOwn(intent.previous, key)))) ||
@@ -223,7 +225,7 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
       await exists(path.join(originalStaging, "project"))) {
     refuseOrphanActive();
   }
-  return intent.downloadId;
+  return intent;
 }
 
 async function assertSafeTree(root, maximumEntries = 1_000_000) {
@@ -418,12 +420,16 @@ export class ManagedProjectStore {
     throwIfDownloadCancelled(signal);
     await mkdir(projectPath, { recursive: false });
     await mkdir(path.join(projectPath, "Assets"), { recursive: true });
+    const folderCandidates = assetFolderCandidates(manifest);
+    const assetFolders = [];
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
       await mkdir(path.dirname(destination), { recursive: true });
       const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644);
       const fileHasher = createHash("sha256");
+      const folder = folderCandidates.get(file.path);
+      const metaParts = folder === undefined ? null : [];
       let position = 0;
       try {
         for (const chunk of file.chunks) {
@@ -431,6 +437,7 @@ export class ManagedProjectStore {
           const bytes = await this.chunkStore.read(chunk.hash, chunk.size);
           throwIfDownloadCancelled(signal);
           fileHasher.update(bytes);
+          metaParts?.push(bytes);
           let written = 0;
           while (written < bytes.length) {
             const result = await handle.write(bytes, written, bytes.length - written, position + written);
@@ -446,10 +453,18 @@ export class ManagedProjectStore {
       if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
         fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
       }
+      if (metaParts && isUnityFolderMetadata(Buffer.concat(metaParts, position))) assetFolders.push(folder);
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
       }
     }
+    for (const folder of assetFolders) {
+      throwIfDownloadCancelled(signal);
+      const destination = safeProjectDirectory(projectPath, folder);
+      await assertNoRedirectedDirectorySegments(path.dirname(destination));
+      await mkdir(destination);
+    }
+    return assetFolders.length > 0;
   }
 
   async #verifyUnityProject(projectPath, descriptor, manifest,
@@ -522,10 +537,12 @@ export class ManagedProjectStore {
     const activePath = path.join(this.activeRoot, activeName);
     const intentPath = path.join(this.metadataRoot, `activation-${activeName}.json`);
     let orphan;
-    let orphanDownloadId;
+    let orphanIntent;
     if (await exists(activePath)) {
-      orphanDownloadId = await verifyOrphanIntent(intentPath, activePath, this.stagingRoot, descriptor, existingCurrent);
-      orphan = await verifyOrphanActive({ activePath, descriptor, manifest, signal });
+      orphanIntent = await verifyOrphanIntent(intentPath, activePath, this.stagingRoot, descriptor, existingCurrent);
+      orphan = await verifyOrphanActive({
+        activePath, descriptor, manifest, signal, restoredAssetFolders: orphanIntent.restoredAssetFolders,
+      });
     }
     throwIfDownloadCancelled(signal);
 
@@ -540,7 +557,7 @@ export class ManagedProjectStore {
       sourcePeers,
     });
     try {
-      if (!orphan) await this.#materialize(stagedProjectPath, manifest, signal);
+      const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
       await this.#verifyUnityProject(verifiedProjectPath, descriptor, manifest, orphan?.readVerifiedMetadata);
       // A missing package stays a launch-time (validatedCurrent) refusal; a
@@ -598,10 +615,11 @@ export class ManagedProjectStore {
         assertReviewedCurrent(existingCurrent, lockedCurrent);
         assertNewerThanCurrent(descriptor, lockedCurrent);
         if (orphan) {
-          const originalDownloadId = await verifyOrphanIntent(
+          const lockedIntent = await verifyOrphanIntent(
             intentPath, activePath, this.stagingRoot, descriptor, lockedCurrent,
           );
-          if (originalDownloadId !== orphanDownloadId) refuseOrphanActive();
+          if (lockedIntent.downloadId !== orphanIntent.downloadId ||
+              lockedIntent.restoredAssetFolders !== orphanIntent.restoredAssetFolders) refuseOrphanActive();
           await orphan.checkUnchanged(signal);
         } else {
           if (await exists(activePath)) refuseOrphanActive();
@@ -625,6 +643,7 @@ export class ManagedProjectStore {
               descriptorHash: descriptor.descriptorHash,
               manifestHash: descriptor.manifestHash,
               baselineRevision: descriptor.baselineRevision,
+              ...(restoredAssetFolders ? { restoredAssetFolders: true } : {}),
             }, { flush: true });
           }
           if (await exists(activePath)) refuseOrphanActive();
