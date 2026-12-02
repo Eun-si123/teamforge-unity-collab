@@ -116,7 +116,8 @@
         sheet.addEventListener('error', () => { clearTimeout(timer); reject(new Error('3D stylesheet unavailable')); }, {once: true});
         document.head.append(sheet);
       });
-      await import(new URL('editor-demo-v4.js', assetBase));
+      const enhancement = await import(new URL('editor-demo-v4.js', assetBase));
+      if (!await enhancement.startEditorDemo()) throw new Error('3D initialization unavailable');
     } catch {
       sheet?.remove();
       start.disabled = false;
