@@ -1129,7 +1129,7 @@ export class ProjectPeerEngine {
     let partialUpdatesStopped = false;
     let lastAnnouncedCount = 0;
     const canUpdatePartialSeed = () => Boolean(availability) && !partialUpdatesStopped && !signal?.aborted &&
-      matchesReviewedBaseline(coordinator.snapshot?.baseline, coordinator.snapshot?.projectUuid);
+      matchesSelectedBaseline(coordinator.snapshot?.baseline, coordinator.snapshot?.projectUuid);
     const stopPartialUpdates = () => {
       partialUpdatesStopped = true;
       clearTimeout(auditTimer);
