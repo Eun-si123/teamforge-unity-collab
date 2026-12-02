@@ -1287,25 +1287,35 @@ namespace EunSung.TeamForge.Tests
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var field = type.GetField("_bridge", flags);
             var runtime = type.GetField("_bridgeRuntime", flags);
+            var output = type.GetField("_bridgeOutput", flags);
+            var error = type.GetField("_bridgeError", flags);
             var pending = (System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>)
                 type.GetField("Pending", flags).GetValue(null);
             var previous = field.GetValue(null);
             var previousRuntime = runtime.GetValue(null);
+            var previousOutput = output.GetValue(null);
+            var previousError = error.GetValue(null);
             var old = new System.Diagnostics.Process();
             var next = new System.Diagnostics.Process();
+            var oldStdout = new System.IO.MemoryStream();
+            var oldStderr = new System.IO.MemoryStream();
             var key = Guid.NewGuid().ToString("N");
             var completion = new System.Threading.Tasks.TaskCompletionSource<string>();
             try
             {
                 field.SetValue(null, old);
+                output.SetValue(null, new System.IO.StreamReader(oldStdout));
+                error.SetValue(null, new System.IO.StreamReader(oldStderr));
                 type.GetMethod("RetireBridge", flags).Invoke(null, new object[] { old });
                 Assert.That(field.GetValue(null), Is.Null);
+                Assert.That(oldStdout.CanRead, Is.False);
+                Assert.That(oldStderr.CanRead, Is.False);
                 field.SetValue(null, next);
                 Assert.That(pending.TryAdd(key, completion), Is.True);
                 var before = (string)type.GetMethod("StandardErrorSnapshot", flags).Invoke(null, null);
                 type.GetMethod("HandleBridgeOutput", flags).Invoke(null,
                     new object[] { old, "{\"requestId\":\"" + key + "\"}" });
-                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old, "retired fixture stderr" });
+                type.GetMethod("HandleBridgeError", flags).Invoke(null, new object[] { old });
                 type.GetMethod("HandleBridgeExit", flags).Invoke(null, new object[] { old });
                 TeamForgeHostFlow.MarkUnexpectedBridgeExit(old);
                 Assert.That(field.GetValue(null), Is.SameAs(next));
@@ -1320,6 +1330,10 @@ namespace EunSung.TeamForge.Tests
                 pending.TryRemove(key, out _);
                 field.SetValue(null, previous);
                 runtime.SetValue(null, previousRuntime);
+                output.SetValue(null, previousOutput);
+                error.SetValue(null, previousError);
+                oldStdout.Dispose();
+                oldStderr.Dispose();
                 old.Dispose();
                 next.Dispose();
             }
