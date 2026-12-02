@@ -19,6 +19,13 @@ on:
       - 'scripts/verify-launcher.mjs'
       - 'scripts/verify-wp4-launcher.mjs'
       - 'scripts/validate-public-source.mjs'
+      - 'scripts/test-windows-package.ps1'
+      - 'scripts/build-runtime-bundle.mjs'
+      - 'scripts/build-launcher.mjs'
+      - 'scripts/stage-release.mjs'
+      - 'server/src/host-recovery-cli.mjs'
+      - 'server/src/forward-transition-recovery-cli.mjs'
+      - 'project-peer/test/guest-transition-inspection.test.mjs'
       - 'launcher/tests/TeamForge.Launcher.Core.Tests/**'
 
 permissions:
@@ -29,6 +36,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pull-request-package-windows:
+    name: Fresh PR ZIP and packaged Host recovery / Windows
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+
+    steps:
+      - name: Checkout candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read candidate tool versions
+        id: contract
+        shell: pwsh
+        run: |
+          $contract = Get-Content -Raw -LiteralPath 'release-contract.json' | ConvertFrom-Json
+          "node=$($contract.node.version)" >> $env:GITHUB_OUTPUT
+          "dotnet=$($contract.dotnet.testedSdk)" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.contract.outputs.node }}
+          package-manager-cache: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ steps.contract.outputs.dotnet }}
+
+      - name: Build ZIP, extract into a fresh directory, and run bundled recovery
+        shell: pwsh
+        run: ./scripts/test-windows-package.ps1
+
+      - name: Upload packaged validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-pr-package-evidence
+          path: test-results/windows-pr-package
+          if-no-files-found: warn
+
   exact-release-windows:
     name: Exact Release ZIP / Windows
     if: github.event_name != 'pull_request'

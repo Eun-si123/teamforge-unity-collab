@@ -2068,15 +2068,22 @@ for(const side of ["candidate","previous"]){
   });
 }
 
+const packagedBackend = process.env.TEAMFORGE_TEST_PACKAGED_BACKEND;
+if (packagedBackend !== undefined) {
+  assert.ok(path.isAbsolute(packagedBackend), "The packaged backend test path must be absolute.");
+}
+
 test("shipped backend layout exposes Host inspection and explicit reconciliation without source scripts",{timeout:30000},async t=>{
   const f=await reconciliationFixture(t,{forwardFence:true,runtimeLayout:true});
-  const root=path.join(f.f.root,"isolated-runtime","backend");
-  const source=fileURLToPath(new URL("../..",import.meta.url));
-  for(const relative of ["server/src","server/package.json","server/node_modules/ws",
-    "project-peer/src","project-peer/package.json","project-peer/node_modules/ws"]){
-    const dest=path.join(root,relative);
-    await mkdir(path.dirname(dest),{recursive:true});
-    await cp(path.join(source,relative),dest,{recursive:true});
+  const root=packagedBackend??path.join(f.f.root,"isolated-runtime","backend");
+  if (!packagedBackend) {
+    const source=fileURLToPath(new URL("../..",import.meta.url));
+    for(const relative of ["server/src","server/package.json","server/node_modules/ws",
+      "project-peer/src","project-peer/package.json","project-peer/node_modules/ws"]){
+      const dest=path.join(root,relative);
+      await mkdir(path.dirname(dest),{recursive:true});
+      await cp(path.join(source,relative),dest,{recursive:true});
+    }
   }
   const runtimeCli=path.join(root,"server","src","host-recovery-cli.mjs");
   const journal=f.store.listProjectTransitionJournals()[0];
@@ -2135,7 +2142,9 @@ test("packaged Host entry inspects and explicitly releases an archived forward f
   const archive=f.store.readFinalizedProjectTransition(journal.transitionId);
   const selected=f.store.load(f.scope);
   f.store.close();
-  const cli=fileURLToPath(new URL("../../server/src/host-recovery-cli.mjs",import.meta.url));
+  const cli=packagedBackend
+    ? path.join(packagedBackend,"server","src","host-recovery-cli.mjs")
+    : fileURLToPath(new URL("../../server/src/host-recovery-cli.mjs",import.meta.url));
   const run=(...args)=>spawnSync(process.execPath,[cli,...args],{encoding:"utf8",timeout:10000});
   const root=f.options.managedRoot,uuid=f.request.projectUuid;
   const observe=()=>run("inspect-forward",root,uuid);
