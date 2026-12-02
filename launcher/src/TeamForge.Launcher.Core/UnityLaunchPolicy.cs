@@ -91,6 +91,7 @@ public static partial class UnityLaunchPolicy
 {
     private const long MaximumProjectVersionBytes = 16 * 1024;
     private const long MaximumHandoffBytes = 64 * 1024;
+    internal const int MaximumVersionProbePipeBytes = 64 * 1024;
     private const int MaximumAuthenticationTokenLength = 8 * 1024;
     private const long MaximumHandoffFutureSkewMilliseconds = 5 * 60 * 1000;
     public const string GuestAuthenticationEnvironmentVariable = "TEAMFORGE_GUEST_AUTHENTICATION_TOKEN";
@@ -338,7 +339,8 @@ public static partial class UnityLaunchPolicy
         string editor, string requiredVersion, ProcessStartInfo info, TimeSpan deadline, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var outputLimit = new CancellationTokenSource();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, outputLimit.Token);
         timeout.CancelAfter(deadline);
         using var process = new Process { StartInfo = info };
         if (!process.Start())
@@ -348,8 +350,8 @@ public static partial class UnityLaunchPolicy
 
         using var stdout = process.StandardOutput;
         using var stderr = process.StandardError;
-        var stdoutTask = stdout.ReadToEndAsync(timeout.Token);
-        var stderrTask = stderr.ReadToEndAsync(timeout.Token);
+        var stdoutTask = ReadVersionOutputAsync(stdout, outputLimit, timeout.Token);
+        var stderrTask = ReadVersionOutputAsync(stderr, outputLimit, timeout.Token);
         var completion = Task.WhenAll(process.WaitForExitAsync(timeout.Token), stdoutTask, stderrTask);
         try
         {
@@ -372,13 +374,15 @@ public static partial class UnityLaunchPolicy
                 try { await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException)
                 {
-                    throw new IOException("The Unity version probe timed out and its process exit could not be confirmed.");
+                    throw new IOException("The Unity version probe stopped and its process exit could not be confirmed.");
                 }
             }
 
             // Do not discover or kill unrelated processes after the parent exits.
             // The redirected local readers are disposed on return.
             cancellationToken.ThrowIfCancellationRequested();
+            if (outputLimit.IsCancellationRequested)
+                throw new InvalidDataException("The selected Unity Editor returned more than 64 KiB on a version probe output stream.");
             throw new TimeoutException("The selected Unity Editor did not report its version in time.");
         }
 
@@ -389,6 +393,28 @@ public static partial class UnityLaunchPolicy
         }
 
         return new VerifiedUnityEditor(editor, requiredVersion);
+    }
+
+    private static async Task<string> ReadVersionOutputAsync(StreamReader output, CancellationTokenSource outputLimit,
+        CancellationToken cancellationToken)
+    {
+        var buffer = new byte[MaximumVersionProbePipeBytes + 1];
+        var length = 0;
+        int count;
+        while ((count = await output.BaseStream.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false)) != 0)
+        {
+            length += count;
+            if (length > MaximumVersionProbePipeBytes)
+            {
+                // Wake the parent even if the other pipe or child is still open.
+                outputLimit.Cancel();
+                return string.Empty;
+            }
+        }
+
+        using var captured = new MemoryStream(buffer, 0, length, writable: false);
+        using var reader = new StreamReader(captured, output.CurrentEncoding, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     public static ProcessStartInfo CreateUnityVersionProbeStartInfo(string verifiedEditorPath)

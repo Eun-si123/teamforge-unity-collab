@@ -12,7 +12,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { DOWNLOAD_STATES, PRODUCT_VERSION, SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
+import {
+  DOWNLOAD_STATES, PRODUCT_VERSION, SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN,
+} from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
@@ -20,6 +22,7 @@ import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
+import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -35,7 +38,7 @@ const CURRENT_POINTER_KEYS = Object.freeze([
   "publisherKeyId",
   "schemaVersion",
 ]);
-const MAXIMUM_METADATA_BYTES = 2_097_152;
+const MATERIALIZATION_PROGRESS_INTERVAL_MS = 100;
 
 function sameCurrentPointer(expected, actual) {
   if (expected === null || actual === null) return expected === actual;
@@ -109,6 +112,13 @@ function safeProjectDirectory(root, relativePath) {
   return destination;
 }
 
+function rethrowStagedPathError(error) {
+  if (error.code === "ENAMETOOLONG") {
+    fail("project_destination_name_too_long", "A Project path exceeds the destination filesystem's name or path length limit.");
+  }
+  throw error;
+}
+
 async function writeJsonAtomic(destination, value, { flush = false } = {}) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.tmp`;
@@ -133,7 +143,7 @@ async function exists(destination) {
   }
 }
 
-async function readBoundedRegular(destination, maximumBytes = MAXIMUM_METADATA_BYTES, { singleLink = false } = {}) {
+async function readBoundedRegular(destination, maximumBytes = SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, { singleLink = false } = {}) {
   let information;
   try {
     information = await lstat(destination, { bigint: true });
@@ -205,6 +215,7 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
   if (intent?.schemaVersion !== 1 || intent.descriptorHash !== descriptor.descriptorHash ||
       intent.manifestHash !== descriptor.manifestHash || intent.baselineRevision !== descriptor.baselineRevision ||
       typeof intent.downloadId !== "string" || !UUID_PATTERN.test(intent.downloadId) ||
+      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true) ||
       (intent.previous !== null && (typeof intent.previous !== "object" ||
         Object.keys(intent.previous).length !== CURRENT_POINTER_KEYS.length ||
         CURRENT_POINTER_KEYS.some((key) => !Object.hasOwn(intent.previous, key)))) ||
@@ -222,7 +233,7 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
       await exists(path.join(originalStaging, "project"))) {
     refuseOrphanActive();
   }
-  return intent.downloadId;
+  return intent;
 }
 
 async function assertSafeTree(root, maximumEntries = 1_000_000) {
@@ -413,16 +424,24 @@ export class ManagedProjectStore {
     });
   }
 
-  async #materialize(projectPath, manifest, signal) {
+  async #materialize(projectPath, manifest, signal, onActivationProgress) {
+    const totalFiles = manifest.files.length;
+    let completedFiles = 0;
+    let lastReport = performance.now();
+    onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
     throwIfDownloadCancelled(signal);
-    await mkdir(projectPath, { recursive: false });
-    await mkdir(path.join(projectPath, "Assets"), { recursive: true });
+    await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
+    await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
+    const folderCandidates = assetFolderCandidates(manifest);
+    const assetFolders = [];
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
-      await mkdir(path.dirname(destination), { recursive: true });
-      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644);
+      await mkdir(path.dirname(destination), { recursive: true }).catch(rethrowStagedPathError);
+      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644).catch(rethrowStagedPathError);
       const fileHasher = createHash("sha256");
+      const folder = folderCandidates.get(file.path);
+      const metaParts = folder === undefined ? null : [];
       let position = 0;
       try {
         for (const chunk of file.chunks) {
@@ -430,6 +449,7 @@ export class ManagedProjectStore {
           const bytes = await this.chunkStore.read(chunk.hash, chunk.size);
           throwIfDownloadCancelled(signal);
           fileHasher.update(bytes);
+          metaParts?.push(bytes);
           let written = 0;
           while (written < bytes.length) {
             const result = await handle.write(bytes, written, bytes.length - written, position + written);
@@ -445,10 +465,26 @@ export class ManagedProjectStore {
       if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
         fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
       }
+      if (metaParts && isUnityFolderMetadata(Buffer.concat(metaParts, position))) assetFolders.push(folder);
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
       }
+      completedFiles += 1;
+      if (onActivationProgress) {
+        const now = performance.now();
+        if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
+          lastReport = now;
+          onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+        }
+      }
     }
+    for (const folder of assetFolders) {
+      throwIfDownloadCancelled(signal);
+      const destination = safeProjectDirectory(projectPath, folder);
+      await assertNoRedirectedDirectorySegments(path.dirname(destination));
+      await mkdir(destination).catch(rethrowStagedPathError);
+    }
+    return assetFolders.length > 0;
   }
 
   async #verifyUnityProject(projectPath, descriptor, manifest,
@@ -491,7 +527,7 @@ export class ManagedProjectStore {
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined,
-    onActivationCommitStart = undefined }) {
+    onActivationCommitStart = undefined, onActivationProgress = undefined, requireLaunchableProject = false }) {
     throwIfDownloadCancelled(signal);
     await this.initialize();
     throwIfDownloadCancelled(signal);
@@ -510,7 +546,12 @@ export class ManagedProjectStore {
     throwIfDownloadCancelled(signal);
     assertReviewedCurrent(expectedCurrent, existingCurrent);
     if (existingCurrent?.manifestHash === manifest.manifestHash &&
+        existingCurrent.descriptorHash === descriptor.descriptorHash &&
         existingCurrent.baselineRevision === descriptor.baselineRevision) {
+      if (requireLaunchableProject) {
+        assertReviewedCurrent(existingCurrent, await this.validatedCurrent());
+        throwIfDownloadCancelled(signal);
+      }
       return { state: DOWNLOAD_STATES.Complete, alreadyActive: true, ...existingCurrent };
     }
     // Ordinary activation only moves forward, whether or not a UI review
@@ -521,10 +562,12 @@ export class ManagedProjectStore {
     const activePath = path.join(this.activeRoot, activeName);
     const intentPath = path.join(this.metadataRoot, `activation-${activeName}.json`);
     let orphan;
-    let orphanDownloadId;
+    let orphanIntent;
     if (await exists(activePath)) {
-      orphanDownloadId = await verifyOrphanIntent(intentPath, activePath, this.stagingRoot, descriptor, existingCurrent);
-      orphan = await verifyOrphanActive({ activePath, descriptor, manifest, signal });
+      orphanIntent = await verifyOrphanIntent(intentPath, activePath, this.stagingRoot, descriptor, existingCurrent);
+      orphan = await verifyOrphanActive({
+        activePath, descriptor, manifest, signal, restoredAssetFolders: orphanIntent.restoredAssetFolders,
+      });
     }
     throwIfDownloadCancelled(signal);
 
@@ -538,14 +581,18 @@ export class ManagedProjectStore {
       manifestHash: descriptor.manifestHash,
       sourcePeers,
     });
+    let committedActivation;
     try {
-      if (!orphan) await this.#materialize(stagedProjectPath, manifest, signal);
+      const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal, onActivationProgress);
+      throwIfDownloadCancelled(signal);
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Verifying });
+      throwIfDownloadCancelled(signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
       await this.#verifyUnityProject(verifiedProjectPath, descriptor, manifest, orphan?.readVerifiedMetadata);
-      // A missing package stays a launch-time (validatedCurrent) refusal; a
-      // present but incompatible one must not replace the working Active.
+      // Launcher receives must be ready for handoff before replacing Active.
+      // Standalone transfer can still materialize a Project without TeamForge.
       await assertTeamForgePackageCompatible(verifiedProjectPath, {
-        requirePresent: false,
+        requirePresent: requireLaunchableProject,
         readVerifiedMetadata: orphan?.readVerifiedMetadata,
       });
       throwIfDownloadCancelled(signal);
@@ -586,6 +633,8 @@ export class ManagedProjectStore {
         };
       }
 
+      onActivationProgress?.({ state: DOWNLOAD_STATES.Activating });
+      throwIfDownloadCancelled(signal);
       await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Activating, { downloadId, ...trustSummary });
       // The lock is released by the OS if this process dies, so a killed
       // activation no longer blocks every retry (#648).
@@ -597,10 +646,11 @@ export class ManagedProjectStore {
         assertReviewedCurrent(existingCurrent, lockedCurrent);
         assertNewerThanCurrent(descriptor, lockedCurrent);
         if (orphan) {
-          const originalDownloadId = await verifyOrphanIntent(
+          const lockedIntent = await verifyOrphanIntent(
             intentPath, activePath, this.stagingRoot, descriptor, lockedCurrent,
           );
-          if (originalDownloadId !== orphanDownloadId) refuseOrphanActive();
+          if (lockedIntent.downloadId !== orphanIntent.downloadId ||
+              lockedIntent.restoredAssetFolders !== orphanIntent.restoredAssetFolders) refuseOrphanActive();
           await orphan.checkUnchanged(signal);
         } else {
           if (await exists(activePath)) refuseOrphanActive();
@@ -624,6 +674,7 @@ export class ManagedProjectStore {
               descriptorHash: descriptor.descriptorHash,
               manifestHash: descriptor.manifestHash,
               baselineRevision: descriptor.baselineRevision,
+              ...(restoredAssetFolders ? { restoredAssetFolders: true } : {}),
             }, { flush: true });
           }
           if (await exists(activePath)) refuseOrphanActive();
@@ -645,14 +696,23 @@ export class ManagedProjectStore {
         onActivationCommitStart?.();
         if (!orphan) await rename(stagedProjectPath, activePath);
         await writeJsonAtomic(this.currentPath, pointer);
-        await rm(intentPath, { force: true }).catch(() => {});
+        const warnings = [];
+        committedActivation = { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
+        await rm(intentPath, { force: true }).catch(() => warnings.push("activation_intent_cleanup_failed"));
         await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Complete, {
           downloadId,
           activeRelativePath: pointer.activeRelativePath,
-        });
-        return { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
+        }).catch(() => warnings.push("activation_status_write_failed"));
+        if (warnings.length > 0) committedActivation.warnings = warnings;
+        return committedActivation;
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     } catch (error) {
+      // Only a confirmed pointer rename reaches this result. If releasing the
+      // lock then fails, report cleanup separately from activation itself.
+      if (committedActivation) {
+        (committedActivation.warnings ??= []).push("activation_lock_cleanup_failed");
+        return committedActivation;
+      }
       await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Rejected, {
         downloadId,
         code: error.code ?? "activation_failed",
