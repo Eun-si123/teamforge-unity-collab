@@ -188,4 +188,35 @@ public partial class MainWindow
             FinishUnityOperation(operation);
         }
     }
+
+    private void HostRecovery_Click(object sender,RoutedEventArgs e)
+    {
+        if(!_runtimeReady||_bridge is null||_previewOperation is not null)return;
+        var operation=BeginUnityOperation();
+        if(operation is null)return;
+        HostRecoveryWindow? dialog=null;
+        try
+        {
+            var pins=new RuntimeTrustPins(RuntimePins.ManifestSha256,RuntimePins.LoaderSha256,"0.5.1",1,
+                "backend/project-peer/src/guest-orchestrator-cli.mjs");
+            dialog=new HostRecoveryWindow(pins,operation.Token){Owner=this};
+            using var registration=operation.Token.Register(()=>Dispatcher.BeginInvoke(new Action(()=>dialog.RequestClose())));
+            dialog.ShowDialog();
+        }
+        catch(Exception ex) when(ex is InvalidOperationException or IOException or UnauthorizedAccessException or COMException)
+        {
+            if(!_closing)StatusText.Text="Host recovery window could not open safely.";
+        }
+        finally
+        {
+            if(dialog is not null&&(dialog.FinalizationAttempted||dialog.CleanupUncertain)&&!_closing)
+            {
+                InvalidateReadyProject();
+                InviteTextBox.Clear();
+                ClearFailure();
+                StatusText.Text=dialog.CleanupUncertain?"Host recovery worker exit is uncertain. Keep writers stopped and inspect the recovery state.":"Host recovery was attempted. Use fresh verified startup and invites after checking recovery state.";
+            }
+            FinishUnityOperation(operation);
+        }
+    }
 }

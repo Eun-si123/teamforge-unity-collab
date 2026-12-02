@@ -1030,6 +1030,7 @@ public partial class MainWindow : Window
         ReviewRetainedVersionsButton.IsEnabled = InspectTransitionButton.IsEnabled;
         ReviewReconciliationReceiptButton.IsEnabled = InspectTransitionButton.IsEnabled;
         SelectRecoveryVersionButton.IsEnabled = InspectTransitionButton.IsEnabled;
+        HostRecoveryButton.IsEnabled = interactive && _runtimeReady && !_receiving && _previewOperation is null;
         PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !_pauseCommandPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;

@@ -2,6 +2,12 @@ using System.Text;
 using System.Text.Json;
 using TeamForge.Launcher.Core;
 
+if (args is ["--host-recovery-fixture", var recoveryMode])
+{
+    Environment.ExitCode = await HostRecoveryTests.RunChildAsync(recoveryMode);
+    return;
+}
+
 if (args is ["--bridge-fixture", var bridgeMode])
 {
     Environment.ExitCode = await BridgeClientTests.RunChildAsync(bridgeMode);
@@ -51,6 +57,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
     ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
+    ("M5 Host recovery rejects changed scope, invalid roster and forged permission", HostRecoveryTests.ReviewAsync),
+    ("M5 Host recovery owned process handles EOF, nonzero result and cancellation", HostRecoveryTests.ProcessAsync),
+    ("M5 Host recovery runtime pins and argument boundaries", HostRecoveryTests.RuntimeAsync),
     ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
     ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
     ("M5 recovery selection review binds Host scope, exact observation and fenced result", TestRecoverySelectionReviewAsync),
@@ -1604,7 +1613,7 @@ sealed class RuntimeFixture : IAsyncDisposable
     public string BridgePath { get; }
     public RuntimeTrustPins Pins { get; }
 
-    public static async Task<RuntimeFixture> CreateAsync()
+    public static async Task<RuntimeFixture> CreateAsync(bool includeHostRecovery = false)
     {
         var baseDirectory = Path.Combine(Path.GetTempPath(), "teamforge-launcher-runtime-tests", Guid.NewGuid().ToString("N"));
         var runtimeRoot = Path.Combine(baseDirectory, "Runtime");
@@ -1618,18 +1627,25 @@ sealed class RuntimeFixture : IAsyncDisposable
         await File.WriteAllTextAsync(loader, "export {};\n");
         var nodeHash = await PathSafety.Sha256FileAsync(node);
         var bridgeHash = await PathSafety.Sha256FileAsync(bridge);
+        var files = new List<object>
+        {
+            new { path = "platforms/win-x64/node.exe", size = new FileInfo(node).Length, sha256 = nodeHash },
+            new { path = "backend/project-peer/src/guest-orchestrator-cli.mjs", size = new FileInfo(bridge).Length, sha256 = bridgeHash },
+        };
+        if (includeHostRecovery)
+        {
+            var worker = Path.Combine(runtimeRoot, "backend", "server", "src", "host-recovery-cli.mjs");
+            Directory.CreateDirectory(Path.GetDirectoryName(worker)!);
+            await File.WriteAllTextAsync(worker, "export {};\n");
+            files.Add(new { path = "backend/server/src/host-recovery-cli.mjs", size = new FileInfo(worker).Length,
+                sha256 = await PathSafety.Sha256FileAsync(worker) });
+        }
         var manifest = new
         {
-            schemaVersion = 1,
-            productVersion = "0.5.1",
-            backendContractVersion = 1,
+            schemaVersion = 1, productVersion = "0.5.1", backendContractVersion = 1,
             guestBridgeRelativePath = "backend/project-peer/src/guest-orchestrator-cli.mjs",
             platforms = new[] { new { id = "win-x64", os = "win32", architecture = "x64", executable = "platforms/win-x64/node.exe", sha256 = nodeHash } },
-            files = new object[]
-            {
-                new { path = "platforms/win-x64/node.exe", size = new FileInfo(node).Length, sha256 = nodeHash },
-                new { path = "backend/project-peer/src/guest-orchestrator-cli.mjs", size = new FileInfo(bridge).Length, sha256 = bridgeHash },
-            },
+            files,
         };
         var manifestPath = Path.Combine(runtimeRoot, "runtime-manifest.json");
         await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifest));

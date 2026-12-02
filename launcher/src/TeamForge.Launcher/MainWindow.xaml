@@ -27,6 +27,9 @@
             </StackPanel>
 
             <StackPanel Grid.Row="1" Margin="0,24,0,0">
+                <Button x:Name="HostRecoveryButton" Content="Host project recovery…" HorizontalAlignment="Left"
+                        Margin="0,0,0,12" Click="HostRecovery_Click" IsEnabled="False"
+                        ToolTip="Offline Host recovery using the verified bundled runtime. Save and close Unity first."/>
                 <TextBlock Text="Host invite" FontWeight="SemiBold" />
                 <TextBox x:Name="InviteTextBox" Margin="0,7,0,8" Height="118" AcceptsReturn="True"
                          TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="65536" TextChanged="Invite_Changed" />

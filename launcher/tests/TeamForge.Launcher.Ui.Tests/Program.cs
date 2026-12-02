@@ -50,6 +50,7 @@ internal static class Program
             ("closing the real App splash cancels startup and retires activation", LauncherStartupTests.ClosingSplashCancelsAppStartup),
             ("real App promotion survives splash retirement and duplicate activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("Host recovery requires explicit folder, stopped writers and reviewed round", HostRecoveryInitialState),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),
@@ -409,6 +410,39 @@ internal static class Program
             Require(input.Password.Length == 0 && PendingCode(window) is null, "Shutdown must retire credential copies.");
             RequireMasked(input);
         });
+    }
+
+    private static void HostRecoveryInitialState()
+    {
+        var pins=new RuntimeTrustPins(new string('a',64),new string('b',64),"0.5.1",1,
+            "backend/project-peer/src/guest-orchestrator-cli.mjs");
+        var window=new HostRecoveryWindow(pins,CancellationToken.None);
+        var closed=false;
+        window.Closed+=(_,_)=>closed=true;
+        window.Show();
+        try
+        {
+            var root=(TextBox)window.FindName("RootBox");
+            var stopped=(CheckBox)window.FindName("StoppedBox");
+            var inspect=(Button)window.FindName("InspectButton");
+            var start=(Button)window.FindName("StartButton");
+            var export=(Button)window.FindName("ExportButton");
+            var finalize=(Button)window.FindName("FinalizeButton");
+            if(root.Text.Length!=0||inspect.IsEnabled||start.IsEnabled||export.IsEnabled||finalize.IsEnabled)
+                throw new InvalidOperationException("Unreviewed Host recovery controls must remain disabled.");
+            stopped.IsChecked=true;
+            if(inspect.IsEnabled||start.IsEnabled||finalize.IsEnabled)
+                throw new InvalidOperationException("Stopping writers alone must not enable recovery.");
+            if(window.FinalizationAttempted||window.CleanupUncertain)
+                throw new InvalidOperationException("Opening recovery cannot mutate a project.");
+        }
+        finally
+        {
+            window.Close();
+            var deadline=DateTime.UtcNow.AddSeconds(3);
+            while(!closed&&DateTime.UtcNow<deadline)Pump();
+            if(!closed)throw new InvalidOperationException("Recovery window did not finish closing.");
+        }
     }
 
     private static void MainWindowStartupProgress()
