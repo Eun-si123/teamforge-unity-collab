@@ -266,6 +266,69 @@ async function assertNoUpdateWrites(fixture) {
   });
 }
 
+test("Launcher receives an established signed Project alongside a damaged sibling (#678)", async (t) => {
+  const { host, managedRoot, stateRoot, secondSession, metadataRoot } = await updateFixture(t);
+  const guest = new ProjectPeerEngine({ managedRoot });
+  const sibling = await guest.ensureProject({ projectId: "unrelated-project" });
+  const siblingRecord = path.join(guest.metadataRoot(sibling.projectUuid), "project.json");
+  await writeFile(siblingRecord, "{");
+  const invite = JSON.stringify(secondSession.bootstrapInvite);
+  const options = { managedRoot, stateRoot, invite };
+  const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: secondSession.coordinatorFactory });
+  trustDecision(orchestrator, []);
+
+  assert.equal((await orchestrator.inspect(options)).activeRevision, 1);
+  const received = await orchestrator.start(options);
+  assert.equal(received.baselineRevision, 2);
+  assert.equal(await readFile(siblingRecord, "utf8"), "{");
+  await assert.rejects(orchestrator.inspect({ ...options, managedRoot: path.dirname(metadataRoot) }),
+    { code: "destination_is_project_directory" });
+
+  const unrelatedFile = path.join(managedRoot, "unmanaged.txt");
+  await writeFile(unrelatedFile, "user-owned data");
+  await assert.rejects(orchestrator.inspect(options), { code: "destination_contains_unmanaged_content" });
+  await rm(unrelatedFile);
+
+  const unrelatedInvite = createInvite({
+    serverAddress: "http://127.0.0.1:5080", realtimePath: "ws",
+    projectId: "new-project", projectUuid: randomUUID(), sessionId: "session-two",
+    ownerIdentity: generateIdentity("Different synthetic owner"),
+  });
+  await assert.rejects(orchestrator.inspect({ ...options, invite: JSON.stringify(unrelatedInvite) }),
+    { code: "destination_contains_unmanaged_content" });
+
+  await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0" }));
+  assert.equal((await orchestrator.inspect(options)).activeRevision, 2);
+  await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0", projectId: host.projectId }));
+  await assert.rejects(orchestrator.inspect(options), { code: "invite_conflict" });
+  await writeFile(siblingRecord, JSON.stringify(sibling));
+  await writeFile(path.join(metadataRoot, "project.json"), "");
+  await assert.rejects(orchestrator.inspect(options), { code: "invalid_project_metadata" });
+});
+
+test("Launcher refuses a signed revision without TeamForge before replacing the verified Active (#651)", async (t) => {
+  const fixture = await updateFixture(t);
+  const { host, managedRoot, stateRoot, first, currentPath, currentBefore, seeds } = fixture;
+  const packages = path.join(host.sourceRoot, "Packages");
+  await rm(path.join(packages, "com.eunsung.teamforge"), { recursive: true });
+  await writeFile(path.join(packages, "manifest.json"), JSON.stringify({ dependencies: {} }));
+  const publication = await publish(host, 3, "revision with no TeamForge package\n");
+  const session = await sessionFixture(publication, "session-without-package");
+  seeds.push(session.seed);
+  const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: session.coordinatorFactory });
+  const events = [];
+  trustDecision(orchestrator, events);
+  await assert.rejects(orchestrator.start({
+    invite: JSON.stringify(session.bootstrapInvite), managedRoot, stateRoot,
+  }), { code: "active_teamforge_package_missing" });
+  assert.deepEqual(await readFile(currentPath), currentBefore);
+  assert.equal(await readFile(path.join(first.result.activePath, "Assets", "LocalOnly.txt"), "utf8"),
+    "guest's new local asset\n");
+  assert.equal(orchestrator.diagnostics().previousVerifiedActiveAvailable, true);
+  assert.equal(events.some(event => event.state === "Complete"), false);
+  assert.equal((await readdir(path.join(managedRoot, host.projectUuid, "active"))).length, 1);
+});
+
 test("signed Project invite refresh accepts only the same Project UUID and Owner", async () => {
   const root = await temporaryRoot();
   try {

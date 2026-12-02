@@ -162,6 +162,17 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.Retry);
                 AddExistingAction(actions, state);
                 break;
+            case "active_teamforge_package_missing":
+            case "active_teamforge_package_invalid":
+            case "active_teamforge_package_incompatible":
+                title = "The received revision cannot open with TeamForge";
+                message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
+                AddExistingAction(actions, state);
+                break;
+            case "invalid_project_metadata":
+                title = "The local Project identity is damaged or incompatible";
+                message = "Restore that Project's verified backup or select a separate TeamForge Projects folder.";
+                break;
             case "port_conflict":
             case "lifecycle_identity_mismatch":
                 title = "Collaboration service is already using this port";
