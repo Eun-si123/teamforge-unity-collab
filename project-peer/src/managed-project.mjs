@@ -507,7 +507,7 @@ export class ManagedProjectStore {
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined,
-    onActivationCommitStart = undefined }) {
+    onActivationCommitStart = undefined, requireLaunchableProject = false }) {
     throwIfDownloadCancelled(signal);
     await this.initialize();
     throwIfDownloadCancelled(signal);
@@ -528,6 +528,10 @@ export class ManagedProjectStore {
     if (existingCurrent?.manifestHash === manifest.manifestHash &&
         existingCurrent.descriptorHash === descriptor.descriptorHash &&
         existingCurrent.baselineRevision === descriptor.baselineRevision) {
+      if (requireLaunchableProject) {
+        assertReviewedCurrent(existingCurrent, await this.validatedCurrent());
+        throwIfDownloadCancelled(signal);
+      }
       return { state: DOWNLOAD_STATES.Complete, alreadyActive: true, ...existingCurrent };
     }
     // Ordinary activation only moves forward, whether or not a UI review
@@ -562,10 +566,10 @@ export class ManagedProjectStore {
       const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal);
       const verifiedProjectPath = orphan ? activePath : stagedProjectPath;
       await this.#verifyUnityProject(verifiedProjectPath, descriptor, manifest, orphan?.readVerifiedMetadata);
-      // A missing package stays a launch-time (validatedCurrent) refusal; a
-      // present but incompatible one must not replace the working Active.
+      // Launcher receives must be ready for handoff before replacing Active.
+      // Standalone transfer can still materialize a Project without TeamForge.
       await assertTeamForgePackageCompatible(verifiedProjectPath, {
-        requirePresent: false,
+        requirePresent: requireLaunchableProject,
         readVerifiedMetadata: orphan?.readVerifiedMetadata,
       });
       throwIfDownloadCancelled(signal);

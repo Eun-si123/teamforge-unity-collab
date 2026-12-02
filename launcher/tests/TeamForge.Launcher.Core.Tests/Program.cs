@@ -798,6 +798,17 @@ static Task TestWp5RecoveryModelAsync()
     var integrity = RecoveryUx.Resolve("runtime_integrity_failed", new DiagnosticContext());
     Equal("TeamForge Runtime is damaged", integrity.Title);
     True(integrity.Message.Contains("Reinstall", StringComparison.Ordinal));
+
+    var missingPackage = RecoveryUx.Resolve("active_teamforge_package_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(missingPackage.Message.Contains("publish a new revision", StringComparison.Ordinal));
+    True(missingPackage.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
+    True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
+    False(identity.Actions.Contains(RecoveryActionKind.Retry));
     return Task.CompletedTask;
 }
 

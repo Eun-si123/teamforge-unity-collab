@@ -972,6 +972,7 @@ export class ProjectPeerEngine {
     snapshot,
     trustApproval,
     reviewProjectUpdate = undefined,
+    requireLaunchableProject = false,
     host = LEGACY_TRANSFER_DEFAULTS.host,
     port = LEGACY_TRANSFER_DEFAULTS.port,
     advertisedEndpoint = undefined,
@@ -1186,6 +1187,7 @@ export class ProjectPeerEngine {
           return typeof trustApproval === "function" && trustApproval(summary);
         } : trustApproval,
         expectedCurrent,
+        requireLaunchableProject,
         verifyActivationPublication,
         onActivationCommitStart,
         signal,

@@ -29,6 +29,18 @@ const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 const FRIENDLY_ERRORS = Object.freeze({
+  active_teamforge_package_missing: [
+    "The received revision is missing the TeamForge package.",
+    "Ask the Host to include TeamForge and publish a new revision. Keep any previously verified Project.",
+  ],
+  active_teamforge_package_incompatible: [
+    "The received revision uses an incompatible TeamForge package.",
+    "Ask the Host to publish a revision with the TeamForge package matching this Launcher.",
+  ],
+  active_teamforge_package_invalid: [
+    "The received revision has damaged TeamForge package metadata.",
+    "Ask the Host to repair the TeamForge package and publish a new revision.",
+  ],
   access_code_incorrect: [
     "Access code is incorrect.",
     "Enter the access code again and retry.",
@@ -136,6 +148,10 @@ const FRIENDLY_ERRORS = Object.freeze({
   invalid_invite: [
     "Invite is invalid or damaged.",
     "Copy a new invite from the Host.",
+  ],
+  invalid_project_metadata: [
+    "This TeamForge Project's local identity record is damaged or incompatible.",
+    "Restore that Project's verified backup or select a separate Projects folder.",
   ],
   invalid_guest_state_marker: [
     "TeamForge Launcher state is damaged.",
@@ -326,9 +342,10 @@ async function writeGuestHandoff(guestStateRoot, value) {
 
 async function assertManagedRootIsNotProjectDirectory({
   destinationRoot,
-  projectUuid,
+  expectedProject,
   forbiddenRoots,
 }) {
+  const { projectUuid } = expectedProject;
   if (typeof destinationRoot !== "string" || !path.isAbsolute(destinationRoot) ||
       path.basename(path.resolve(destinationRoot)).toLowerCase() !== projectUuid.toLowerCase()) {
     return;
@@ -346,6 +363,7 @@ async function assertManagedRootIsNotProjectDirectory({
   const parentInspection = await inspectGuestDestination({
     destinationRoot: parent,
     forbiddenRoots,
+    expectedProject,
   });
   if (parentInspection.managed) {
     fail(
@@ -447,12 +465,13 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     const parsed = parseGuestInvite(invite);
     await assertManagedRootIsNotProjectDirectory({
       destinationRoot: managedRoot,
-      projectUuid: parsed.projectInvite.projectUuid,
+      expectedProject: parsed.projectInvite,
       forbiddenRoots: this.forbiddenRoots,
     });
     const destination = await inspectGuestDestination({
       destinationRoot: managedRoot,
       forbiddenRoots: this.forbiddenRoots,
+      expectedProject: parsed.projectInvite,
     });
     const existingProject = destination.projects.find((item) =>
       item.projectUuid === parsed.projectInvite.projectUuid);
@@ -567,16 +586,18 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     try {
       await assertManagedRootIsNotProjectDirectory({
         destinationRoot: managedRoot,
-        projectUuid: parsed.projectInvite.projectUuid,
+        expectedProject: parsed.projectInvite,
         forbiddenRoots: this.forbiddenRoots,
       });
       const inspectedDestination = await inspectGuestDestination({
         destinationRoot: managedRoot,
         forbiddenRoots: this.forbiddenRoots,
+        expectedProject: parsed.projectInvite,
       });
       const destination = await prepareGuestDestination({
         destinationRoot: inspectedDestination.destination,
         forbiddenRoots: this.forbiddenRoots,
+        expectedProject: parsed.projectInvite,
       });
       active.managedRoot = destination.destination;
       const state = await prepareGuestStateRoot({
@@ -786,6 +807,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         sessionId: projectInvite.sessionId,
         coordinator,
         signal: active.controller.signal,
+        requireLaunchableProject: true,
         trustApproval: ensureTrust,
         reviewProjectUpdate: active.reviewProjectUpdate ? async ({ current, descriptor, manifest }) => {
           const summary = trustSummaryFromResult({ projectInvite, descriptor, manifest });
