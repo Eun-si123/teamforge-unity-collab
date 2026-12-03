@@ -31,7 +31,7 @@ async function runPublish(args, timeout = 7000) {
   }
 }
 
-test("Publish discovery closes on rejected base, review refusal and failed connection", { timeout: 40000 }, async () => {
+test("Publish discovery closes on success, rejected base, review refusal and failed connection", { timeout: 40000 }, async () => {
   const root = await temporaryRoot("teamforge-discovery-cleanup-");
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger });
   let observer;
@@ -58,12 +58,21 @@ test("Publish discovery closes on rejected base, review refusal and failed conne
       socket.once("close", () => sockets.delete(socket));
     });
 
+    async function assertOnlyObserver(stage) {
+      // Allow the server to observe the WebSocket closing handshake.
+      const deadline = Date.now() + 2000;
+      while (sockets.size && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+      assert.equal(sockets.size, 0, stage + ": Publish socket retained");
+      assert.equal(server.connectionCount, 1, stage + ": only the independent observer remains");
+    }
+
     // An empty registry admits the base, but noninteractive publication must still require review.
     const review = await runPublish(args);
     assert.match(review.stderr, /publish_confirmation_required/);
     assert.equal(review.timedOut, false);
     assert.equal(review.code, 1);
     assert.match(review.stdout, /publishReview/);
+    await assertOnlyObserver("review refusal");
 
     // The remote signed baseline now exists, but the source descriptor is not yet synced.
     await observer.publishBaseline(publication.descriptor);
@@ -71,12 +80,24 @@ test("Publish discovery closes on rejected base, review refusal and failed conne
     assert.match(refused.stderr, /owner_sync_required/);
     assert.equal(refused.timedOut, false, "CLI failed to exit after base rejection");
     assert.equal(refused.code, 1);
+    await assertOnlyObserver("base rejection");
 
-    // Allow the server to observe the WebSocket closing handshake.
-    const deadline = Date.now() + 2000;
-    while (sockets.size && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
-    assert.equal(sockets.size, 0, "discovery socket retained");
-    assert.equal(server.connectionCount, 1, "only the independent observer remains");
+    // Use an independent project so the successful publish cannot mask the
+    // base-validation failure above with a prior source-descriptor update.
+    const successRoot = path.join(root, "success");
+    await createUnityProject(successRoot, { assetFiles: { "Assets/Work.txt": "success fixture\n" } });
+    const successArgs = [
+      "--project-root", successRoot, "--managed-root", managedRoot,
+      "--project-id", "discovery-cleanup-success", "--session", "editors",
+      "--server", serverAddress, "--realtime-path", endpoint.wsPath,
+      "--host", "127.0.0.1", "--port", "0", "--confirm-publish", "--once",
+    ];
+    const succeeded = await runPublish(successArgs);
+    assert.equal(succeeded.timedOut, false, "CLI failed to exit after successful publish");
+    assert.equal(succeeded.code, 0, succeeded.stderr);
+    assert.match(succeeded.stdout, /"published"\s*:\s*true/);
+
+    await assertOnlyObserver("successful publish");
 
     observer.close();
     observer = null;
