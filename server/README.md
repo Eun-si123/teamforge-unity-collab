@@ -57,9 +57,20 @@ A non-loopback listener requires authentication according to current policy. The
 
 Compose requires a nonempty `TEAMFORGE_AUTH_TOKEN` in the operator's environment or private local environment file. Do not commit or share that file. The published port defaults to IPv4 loopback (`127.0.0.1:5080`); the container itself listens on its internal network. Set `TEAMFORGE_PUBLISH_HOST` to the intended LAN interface only when authenticated LAN access is required. The port can be overridden with `TEAMFORGE_PORT`.
 
-Run `docker compose up --build` from the server directory after configuring the access code. The default Compose service is read-only, drops Linux capabilities and disables privilege escalation; its existing image runs as the non-root node user. Direct source execution on loopback remains available for deliberate unauthenticated local development.
+Run `docker compose up --build` from the server directory after configuring the access code. If building the image directly, use `docker build -f server/Dockerfile .` from the repository root so the required Project Peer modules are available. The Dockerfile-specific allowlist excludes local environment files and dependency installs. The default Compose service is read-only, drops Linux capabilities and disables privilege escalation; its existing image runs as the non-root node user. Direct source execution on loopback remains available for deliberate unauthenticated local development.
 
 This Compose profile is memory-resident. It does not enable Collider admission or durable Session storage. Those features require separately reviewed writable database mounts, an existing managed Project store and correct permissions. Do not use this profile to claim durable restart recovery. Treat resolved Compose configuration and container environment inspection as credential-bearing; do not share their output.
+
+### Optional Compose storage for M4
+
+For M4 durable Sessions without experimental Collider/primitive capabilities, combine the two Compose files. Set `TEAMFORGE_DURABLE_STATE_DIR` to an **existing private writable directory** on local disk and `TEAMFORGE_MANAGED_PROJECT_DIR` to the **existing approved managed Project store**. Use absolute host paths. The container's non-root `node` user needs write access to the state directory (including SQLite's journal/WAL files) and only read/search access to the Project store. The overlay will not create missing host directories or grant permissions.
+
+```sh
+docker compose -f compose.yaml -f compose.durable.yaml up --build
+```
+
+Set the access code just as for the default service. The image still runs non-root, with a read-only root filesystem and loopback publication by default. The Project store is mounted read-only and is not approved or created by starting the service. Keep the same private state directory and approved store for a restart, and never open one database from two running Coordinators. The overlay does not enable experimental features or migrate a database from a different feature profile. To stop and return to in-memory operation, bring down the durable configuration before starting the base service; this does not delete the host database. See [M4 Coordinator restart recovery](#m4-coordinator-restart-recovery).
+
 
 ## Authority / state boundary
 
