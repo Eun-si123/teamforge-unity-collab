@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "vi",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · Vị trí X",
+    "Editor B · Cube X": "Editor B · Cube · Vị trí X",
     "Skip to content": "Chuyển đến nội dung",
     "/ Unity collaboration": "/ Cộng tác Unity",
     "Explore": "Khám phá",
