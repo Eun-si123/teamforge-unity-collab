@@ -8,6 +8,57 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
+        public void SceneSaveAndOpenCallbacksCannotApplyJoinSettingsDuringHostTransitions(TeamForgeHostFlowState blockedState)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This in-memory fixture preserves an existing Host or connection.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var originalState = TeamForgeHostFlow.State;
+            var opened = 0;
+            var committed = 0;
+            Action changeHostState = () => setHostState.Invoke(null, new object[] { blockedState });
+            Func<bool> canContinue = TeamForgeHomeWindow.CanEditConnectionConfiguration;
+            try
+            {
+                Assert.That(TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                    () => false, canContinue, () => opened++, out _, out var failureCode), Is.False);
+                Assert.That(failureCode, Is.EqualTo("scene_open_cancelled"));
+
+                Assert.That(TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                    () => { changeHostState(); return true; }, canContinue, () => opened++, out _, out failureCode),
+                    Is.False, "The Scene must stay closed if Host takes ownership during the save prompt.");
+                Assert.That(failureCode, Is.EqualTo("scene_open_cancelled"));
+                Assert.That(opened, Is.Zero);
+
+                setHostState.Invoke(null, new object[] { originalState });
+                Assert.That(TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                    () => true, canContinue, () => { opened++; changeHostState(); }, out _, out _), Is.True);
+                Assert.That(TeamForgeJoinCode.TryCommitJoinSettings(
+                    canContinue, () => committed++, out _, out failureCode),
+                    Is.False, "A callback during Scene opening must not let a stale join write settings.");
+                Assert.That(failureCode, Is.EqualTo("collaboration_already_connected"));
+                Assert.That(opened, Is.EqualTo(1));
+                Assert.That(committed, Is.Zero);
+
+                setHostState.Invoke(null, new object[] { originalState });
+                Assert.That(TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                    () => true, canContinue, () => opened++, out _, out _), Is.True);
+                Assert.That(TeamForgeJoinCode.TryCommitJoinSettings(
+                    canContinue, () => committed++, out _, out _), Is.True);
+                Assert.That(opened, Is.EqualTo(2));
+                Assert.That(committed, Is.EqualTo(1));
+            }
+            finally
+            {
+                setHostState.Invoke(null, new object[] { originalState });
+            }
+        }
+
+        [TestCase(TeamForgeHostFlowState.Preflighting)]
+        [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
+        [TestCase(TeamForgeHostFlowState.Stopping)]
         public void HomeSessionActionsRespectHostTransitionsAndConfirmation(TeamForgeHostFlowState blockedState)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||

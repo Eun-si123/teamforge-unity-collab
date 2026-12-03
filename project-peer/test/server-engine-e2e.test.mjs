@@ -106,6 +106,70 @@ for (const duringTransfer of [false, true]) {
     }
   });
 }
+test("Guest refreshes a growing inventory on the same Seed and baseline (#668)", { timeout: 15_000 }, async t => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+  let publisher, seed, observer, received;
+  try {
+    const endpoint = await server.start();
+    const projectId = "growing-inventory";
+    const options = suffix => connection(`http://127.0.0.1:${endpoint.port}`, endpoint.wsPath, projectId, suffix);
+    const sourceRoot = path.join(root, "source");
+    const original = "temporarily unavailable signed asset\n";
+    await createUnityProject(sourceRoot, { assetFiles: { "Assets/Growing.txt": original } });
+    const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+    const publication = await host.preparePublication({ projectRoot: sourceRoot, projectId, baselineRevision: 1 });
+    publisher = await host.startSeed({ publication, coordinatorOptions: options("publisher"), publish: true });
+    await publisher.stop();
+    const [{ hash, size }] = publication.manifest.files.find(file => file.path === "Assets/Growing.txt").chunks;
+    const content = await publication.store.read(hash, size);
+    await rm(publication.store.pathForHash(hash));
+    seed = await host.startSeed({ publication, coordinatorOptions: options("partial") });
+    observer = new CoordinatorClient(options("guest"));
+    const initial = await observer.connect();
+    const [partial] = initial.peers;
+    assert.equal(initial.peers.length, 1);
+    assert.equal(partial.completeBaseline, false);
+    assert.equal(partial.availableChunkCount, partial.totalChunkCount - 1);
+
+    const inventories = [];
+    const inventory = DirectTransferClient.prototype.inventory;
+    t.mock.method(DirectTransferClient.prototype, "inventory", async function (...args) {
+      const response = await inventory.apply(this, args);
+      if (this.transferToken !== seed.transferToken) return response;
+      inventories.push(response.chunks.includes(hash));
+      if (inventories.length === 1) {
+        const updated = once(observer, "project_peer_updated", { signal: AbortSignal.timeout(5_000) });
+        void updated.catch(() => {});
+        await publication.store.put(content, hash);
+        const [event] = await updated;
+        assert.equal(event.peer.connectionId, partial.connectionId);
+        const [current] = observer.snapshot.peers.filter(peer => peer.connectionId === partial.connectionId);
+        assert.equal(current.availableChunkCount, partial.totalChunkCount);
+        assert.equal(current.transferToken === partial.transferToken, true, "The same Seed must retain its transfer identity");
+        assert.equal(observer.snapshot.baseline.descriptorHash, initial.baseline.descriptorHash);
+      }
+      return response; // First round still sees the real earlier inventory.
+    });
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+    received = await guest.syncFromSnapshot({
+      projectId, snapshot: initial, coordinator: observer, maxConcurrency: 1, retryRounds: 0,
+      trustApproval: async () => true, signal: t.signal,
+    });
+    assert.deepEqual(inventories, [false, true], "One bounded refresh must discover the newly available chunk");
+    assert.equal(received.descriptor.descriptorHash, initial.baseline.descriptorHash);
+    assert.equal(received.activation.state, "Complete");
+    assert.equal(await readFile(path.join(received.activation.activePath, "Assets/Growing.txt"), "utf8"), original);
+  } finally {
+    observer?.close();
+    await received?.partialServer.stop();
+    await seed?.stop();
+    await publisher?.stop();
+    await server.stop();
+    await cleanup(root);
+  }
+});
+
 test("a verified write wins an older Seed audit and later corruption lowers availability (#675)", async () => {
   const chunks = [{ hash: "a", size: 1 }, { hash: "b", size: 1 }];
   const outstanding = Promise.withResolvers();

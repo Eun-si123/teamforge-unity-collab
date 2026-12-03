@@ -212,7 +212,7 @@ jobs:
           artifactsPath: ${{ steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: TeamForge Unity Realtime Authority E2E${{ matrix.nameSuffix }}
-          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ steps.clone-init.outputs.exportParameters }}
+          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
           useHostNetwork: true
 
       - name: Verify actual WP6 EditMode NUnit execution evidence
@@ -230,9 +230,13 @@ jobs:
         env:
           UNITY_RESULTS_ROOT: ${{ steps.tests.outputs.artifactsPath || steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
         run: |
+          args=()
+          if [ '${{ matrix.editor }}' = '6000.3.21f1' ]; then
+            args+=(--require-automatic-reconnect)
+          fi
           python3 scripts/verify-component-e2e-results.py \
             --results "$UNITY_RESULTS_ROOT/editmode-results.xml" \
-            --evidence test-results/component-e2e --source-sha "$GITHUB_SHA"
+            --evidence test-results/component-e2e --source-sha "$GITHUB_SHA" "${args[@]}"
 
       - name: Require actual production Collider lifecycle Editor and peer evidence
         shell: bash

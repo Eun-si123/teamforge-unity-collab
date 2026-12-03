@@ -129,7 +129,7 @@ function assertUnityWorkflowMatrix(source) {
     assert.equal(scalar(10, "cliVersion", primary), "v0.1.69");
     assert.equal(scalar(10, "node-version"), `'${releaseContract.node.version}'`);
     assert.equal(scalar(10, "customParameters", primary), flow.parameter +
-      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ steps.clone-init.outputs.exportParameters }}" : ""));
+      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
     assert.equal(scalar(10, "projectPath", primary), "unity-project");
     assert.equal(scalar(10, "UNITY_EMAIL", primary), "${{ secrets.UNITY_EMAIL }}");
     assert.equal(scalar(10, "UNITY_PASSWORD", primary), "${{ secrets.UNITY_PASSWORD }}");
@@ -319,7 +319,12 @@ test("production Collider Editor E2E requires its fixture, explicit opt-in and a
   const authority = unityWorkflow.split("  editmode:\n")[1].split("  lock-contention-e2e:\n")[0];
   assert.match(authority, /node server\/scripts\/ci-component-peer\.mjs/u);
   assert.match(authority, /customParameters: -teamforgeCiE2E -teamforgeComponentE2E /u);
-  assert.match(authority, /python3 scripts\/verify-component-e2e-results\.py/u);
+  const evidence = authority.split("      - name: Require actual production Collider Editor and peer evidence")[1]
+    .split("\n      - name:", 1)[0];
+  assert.match(evidence, /python3 scripts\/verify-component-e2e-results\.py/u);
+  assert.match(evidence, /if \[ '\$\{\{ matrix\.editor \}\}' = '6000\.3\.21f1' \]; then\s+args\+=\(--require-automatic-reconnect\)/u);
+  assert.match(evidence, /--source-sha "\$GITHUB_SHA" "\$\{args\[@\]\}"/u);
+  assert.doesNotMatch(evidence, /\n\s+(?:if|continue-on-error):/u);
   assert.match(authority, /test-results\/component-e2e\/peer\.pid/u);
 });
 

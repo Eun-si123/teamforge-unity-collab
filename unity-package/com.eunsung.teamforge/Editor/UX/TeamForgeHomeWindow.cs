@@ -1118,7 +1118,8 @@ namespace EunSung.TeamForge
 
         private void JoinConfirmedCode(string code)
         {
-            if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error, out var failureCode))
+            if (!TeamForgeQuickStartUtility.TryJoinCode(
+                    code, true, CanEditConnectionConfiguration, out var error, out var failureCode))
             {
                 ShowRecovery(failureCode, error);
                 RefreshDoctorNow();
