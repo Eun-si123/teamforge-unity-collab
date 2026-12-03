@@ -55,13 +55,13 @@ try {
         $previousBackend = $env:TEAMFORGE_TEST_PACKAGED_BACKEND
         try {
             $env:TEAMFORGE_TEST_PACKAGED_BACKEND = $backend
-            & $bundledNode --test --test-reporter=tap --test-name-pattern='shipped backend layout|packaged Host entry' $test |
+            & $bundledNode --test --test-reporter=tap --test-name-pattern='offline CLI transfers a Host candidate|shipped backend layout|packaged Host entry' $test |
                 Tee-Object -FilePath $log
         } finally {
             $env:TEAMFORGE_TEST_PACKAGED_BACKEND = $previousBackend
         }
-        if ($LASTEXITCODE -ne 0 -or -not (Select-String -LiteralPath $log -Pattern '^# pass 2$' -Quiet)) {
-            throw 'Both bundled Host recovery scenarios must pass.'
+        if ($LASTEXITCODE -ne 0 -or -not (Select-String -LiteralPath $log -Pattern '^# pass 3$' -Quiet)) {
+            throw 'All three bundled offline recovery and preparation scenarios must pass.'
         }
     } finally {
         Pop-Location

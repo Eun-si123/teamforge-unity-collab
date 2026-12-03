@@ -11,7 +11,7 @@ import {readGuestTrustPin,compareGuestTrustPin} from "./guest-trust.mjs";
 import {assertNoRedirectedDirectorySegments} from "./filesystem-safety.mjs";
 import {readStoredMetadataJson,STORED_DESCRIPTOR_MAX_BYTES,STORED_PROJECT_MAX_BYTES} from "./stored-metadata-reader.mjs";
 import {validateDescriptor} from "./descriptor.mjs";
-import {buildManifest} from "./manifest.mjs";
+import {auditRetainedSavedProject} from "./signed-candidate-content-audit.mjs";
 import {ChunkStore} from "./content-store.mjs";
 import {ManagedProjectStore} from "./managed-project.mjs";
 import {withProcessBoundLock} from "./process-bound-lock.mjs";
@@ -32,22 +32,10 @@ const pin=(descriptor,time)=>({schemaVersion:1,projectUuid:descriptor.projectUui
   activatedAtUnixMs:time});
 const activePin=active=>pin(active.descriptor,active.activatedAtUnixMs);
 const validTime=v=>Number.isSafeInteger(v)&&v>0;
-const budget={bytes:256*1024*1024,chunks:65_536,files:32_768};
-
 async function assertSavedMatches(active,signal){
-  const {manifest,descriptor}=active;
-  if(manifest.totalFiles>budget.files || manifest.totalBytes>budget.bytes ||
-      manifest.totalChunks>budget.chunks) refuse();
-  let bytes=0,chunks=0;
-  const scanned=await buildManifest({projectRoot:active.activePath,
-    projectUuid:descriptor.projectUuid,baselineRevision:descriptor.baselineRevision,
-    chunkSize:manifest.chunkSize,store:{put(buffer){
-      signal?.throwIfAborted();
-      bytes+=buffer.length;chunks++;
-      if(bytes>budget.bytes || chunks>budget.chunks) refuse();
-    }}});
-  signal?.throwIfAborted();
-  if(scanned.manifest.totalFiles>budget.files || scanned.manifestHash!==descriptor.manifestHash)
+  const status=await auditRetainedSavedProject(active,{signal});
+  if(status==="resource_limit") refuse();
+  if(status!=="verified")
     fail("guest_transition_saved_work_review_required",
       "Saved files differ from their signed baseline. Preserve local work and use separate-copy review.");
 }

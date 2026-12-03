@@ -5,12 +5,18 @@
 // This does not promote a Project or promise that files remain present later.
 // No network/Coordinator/ProjectPeerEngine imports: standalone Server safe.
 import { createHash } from "node:crypto";
+import { buildManifest } from "./manifest.mjs";
 
-const DEFAULT_BUDGET = Object.freeze({
+export const OFFLINE_CANDIDATE_BUDGET = Object.freeze({
   maxFiles: 32_768,
   maxBytes: 256 * 1024 * 1024,
   maxChunks: 65_536,
 });
+
+export function fitsOfflineCandidateBudget(manifest, budget = OFFLINE_CANDIDATE_BUDGET) {
+  return manifest.totalFiles <= budget.maxFiles && manifest.totalBytes <= budget.maxBytes &&
+    manifest.totalChunks <= budget.maxChunks;
+}
 
 /**
  * Read each source file in signed manifest order, never buffering a whole
@@ -19,7 +25,7 @@ const DEFAULT_BUDGET = Object.freeze({
  */
 export async function auditSignedCandidateContents(publication, {
   signal,
-  budget = DEFAULT_BUDGET,
+  budget = OFFLINE_CANDIDATE_BUDGET,
 } = {}) {
   const manifest = publication?.manifest;
   if (!Array.isArray(manifest?.files) ||
@@ -28,8 +34,7 @@ export async function auditSignedCandidateContents(publication, {
       typeof publication.store?.read !== "function") {
     throw new TypeError("A previously verified signed Manifest and a checked ChunkStore are required.");
   }
-  if (manifest.totalFiles > budget.maxFiles || manifest.totalBytes > budget.maxBytes ||
-      manifest.totalChunks > budget.maxChunks) {
+  if (!fitsOfflineCandidateBudget(manifest, budget)) {
     // All-or-nothing. Verify no chunks if the requested signed project
     // exceeds limits, so 0/0/0 cannot be misread as an incomplete success.
     return {status:"resource_limit", verifiedFiles:0, verifiedBytes:0, verifiedChunks:0};
@@ -62,4 +67,29 @@ export async function auditSignedCandidateContents(publication, {
       verifiedChunks !== manifest.totalChunks)
     throw new Error("Signed candidate inventory totals do not match the verified content.");
   return {status:"verified", verifiedFiles, verifiedBytes, verifiedChunks};
+}
+
+// Rehash the mutable saved tree with the same budget used for signed offline
+// candidates. The read-only sink keeps even added or changed files out of the cache.
+export async function auditRetainedSavedProject({ activePath, descriptor, manifest }, { signal } = {}) {
+  if (!fitsOfflineCandidateBudget(manifest)) return "resource_limit";
+  let bytes = 0;
+  let chunks = 0;
+  const limit = new Error("Offline saved Project audit exceeded its content budget.");
+  try {
+    const scanned = await buildManifest({ projectRoot: activePath,
+      projectUuid: descriptor.projectUuid, baselineRevision: descriptor.baselineRevision,
+      chunkSize: manifest.chunkSize, store: { put(buffer) {
+        signal?.throwIfAborted();
+        bytes += buffer.length;
+        chunks += 1;
+        if (bytes > OFFLINE_CANDIDATE_BUDGET.maxBytes || chunks > OFFLINE_CANDIDATE_BUDGET.maxChunks) throw limit;
+      } } });
+    signal?.throwIfAborted();
+    if (!fitsOfflineCandidateBudget(scanned.manifest)) return "resource_limit";
+    return scanned.manifestHash === descriptor.manifestHash ? "verified" : "saved_files_differ";
+  } catch (error) {
+    if (error === limit) return "resource_limit";
+    throw error;
+  }
 }
