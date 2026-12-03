@@ -100,6 +100,7 @@
   const start = document.getElementById('loadDemo');
   start.addEventListener('click', async () => {
     if (start.disabled) return;
+    const restoreLaunchFocus = document.activeElement === start;
     endDrag();
     start.disabled = true;
     start.setAttribute('aria-busy', 'true');
@@ -117,11 +118,12 @@
         document.head.append(sheet);
       });
       const enhancement = await import(new URL('editor-demo-v4.js', assetBase));
-      if (!await enhancement.startEditorDemo()) throw new Error('3D initialization unavailable');
+      if (!await enhancement.startEditorDemo({restoreLaunchFocus})) throw new Error('3D initialization unavailable');
     } catch {
       sheet?.remove();
       start.disabled = false;
       status.textContent = translate('The 3D illustration is unavailable. The lightweight controls and real capture still work.');
+      if (restoreLaunchFocus && document.activeElement === document.body) start.focus({preventScroll:true});
     } finally { start.removeAttribute('aria-busy'); }
   });
 })();
