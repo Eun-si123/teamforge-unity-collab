@@ -1288,35 +1288,63 @@ test("M4 a full durable Session store refuses only the new Session and keeps unr
     objects: [{ objectId: gid(10), name: "capacity", parentObjectId: "", siblingIndex: 0,
       localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }],
   }));
-  // The default store retains 128 Session checkpoints; `a` holds the first.
-  for (let index = 1; index < 128; index++) {
+  // Leave exactly one of the default 128 durable Session slots free.
+  for (let index = 1; index < 127; index++) {
     const filler = await f.connect(`filler-${index}`, { sessionId: `capacity-${index}` });
     const seeded = await seedNewSession(filler);
     assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
     await filler.close();
   }
-  const refused = await f.connect("late-editor", { sessionId: "capacity-overflow" });
-  const result = await seedNewSession(refused);
-  assertRefused(result, /durable_session_capacity/);
+  const candidates = await Promise.all(["capacity-racer-a", "capacity-racer-b"].map(async sessionId =>
+    ({ sessionId, client: await f.connect(sessionId, { sessionId }) })));
+  // Both distinct signed scopes submit their first write without waiting for
+  // the other. No test-controlled interleaving or reduced capacity is needed.
+  const replies = await Promise.all(candidates.map(({ client }) => seedNewSession(client)));
+  const admitted = replies.findIndex(reply => reply.type === "hierarchy_seed_accepted");
+  assert.notEqual(admitted, -1, JSON.stringify(replies));
+  const denied = 1 - admitted;
+  assert.equal(replies[denied].code, "durable_session_capacity", JSON.stringify(replies));
 
-  // The unrelated established Session is still connected and still commits.
-  const initial = await f.join(a, 0);
-  assert.equal(initial.type, "component_snapshot", JSON.stringify(initial));
-  await f.lock(a, gid(10));
-  const moved = await a.request(envelope("transform_update", {
-    operationId: `capacity-move-${++sequence}`, userId: a.userId, sceneId, objectId: gid(10),
-    baseRevision: initial.serverRevision, authorityEpoch: a.ack.authorityEpoch,
-    localPosition: { x: 4, y: 5, z: 6 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
-  }));
-  assert.equal(moved.type, "transform_applied", JSON.stringify(moved));
-  assert.equal(a.frames.some(frame => frame.code === "durable_storage_unavailable"), false);
+  async function moveEstablished(client, baseRevision, x) {
+    const current = await f.join(client, baseRevision);
+    assert.equal(current.type, "component_snapshot", JSON.stringify(current));
+    await f.lock(client, gid(10));
+    const applied = await client.request(envelope("transform_update", {
+      operationId: `capacity-move-${++sequence}`, userId: client.userId, sceneId, objectId: gid(10),
+      baseRevision: current.serverRevision, authorityEpoch: client.ack.authorityEpoch,
+      localPosition: { x, y: 5, z: 6 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+      localScale: { x: 1, y: 1, z: 1 },
+    }));
+    assert.equal(applied.type, "transform_applied", JSON.stringify(applied));
+    assert.equal(client.frames.some(frame => frame.code === "durable_storage_unavailable"), false);
+    return applied;
+  }
+
+  const moved = await moveEstablished(a, 0, 4);
+  await f.restart();
+
+  const again = await f.connect(candidates[denied].client.userId, { sessionId: candidates[denied].sessionId });
+  const refused = await seedNewSession(again);
+  assert.equal(refused.code, "durable_session_capacity", JSON.stringify(refused));
+  const existing = await f.connect(a.userId);
+  assert.equal(existing.ack.durableSessionId, a.ack.durableSessionId);
+  assert.notEqual(existing.ack.authorityEpoch, a.ack.authorityEpoch);
+  const snapshot = await existing.next(frame => frame.type === "transform_snapshot");
+  assert.equal(snapshot.serverRevision, moved.serverRevision);
+  assert.equal(snapshot.transforms.find(row => row.objectId === gid(10))?.localPosition.x, 4);
+  const movedAfterRestart = await moveEstablished(existing, moved.serverRevision, 8);
+  assert.equal(movedAfterRestart.serverRevision, moved.serverRevision + 1);
   await f.stop();
 
   const stored = openDurableSessionStore({ filePath: f.databasePath });
   try {
     assert.equal(stored.loadAll().length, 128);
-    assert.equal(stored.load({ projectId, sessionId: "capacity-overflow", projectUuid }), null);
-    assert.equal(stored.load({ projectId, sessionId: "m3-wire-session", projectUuid }).revision, moved.serverRevision);
+    assert.equal(stored.load({ projectId, sessionId: candidates[denied].sessionId, projectUuid }), null);
+    const won = stored.load({ projectId, sessionId: candidates[admitted].sessionId, projectUuid });
+    assert.ok(won, "the winning scope must retain its checkpoint after restart");
+    const retained = stored.load({ projectId, sessionId: "m3-wire-session", projectUuid });
+    assert.equal(retained.revision, movedAfterRestart.serverRevision);
+    assert.equal(retained.checkpoint.lineageId, a.ack.durableSessionId);
   } finally {
     stored.close();
   }
