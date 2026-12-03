@@ -14,6 +14,12 @@
       "fieldEvidence": ["docs/STATUS.md"]
     },
     {
+      "id": "editor-receive-budget-policy",
+      "source": ["server/src/config.mjs", "server/src/policy-profile.mjs", "unity-package/com.eunsung.teamforge/Editor/Transport/ClientWebSocketTransport.cs"],
+      "regressions": ["server/test/policy-profile.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
       "id": "direct-project-transfer",
       "source": ["project-peer/src/direct-transfer-client.mjs", "project-peer/src/content-store.mjs"],
       "regressions": ["project-peer/test/direct-transfer.test.mjs", "project-peer/test/content-store.test.mjs"],
