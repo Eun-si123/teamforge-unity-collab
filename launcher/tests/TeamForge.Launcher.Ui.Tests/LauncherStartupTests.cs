@@ -11,10 +11,12 @@ internal static class LauncherStartupTests
 {
     private const string ChildModeVariable = "TEAMFORGE_STARTUP_TEST_MODE";
     private const string ChildScopeVariable = "TEAMFORGE_STARTUP_TEST_SCOPE";
+    private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     internal static bool IsAppChild => Environment.GetEnvironmentVariable(ChildModeVariable) is not null;
 
     internal static void ClosingSplashCancelsAppStartup() => RunIsolatedApp("cancel");
     internal static void AppPromotionAndDuplicateActivation() => RunIsolatedApp("promote");
+    internal static void ActivationDuringMainWindowCleanup() => RunIsolatedApp("closing");
 
     internal static int RunAppChild(string[] args)
     {
@@ -23,7 +25,7 @@ internal static class LauncherStartupTests
             Require(args.Length == 0, "The actual App must receive no fixture arguments.");
             var mode = Environment.GetEnvironmentVariable(ChildModeVariable);
             var scope = Environment.GetEnvironmentVariable(ChildScopeVariable);
-            Require(mode is "cancel" or "promote", "Unknown startup fixture mode.");
+            Require(mode is "cancel" or "promote" or "closing", "Unknown startup fixture mode.");
             Require(!string.IsNullOrEmpty(scope), "Startup fixture scope is missing.");
             Environment.SetEnvironmentVariable(ChildModeVariable, null);
             Environment.SetEnvironmentVariable(ChildScopeVariable, null);
@@ -75,7 +77,6 @@ internal static class LauncherStartupTests
             Require(process.WaitForExit(8000), "Actual App did not finish exiting.");
             Require(Task.WaitAll(new Task[] { output, error }, TimeSpan.FromSeconds(3)),
                 "Startup child output did not close after exit.");
-            Require(process.ExitCode == 0, "Actual App startup fixture reported failure.");
             Require(string.IsNullOrWhiteSpace(error.GetAwaiter().GetResult()), "Startup child wrote unexpected error output.");
             using var result = JsonDocument.Parse(output.GetAwaiter().GetResult());
             var summary = result.RootElement;
@@ -83,7 +84,10 @@ internal static class LauncherStartupTests
             Require(summary.GetProperty("callbackFailures").GetInt32() == 0, "A WPF callback failed during startup.");
             Require(summary.GetProperty("created").GetInt32() == (mode == "cancel" ? 0 : 1),
                 "The actual App created an unexpected number of main windows.");
-            Require(summary.GetProperty("observed").GetBoolean(), "The intended App lifecycle was not exercised.");
+            Require(summary.GetProperty("observed").GetBoolean(), mode == "closing"
+                ? "A queued activation restored the minimized Launcher during cleanup."
+                : "The intended App lifecycle was not exercised.");
+            Require(process.ExitCode == 0, "Actual App startup fixture reported failure.");
         }
         finally
         {
@@ -109,8 +113,10 @@ internal static class LauncherStartupTests
         app = new App(scope, () =>
         {
             created++;
-            // A real App owns these ordinary WPF windows. Never construct the
-            // production MainWindow, verify a Runtime or read user settings.
+            if (mode == "closing")
+                return CreateClosingWindow(app, signals, ignored => observed = ignored);
+
+            // The other startup modes use ordinary WPF windows without a Runtime.
             var window = new Window
             {
                 Title = "TeamForge isolated startup fixture",
@@ -154,8 +160,7 @@ internal static class LauncherStartupTests
                                 // Deliver an already-queued activation after the
                                 // native close but before this dispatcher turn unwinds.
                                 window.Close();
-                                typeof(App).GetMethod("ActivateRunningWindow", BindingFlags.Instance | BindingFlags.NonPublic)!
-                                    .Invoke(app, null);
+                                ActivateRunningWindow(app);
                                 Require(!window.IsVisible, "A retired main window was made visible again.");
                             }), DispatcherPriority.Background);
                     }, null, Timeout.Infinite, executeOnlyOnce: true);
@@ -186,8 +191,7 @@ internal static class LauncherStartupTests
                     splash.Close();
                     // A previously queued activation can run before dispatcher
                     // shutdown begins. Exercise the real callback at that point.
-                    typeof(App).GetMethod("ActivateRunningWindow", BindingFlags.Instance | BindingFlags.NonPublic)!
-                        .Invoke(app, null);
+                    ActivateRunningWindow(app);
                     observed = true;
                 }), DispatcherPriority.Input);
             };
@@ -221,6 +225,40 @@ internal static class LauncherStartupTests
         return exitCode == 0 && callbackFailures == 0 && observed && !exitHandshakeFailed
             && created == (mode == "cancel" ? 0 : 1) ? 0 : 1;
     }
+
+    private static MainWindow CreateClosingWindow(App app, StartupSignals signals, Action<bool> recordIgnored)
+    {
+        var window = new MainWindow { ShowInTaskbar = false };
+        // Keep native window lifecycle and cleanup, without starting the bundled Runtime.
+        var loaded = typeof(MainWindow).GetMethod("Window_Loaded", PrivateInstance)!
+            .CreateDelegate<RoutedEventHandler>(window);
+        window.Loaded -= loaded;
+        var started = false;
+        window.ContentRendered += (_, _) =>
+        {
+            if (started) return;
+            started = true;
+            Require(ReferenceEquals(app.MainWindow, window), "The Launcher window was not promoted.");
+            var operation = typeof(MainWindow).GetMethod("BeginUnityOperation", PrivateInstance)!.Invoke(window, null)
+                ?? throw new InvalidOperationException("The fixture could not hold window cleanup.");
+            window.WindowState = WindowState.Minimized;
+            window.Close();
+            Require(window.IsVisible && window.Content is UIElement { IsEnabled: false },
+                "The first Launcher close must leave its native window waiting for cleanup.");
+            signals.Ready.Set();
+            Require(signals.Proceed.WaitOne(TimeSpan.FromSeconds(10)), "Parent did not signal duplicate activation.");
+
+            // Deliver the production callback at a deterministic point before
+            // the pending operation can finish and the final native close is queued.
+            ActivateRunningWindow(app);
+            recordIgnored(window.WindowState == WindowState.Minimized);
+            typeof(MainWindow).GetMethod("FinishUnityOperation", PrivateInstance)!.Invoke(window, [operation]);
+        };
+        return window;
+    }
+
+    private static void ActivateRunningWindow(App app) =>
+        typeof(App).GetMethod("ActivateRunningWindow", PrivateInstance)!.Invoke(app, null);
 
     private sealed class StartupSignals : IDisposable
     {
