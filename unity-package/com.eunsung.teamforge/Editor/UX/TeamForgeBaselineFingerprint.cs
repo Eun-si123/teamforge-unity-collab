@@ -74,6 +74,14 @@ namespace EunSung.TeamForge
             TeamForgeSceneBaseline expected,
             bool allowOpenExpectedScene,
             out string error,
+            out string failureCode) =>
+            TryValidateLocalScene(expected, allowOpenExpectedScene, null, out error, out failureCode);
+
+        internal static bool TryValidateLocalScene(
+            TeamForgeSceneBaseline expected,
+            bool allowOpenExpectedScene,
+            Func<bool> canOpenScene,
+            out string error,
             out string failureCode)
         {
             failureCode = string.Empty;
@@ -142,17 +150,39 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            return TryOpenExpectedScene(
+                EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo,
+                canOpenScene,
+                () => EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single),
+                out error, out failureCode);
+        }
+
+        internal static bool TryOpenExpectedScene(
+            Func<bool> confirmSceneSave,
+            Func<bool> canOpenScene,
+            Action openScene,
+            out string error,
+            out string failureCode)
+        {
+            if (!confirmSceneSave())
             {
                 error = "Join cancelled while handling unsaved Scene changes.";
                 failureCode = "scene_open_cancelled";
                 return false;
             }
 
+            if (canOpenScene != null && !canOpenScene())
+            {
+                error = "Join cancelled because TeamForge started another operation while the Scene save dialog was open.";
+                failureCode = "scene_open_cancelled";
+                return false;
+            }
+
             try
             {
-                EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single);
+                openScene();
                 error = string.Empty;
+                failureCode = string.Empty;
                 return true;
             }
             catch (Exception exception)
