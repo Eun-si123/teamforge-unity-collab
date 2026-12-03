@@ -701,8 +701,13 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
   }
 });
 
-test("a failed parallel download settles workers and emits no writes or progress after rejection", async () => {
+test("a failed parallel download settles workers and emits no writes or progress after rejection", { timeout: 10_000 }, async () => {
   const root = await temporaryRoot();
+  const slowStarted = Promise.withResolvers();
+  const slowAborted = Promise.withResolvers();
+  const releaseSlow = Promise.withResolvers();
+  let outcome;
+  let guard;
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: {
@@ -725,13 +730,20 @@ test("a failed parallel download settles workers and emits no writes or progress
     const progress = [];
     let requestIndex = 0;
     const client = fakeClient(fixture, bytes, {
-      chunk: async (hash) => {
+      chunk: async (hash, _size, signal) => {
         requestIndex += 1;
         if (requestIndex === 1) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          await slowStarted.promise;
           throw new Error("fatal peer failure");
         }
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        signal.addEventListener("abort", slowAborted.resolve, { once: true });
+        slowStarted.resolve();
+        try {
+          // Model a peer that returns valid bytes even after seeing cancellation.
+          await releaseSlow.promise;
+        } finally {
+          signal.removeEventListener("abort", slowAborted.resolve);
+        }
         return bytes.get(hash);
       },
     });
@@ -741,19 +753,36 @@ test("a failed parallel download settles workers and emits no writes or progress
       retryRounds: 0,
       onProgress: (value) => progress.push(value),
     });
-    await assert.rejects(() => downloader.download({
+    let settled = false;
+    outcome = downloader.download({
       manifest: fixture.manifest,
       seeds: [{ id: "only", client }],
       sessionId: "editors",
-    }), { code: "direct_transfer_unavailable" });
-    const writesAtReturn = writes;
+    }).then(
+      () => { settled = true; return null; },
+      (error) => { settled = true; return error; },
+    );
+    await Promise.race([
+      slowAborted.promise,
+      new Promise((_resolve, reject) => {
+        guard = setTimeout(() => reject(new Error("Sibling did not observe cancellation.")), 3_000);
+      }),
+    ]);
+    // Let any already-queued completion run while the sibling remains held.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, "Download rejected before the in-flight worker settled.");
+    releaseSlow.resolve();
+    assert.equal((await outcome)?.code, "direct_transfer_unavailable");
     const progressAtReturn = progress.length;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(writes, writesAtReturn);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(progress.length, progressAtReturn);
     assert.equal(writes, 0);
     assert.equal(await target.has(chunks[0].hash), false);
   } finally {
+    clearTimeout(guard);
+    slowStarted.resolve();
+    releaseSlow.resolve();
+    await outcome;
     await cleanup(root);
   }
 });
