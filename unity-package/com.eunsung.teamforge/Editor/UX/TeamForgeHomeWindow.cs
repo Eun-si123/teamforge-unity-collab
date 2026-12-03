@@ -872,12 +872,14 @@ namespace EunSung.TeamForge
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
                                     TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
-            _joinButton.SetEnabled(!connected && !busy);
+            var configurationEnabled = CanEditConnectionConfiguration();
+            _joinButton.SetEnabled(configurationEnabled);
             if (_inviteCodeField != null)
             {
-                _inviteCodeField.SetEnabled(!connected && !busy);
+                _inviteCodeField.SetEnabled(configurationEnabled);
             }
-            _connectCurrentButton.SetEnabled(!connected && !busy && descriptor != null && !string.IsNullOrWhiteSpace(settings.SessionId));
+            _connectCurrentButton.SetEnabled(configurationEnabled && descriptor != null &&
+                !string.IsNullOrWhiteSpace(settings.SessionId));
             _copyInviteButton.SetEnabled(descriptor != null && !string.IsNullOrWhiteSpace(settings.SessionId));
             _leaveButton.SetEnabled(connected || busy || TeamForgeConnectionService.ConnectionDesired);
             _fixButton.SetEnabled(!busy);
@@ -894,7 +896,6 @@ namespace EunSung.TeamForge
                 _hostAccessCodeField.SetValueWithoutNotify(settings.AuthenticationToken);
             }
             _copyHostAccessCodeButton?.SetEnabled(!string.IsNullOrWhiteSpace(settings.AuthenticationToken));
-            var configurationEnabled = CanEditConnectionConfiguration();
             foreach (var refresh in _configurationRefresh) refresh(configurationEnabled);
             _generateHostAccessCodeButton?.SetEnabled(configurationEnabled);
         }
@@ -1055,12 +1056,12 @@ namespace EunSung.TeamForge
 
         private void JoinInvite()
         {
-            if (TeamForgeConnectionService.ConnectionDesired ||
-                TeamForgeConnectionService.State == TeamForgeConnectionState.Connected)
+            if (!CanEditConnectionConfiguration())
             {
                 EditorUtility.DisplayDialog(
                     "TeamForge",
-                    T("Leave the current session before joining another one.", "다른 세션에 참가하려면 현재 세션에서 먼저 나가세요."),
+                    T("Stop the Host or leave the current session before joining another one.",
+                        "다른 세션에 참가하려면 호스트를 중지하거나 현재 세션에서 먼저 나가세요."),
                     "OK");
                 return;
             }
@@ -1106,15 +1107,17 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (!EditorUtility.DisplayDialog(
+            TryBeginHomeSessionAction(
+                () => EditorUtility.DisplayDialog(
                     T("Join TeamForge Session?", "TeamForge 세션에 참가할까요?"),
                     DescribeInvite(payload),
                     T("Join", "참가"),
-                    T("Cancel", "취소")))
-            {
-                return;
-            }
+                    T("Cancel", "취소")),
+                () => JoinConfirmedCode(code));
+        }
 
+        private void JoinConfirmedCode(string code)
+        {
             if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error, out var failureCode))
             {
                 ShowRecovery(failureCode, error);
@@ -1341,7 +1344,10 @@ namespace EunSung.TeamForge
                 $"호스트: {host}\n프로젝트: {payload.projectId}\n세션: {payload.sessionId}\nScene: {scene}\n서버: {payload.serverAddress}");
         }
 
-        private void ConnectCurrentSession()
+        private void ConnectCurrentSession() =>
+            TryBeginHomeSessionAction(null, ConnectSavedSession);
+
+        private void ConnectSavedSession()
         {
             if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(false, out var error))
             {
@@ -1575,6 +1581,15 @@ namespace EunSung.TeamForge
         internal static bool CanEditConnectionConfiguration() =>
             CanEditConnectionConfiguration(TeamForgeConnectionService.State, TeamForgeConnectionService.ConnectionDesired,
                 TeamForgeHostFlow.State, TeamForgeHostFlow.IsBusy);
+
+        internal static bool TryBeginHomeSessionAction(Func<bool> confirm, Action apply)
+        {
+            if (!CanEditConnectionConfiguration()) return false;
+            // Host and reconnect state can change while the Join confirmation is open.
+            if (confirm != null && (!confirm() || !CanEditConnectionConfiguration())) return false;
+            apply();
+            return true;
+        }
 
         private void TrackConfigurationField(TextField field, Func<string> getter)
         {

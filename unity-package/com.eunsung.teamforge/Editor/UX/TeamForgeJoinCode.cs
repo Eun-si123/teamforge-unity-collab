@@ -284,15 +284,31 @@ namespace EunSung.TeamForge
             }
 
             var settings = TeamForgeConnectionService.Settings;
-            settings.ServerAddress = payload.serverAddress;
-            settings.RealtimePath = payload.realtimePath;
-            settings.ProjectId = payload.projectId;
-            settings.SessionId = payload.sessionId;
+            ApplyAcceptedConnectionTarget(payload, settings);
             settings.SaveSettings();
             TeamForgeInviteCache.Store(payload.sessionId, payload.projectUuid, payload.sceneBaseline, payload.createdUtc);
             TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
             error = string.Empty;
             return true;
+        }
+
+        internal static void ApplyAcceptedConnectionTarget(
+            TeamForgeJoinCodePayload payload, TeamForgeConnectionSettings settings)
+        {
+            var targetChanged = !string.Equals(settings.ServerAddress, payload.serverAddress, StringComparison.Ordinal) ||
+                !string.Equals(settings.RealtimePath, payload.realtimePath, StringComparison.Ordinal) ||
+                !string.Equals(settings.ProjectId, payload.projectId, StringComparison.Ordinal) ||
+                !string.Equals(settings.SessionId, payload.sessionId, StringComparison.Ordinal);
+            // A successful target change ends the ordinary Launcher credential's
+            // lifetime. Merely hiding it could make it usable after a later switch back.
+            // Explicit Test Lab overrides retain their separately managed lifetime.
+            if (targetChanged && !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride)
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+
+            settings.ServerAddress = payload.serverAddress;
+            settings.RealtimePath = payload.realtimePath;
+            settings.ProjectId = payload.projectId;
+            settings.SessionId = payload.sessionId;
         }
 
         public static string Describe(TeamForgeJoinCodePayload payload)
