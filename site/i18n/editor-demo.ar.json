@@ -178,7 +178,7 @@
   "patterns": [
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "\u2066Editor A ↔ Editor B · Cube\u2069 · الموضع X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }
