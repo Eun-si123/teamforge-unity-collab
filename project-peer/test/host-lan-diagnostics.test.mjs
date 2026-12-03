@@ -37,6 +37,22 @@ test("Windows Host LAN scripts inspect exact mocked interfaces and firewall scop
         public static System.Diagnostics.ProcessStartInfo StartInfo(string system, bool elevated, bool readOnly) {
           return TeamForgeWindowsFirewall.BuildPowerShellStartInfo(system, "exit 0", elevated, readOnly);
         }
+        public static string TestElevatedStartFailure(string system, int nativeError) {
+          var info = StartInfo(system, true, false);
+          if (info == null || !info.UseShellExecute || info.Verb != "runas") {
+            throw new System.InvalidOperationException("Fixture requires the actual elevated launch configuration.");
+          }
+          int attempts = 0;
+          var ran = TeamForgeWindowsFirewall.TryRunPowerShellProcess(info, 120000, candidate => {
+            attempts++;
+            if (!object.ReferenceEquals(candidate, info)) throw new System.InvalidOperationException("Launch configuration was replaced.");
+            throw new System.ComponentModel.Win32Exception(nativeError);
+          }, out int exitCode, out string error);
+          if (ran || exitCode != -1 || attempts != 1) {
+            throw new System.InvalidOperationException("Start failure must stop without a child, result, or retry.");
+          }
+          return error;
+        }
       }
     }\n`);
     await writeFile(driver, fixtureScript);
@@ -49,6 +65,7 @@ test("Windows Host LAN scripts inspect exact mocked interfaces and firewall scop
     ], { timeout: 115_000, maxBuffer: 1024 * 1024, windowsHide: true });
     assert.match(stdout, /RESULT 28 mocked script cases passed/u);
     assert.match(stdout, /RESULT trusted PowerShell start-info checks passed/u);
+    assert.match(stdout, /RESULT UAC cancellation and other start failures distinguished/u);
     // The fixture substitutes every queried cmdlet before executing generated
     // scripts in child PowerShell processes. No real firewall or network state
     // is queried, changed, or used as physical-connectivity evidence.
@@ -78,6 +95,17 @@ foreach ($bad in @('', 'relative', (Join-Path ([IO.Path]::GetTempPath()) ([guid]
     if ($null -ne [EunSung.TeamForge.LanProbeFixture]::StartInfo($bad, $true, $false)) { throw 'Missing system executable was accepted' }
 }
 Write-Output 'RESULT trusted PowerShell start-info checks passed'
+# Exercise the production start boundary with synthetic Win32 outcomes, never
+# invoking PowerShell through runas or changing any firewall rules.
+$mockSystem = Join-Path ([IO.Path]::GetDirectoryName($Stub)) 'system-fixture'
+$mockExe = Join-Path $mockSystem 'WindowsPowerShell/v1.0/powershell.exe'
+[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($mockExe)) | Out-Null
+[IO.File]::WriteAllText($mockExe, '')
+$cancelled = [EunSung.TeamForge.LanProbeFixture]::TestElevatedStartFailure($mockSystem, 1223)
+$denied = [EunSung.TeamForge.LanProbeFixture]::TestElevatedStartFailure($mockSystem, 5)
+if ($cancelled -ne 'Administrator approval was cancelled. No TeamForge firewall rule was changed.') { throw 'UAC cancellation was not identified' }
+if ($denied -ne 'Windows Firewall command failed (Win32Exception).') { throw 'Other start failure was mistaken for cancellation' }
+Write-Output 'RESULT UAC cancellation and other start failures distinguished'
 $profile = [EunSung.TeamForge.LanProbeFixture]::Profile()
 $rules = [EunSung.TeamForge.LanProbeFixture]::Rules()
 $unbound = [EunSung.TeamForge.LanProbeFixture]::UnboundSeed()

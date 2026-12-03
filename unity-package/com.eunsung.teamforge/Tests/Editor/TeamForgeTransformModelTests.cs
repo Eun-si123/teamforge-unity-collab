@@ -246,7 +246,18 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void SavedBaselineLogicalAliasesCanonicalizeForTrackingLockAndTransform()
+        public void SavedBaselineLogicalAliasesCanonicalizeForTrackingLockAndTransform() =>
+            RunSavedBaselineRecordingFixture(checkProtectedConflict: false);
+
+        [Test]
+        public void ProtectedConflictDoesNotDispatchLockOrTransformAfterHierarchyReconciliation()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("This fixture preserves an active collaboration connection.");
+            RunSavedBaselineRecordingFixture(checkProtectedConflict: true);
+        }
+
+        private static void RunSavedBaselineRecordingFixture(bool checkProtectedConflict)
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -360,6 +371,10 @@ namespace EunSung.TeamForge.Tests
                 var update = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(updateJson);
                 Assert.That(update.type, Is.EqualTo("transform_update"));
                 Assert.That(update.objectId, Is.EqualTo(childGlobalId));
+
+                if (checkProtectedConflict)
+                    AssertProtectedConflictDoesNotDispatch(sceneId, childGlobalId, parentGlobalId,
+                        child, recorder, serviceType, trySendMethod);
             }
             finally
             {
@@ -396,6 +411,53 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(scenePath);
                 RemoveTemporaryFolderIfEmpty();
             }
+        }
+
+        private static void AssertProtectedConflictDoesNotDispatch(
+            string sceneId, string childId, string parentId, GameObject child,
+            RecordingTransportProxy recorder, Type serviceType, MethodInfo trySend)
+        {
+            var protectedKeys = (HashSet<string>)RequiredStaticField(serviceType, "ProtectedConflictKeys").GetValue(null);
+            var key = sceneId + "\n" + childId;
+            var blocked = RequiredStaticField(serviceType, "_syncBlocked");
+            var requestLock = RequiredStaticMethod(serviceType, "SendLockRequest");
+            var initialFrameCount = recorder.SentTexts.Count;
+            Assert.That(protectedKeys.Add(key), Is.True);
+            try
+            {
+                var hierarchyState = new TeamForgeHierarchyState
+                {
+                    SceneId = sceneId,
+                    ObjectId = childId,
+                    ParentObjectId = parentId,
+                    Name = "Authoritative rename",
+                    Transform = TeamForgeTransformState.Capture(child.transform),
+                };
+                TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(
+                    new[] { hierarchyState }, sceneId, null);
+                TeamForgeTransformSyncService.CompleteHierarchyReconciliation(sceneId, childId);
+                Assert.That(TeamForgeTransformSyncService.SelectedObjectBlocked, Is.True);
+
+                // Ignore the restored cached bit to exercise each dispatch
+                // boundary with the original, already-proven saved identity.
+                blocked.SetValue(null, false);
+                child.transform.localPosition = new Vector3(10, 11, 12);
+                Assert.That(requestLock.Invoke(null, new object[] { false }), Is.False);
+                Assert.That(requestLock.Invoke(null, new object[] { true }), Is.False);
+                Assert.That(trySend.Invoke(null, new object[] { true }), Is.False);
+                Assert.That(recorder.SentTexts.Count, Is.EqualTo(initialFrameCount));
+            }
+            finally
+            {
+                protectedKeys.Remove(key);
+                blocked.SetValue(null, false);
+            }
+
+            // The same connected transport and still-selected object must
+            // become eligible to dispatch without changing identity or lease.
+            Assert.That(requestLock.Invoke(null, new object[] { true }), Is.True);
+            Assert.That(trySend.Invoke(null, new object[] { true }), Is.True);
+            Assert.That(recorder.SentTexts.Count, Is.EqualTo(initialFrameCount + 2));
         }
 
         [Test]
