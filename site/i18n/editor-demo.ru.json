@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "ru",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · Позиция X",
+    "Editor B · Cube X": "Editor B · Cube · Позиция X",
     "Skip to content": "Перейти к содержимому",
     "/ Unity collaboration": "/ Совместная работа в Unity",
     "Explore": "Обзор",

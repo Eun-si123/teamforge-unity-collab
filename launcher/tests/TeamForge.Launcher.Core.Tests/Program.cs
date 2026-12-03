@@ -30,6 +30,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge caller cancellation preserves healthy reuse", BridgeClientTests.CallerCancellationAsync),
     ("bridge shutdown retires pending and queued requests", BridgeClientTests.ShutdownPendingAsync),
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
+    ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),

@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "tr",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · Konum X",
+    "Editor B · Cube X": "Editor B · Cube · Konum X",
     "Skip to content": "İçeriğe geç",
     "/ Unity collaboration": "/ Unity iş birliği",
     "Explore": "Keşfet",

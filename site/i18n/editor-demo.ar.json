@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "ar",
   "exact": {
+    "Editor A · Cube X": "\u2066Editor A · Cube\u2069 · الموضع X",
+    "Editor B · Cube X": "\u2066Editor B · Cube\u2069 · الموضع X",
     "Skip to content": "انتقل إلى المحتوى",
     "/ Unity collaboration": "/ التعاون في Unity",
     "Explore": "استكشف",

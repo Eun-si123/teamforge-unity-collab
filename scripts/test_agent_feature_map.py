@@ -16,7 +16,8 @@ class FeatureMapTests(unittest.TestCase):
         cls.real = json.loads(MAP.read_text(encoding="utf-8"))
 
     def test_committed_map_points_to_existing_sources_and_tests(self):
-        self.assertEqual(len(validate(self.real)), 3)
+        self.assertTrue({"session-authority", "realtime-reconnect", "direct-project-transfer"}
+                        <= {feature["id"] for feature in validate(self.real)})
 
     def test_change_without_test_update_cannot_claim_pass(self):
         report = summarize(validate(self.real), ["server/src/session-authority.mjs"])
@@ -32,6 +33,32 @@ class FeatureMapTests(unittest.TestCase):
         item = report["affectedFeatures"][0]
         self.assertEqual(item["review"], "regression-test-change-present")
         self.assertEqual(item["automatedEvidence"], "not-run")
+
+    def test_recovery_source_changes_route_to_observed_regression_leads(self):
+        source_changes = [
+            ("durable-session-receipts", "server/src/durable-session-store.mjs",
+             "server/test/primitive-collaboration.test.mjs"),
+            ("signed-publication-recovery", "project-peer/src/publication-metadata.mjs",
+             "project-peer/test/publication-recovery.test.mjs"),
+        ]
+        report = summarize(validate(self.real), [
+            source_changes[0][1], source_changes[1][1], source_changes[1][2],
+        ])
+        by_id = {item["feature"]: item for item in report["affectedFeatures"]}
+        self.assertEqual(set(by_id), {event[0] for event in source_changes})
+        self.assertEqual(report["unmappedSourceFiles"], [])
+        for feature, source, regression in source_changes:
+            item = by_id[feature]
+            with self.subTest(feature=feature):
+                self.assertEqual(item["changedSource"], [source])
+                self.assertIn(regression, item["existingRegressionTests"])
+                self.assertEqual(item["automatedEvidence"], "not-run")
+                self.assertEqual(item["fieldStatus"], "not-run")
+        self.assertEqual(by_id["durable-session-receipts"]["changedRegressionTests"], [])
+        self.assertEqual(by_id["signed-publication-recovery"]["changedRegressionTests"],
+                         [source_changes[1][2]])
+        self.assertEqual(by_id["signed-publication-recovery"]["review"],
+                         "regression-test-change-present")
 
     def test_unmapped_production_file_remains_visible(self):
         report = summarize(validate(self.real), ["server/src/not-yet-mapped.mjs"])

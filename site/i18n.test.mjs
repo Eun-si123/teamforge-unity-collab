@@ -49,6 +49,16 @@ for (const locale of published.filter(l=>l.runtimeTranslation)) {
     assert.ok(translator.translateValue('Editor A ↔ Editor B · Cube X 1.25 · Owner A').includes('1.25'));
     assert.ok(bundle.exact['Drag either Cube sideways, or use the buttons. Arrow keys also move a focused Cube.']);
     assert.equal(translator.translateValue('SerializedProperty'), 'SerializedProperty');
+    for (const editor of ['Editor A', 'Editor B']) {
+      const sliderLabel = editor + ' · Cube X';
+      const localized = translator.translateValue(sliderLabel);
+      const axisName = bundle.attributes['position X'];
+      const visible = editor + ' · Cube · ' + axisName;
+      const expected = locale.direction === 'rtl' ? '\u2066' + editor + ' · Cube\u2069 · ' + axisName : visible;
+      assert.equal(localized, expected, 'localize the slider axis without changing editor or object names');
+      assert.equal(translator.translateValue(localized), localized, 'keep translated slider names stable');
+    }
+
     for (const editor of ['Editor A · Eun', 'Editor B · Peer']) {
       const label = translator.translateValue(`${editor} interactive Scene view`);
       assert.ok(label.includes(editor), 'preserve the complete editor identity');

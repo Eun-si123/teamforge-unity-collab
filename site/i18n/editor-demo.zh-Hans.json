@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "zh-Hans",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · 位置 X",
+    "Editor B · Cube X": "Editor B · Cube · 位置 X",
     "A small Scene editor, built to explain the real workflow.": "一个小型场景编辑器，用于解释真实的工作流。",
     "Both browser Editors share GameObjects, Transform changes, creation, deletion, names, and ownership — while each keeps its own Scene camera, selection, and tool state. It is an interactive illustration of TeamForge, not Unity running in the page.": "两个浏览器编辑器共享 GameObject、Transform 更改、创建、删除、名称和所有权——同时各自保留自己的场景摄像机、选择和工具状态。这是 TeamForge 的交互式演示，而不是在页面中运行的 Unity。",
     "loading": "加载中",
