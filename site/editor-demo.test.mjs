@@ -85,6 +85,30 @@ test('lightweight reset cancels capture; keyboard is bounded and respects owners
   cubes[0].fire('keydown',{key:'Home'});assert.equal(outputs[0].textContent,'0.00');
 });
 
+test('lightweight slider supports Up and Down and leaves modified shortcuts alone', () => {
+  const {cubes, outputs, elements} = lightweightDemo();
+  let consumed = 0;
+  const key = (cube, name, extras = {}) => cube.fire('keydown', {
+    key: name, preventDefault() { consumed++; }, ...extras
+  });
+  key(cubes[0], 'ArrowUp');
+  assert.deepEqual(outputs.map(output => output.textContent), ['0.25', '0.25']);
+  assert.deepEqual(cubes.map(cube => cube.attributes['aria-valuenow']), ['0.25', '0.25']);
+  for (const modifiers of [{ctrlKey: true}, {metaKey: true}, {altKey: true},
+    {shiftKey: true}, {isComposing: true}, {defaultPrevented: true}]) {
+    key(cubes[0], 'Home', modifiers);
+  }
+  assert.equal(consumed, 1);
+  assert.deepEqual(outputs.map(output => output.textContent), ['0.25', '0.25']);
+  key(cubes[1], 'ArrowDown');
+  assert.deepEqual(outputs.map(output => output.textContent), ['0.00', '0.00']);
+  elements.lockButton.fire('click');
+  key(cubes[1], 'ArrowUp');
+  assert.deepEqual(outputs.map(output => output.textContent), ['0.00', '0.00']);
+  assert.match(elements['fallback-status'].textContent, /cannot edit/);
+  assert.equal(consumed, 3);
+});
+
 test('3D enhancement waits for CSS, ignores duplicate activation and retries failed stylesheet', async () => {
   const modules=[];
   const {elements, sheets, outputs}=lightweightDemo(async url=>{modules.push(url.pathname);return {startEditorDemo:async()=>true};});

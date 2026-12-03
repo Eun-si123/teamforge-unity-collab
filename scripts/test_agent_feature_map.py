@@ -60,6 +60,27 @@ class FeatureMapTests(unittest.TestCase):
         self.assertEqual(by_id["signed-publication-recovery"]["review"],
                          "regression-test-change-present")
 
+    def test_guest_activation_routes_include_current_pointer_and_interrupted_recovery(self):
+        source_files = [
+            "project-peer/src/managed-project.mjs",
+            "project-peer/src/orphan-active.mjs",
+        ]
+        report = summarize(validate(self.real), source_files)
+        self.assertEqual(report["unmappedSourceFiles"], [])
+        self.assertEqual(len(report["affectedFeatures"]), 1)
+        route = report["affectedFeatures"][0]
+        self.assertEqual(route["feature"], "guest-active-activation")
+        self.assertEqual(route["changedSource"], source_files)
+        self.assertEqual(route["existingRegressionTests"], [
+            "project-peer/test/managed-project.test.mjs",
+            "project-peer/test/guest-refresh.test.mjs",
+            "project-peer/test/orphan-active-activation.test.mjs",
+        ])
+        self.assertEqual(route["changedRegressionTests"], [])
+        self.assertEqual(route["review"], "review-existing-regressions-for-new-behavior")
+        self.assertEqual(route["automatedEvidence"], "not-run")
+        self.assertEqual(route["fieldStatus"], "not-run")
+
     def test_unmapped_production_file_remains_visible(self):
         report = summarize(validate(self.real), ["server/src/not-yet-mapped.mjs"])
         self.assertEqual(report["unmappedSourceFiles"], ["server/src/not-yet-mapped.mjs"])

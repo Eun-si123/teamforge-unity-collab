@@ -211,7 +211,52 @@ internal static class ExecutionAliasMarkerTests
         return Task.CompletedTask;
     }
 
-    public static Task MalformedOwnerJsonAsync() => AssertOwnerRejectedAsync((_, _) => "{public malformed owner record");
+    public static async Task MalformedOwnerJsonAsync()
+    {
+        await AssertOwnerRejectedAsync((_, _) => "{public malformed owner record");
+        await AssertExistingAliasRecoveryGuidanceAsync((_, _) => null);
+        await AssertExistingAliasRecoveryGuidanceAsync((alias, target) =>
+            OwnerRecord(alias + "-different-path", target, ValidNonce));
+        if (OperatingSystem.IsWindows())
+            await AssertExistingAliasRecoveryGuidanceAsync((alias, target) => OwnerRecord(alias, target, ValidNonce));
+    }
+
+    private static async Task AssertExistingAliasRecoveryGuidanceAsync(Func<string, string, string?> createJson)
+    {
+        using var fixture = new Fixture(Marker(ValidNonce));
+        var identity = new ExecutionAliasIdentity("123e4567-e89b-42d3-a456-426614174000", 1, new string('a', 64));
+        var alias = Path.Combine(fixture.AliasRoot, PathAliasAllocator.Allocate(
+            identity.ProjectUuid, identity.Revision, identity.ManifestSha256, Array.Empty<string>()));
+        Directory.CreateDirectory(alias);
+        var sentinel = Path.Combine(alias, "public-foreign-entry.txt");
+        File.WriteAllText(sentinel, "foreign alias data");
+        var owner = alias + ".owner.json";
+        var json = createJson(alias, fixture.Target);
+        if (json is not null) File.WriteAllText(owner, json);
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                await ExpectAliasRecoveryGuidanceAsync(() => ExecutionAliasManager.PrepareAsync(fixture.AliasRoot, fixture.Target, identity));
+            else
+                ExpectAliasRecoveryGuidance(() => InvokePrivate("ReadVerifiedExistingRecord", alias));
+
+            Require(File.ReadAllText(sentinel) == "foreign alias data", "An unverifiable alias was modified.");
+            Require(File.Exists(owner) == (json is not null), "Existing marker presence changed.");
+            if (json is not null) Require(File.ReadAllText(owner) == json, "Existing sidecar was rewritten.");
+            Require(Directory.EnumerateFileSystemEntries(alias).SequenceEqual(new[] { sentinel }),
+                "Retry wrote to an unverifiable alias.");
+            Require(Directory.EnumerateFileSystemEntries(fixture.AliasRoot).Count() == (json is not null ? 3 : 2),
+                "Retry created an alternate alias or ownership record.");
+            fixture.AssertUnchanged(expectNoAliasEntries: false);
+        }
+        finally
+        {
+            if (json is not null) File.Delete(owner);
+            File.Delete(sentinel);
+            Directory.Delete(alias);
+        }
+    }
 
     public static async Task InvalidOwnerFieldsAsync()
     {
@@ -254,14 +299,9 @@ internal static class ExecutionAliasMarkerTests
             // plain directory could be rejected by the later junction check.
             ExpectInvalidData(() => InvokePrivate("ReadRecord", owner));
             if (OperatingSystem.IsWindows())
-            {
-                try
-                {
-                    await ExecutionAliasManager.PrepareAsync(fixture.AliasRoot, fixture.Target, identity);
-                    throw new InvalidOperationException("Invalid owner record was accepted by PrepareAsync.");
-                }
-                catch (InvalidDataException) { }
-            }
+                await ExpectAliasRecoveryGuidanceAsync(() => ExecutionAliasManager.PrepareAsync(fixture.AliasRoot, fixture.Target, identity));
+            else
+                ExpectAliasRecoveryGuidance(() => InvokePrivate("ReadVerifiedExistingRecord", alias));
         }
         finally
         {
@@ -325,6 +365,28 @@ internal static class ExecutionAliasMarkerTests
             ExceptionDispatchInfo.Capture(inner).Throw();
             throw;
         }
+    }
+
+    private static void ExpectAliasRecoveryGuidance(Action action) =>
+        ExpectAliasRecoveryGuidanceAsync(() =>
+        {
+            action();
+            return Task.CompletedTask;
+        }).GetAwaiter().GetResult();
+
+    private static async Task ExpectAliasRecoveryGuidanceAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (InvalidDataException error)
+        {
+            Require(error.InnerException is not null &&
+                error.Message.Contains("shorter Projects folder", StringComparison.Ordinal) &&
+                error.Message.Contains("Leave the existing files untouched", StringComparison.Ordinal) &&
+                !error.Message.Contains("another alias root", StringComparison.Ordinal),
+                "Missing safe guidance for an unverifiable alias.");
+            return;
+        }
+        throw new InvalidOperationException("An unverifiable alias was accepted.");
     }
 
     private static void ExpectInvalidData(Action action)
