@@ -112,6 +112,26 @@ try
         True(File.ReadAllBytes(output).SequenceEqual(originalBytes), "existing diagnostics ZIP is preserved");
     }
 
+    const string privateNativeDetail = "private-destination-from-native-exception";
+    foreach (var (failure, expectedCode, guidance) in new (Exception, string, string)[]
+    {
+        (new IOException(privateNativeDetail, unchecked((int)0x80070050)),
+            "diagnostics_bundle_destination_exists", "Choose a new file name"),
+        (new IOException(privateNativeDetail, unchecked((int)0x800700B7)),
+            "diagnostics_bundle_destination_exists", "Choose a new file name"),
+        (new UnauthorizedAccessException(privateNativeDetail),
+            "diagnostics_bundle_destination_not_writable", "Choose a writable folder"),
+        (new IOException(privateNativeDetail),
+            "diagnostics_bundle_save_failed", "could not be saved safely"),
+    })
+    {
+        var presentation = DiagnosticSupportBundle.PresentSaveFailure(failure);
+        Equal(expectedCode, presentation.DiagnosticCode, "stable save failure code");
+        True(presentation.StatusText.Contains(guidance, StringComparison.Ordinal), "actionable save failure");
+        NotContains(presentation.StatusText, privateNativeDetail, "native save failure message in status");
+        NotContains(presentation.DiagnosticCode, privateNativeDetail, "native save failure message in history code");
+    }
+
     using var archive = ZipFile.OpenRead(output);
     var expectedEntries = new[] { "manifest.json", "state.json", "summary.txt", "history-redacted.txt" };
     foreach (var name in expectedEntries)

@@ -47,16 +47,11 @@ public partial class MainWindow
             StatusText.Text = $"Support bundle saved locally ({kib} KiB). Raw local paths, endpoint addresses, and access credentials were excluded.";
             AppendDiagnostic("diagnostics_bundle_saved_locally");
         }
-        catch (IOException exception) when (exception.HResult == unchecked((int)0x80070050) ||
-            exception.HResult == unchecked((int)0x800700B7))
-        {
-            StatusText.Text = "The destination already exists. Choose a new file name and save again.";
-            AppendDiagnostic("diagnostics_bundle_destination_exists");
-        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            StatusText.Text = "The support bundle could not be saved safely.";
-            AppendDiagnostic($"diagnostics_bundle_save_failed: {exception.Message}");
+            var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
+            StatusText.Text = failure.StatusText;
+            AppendDiagnostic($"{failure.DiagnosticCode}: {failure.StatusText}");
         }
     }
 }
