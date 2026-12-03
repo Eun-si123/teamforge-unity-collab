@@ -1,0 +1,13 @@
+# Send only the Coordinator Dockerfile's application inputs to the builder.
+**
+!package.json
+!package-lock.json
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!src
+!src/**
+# Exclude local environment files and installs even under src.
+**/.env
+**/.env.*
+**/node_modules
+**/node_modules/**
