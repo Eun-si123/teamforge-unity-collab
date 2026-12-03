@@ -51,6 +51,8 @@ public partial class MainWindow : Window
         RuntimeManifestIdentity = RuntimePins.ManifestSha256,
     };
 
+    internal bool IsClosing => _closing;
+
     public MainWindow()
     {
         InitializeComponent();

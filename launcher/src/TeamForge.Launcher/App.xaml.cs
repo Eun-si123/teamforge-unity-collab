@@ -126,7 +126,7 @@ public partial class App : Application
     {
         if (_startupCancelled || Dispatcher.HasShutdownStarted) return;
         var target = MainWindow ?? _startupWindow;
-        if (target is null) return;
+        if (target is null or MainWindow { IsClosing: true }) return;
         if (target.WindowState == WindowState.Minimized) target.WindowState = WindowState.Normal;
         target.Show();
         target.Activate();
