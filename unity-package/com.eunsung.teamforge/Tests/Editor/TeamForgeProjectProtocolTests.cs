@@ -76,6 +76,76 @@ namespace EunSung.TeamForge.Tests
             Assert.That(restored.peers[0].seedRank, Is.EqualTo(0));
         }
 
+        [TestCase("project_peer_joined")]
+        [TestCase("project_peer_updated")]
+        public void ProjectServiceRejectsForeignProjectPeerWithoutReplacingCurrentPeer(string eventType)
+        {
+            var service = typeof(TeamForgeProjectService);
+            var registry = TeamForgeProjectService.Registry;
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                registry.Count != 0 || registry.Baseline != null || TeamForgeProjectService.RemoteProjectUuid.Length != 0)
+            {
+                Assert.Ignore("This fixture does not replace an existing Project registry.");
+            }
+
+            const BindingFlags staticPrivate = BindingFlags.Static | BindingFlags.NonPublic;
+            var receive = service.GetMethod("OnProjectMessageReceived", staticPrivate);
+            var lastError = service.GetField("_lastError", staticPrivate);
+            var state = service.GetProperty(nameof(TeamForgeProjectService.State));
+            var serviceVersion = service.GetProperty(nameof(TeamForgeProjectService.Version));
+            var registryVersion = typeof(TeamForgeProjectRegistry).GetProperty(nameof(TeamForgeProjectRegistry.Version));
+            var originalError = TeamForgeProjectService.LastError;
+            var originalState = TeamForgeProjectService.State;
+            var originalServiceVersion = TeamForgeProjectService.Version;
+            var originalRegistryVersion = registry.Version;
+            Assert.That(receive, Is.Not.Null);
+
+            void Deliver(string type, ProjectPeerRecord peer)
+            {
+                var message = new ProjectPeerChangedMessage
+                {
+                    type = type,
+                    protocolVersion = TeamForgeProtocol.Version,
+                    peer = peer,
+                };
+                receive.Invoke(null, new object[] { type, TeamForgeProtocol.Serialize(message) });
+            }
+
+            try
+            {
+                var project = TestProjectData.ValidBaseline();
+                Deliver("project_peer_joined", TestProjectData.ValidPeer(project, "connection-a", "editor-a", 99));
+                var version = registry.Version;
+                Assert.That(TeamForgeProjectService.RemoteProjectUuid, Is.EqualTo(project.projectUuid));
+                Assert.That(registry.TryGet("connection-a", out _), Is.True);
+
+                var candidate = TestProjectData.ValidPeer(project, "connection-b", "editor-a", 99);
+                candidate.projectUuid = "00000000-0000-0000-0000-000000000001";
+                Deliver(eventType, candidate);
+                Assert.That(TeamForgeProjectService.LastError, Does.Contain("Project UUID"));
+                Assert.That(TeamForgeProjectService.RemoteProjectUuid, Is.EqualTo(project.projectUuid));
+                Assert.That(registry.Version, Is.EqualTo(version));
+                Assert.That(registry.Count, Is.EqualTo(1));
+                Assert.That(registry.TryGet("connection-a", out _), Is.True);
+                Assert.That(registry.TryGet("connection-b", out _), Is.False);
+
+                candidate.projectUuid = project.projectUuid;
+                Deliver("project_peer_updated", candidate);
+                Assert.That(registry.Version, Is.EqualTo(version + 1));
+                Assert.That(registry.Count, Is.EqualTo(1));
+                Assert.That(registry.TryGet("connection-a", out _), Is.False);
+                Assert.That(registry.TryGet("connection-b", out _), Is.True);
+            }
+            finally
+            {
+                registry.Clear();
+                lastError.SetValue(null, originalError);
+                state.GetSetMethod(true).Invoke(null, new object[] { originalState });
+                serviceVersion.GetSetMethod(true).Invoke(null, new object[] { originalServiceVersion });
+                registryVersion.GetSetMethod(true).Invoke(registry, new object[] { originalRegistryVersion });
+            }
+        }
+
         [Test]
         public void ProjectRegistryUuidInvariantAcceptsOnlyEmptyOrFullyUuidBoundSnapshots()
         {
