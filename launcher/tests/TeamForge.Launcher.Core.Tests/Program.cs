@@ -89,6 +89,12 @@ var tests = new (string Name, Func<Task> Run)[]
 // when the native operation was not run.
 var windowsOnly = new HashSet<Func<Task>>
 {
+    // Native Windows path and FileShare semantics, not portable fake signals.
+    TestKnownFoldersAsync,
+    TestDestinationPolicyAsync,
+    TestRefreshRetirementFailureAsync,
+    TestWp5PathBudgetAsync,
+    TestPathCapabilityAsync,
     TestRiskyExistingActiveLaunchPreparationAsync,
     TestExecutionAliasLifecycleAsync,
     TestExecutionAliasStagingFailureAsync,
@@ -1052,10 +1058,11 @@ static Task TestToolchainEnvironmentAsync()
         ["PATH"] = "safe",
         ["UPM_CACHE_ROOT"] = @"C:\user-global",
     };
-    ToolchainPathEnvironment.ApplyUnityCaches(environment, @"C:\TFX\cache");
-    Equal(@"C:\TFX\cache\upm", environment["UPM_CACHE_ROOT"]);
-    Equal(@"C:\TFX\cache\npm", environment["UPM_NPM_CACHE_PATH"]);
-    Equal(@"C:\TFX\cache\git-lfs", environment["UPM_GIT_LFS_CACHE_PATH"]);
+    var cacheRoot = OperatingSystem.IsWindows() ? @"C:\TFX\cache" : Path.Combine(Path.GetTempPath(), "TeamForge cache fixture");
+    ToolchainPathEnvironment.ApplyUnityCaches(environment, cacheRoot);
+    Equal(Path.Combine(cacheRoot, "upm"), environment["UPM_CACHE_ROOT"]);
+    Equal(Path.Combine(cacheRoot, "npm"), environment["UPM_NPM_CACHE_PATH"]);
+    Equal(Path.Combine(cacheRoot, "git-lfs"), environment["UPM_GIT_LFS_CACHE_PATH"]);
     Equal(original, Environment.GetEnvironmentVariable("UPM_CACHE_ROOT"));
     return Task.CompletedTask;
 }

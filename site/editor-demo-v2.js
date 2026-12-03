@@ -52,8 +52,16 @@
     cube.setAttribute('aria-orientation', 'horizontal');
     cube.setAttribute('aria-describedby', hint.id);
     cube.addEventListener('keydown', event => {
-      const next = {ArrowLeft: position - 0.25, ArrowRight: position + 0.25, Home: 0, End: 4}[event.key];
-      if (next === undefined) return;
+      // Keep document shortcuts (such as Ctrl+Home) outside the slider.
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': case 'ArrowDown': next = position - 0.25; break;
+        case 'ArrowRight': case 'ArrowUp': next = position + 0.25; break;
+        case 'Home': next = 0; break;
+        case 'End': next = 4; break;
+        default: return;
+      }
       event.preventDefault();
       endDrag();
       move(editor, next);

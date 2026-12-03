@@ -34,6 +34,7 @@ internal sealed record ExecutionAliasRootRecord(int SchemaVersion, string Kind, 
 public static class ExecutionAliasManager
 {
     private const string RootMarkerName = ".teamforge-path-root.json";
+    private const string AliasRecoveryGuidance = "Choose a shorter Projects folder in Launcher and receive the project again. Leave the existing files untouched.";
     private const uint MountPointReparseTag = 0xA0000003;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -58,9 +59,7 @@ public static class ExecutionAliasManager
 
         if (Directory.Exists(alias) || File.Exists(alias))
         {
-            var existing = ReadRecord(recordPath);
-            var existingIdentity = new ExecutionAliasIdentity(existing.ProjectUuid, existing.Revision, existing.ManifestSha256);
-            Verify(alias, existing.CanonicalTarget, existingIdentity, existing);
+            var existing = ReadVerifiedExistingRecord(alias);
             if (SamePath(existing.CanonicalTarget, canonicalTarget) &&
                 string.Equals(existing.ProjectUuid, identity.ProjectUuid, StringComparison.OrdinalIgnoreCase) &&
                 existing.Revision == identity.Revision && string.Equals(existing.ManifestSha256, identity.ManifestSha256, StringComparison.Ordinal))
@@ -97,7 +96,8 @@ public static class ExecutionAliasManager
             // A failed rename/publication may have raced another Launcher.
             // Never delete a path or ownership record whose identity was not
             // proved. Unpublished staging paths are ignored on healthy retry.
-            throw new IOException("Execution alias preparation failed. Unverified paths and ownership records were preserved. Retry; if a final alias is incomplete, choose another alias root or inspect it manually.", exception);
+            throw new IOException("Execution alias preparation failed. Unverified paths and ownership records were preserved. Try again. If the problem persists: " +
+                AliasRecoveryGuidance, exception);
         }
     }
 
@@ -196,6 +196,22 @@ public static class ExecutionAliasManager
         if (parsed is null || parsed.SchemaVersion != 1 || parsed.Kind != "teamforge-execution-alias-root" ||
             parsed.Nonce is not { Length: 32 } || !parsed.Nonce.All(Uri.IsHexDigit) || parsed.CreatedAtUtc > DateTimeOffset.UtcNow.AddMinutes(5))
             throw new InvalidDataException("The execution alias root ownership marker is invalid.");
+    }
+
+    private static ExecutionAliasRecord ReadVerifiedExistingRecord(string alias)
+    {
+        try
+        {
+            var existing = ReadRecord(alias + ".owner.json");
+            var existingIdentity = new ExecutionAliasIdentity(existing.ProjectUuid, existing.Revision, existing.ManifestSha256);
+            Verify(alias, existing.CanonicalTarget, existingIdentity, existing);
+            return existing;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or InvalidDataException)
+        {
+            throw new InvalidDataException("The existing execution alias or its ownership record could not be verified. " +
+                AliasRecoveryGuidance, exception);
+        }
     }
 
     private static void Verify(string alias, string target, ExecutionAliasIdentity identity, ExecutionAliasRecord record)

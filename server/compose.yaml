@@ -1,6 +1,8 @@
 services:
   teamforge-server:
-    build: .
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

@@ -30,6 +30,12 @@
       "source": ["project-peer/src/project-peer.mjs", "project-peer/src/publication-metadata.mjs", "project-peer/src/stored-publication.mjs", "project-peer/src/process-bound-lock.mjs"],
       "regressions": ["project-peer/test/publication-recovery.test.mjs", "project-peer/test/publication-metadata.test.mjs", "project-peer/test/process-bound-lock.test.mjs"],
       "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "guest-active-activation",
+      "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs"],
+      "regressions": ["project-peer/test/managed-project.test.mjs", "project-peer/test/guest-refresh.test.mjs", "project-peer/test/orphan-active-activation.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
     }
   ]
 }
