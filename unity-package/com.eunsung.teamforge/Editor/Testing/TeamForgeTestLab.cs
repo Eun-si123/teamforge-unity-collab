@@ -620,6 +620,12 @@ namespace EunSung.TeamForge
 
         private static bool TryLaunchClone(string projectPath, string role, string authToken, out string error)
         {
+            return TryLaunchClone(projectPath, role, authToken, Process.Start, out error);
+        }
+
+        internal static bool TryLaunchClone(
+            string projectPath, string role, string authToken, Func<ProcessStartInfo, Process> startClone, out string error)
+        {
             try
             {
                 var safeProjectPath = projectPath.Replace("\"", string.Empty);
@@ -638,7 +644,7 @@ namespace EunSung.TeamForge
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB"] = "1";
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB_ROLE"] = role ?? string.Empty;
                 // Dispose the local process wrapper, not the independent clone Editor.
-                using (var process = Process.Start(startInfo))
+                using (var process = startClone(startInfo))
                 {
                     if (process == null)
                     {
