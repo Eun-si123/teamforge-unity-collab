@@ -211,6 +211,52 @@ internal static class UnityLaunchTests
         Require(f.Status.Text == "new public context", "Late failure replaced current presentation.");
     }
 
+    public static void InvalidHandoffThenFreshReceive(Action pump, bool truncated)
+    {
+        using var f = new Fixture(pump);
+        var original = File.ReadAllBytes(f.Project.HandoffPath);
+        var damaged = truncated
+            ? "{\"sessionJoinCode\":\"" + PublicCode
+            : "{\"sessionJoinCode\":\"" + PublicCode + "\",!}";
+        File.WriteAllText(f.Project.HandoffPath, damaged);
+        // Match the damaged bytes' hash so the test reaches the real JSON parser,
+        // rather than passing solely because the integrity check rejected a changed file.
+        using var result = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            activePath = f.Project.ActivePath,
+            unityVersion = Version,
+            handoffPath = f.Project.HandoffPath,
+            handoffSha256 = PathSafety.Sha256FileAsync(f.Project.HandoffPath).GetAwaiter().GetResult(),
+        }));
+        Set(f.Window, "_readyResult", result.RootElement.Clone());
+
+        f.Wait(f.OpenActive());
+
+        var context = (DiagnosticContext)Get(f.Window, "_diagnosticContext")!;
+        var history = (DiagnosticHistory)Get(f.Window, "_diagnosticHistory")!;
+        Require(context.StableErrorCode == "unity_open_failed"
+            && context.DetailedErrorMessage == "The guest handoff contains invalid JSON."
+            && ((Border)f.Window.FindName("FailureBorder")).Visibility == Visibility.Visible,
+            "Invalid JSON must become a stable, visible launch failure.");
+        Require(!history.BuildCopyBundle(context).Contains(PublicCode, StringComparison.Ordinal)
+            && !((TextBox)f.Window.FindName("DiagnosticsTextBox")).Text.Contains(PublicCode, StringComparison.Ordinal),
+            "Invalid handoff contents must not reach diagnostics.");
+        Require(f.Starts == 0 && f.Refreshed is null && Get(f.Window, "_pendingAccessCode") is null
+            && Get(f.Window, "_readyProject") is null && Get(f.Window, "_readyResult") is null
+            && Get(f.Window, "_unityOperation") is null
+            && !((Button)f.Window.FindName("OpenUnityButton")).IsEnabled,
+            "Failed handoff must retire the old launch context without starting Unity.");
+        Require(File.Exists(f.UnrelatedHandoff) && Directory.Exists(f.Project.ActivePath),
+            "Launch failure must preserve unrelated handoffs and the verified project.");
+
+        File.WriteAllBytes(f.Project.HandoffPath, original);
+        f.Wait(f.CompleteReceive());
+        Require(f.Starts == 1 && f.Refreshed is not null && File.Exists(f.Refreshed.HandoffPath)
+            && ((Border)f.Window.FindName("FailureBorder")).Visibility != Visibility.Visible,
+            "A new verified receive must clear the failure and permit exactly one launch.");
+        Require(!f.TokenSeen, "The new launch must not inherit the failed attempt's transient code.");
+    }
+
     public static void LaunchFailureRedactsWorkingCode(Action pump, bool afterRefresh)
     {
         using var f = new Fixture(pump);
