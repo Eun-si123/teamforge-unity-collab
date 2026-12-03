@@ -2251,14 +2251,15 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
     const tail = uniqueManifestChunks(fixture.manifest).at(-1).hash;
     let startedHedge;
     const hedgeStarted = new Promise(resolve => { startedHedge = resolve; });
-    let requests = 0, writes = 0;
+    const requests = [];
+    const writes = [];
     const store = new ChunkStore(path.join(root, "cancel-endgame"));
     const abort = new AbortController();
     const download = new SwarmDownloader({
       store: {
         has: (...a) => store.has(...a),
         deleteInvalid: (...a) => store.deleteInvalid(...a),
-        async put(...a) { writes += 1; return store.put(...a); },
+        async put(hash, ...args) { writes.push(hash); return store.put(hash, ...args); },
       },
       endgameMode: "hedged", maxConcurrency: 1, retryRounds: 0,
     }).download({
@@ -2267,28 +2268,34 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
         id, client: fakeClient(fixture, bytes, {
           chunk: (hash, _size, signal) => {
             if (hash !== tail) return Promise.resolve(bytes.get(hash));
-            requests += 1;
-            if (requests === 2) startedHedge();
-            return new Promise((_resolve, reject) => {
+            const pending = new Promise((_resolve, reject) => {
               signal.addEventListener("abort", () => reject(
                 new TeamForgePeerError("download_cancelled", "Endgame cancelled")),
               { once: true });
             });
+            requests.push(pending);
+            if (requests.length === 2) startedHedge();
+            return pending;
           },
         }),
       })),
     });
+    let watchdog;
+    const deadline = new Promise((_resolve, reject) => {
+      watchdog = setTimeout(() => reject(new Error("Endgame requests did not start or settle.")), 5_000);
+    });
     try {
-      await Promise.race([hedgeStarted, new Promise((_resolve, reject) =>
-        setTimeout(() => reject(new Error("No hedge started")), 5_000))]);
+      await Promise.race([hedgeStarted, deadline]);
       abort.abort();
-      await assert.rejects(download, { code: "download_cancelled" });
-      assert.equal(requests, 2);
-      const atReturn = writes;
-      await new Promise(resolve => setTimeout(resolve, 50));
-      assert.equal(writes, atReturn);
+      await Promise.race([assert.rejects(download, { code: "download_cancelled" }), deadline]);
+      assert.equal(requests.length, 2);
+      const settled = await Promise.race([Promise.allSettled(requests), deadline]);
+      assert.deepEqual(settled.map(request => [request.status, request.reason?.code]),
+        [["rejected", "download_cancelled"], ["rejected", "download_cancelled"]]);
+      assert.equal(writes.includes(tail), false, "Neither cancelled tail request may start a store write");
       assert.equal(await store.has(tail), false);
     } finally {
+      clearTimeout(watchdog);
       abort.abort();
       await download.catch(() => {});
     }

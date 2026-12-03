@@ -68,6 +68,14 @@ namespace EunSung.TeamForge
             string code,
             bool allowOpenExpectedScene,
             out string error,
+            out string failureCode) =>
+            TryJoinCode(code, allowOpenExpectedScene, null, out error, out failureCode);
+
+        internal static bool TryJoinCode(
+            string code,
+            bool allowOpenExpectedScene,
+            Func<bool> canContinue,
+            out string error,
             out string failureCode)
         {
             failureCode = string.Empty;
@@ -77,7 +85,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (!TeamForgeJoinCode.TryApply(code, allowOpenExpectedScene, out error, out failureCode))
+            if (!TeamForgeJoinCode.TryApply(code, allowOpenExpectedScene, canContinue, out error, out failureCode))
             {
                 return false;
             }
