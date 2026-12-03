@@ -260,6 +260,65 @@ test('several diagrams label themselves, render independently, and keep their ow
   page.details.forEach((details,index)=>assert.ok(details.children.includes(page.pres[index].pre)));
 });
 
+test('a focus read that throws before mermaid runs leaves no diagram stuck disabled or busy', async () => {
+  const calls=[];
+  const mermaid={initialize(){},async render(id){calls.push(id);return {svg:'<svg></svg>'};}};
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B','flowchart LR\n C --> D'],mermaid});
+  const [first,second]=page.buttons;
+  let focusStore=null, throwOnFocus=false;
+  Object.defineProperty(page.document,'activeElement',{configurable:true,
+    get(){if(throwOnFocus){throwOnFocus=false;throw Error('activeElement unavailable');}return focusStore;},
+    set(value){focusStore=value;}});
+  first.click();
+  // The throw lands in the render task's own focus read, which used to sit
+  // before the try block and so skipped both its catch and its finally.
+  throwOnFocus=true;await tick();
+  assert.equal(calls.length,0);
+  assert.equal(first.disabled,false);
+  assert.equal(first.attributes['aria-busy'],undefined);
+  assert.equal(first.hidden,false);
+  assert.equal(page.results[0].textContent,diagramErrorLabel);
+  assert.equal(page.status.textContent,diagramErrorLabel);
+  assert.equal(page.details[0].open,true);
+  first.click();await tick();
+  assert.equal(calls.length,1);
+  assert.equal(page.results[0].hidden,false);
+  assert.equal(page.results[0].tabIndex,0);
+  assert.equal(first.hidden,true);
+  assert.equal(page.status.textContent,'');
+  assert.equal(first.attributes['aria-busy'],undefined);
+  second.click();await tick();
+  assert.equal(calls.length,2);
+  assert.equal(page.results[1].hidden,false);
+  assert.equal(second.disabled,false);
+  assert.equal(second.attributes['aria-busy'],undefined);
+});
+
+test('a pre-render setup failure restores that diagram and later diagrams still render', async () => {
+  const calls=[];
+  const mermaid={initialize(){},async render(id){calls.push(id);return {svg:'<svg></svg>'};}};
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B','flowchart LR\n C --> D'],mermaid});
+  const [first,second]=page.buttons;
+  const getById=page.document.getElementById;
+  page.document.getElementById=()=>{throw Error('dom unavailable');};
+  first.focus();first.click();await tick();
+  assert.equal(calls.length,0);
+  assert.equal(first.disabled,false);
+  assert.equal(first.attributes['aria-busy'],undefined);
+  assert.equal(page.results[0].textContent,diagramErrorLabel);
+  assert.equal(page.status.textContent,diagramErrorLabel);
+  assert.equal(page.document.activeElement,first);
+  second.click();await tick();
+  assert.equal(second.disabled,false);
+  assert.equal(second.attributes['aria-busy'],undefined);
+  assert.equal(page.results[1].textContent,diagramErrorLabel);
+  page.document.getElementById=getById;
+  second.click();await tick();
+  assert.equal(calls.length,1);
+  assert.equal(page.results[1].hidden,false);
+  assert.equal(second.hidden,true);
+});
+
 test('raw homepage Korean link points at the published locale rather than a missing anchor', () => {
   const html=read('site/index.html');
   assert.doesNotMatch(html, /href="#korean"/u);

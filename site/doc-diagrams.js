@@ -23,6 +23,9 @@ if (blocks.length) {
   const refresh = [];
   let renderId = 0;
   const currentTheme = () => document.documentElement.dataset.theme==='light'?'neutral':'dark';
+  // An unreadable focus (the kind of page failure the queue recovers from) must
+  // not abort a render task; it only means the focus was not ours to restore.
+  const focusIs = element => { try { return document.activeElement===element; } catch { return false; } };
   for (const [index, code] of blocks.entries()) {
     const pre = code.parentElement;
     const source = code.textContent;
@@ -37,9 +40,14 @@ if (blocks.length) {
     let scheduled = false, displayedTheme = null, activated = false;
     let restoreFocus = false, renderIdForBlock = '';
     const render = async () => {
-      const theme = currentTheme();
-      const focusWasInResult = document.activeElement === result;
+      let theme, focusWasInResult = false;
+      // The whole task, including the focus and theme reads it starts with,
+      // runs inside this try: a throw anywhere before or during Mermaid's work
+      // must still reach the handler below, whose finally owns the button's
+      // disabled/aria-busy state for this diagram alone.
       try {
+        theme = currentTheme();
+        focusWasInResult = document.activeElement === result;
         modulePromise ||= import('https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.esm.min.mjs')
           .catch(error => { modulePromise = undefined; throw error; });
         const {default:mermaid}=await modulePromise;
@@ -53,21 +61,22 @@ if (blocks.length) {
         result.innerHTML=svg;result.hidden=false;result.tabIndex=0;
         displayedTheme=theme;status.textContent='';
         button.hidden=true;
-        if (restoreFocus && (document.activeElement===button || document.activeElement===document.body))
+        if (restoreFocus && (focusIs(button) || focusIs(document.body)))
           result.focus();
       } catch {
         // Mermaid appends its own "Syntax error" graphic to a #d<id> container
         // on the page when render() fails; drop it so the documented fallback
-        // message is the only error a reader sees.
-        const leftover=document.getElementById?.(`d${renderIdForBlock}`);
-        if (leftover && leftover.parentElement===document.body) leftover.remove();
+        // message is the only error a reader sees. The cleanup is skipped, not
+        // retried, when the DOM call it needs is itself what failed.
+        try {
+          const leftover=document.getElementById?.(`d${renderIdForBlock}`);
+          if (leftover && leftover.parentElement===document.body) leftover.remove();
+        } catch { /* nothing of ours can be reached to remove */ }
         activated=false;displayedTheme=null;
         result.textContent=labels.error;result.hidden=false;result.tabIndex=-1;
         details.open=true;button.hidden=false;status.textContent=labels.error;
-        if (focusWasInResult || (restoreFocus && (document.activeElement===button || document.activeElement===document.body))) {
-          // Restore after the button has been enabled below.
-          restoreFocus=true;
-        } else restoreFocus=false;
+        // Restore focus after the button has been enabled in finally below.
+        restoreFocus = focusWasInResult || (restoreFocus && (focusIs(button) || focusIs(document.body)));
       } finally {
         scheduled=false;button.disabled=false;button.removeAttribute('aria-busy');
         if (!activated && restoreFocus) button.focus();
@@ -86,7 +95,9 @@ if (blocks.length) {
     };
     button.addEventListener('click', () => {
       if (scheduled) return;
-      restoreFocus=document.activeElement===button;
+      // Guarded here too: an unreadable focus must not swallow the activation
+      // itself, or the diagram would silently never start rendering.
+      restoreFocus=focusIs(button);
       activated=true;
       schedule();
     });
