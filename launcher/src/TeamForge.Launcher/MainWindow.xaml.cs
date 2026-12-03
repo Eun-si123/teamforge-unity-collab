@@ -784,13 +784,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e) =>
+        CopyDiagnostics(Clipboard.SetText);
+
+    // Keep the clipboard boundary independently testable without touching the
+    // user's actual clipboard or retrying a write on the Dispatcher thread.
+    private void CopyDiagnostics(Action<string> writeClipboard)
     {
         var bundle = _diagnosticHistory.BuildCopyBundle(
             _diagnosticContext,
             _pendingAccessCode,
             AccessCodeBox.Password);
-        Clipboard.SetText(bundle);
+        try
+        {
+            writeClipboard(bundle);
+        }
+        catch (ExternalException)
+        {
+            StatusText.Text = "Could not copy diagnostics. Retry or save a support bundle instead.";
+            AppendDiagnostic("diagnostics_clipboard_write_failed");
+            return;
+        }
         StatusText.Text = "Diagnostics copied. Access codes and credentials were redacted.";
     }
 

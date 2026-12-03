@@ -20,6 +20,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),
     ("bridge oversized response rejects current and future requests", BridgeClientTests.OversizedAsync),
+    ("bridge caps multibyte stdout before a newline arrives", BridgeClientTests.UnterminatedUnicodeAsync),
+    ("bridge rejects malformed UTF-8 within a correlated response", BridgeClientTests.InvalidUtf8Async),
+    ("bridge accepts the exact UTF-8 response budget with CRLF", BridgeClientTests.ExactResponseBudgetAsync),
+    ("bridge drains private stderr bursts and reports one notice", BridgeClientTests.StderrBurstAsync),
     ("bridge stdout EOF rejects requests while child remains alive", BridgeClientTests.EofAsync),
     ("bridge exited child rejects subsequent requests", BridgeClientTests.ExitedAsync),
     ("bridge terminal failure releases queued writers", BridgeClientTests.QueuedWriterAsync),
@@ -50,6 +54,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Unity version capability mismatch rejected", TestUnityCapabilityMismatchAsync),
     ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
     ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
+    ("Unity version probe bounds stdout and stderr bytes while the child is alive", VersionProbeTests.OutputBudgetAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
@@ -68,6 +73,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("execution alias root rejects ownership field type mismatches", ExecutionAliasMarkerTests.WrongTypesAsync),
     ("execution alias root preserves semantic ownership rejection", ExecutionAliasMarkerTests.SemanticFailuresAsync),
     ("execution alias root distinguishes new and unrelated directories", ExecutionAliasMarkerTests.NewAndUnrelatedRootAsync),
+    ("execution alias root publication preserves failures and concurrent identity", ExecutionAliasMarkerTests.RootPublicationFailureAndCompetitionAsync),
     ("execution alias owner preserves valid records", ExecutionAliasMarkerTests.ValidOwnerRecordAsync),
     ("execution alias owner rejects malformed JSON", ExecutionAliasMarkerTests.MalformedOwnerJsonAsync),
     ("execution alias owner rejects missing or empty required fields", ExecutionAliasMarkerTests.InvalidOwnerFieldsAsync),
@@ -780,6 +786,40 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var protocol = RecoveryUx.Resolve("runtime_protocol_error", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    Equal("TeamForge Runtime stopped responding", protocol.Title);
+    True(protocol.Message.StartsWith("Restart TeamForge Launcher", StringComparison.Ordinal));
+    True(protocol.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var integrity = RecoveryUx.Resolve("runtime_integrity_failed", new DiagnosticContext());
+    Equal("TeamForge Runtime is damaged", integrity.Title);
+    True(integrity.Message.Contains("Reinstall", StringComparison.Ordinal));
+
+    var missingPackage = RecoveryUx.Resolve("active_teamforge_package_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(missingPackage.Message.Contains("publish a new revision", StringComparison.Ordinal));
+    True(missingPackage.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
+    True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
+    False(identity.Actions.Contains(RecoveryActionKind.Retry));
+
+    var nameTooLong = RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(nameTooLong.Message.Contains("publish again", StringComparison.Ordinal));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.ChooseShorterProjectLocation));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext())
+        .Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     return Task.CompletedTask;
 }
 

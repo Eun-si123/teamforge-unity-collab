@@ -120,6 +120,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "project_destination_name_too_long":
+                title = "A Project path is too long for this drive";
+                message = "Try a shorter Projects folder. If a file or folder name is too long for this drive, ask the Host to shorten it in Unity and publish again.";
+                actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                AddExistingAction(actions, state);
+                break;
             case "unity_editor_missing":
             case "unity_executable_unavailable":
             case "unity_version_mismatch":
@@ -144,12 +150,16 @@ public static class RecoveryUx
                 break;
             case "runtime_integrity_failed":
             case "runtime_missing":
-            case "runtime_protocol_error":
-            case "runtime_exited":
                 title = "TeamForge Runtime is damaged";
                 message = string.IsNullOrWhiteSpace(state.RuntimeVerificationStage)
                     ? "TeamForge stopped safely. Reinstall this exact Launcher package."
                     : $"Runtime verification stopped at: {state.RuntimeVerificationStage}. Reinstall this exact Launcher package.";
+                break;
+            case "runtime_protocol_error":
+            case "runtime_exited":
+                title = "TeamForge Runtime stopped responding";
+                message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
+                AddExistingAction(actions, state);
                 break;
             case "direct_transfer_unavailable":
             case "peer_http_error":
@@ -161,6 +171,17 @@ public static class RecoveryUx
                     : "Keep the Host online and retry. Verified downloaded data will be reused where supported.";
                 actions.Add(RecoveryActionKind.Retry);
                 AddExistingAction(actions, state);
+                break;
+            case "active_teamforge_package_missing":
+            case "active_teamforge_package_invalid":
+            case "active_teamforge_package_incompatible":
+                title = "The received revision cannot open with TeamForge";
+                message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
+                AddExistingAction(actions, state);
+                break;
+            case "invalid_project_metadata":
+                title = "The local Project identity is damaged or incompatible";
+                message = "Restore that Project's verified backup or select a separate TeamForge Projects folder.";
                 break;
             case "port_conflict":
             case "lifecycle_identity_mismatch":
@@ -312,8 +333,10 @@ public sealed class DiagnosticHistory
         result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
         result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
         result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
+        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[A-F0-9]{1,4})?(?:%[A-Za-z0-9_.-]+)?(?![A-F0-9:])",
+            match => System.Net.IPAddress.TryParse(match.Value, out var address) &&
+                address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[ip]" : match.Value);
         result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
-        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}::[A-F0-9:]*|(?:[A-F0-9]{1,4}:){3,7}[A-F0-9]{0,4})(?![A-F0-9:])", "[ip]");
         result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
         return Bound(result, maximumCharacters);
     }

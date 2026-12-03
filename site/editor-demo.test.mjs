@@ -86,7 +86,7 @@ test('lightweight reset cancels capture; keyboard is bounded and respects owners
 
 test('3D enhancement waits for CSS, ignores duplicate activation and retries failed stylesheet', async () => {
   const modules=[];
-  const {elements, sheets, outputs}=lightweightDemo(async url=>{modules.push(url.pathname);return {};});
+  const {elements, sheets, outputs}=lightweightDemo(async url=>{modules.push(url.pathname);return {startEditorDemo:async()=>true};});
   const start=elements.loadDemo;
   const pending=start.fire('click');
   await new Promise(resolve=>setImmediate(resolve));
@@ -127,6 +127,52 @@ test('3D module load failure removes enhancement sheet and leaves fallback usabl
   assert.equal(elements.loadDemo.attributes['aria-busy'],undefined);
   elements.peerMoveButton.fire('click');
   assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
+});
+
+test('failed 3D initialization keeps the fallback usable and the cached module can retry', async () => {
+  let attempts=0;
+  const cachedModule={startEditorDemo:async()=>++attempts===2};
+  const {elements,sheets,outputs}=lightweightDemo(async url=>
+    url.pathname.endsWith('editor-demo-v4.js')?cachedModule:{});
+  const start=elements.loadDemo;
+  for(let call=1;call<=2;call++){
+    const pending=start.fire('click');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(sheets.length,1);
+    assert.equal(start.attributes['aria-busy'],'true');
+    sheets[0].fire('load');
+    await pending;
+    assert.equal(attempts,call);
+    assert.equal(sheets.length,call===1?0:1);
+    assert.equal(start.disabled,call===2);
+    assert.equal(start.attributes['aria-busy'],undefined);
+    if(call===1){
+      elements.peerMoveButton.fire('click');
+      assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
+    }
+  }
+});
+
+test('3D initializer reports unavailable WebGL without replacing the lightweight DOM', async () => {
+  const {startEditorDemo}=await import('./editor-demo-v4.js');
+  const lab={setAttribute(name,value){assert.equal(name,'role');assert.equal(value,'region');}};
+  const originalDocument=globalThis.document;
+  let probes=0;
+  globalThis.document={
+    getElementById:id=>id==='collabLab'?lab:{},
+    createElement:tag=>{
+      assert.equal(tag,'canvas');
+      return {getContext:kind=>{assert.equal(kind,'webgl2');probes++;return null;}};
+    }
+  };
+  try {
+    assert.equal(await startEditorDemo(),false);
+    assert.equal(await startEditorDemo(),false);
+    assert.equal(probes,2);
+  } finally {
+    if(originalDocument===undefined) delete globalThis.document;
+    else globalThis.document=originalDocument;
+  }
 });
 
 test('soft Inspector refresh mirrors identity fields while preserving an editable draft', () => {

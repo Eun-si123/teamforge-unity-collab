@@ -148,7 +148,12 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /Copy code/u);
   assert.match(home, /Regenerate Host access code\?/u);
   assert.match(home, /GUIUtility\.systemCopyBuffer = settings\.AuthenticationToken/u);
-  assert.match(home, /TeamForgeHostFlow\.IsBusy \|\| TeamForgeHostFlow\.State == TeamForgeHostFlowState\.Ready/u);
+  const generate = home.slice(home.indexOf("_generateHostAccessCodeButton = new Button"), home.indexOf("accessActions.Add(_generateHostAccessCodeButton)"));
+  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*Regenerate Host access code\?[\s\S]*if \(!CanEditConnectionConfiguration\(\)\) return;[\s\S]*GenerateHostAccessCode\(\)/u);
+  assert.match(home, /!connectionDesired && !hostBusy/u);
+  assert.match(home, /connectionState == TeamForgeConnectionState\.Disconnected \|\| connectionState == TeamForgeConnectionState\.Faulted/u);
+  assert.match(home, /hostState == TeamForgeHostFlowState\.Idle \|\| hostState == TeamForgeHostFlowState\.NeedsAction/u);
+  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy\)/u);
 });
 
 test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted copy action", async () => {
@@ -180,7 +185,8 @@ test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted cop
   assert.match(hostFlow, /failure\.message/u);
   assert.match(hostFlow, /DiagnosticDetail/u);
   assert.match(hostFlow, /FailureGeneration/u);
-  assert.match(hostFlow, /MaximumStandardErrorCharacters = 16384/u);
+  assert.match(hostFlow, /DrainBridgeDiagnosticsAsync[\s\S]*new byte\[TeamForgeHostBridgeOutput\.BufferBytes\][\s\S]*HandleBridgeError\(bridge\)/u);
+  assert.doesNotMatch(hostFlow, /Begin(Output|Error)ReadLine/u);
   assert.match(hostFlow, /DiagnosticDetail => BuildHostDiagnosticDetail\(_diagnosticDetail, StandardErrorSnapshot\(\)\)/u);
   assert.match(hostFlow, /failure\.message[\s\S]*backendDetail/u);
   assert.match(hostFlow, /exception\.Code,[\s\S]*exception\.Message/u);

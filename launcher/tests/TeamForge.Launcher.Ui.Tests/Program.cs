@@ -62,6 +62,7 @@ internal static class Program
             ("unloading clears and detaches the previous window", UnloadAndReattach),
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
+            ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
@@ -294,6 +295,34 @@ internal static class Program
         }
     }
 
+    private static void DiagnosticsClipboardFailure()
+    {
+        WithMainWindow(window =>
+        {
+            var input = SeedMainWindow(window);
+            var status = (TextBlock)window.FindName("StatusText");
+            Invoke(window, "AppendDiagnostic", "fixture diagnostic " + SampleCode);
+            var writes = 0;
+            Action<string> busy = bundle =>
+            {
+                writes++;
+                Require(!bundle.Contains(SampleCode, StringComparison.Ordinal), "Clipboard payload leaked a synthetic credential.");
+                throw new System.Runtime.InteropServices.COMException(SampleCode, unchecked((int)0x800401D0));
+            };
+            Invoke(window, "CopyDiagnostics", busy);
+            Require(writes == 1, "Clipboard contention must not spin or retry automatically.");
+            Require(status.Text.Contains("Could not copy", StringComparison.Ordinal), "Clipboard failure must be reported.");
+            Require(!status.Text.Contains(SampleCode, StringComparison.Ordinal), "Clipboard exception details leaked.");
+            Require(input.Password == SampleCode && Equals(PendingCode(window), SampleCode), "Retry credentials changed.");
+            string? copied = null;
+            Invoke(window, "CopyDiagnostics", (Action<string>)(bundle => copied = bundle));
+            Require(copied is not null && copied.Contains("diagnostics_clipboard_write_failed", StringComparison.Ordinal),
+                "A successful retry must include the safe failure diagnostic.");
+            Require(!copied!.Contains(SampleCode, StringComparison.Ordinal), "Retry payload leaked a synthetic credential.");
+            Require(status.Text.StartsWith("Diagnostics copied.", StringComparison.Ordinal), "Success must be reported only after writing.");
+        });
+    }
+
     private static void MainWindowRetainsRetry()
     {
         WithMainWindow(window =>
@@ -409,6 +438,16 @@ internal static class Program
             var context = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             Require(context.TransferState == "verifying", "Support diagnostics must retain the actual phase.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":2,"totalFiles":5,"percent":100}""");
+            Require(!progress.IsIndeterminate && progress.Value == 40, "File preparation must use verified file counts.");
+            Require(status.Text.Contains("2 of 5 verified", StringComparison.Ordinal), "Show the counts with the current stage.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":9,"totalFiles":5}""");
+            Require(progress.IsIndeterminate, "Invalid file counts must stay indeterminate.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":5,"totalFiles":5}""");
+            Require(!progress.IsIndeterminate && progress.Value == 100, "The full count applies only to verified files.");
+            PresentEvent(window, "progress", """{"state":"Activating"}""");
+            Require(progress.IsIndeterminate && status.Text.Contains("Activating", StringComparison.Ordinal),
+                "A full file count must still be followed by a distinct activation stage.");
             PresentEvent(window, "progress", """{"percent":"NaN"}""");
             Require(progress.IsIndeterminate && double.IsFinite(progress.Value), "Non-finite progress must not enter WPF controls.");
         });

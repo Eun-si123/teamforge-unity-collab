@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ChunkStore } from "../src/content-store.mjs";
@@ -94,6 +94,19 @@ test("validated Active resolver rejects a changed embedded TeamForge Package ide
   } finally {
     await cleanup(root);
   }
+});
+
+test("a Launcher retry revalidates the existing Active package before reporting success (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const { managed, activated, descriptor, manifest } = await activeFixture(root);
+  const before = await readFile(managed.currentPath);
+  const same = await managed.activate({ descriptor, manifest, requireLaunchableProject: true });
+  assert.equal(same.alreadyActive, true);
+  await rm(path.join(activated.activePath, "Packages", "com.eunsung.teamforge", "package.json"));
+  await assert.rejects(managed.activate({ descriptor, manifest, requireLaunchableProject: true }),
+    { code: "active_teamforge_package_incompatible" });
+  assert.deepEqual(await readFile(managed.currentPath), before);
 });
 
 test("validated Active resolver rejects an intermediate redirected managed-root segment", async (context) => {

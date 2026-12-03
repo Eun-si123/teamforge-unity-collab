@@ -22,12 +22,13 @@ namespace EunSung.TeamForge
         [NonSerialized]
         private static string _guestTransientAuthenticationToken = string.Empty;
 
-        // A Test Lab override is explicit, memory-only, and bound to one exact target.
-        // It never changes the Project's persisted manual/Host credential.
+        // Both Guest credential paths are memory-only and bound to one exact target.
+        // A Test Lab override also takes precedence over the persisted manual/Host credential.
         private static bool _testLabGuestOverrideActive;
-        private static string _testLabGuestServerAddress = string.Empty;
-        private static string _testLabGuestProjectId = string.Empty;
-        private static string _testLabGuestSessionId = string.Empty;
+        private static string _guestTransientServerAddress = string.Empty;
+        private static string _guestTransientRealtimePath = string.Empty;
+        private static string _guestTransientProjectId = string.Empty;
+        private static string _guestTransientSessionId = string.Empty;
 
         internal static bool HasTestLabGuestAuthenticationOverride => _testLabGuestOverrideActive;
 
@@ -62,11 +63,7 @@ namespace EunSung.TeamForge
                 {
                     // A target switch must NOT leak either the approved one-shot code
                     // or the stored credential to a different Host/Project/Session.
-                    return string.Equals(ServerAddress, _testLabGuestServerAddress, StringComparison.Ordinal) &&
-                           string.Equals(ProjectId, _testLabGuestProjectId, StringComparison.Ordinal) &&
-                           string.Equals(SessionId, _testLabGuestSessionId, StringComparison.Ordinal)
-                        ? _guestTransientAuthenticationToken
-                        : string.Empty;
+                    return MatchesTransientTarget() ? _guestTransientAuthenticationToken : string.Empty;
                 }
 
                 if (!string.IsNullOrWhiteSpace(AuthenticationToken))
@@ -76,7 +73,7 @@ namespace EunSung.TeamForge
 
                 if (!string.IsNullOrEmpty(_guestTransientAuthenticationToken))
                 {
-                    return _guestTransientAuthenticationToken;
+                    return MatchesTransientTarget() ? _guestTransientAuthenticationToken : string.Empty;
                 }
 
                 if (string.Equals(
@@ -120,9 +117,21 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        internal static bool TrySetGuestTransientAuthenticationToken(string value, out string error)
+        private bool MatchesTransientTarget()
         {
-            ClearTestLabGuestAuthenticationOverride();
+            return string.Equals(ServerAddress, _guestTransientServerAddress, StringComparison.Ordinal) &&
+                   string.Equals(RealtimePath, _guestTransientRealtimePath, StringComparison.Ordinal) &&
+                   string.Equals(ProjectId, _guestTransientProjectId, StringComparison.Ordinal) &&
+                   string.Equals(SessionId, _guestTransientSessionId, StringComparison.Ordinal);
+        }
+
+        internal static bool TrySetGuestTransientAuthenticationToken(string value, out string error) =>
+            TrySetGuestTransientAuthenticationToken(instance, value, out error);
+
+        private static bool TrySetGuestTransientAuthenticationToken(
+            TeamForgeConnectionSettings settings, string value, out string error)
+        {
+            ClearGuestTransientAuthenticationToken();
             value = value ?? string.Empty;
             if (value.Length > MaximumTransientAuthenticationTokenLength ||
                 value.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0)
@@ -132,7 +141,24 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (!string.IsNullOrEmpty(value) &&
+                (settings == null || string.IsNullOrWhiteSpace(settings.ServerAddress) ||
+                 string.IsNullOrWhiteSpace(settings.RealtimePath) ||
+                 string.IsNullOrWhiteSpace(settings.ProjectId) ||
+                 string.IsNullOrWhiteSpace(settings.SessionId)))
+            {
+                error = "A verified Guest session target is required before using a one-shot access code.";
+                return false;
+            }
+
             _guestTransientAuthenticationToken = value;
+            if (!string.IsNullOrEmpty(value))
+            {
+                _guestTransientServerAddress = settings.ServerAddress;
+                _guestTransientRealtimePath = settings.RealtimePath;
+                _guestTransientProjectId = settings.ProjectId;
+                _guestTransientSessionId = settings.SessionId;
+            }
             error = string.Empty;
             return true;
         }
@@ -147,7 +173,7 @@ namespace EunSung.TeamForge
                 error = "A verified Guest session target is required before using a one-shot access code.";
                 return false;
             }
-            if (!TrySetGuestTransientAuthenticationToken(value, out error))
+            if (!TrySetGuestTransientAuthenticationToken(settings, value, out error))
             {
                 return false;
             }
@@ -158,26 +184,23 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            _testLabGuestServerAddress = settings.ServerAddress;
-            _testLabGuestProjectId = settings.ProjectId;
-            _testLabGuestSessionId = settings.SessionId;
             _testLabGuestOverrideActive = true;
             return true;
         }
 
         internal static void ClearTestLabGuestAuthenticationOverride()
         {
-            if (_testLabGuestOverrideActive) _guestTransientAuthenticationToken = string.Empty;
-            _testLabGuestOverrideActive = false;
-            _testLabGuestServerAddress = string.Empty;
-            _testLabGuestProjectId = string.Empty;
-            _testLabGuestSessionId = string.Empty;
+            if (_testLabGuestOverrideActive) ClearGuestTransientAuthenticationToken();
         }
 
         internal static void ClearGuestTransientAuthenticationToken()
         {
-            ClearTestLabGuestAuthenticationOverride();
+            _testLabGuestOverrideActive = false;
             _guestTransientAuthenticationToken = string.Empty;
+            _guestTransientServerAddress = string.Empty;
+            _guestTransientRealtimePath = string.Empty;
+            _guestTransientProjectId = string.Empty;
+            _guestTransientSessionId = string.Empty;
         }
 
         public void EnsureDefaults()

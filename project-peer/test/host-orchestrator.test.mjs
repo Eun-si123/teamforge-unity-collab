@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -194,6 +194,77 @@ test("WP3 plans, explicitly commits through the WP2 manager, returns a signed in
     assert(stopped.stopped.every((item) => item.stopped && item.graceful));
   } finally {
     await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
+test("#745 Ready Host refuses repeat publication without disturbing the owned Seed", {timeout: 60000}, async () => {
+  const root = await temporaryRoot("teamforge-ready-republish-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const portOpen = port => new Promise(resolve => {
+    const socket = net.createConnection({host:"127.0.0.1", port});
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => { socket.destroy(); resolve(false); });
+    socket.setTimeout(1000, () => { socket.destroy(); resolve(false); });
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const preferredSeedPort = await unusedPort();
+    const plan = () => orchestrator.planHost({launchSettingsPath:fixture.launchPath});
+    const commit = review => orchestrator.commitHost({planId:review.planId,
+      reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH",preferredSeedPort});
+    const pendingPlan = plan();
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    assert.equal((await orchestrator.stop()).failure.rawCode,"host_transition_busy");
+    const firstPlan = await pendingPlan;
+    const pendingCommit = commit(firstPlan);
+    assert.equal((await commit(firstPlan)).failure.rawCode,"host_transition_busy");
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    const ready = await pendingCommit;
+    assert.equal(ready.state,"host_ready",JSON.stringify(ready.failure));
+    const seed = orchestrator.seedHandle;
+    const records = [...orchestrator.lifecycle.records.keys()];
+    assert.equal(records.length,2);
+    assert.equal(await portOpen(seed.endpoint.port),true);
+    for (const change of [false,true]) {
+      if(change) await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"new saved revision\n");
+      const denied = await plan();
+      assert.equal(denied.failure?.rawCode,"host_stop_required");
+      assert.equal((await commit(firstPlan)).failure?.rawCode,"host_stop_required");
+      assert.strictEqual(orchestrator.ready,ready);
+      assert.strictEqual(orchestrator.seedHandle,seed);
+      assert.deepEqual([...orchestrator.lifecycle.records.keys()],records);
+      assert.equal((await orchestrator.health()).baseline.revision,1);
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    }
+    const stopSeed = orchestrator.lifecycle.stopSeed.bind(orchestrator.lifecycle);
+    const stopAll = orchestrator.lifecycle.stopAll.bind(orchestrator.lifecycle);
+    try {
+      orchestrator.lifecycle.stopSeed = async()=>{throw new Error("fixture stop failure");};
+      orchestrator.lifecycle.stopAll = async()=>{throw new Error("fixture stop failure");};
+      assert.equal((await orchestrator.stop()).failure.rawCode,"host_stop_incomplete");
+      assert.equal((await plan()).failure.rawCode,"host_stop_required");
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    } finally {
+      orchestrator.lifecycle.stopSeed = stopSeed;
+      orchestrator.lifecycle.stopAll = stopAll;
+    }
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(seed.endpoint.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+    const obsolete = await plan();
+    assert.equal(obsolete.state,"awaiting_publish_confirmation");
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal((await commit(obsolete)).failure.rawCode,"publish_cancelled");
+    const next = await commit(await plan());
+    assert.equal(next.state,"host_ready",JSON.stringify(next.failure));
+    assert.equal(next.baseline.revision,2);
+    assert.equal(orchestrator.lifecycle.records.size,2);
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(next.seed.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+  } finally {
+    await orchestrator.stop();
     await cleanup(root);
   }
 });
@@ -529,6 +600,45 @@ test("WP4 separates listen and advertised LAN endpoints, requires auth, and pres
   });
   assert.equal(localOnly.host, "127.0.0.1");
   assert.equal(localOnly.advertisedHost, "127.0.0.1");
+});
+
+test("Host requests a fresh review when the saved source changes during capture (#659)", async (t) => {
+  const root = await temporaryRoot("teamforge-host-capture-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const metadata = engine.metadataRoot(fixture.projectUuid);
+    const put = ChunkStore.prototype.put;
+    let changed = false;
+    t.mock.method(ChunkStore.prototype, "put", async function (bytes, hash) {
+      if (!changed && this.root === path.join(metadata, "chunks") &&
+          bytes.toString("utf8") === "m_EditorVersion: 6000.3.21f1\n") {
+        changed = true;
+        await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "new saved host contents\n");
+      }
+      return put.call(this, bytes, hash);
+    });
+    const result = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(changed, true);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.kind, "source_changed");
+    assert.equal(result.failure.action, "review_source_and_replan");
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+    const writtenManifests = await readdir(path.join(metadata, "manifests")).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    assert.deepEqual(writtenManifests, []);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.match(retry.reviewFingerprint, /^[a-f0-9]{64}$/u);
+    assert.equal(orchestrator.coordinatorHandle, null);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
 });
 
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {

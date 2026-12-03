@@ -40,6 +40,74 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void CatalogWireUsesCallerCountBudgetWithoutRelaxingFrameLimit()
+        {
+            const string scene = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            string Catalog(string name, int count)
+            {
+                var builder = new System.Text.StringBuilder();
+                builder.Append("{\"structureVersion\":1,\"structureRevision\":1,\"").Append(name).Append("\":[");
+                for (var i = 0; i < count; i++)
+                {
+                    if (i != 0) builder.Append(',');
+                    builder.Append("{\"sceneId\":\"").Append(scene)
+                        .Append("\",\"objectId\":\"tf:").Append(i.ToString("x32"))
+                        .Append("\",\"componentId\":\"tf:c:").Append(i.ToString("x32"))
+                        .Append("\",\"typeName\":\"UnityEngine.BoxCollider\",\"serverRevision\":1}");
+                }
+                return builder.Append("]}").ToString();
+            }
+
+            foreach (var count in new[] { 512, 513, 1536, 1537, 2000 })
+            {
+                var json = Catalog("tombstones", count);
+                Assert.That(System.Text.Encoding.UTF8.GetByteCount(json), Is.LessThan(512 * 1024));
+                Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(json, "tombstones", 4096,
+                    out var rows, out var error), Is.True, error);
+                Assert.That(rows, Has.Count.EqualTo(count));
+                Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(json, "tombstones", 1536,
+                    out _, out _), Is.EqualTo(count <= 1536));
+                Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(Catalog("components", count),
+                    "components", 512, out _, out _), Is.EqualTo(count <= 512));
+            }
+            // The full wire budget is independent of the row-count budget.
+            foreach (var count in new[] { 4096, 4097 })
+            {
+                var json = Catalog("tombstones", count);
+                Assert.That(System.Text.Encoding.UTF8.GetByteCount(json), Is.GreaterThan(512 * 1024));
+                Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(json, "tombstones", 4096,
+                    out _, out _), Is.False);
+            }
+        }
+
+        [Test]
+        public void PropertyWireKeepsItsIndependent1536RowLimit()
+        {
+            const string scene = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            string Properties(int count)
+            {
+                var builder = new System.Text.StringBuilder();
+                builder.Append("{\"sceneId\":\"").Append(scene).Append("\",\"serverRevision\":1,\"properties\":[");
+                for (var i = 0; i < count; i++)
+                {
+                    if (i != 0) builder.Append(',');
+                    builder.Append("{\"objectId\":\"tf:").Append(i.ToString("x32"))
+                        .Append("\",\"componentId\":\"tf:c:").Append(i.ToString("x32"))
+                        .Append("\",\"typeName\":\"UnityEngine.BoxCollider\",\"propertyPath\":\"m_IsTrigger\",")
+                        .Append("\"valueKind\":\"boolean\",\"value\":false,\"serverRevision\":1}");
+                }
+                return builder.Append("]}").ToString();
+            }
+
+            var accepted = Properties(1536);
+            var refused = Properties(1537);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(refused), Is.LessThan(512 * 1024));
+            Assert.That(TeamForgeColliderPropertyWire.TryParseRows(accepted, out var rows, out var error), Is.True, error);
+            Assert.That(rows, Has.Count.EqualTo(1536));
+            Assert.That(TeamForgeColliderPropertyWire.TryParseRows(refused, out _, out _), Is.False);
+        }
+
+        [Test]
         public void PendingStructureLostAckRetriesExactPayloadThenPreservesIntentAndUnrelatedInspectorEdit()
         {
             using (var scenario = new Scenario())

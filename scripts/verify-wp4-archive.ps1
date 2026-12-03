@@ -44,7 +44,7 @@ try {
         }
         $canonicalKinds[$objectKey] = $objectKind
         foreach ($part in $parts) {
-            if ($part -match '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)') {
+            if ($part -match '^(?i:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)') {
                 throw "Windows reserved ZIP entry name: $name"
             }
         }

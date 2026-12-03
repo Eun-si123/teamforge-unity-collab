@@ -5,7 +5,11 @@ import { once } from "node:events";
 import path from "node:path";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
+import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
+import { uniqueManifestChunks } from "../src/manifest.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
+import { SeedAvailability } from "../src/seed-availability.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 const silentLogger = { info() {}, warn() {}, error() {} };
@@ -20,6 +24,216 @@ function connection(serverAddress, realtimePath, projectId, suffix) {
     sessionId: "editors",
   };
 }
+
+for (const duringTransfer of [false, true]) {
+  const timing = duringTransfer ? "after the first verified chunk" : "before downloading";
+  test(`Guest uses a replacement Seed announced on its existing connection ${timing} (#668)`, { timeout: 15_000 }, async (t) => {
+    const root = await temporaryRoot();
+    const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+    const runningSeeds = [];
+    let observer;
+    let received;
+    let switching;
+    try {
+      const endpoint = await server.start();
+      const projectId = "replacement-seed";
+      const peerOptions = (suffix) => connection(`http://127.0.0.1:${endpoint.port}`, endpoint.wsPath, projectId, suffix);
+      const sourceRoot = path.join(root, "source");
+      await createUnityProject(sourceRoot, { assetFiles: { "Assets/Replacement.txt": "shared project\n" } });
+      const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+      const publication = await host.preparePublication({
+        projectRoot: sourceRoot, projectId, baselineRevision: 1,
+      });
+      const first = await host.startSeed({
+        publication, sessionId: "editors", coordinatorOptions: peerOptions("initial"), publish: true,
+      });
+      runningSeeds.push(first);
+      observer = new CoordinatorClient(peerOptions("guest"));
+      const initial = await observer.connect();
+      assert.deepEqual(initial.peers.map((peer) => peer.connectionId), [first.coordinator.connectionId]);
+      const connectionId = observer.connectionId;
+      const replaceSeed = async () => {
+        const joined = once(observer, "project_peer_joined");
+        const replacement = await host.startSeed({
+          publication, sessionId: "editors", coordinatorOptions: peerOptions("replacement"),
+        });
+        runningSeeds.push(replacement);
+        await joined;
+        const left = once(observer, "project_peer_left");
+        await first.stop();
+        await left;
+        return replacement;
+      };
+
+      if (duringTransfer) {
+        const chunk = DirectTransferClient.prototype.chunk;
+        t.mock.method(DirectTransferClient.prototype, "chunk", async function (...arguments_) {
+          if (switching && this.transferToken === first.transferToken) await switching;
+          return chunk.apply(this, arguments_);
+        });
+      } else {
+        switching = replaceSeed();
+        const replacement = await switching;
+        const live = await observer.connect();
+        assert.equal(observer.connectionId, connectionId);
+        assert.deepEqual(live.peers.map((peer) => peer.connectionId), [replacement.coordinator.connectionId]);
+        assert.equal(initial.peers.length, 1, "a previously returned registry stays stable");
+      }
+
+      const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+      received = await guest.syncFromSnapshot({
+        projectId, snapshot: initial, coordinator: observer, maxConcurrency: 1, retryRounds: 0,
+        trustApproval: async () => true,
+        onProgress: (progress) => {
+          if (duringTransfer && progress.transferredChunks === 1) switching ??= replaceSeed();
+        },
+      });
+      assert.equal(observer.connectionId, connectionId);
+      assert.equal(received.activation.state, "Complete");
+      assert.equal(await readFile(path.join(received.activation.activePath, "Assets/Replacement.txt"), "utf8"), "shared project\n");
+      if (duringTransfer) {
+        assert.ok(switching, "the initial Seed transferred data before replacement");
+        assert.equal(received.download.resumedChunks, 1);
+        assert.ok(received.download.transferredChunks > 0, "the replacement supplied remaining bytes");
+      }
+    } finally {
+      await switching?.catch(() => {});
+      observer?.close();
+      await received?.partialServer.stop();
+      for (const seed of runningSeeds.reverse()) await seed.stop();
+      await server.stop();
+      await cleanup(root);
+    }
+  });
+}
+test("a verified write wins an older Seed audit and later corruption lowers availability (#675)", async () => {
+  const chunks = [{ hash: "a", size: 1 }, { hash: "b", size: 1 }];
+  const outstanding = Promise.withResolvers();
+  let checked = 0;
+  const tracker = new SeedAvailability(chunks, {
+    has() { return checked++ === 0 ? outstanding.promise : false; },
+  });
+  assert.equal(tracker.snapshot().availableChunkCount, 0);
+  const audit = tracker.refresh(() => true);
+  tracker.recordVerifiedWrite("a");
+  outstanding.resolve(false);
+  await audit;
+  assert.equal(tracker.snapshot().availableChunkCount, 1);
+  await tracker.refresh(() => true);
+  assert.equal(tracker.snapshot().availableChunkCount, 0);
+});
+
+test("partial Seed audit rotates within its byte budget and records writes without rereads (#675)", async () => {
+  const chunks = Array.from({ length: 96 }, (_, index) => ({ hash: String(index), size: 1_048_576 }));
+  const reads = [];
+  const tracker = new SeedAvailability(chunks, {
+    has(hash, size, verify) {
+      assert.equal(size, 1_048_576);
+      assert.equal(verify, true);
+      reads.push(hash);
+      return true;
+    },
+  });
+  tracker.recordVerifiedWrite(chunks.at(-1).hash);
+  assert.equal(reads.length, 0);
+  await tracker.refresh(() => true);
+  assert.equal(tracker.snapshot().availableChunkCount, 33);
+  await tracker.refresh(() => true);
+  assert.deepEqual(reads, chunks.slice(0, 64).map(chunk => chunk.hash));
+});
+
+test("Guest downloads across a slow partial announcement and retracts an unconfirmed corrupt chunk (#675 #668)", {
+  timeout: 15_000,
+}, async () => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+  const controller = new AbortController();
+  const firstAdvertisement = Promise.withResolvers();
+  const lostAcknowledgement = Promise.withResolvers();
+  const retracted = Promise.withResolvers();
+  const nextChunkStarted = Promise.withResolvers();
+  const allowNextChunk = Promise.withResolvers();
+  let sourceSeed;
+  let coordinator;
+  let sync;
+  try {
+    const { port, wsPath } = await server.start();
+    const address = "http://127.0.0.1:" + port;
+    const projectId = "incremental-seed";
+    const assetBytes = Buffer.from("second verified file");
+    const sourceRoot = path.join(root, "source");
+    await createUnityProject(sourceRoot, {
+      assetFiles: { "Assets/A.bin": "first verified file", "Assets/Z.bin": assetBytes },
+    });
+    const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+    const publication = await host.preparePublication({ projectId, projectRoot: sourceRoot, baselineRevision: 1 });
+    const sourceCache = publication.store;
+    const [first, second] = uniqueManifestChunks(publication.manifest);
+    const firstBytes = await sourceCache.read(first.hash, first.size);
+    publication.store = {
+      has: (...args) => sourceCache.has(...args),
+      inventory: (...args) => sourceCache.inventory(...args),
+      async read(hash, size) {
+        if (hash === second.hash) {
+          nextChunkStarted.resolve();
+          await allowNextChunk.promise;
+        }
+        return sourceCache.read(hash, size);
+      },
+    };
+    sourceSeed = await host.startSeed({
+      publication, sessionId: "editors", publish: true,
+      coordinatorOptions: connection(address, wsPath, projectId, "host"),
+    });
+    coordinator = new CoordinatorClient(connection(address, wsPath, projectId, "guest"));
+    const snapshot = await coordinator.connect();
+    const announce = coordinator.announce.bind(coordinator);
+    let held = false;
+    coordinator.announce = async (advertisement) => {
+      const reply = await announce(advertisement);
+      if (!advertisement.completeBaseline && !held) {
+        held = true;
+        firstAdvertisement.resolve(advertisement);
+        await lostAcknowledgement.promise;
+        throw new Error("The Coordinator processed the update but its acknowledgement was lost.");
+      }
+      if (!advertisement.completeBaseline && advertisement.availableChunkCount === 0) retracted.resolve();
+      return reply;
+    };
+    const managedRoot = path.join(root, "guest");
+    const guest = new ProjectPeerEngine({ managedRoot });
+    const projectUuid = publication.project.projectUuid;
+    const guestCache = new ChunkStore(path.join(guest.metadataRoot(projectUuid), "chunks"));
+    sync = guest.syncFromSnapshot({
+      projectId, snapshot, coordinator, maxConcurrency: 1, trustApproval: async () => true,
+      signal: controller.signal,
+    });
+    void sync.catch(() => {});
+    const [advertised] = await Promise.all([firstAdvertisement.promise, nextChunkStarted.promise]);
+    assert.equal(advertised.availableChunkCount, 1);
+    await writeFile(guestCache.pathForHash(first.hash), Buffer.alloc(firstBytes.length, 1));
+    const partial = new DirectTransferClient({
+      endpoint: advertised.endpoint, transferToken: advertised.transferToken, projectUuid, sessionId: "editors",
+      manifestHash: publication.manifest.manifestHash,
+    });
+    assert.equal((await partial.inventory()).chunks.includes(first.hash), false);
+    lostAcknowledgement.resolve();
+    await retracted.promise;
+    await guestCache.put(firstBytes, first.hash);
+    allowNextChunk.resolve();
+    const { activation } = await sync;
+    assert.equal(await readFile(path.join(activation.activePath, "Assets", "Z.bin"), "utf8"), assetBytes.toString());
+  } finally {
+    lostAcknowledgement.resolve();
+    allowNextChunk.resolve();
+    controller.abort();
+    coordinator?.close();
+    await (await sync?.catch(() => null))?.partialServer.stop();
+    await sourceSeed?.stop();
+    await server.stop();
+    await cleanup(root);
+  }
+});
 
 test("real TeamForge Server accepts publish+announce fields, excludes Sidecar Presence, and advances approved revisions", async () => {
   const root = await temporaryRoot();

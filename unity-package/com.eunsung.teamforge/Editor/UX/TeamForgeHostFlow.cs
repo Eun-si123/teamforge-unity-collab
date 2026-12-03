@@ -113,15 +113,23 @@ namespace EunSung.TeamForge
             public string bootstrapInvite;
         }
 
-        private const int MaximumStandardErrorCharacters = 16384;
-        // Must match the local Node Host bridge frame limit (excluding the newline).
+        // Match the local Node Host bridge input limit for response payloads.
         private const int MaximumHostBridgeFrameBytes = 1_048_576;
+        private const string HostProtocolError = "host_runtime_protocol_error";
+        private const string HostStopUnconfirmed = "host_stop_unconfirmed";
         private const double HostHealthIntervalSeconds = 3.0;
         private const int HostHealthFailuresBeforeRevoke = 2;
         private static readonly ConcurrentDictionary<string, TaskCompletionSource<string>> Pending =
             new ConcurrentDictionary<string, TaskCompletionSource<string>>();
-        private static readonly StringBuilder StandardError = new StringBuilder();
+        private static readonly object BridgeGate = new object();
         private static Process _bridge;
+        private static StreamReader _bridgeOutput;
+        private static StreamReader _bridgeError;
+        private static TeamForgeRuntimeException _bridgeResponseFailure;
+        private static bool _bridgeReportedStandardError;
+        private static bool _bridgePipeSetupFailed;
+        private static bool _bridgeMayOwnChildren;
+        private static bool _bridgeRetiring;
         private static TeamForgeRuntimeResolution _bridgeRuntime;
         private static SynchronizationContext _unitySynchronizationContext;
         private static bool _workflowRunning;
@@ -222,7 +230,8 @@ namespace EunSung.TeamForge
                 }
 
                 SetState(TeamForgeHostFlowState.Preflighting, "Checking runtime and locked dependencies…");
-                EnsureBridge();
+                await EnsureBridgeForHostStartAsync();
+                var startBridge = _bridge;
                 var initial = await SendAsync("inspect", new Arguments());
                 if (!await EnsureDependenciesAsync(initial))
                 {
@@ -313,6 +322,13 @@ namespace EunSung.TeamForge
                         "The realtime session invite could not be prepared before Host start. " + setupError);
                     return;
                 }
+                // Settings may have changed while the review dialog was open.
+                if (!MatchesHostStartConfiguration(startBridge))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        "Host access configuration changed during review. Start collaboration again.");
+                    return;
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -386,6 +402,14 @@ namespace EunSung.TeamForge
                     return;
                 }
 
+                if (!MatchesHostStartConfiguration(startBridge))
+                {
+                    await StopAfterInvalidHostReadyAsync();
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        "Host access configuration changed during startup. Verify Stop before starting again.");
+                    return;
+                }
+
                 _collaborationInvite = ready.bootstrapInvite;
                 _baselineRevision = ready.baseline.revision;
                 _processOwnershipState = ready.server.owned && ready.seed.owned
@@ -409,6 +433,11 @@ namespace EunSung.TeamForge
             catch (TeamForgeRuntimeException exception)
             {
                 TeamForgeConnectionService.ClearOwnedHostControlAddress();
+                if (exception.Code == HostProtocolError || exception.Code == HostStopUnconfirmed)
+                {
+                    PresentHostTransportFailure(exception);
+                    return;
+                }
                 var message = $"{exception.Message} [{exception.Code}]";
                 SetState(
                     TeamForgeHostFlowState.NeedsAction,
@@ -496,6 +525,11 @@ namespace EunSung.TeamForge
                         firewallCleanupError,
                         "OK");
                 }
+            }
+            catch (TeamForgeRuntimeException exception) when (exception.Code == HostProtocolError ||
+                                                               exception.Code == HostStopUnconfirmed)
+            {
+                PresentHostTransportFailure(exception);
             }
             catch (Exception exception)
             {
@@ -983,6 +1017,10 @@ namespace EunSung.TeamForge
                     : failure.message;
                 RevokeStaleReady(code, detail);
             }
+            catch (TeamForgeRuntimeException exception) when (exception.Code == HostProtocolError)
+            {
+                if (State == TeamForgeHostFlowState.Ready) PresentHostTransportFailure(exception);
+            }
             catch (Exception exception)
             {
                 _consecutiveHealthFailures += 1;
@@ -1015,12 +1053,67 @@ namespace EunSung.TeamForge
                 diagnosticDetail);
         }
 
+        private static bool BridgeTokenMatches(Process bridge, string token) =>
+            string.Equals(bridge.StartInfo.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] ?? string.Empty,
+                token ?? string.Empty, StringComparison.Ordinal);
+
+        private static void SetBridgeAuthentication(ProcessStartInfo start, string token)
+        {
+            // Empty settings must not accidentally inherit a stale parent token.
+            if (string.IsNullOrEmpty(token)) start.EnvironmentVariables.Remove("TEAMFORGE_AUTH_TOKEN");
+            else start.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] = token;
+        }
+
+        private static bool MatchesHostStartConfiguration(Process bridge) =>
+            bridge != null && ReferenceEquals(_bridge, bridge) && !bridge.HasExited &&
+            !_bridgeRetiring && BridgeTokenMatches(bridge, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken);
+
+        private static async Task EnsureBridgeForHostStartAsync()
+        {
+            var previous = _bridge;
+            if (previous != null && !previous.HasExited && _bridgeResponseFailure != null)
+                throw _bridgeResponseFailure;
+            if (previous != null && !previous.HasExited &&
+                (_bridgeRetiring || !BridgeTokenMatches(previous, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken)))
+            {
+                if (_bridgeMayOwnChildren)
+                    throw new InvalidOperationException("Host access configuration changed. Confirm Stop before restarting collaboration.");
+                if (!_bridgeRetiring)
+                {
+                    _bridgeRetiring = true;
+                    previous.StandardInput.Close();
+                }
+                // Await on the Editor context: an exit callback may retire
+                // the old bridge while we yield. Never dispose a live bridge.
+                var deadline = Stopwatch.StartNew();
+                while (ReferenceEquals(_bridge, previous) && !previous.HasExited &&
+                       deadline.ElapsedMilliseconds < 5000)
+                {
+                    await Task.Delay(50);
+                }
+                if (ReferenceEquals(_bridge, previous))
+                {
+                    if (!previous.HasExited)
+                        throw new TimeoutException("Stopped Host bridge has not exited. Retry after it finishes.");
+                    RetireBridge(previous);
+                }
+            }
+            EnsureBridge();
+        }
+
         private static void EnsureBridge()
         {
+            if (_editorShuttingDown) throw new InvalidOperationException("Host Editor is shutting down.");
             if (_bridge != null && !_bridge.HasExited)
             {
+                if (_bridgeResponseFailure != null) throw _bridgeResponseFailure;
+                if (_bridgePipeSetupFailed)
+                    throw new InvalidOperationException("Host bridge pipe setup failed; waiting for the owned process to exit.");
+                if (_bridgeRetiring)
+                    throw new InvalidOperationException("Host bridge is retiring; retry after it exits.");
                 return;
             }
+            if (_bridge != null) RetireBridge(_bridge);
             var runtime = TeamForgeRuntimeDiscovery.Resolve();
             var start = new ProcessStartInfo
             {
@@ -1039,36 +1132,204 @@ namespace EunSung.TeamForge
                 StandardErrorEncoding = new UTF8Encoding(false),
             };
             var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
-            if (!string.IsNullOrEmpty(token)) start.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] = token;
+            SetBridgeAuthentication(start, token);
             start.EnvironmentVariables["TEAMFORGE_RUNTIME_KIND"] = runtime.RuntimeKind;
-            _bridge = new Process { StartInfo = start, EnableRaisingEvents = true };
-            var bridge = _bridge;
-            ClearStandardError();
-            bridge.OutputDataReceived += (_, args) => CompleteResponse(args.Data);
-            bridge.ErrorDataReceived += (_, args) => AppendStandardError(args.Data);
-            bridge.Exited += (_, __) =>
+            var bridge = new Process { StartInfo = start, EnableRaisingEvents = true };
+            lock (BridgeGate)
             {
-                foreach (var pending in Pending)
+                _bridge = bridge;
+                _bridgePipeSetupFailed = false;
+                _bridgeMayOwnChildren = false;
+                _bridgeRetiring = false;
+                ClearStandardError();
+            }
+            bridge.Exited += (_, __) => HandleBridgeExit(bridge);
+            var started = false;
+            try
+            {
+                if (!bridge.Start()) throw new InvalidOperationException("TeamForge Host orchestrator did not start.");
+                started = true;
+                _bridgeRuntime = runtime;
+                _bridgeOutput = bridge.StandardOutput;
+                _bridgeError = bridge.StandardError;
+                var stdout = _bridgeOutput.BaseStream;
+                var stderr = _bridgeError.BaseStream;
+                _ = Task.Run(() => ReadBridgeResponsesAsync(bridge, stdout));
+                _ = Task.Run(() => DrainBridgeDiagnosticsAsync(bridge, stderr));
+            }
+            catch
+            {
+                // A failed start has no owned process. If pipe setup failed
+                // after start, retain ownership and request cooperative EOF.
+                if (!started || bridge.HasExited) RetireBridge(bridge);
+                else
                 {
-                    if (Pending.TryRemove(pending.Key, out var completion))
-                    {
-                        completion.TrySetException(new InvalidOperationException("Host orchestrator exited unexpectedly."));
-                    }
+                    _bridgePipeSetupFailed = true;
+                    CloseBridgeInput(bridge);
                 }
+                throw;
+            }
+        }
 
-                if (_editorShuttingDown) return;
-                var context = _unitySynchronizationContext;
-                context?.Post(_ => MarkUnexpectedBridgeExit(bridge), null);
-            };
-            if (!bridge.Start()) throw new InvalidOperationException("TeamForge Host orchestrator did not start.");
-            _bridgeRuntime = runtime;
-            _bridge.BeginOutputReadLine();
-            _bridge.BeginErrorReadLine();
+        private static async Task ReadBridgeResponsesAsync(Process bridge, Stream stream)
+        {
+            try
+            {
+                await TeamForgeHostBridgeOutput.ReadFramesAsync(stream, MaximumHostBridgeFrameBytes,
+                    frame => HandleBridgeOutput(bridge, frame)).ConfigureAwait(false);
+                lock (BridgeGate)
+                {
+                    if (!ReferenceEquals(_bridge, bridge) || _bridgeRetiring || bridge.HasExited) return;
+                }
+                HandleBridgeResponseFailure(bridge, "The Host runtime response stream closed unexpectedly.");
+                return;
+            }
+            catch (Exception exception)
+            {
+                var detail = exception is DecoderFallbackException
+                    ? "The Host runtime response contains invalid UTF-8."
+                    : exception is InvalidDataException
+                        ? exception.Message
+                        : "The Host runtime response stream could not be read safely.";
+                HandleBridgeResponseFailure(bridge, detail);
+            }
+
+            // The bridge can still finish owned-process cleanup and write its
+            // diagnostics. Keep draining without queuing any further frames.
+            try { await stream.CopyToAsync(Stream.Null, TeamForgeHostBridgeOutput.BufferBytes).ConfigureAwait(false); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+        }
+
+        private static async Task DrainBridgeDiagnosticsAsync(Process bridge, Stream stream)
+        {
+            try
+            {
+                var buffer = new byte[TeamForgeHostBridgeOutput.BufferBytes];
+                // A new operation can clear its earlier diagnostic notice.
+                // Discard the bytes while still noticing subsequent output.
+                while (await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false) != 0)
+                    HandleBridgeError(bridge);
+            }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+        }
+
+        private static void HandleBridgeOutput(Process bridge, string line)
+        {
+            lock (BridgeGate)
+            {
+                if (ReferenceEquals(_bridge, bridge) && _bridgeResponseFailure == null) CompleteResponse(line);
+            }
+        }
+
+        private static void HandleBridgeError(Process bridge)
+        {
+            lock (BridgeGate)
+            {
+                if (ReferenceEquals(_bridge, bridge)) _bridgeReportedStandardError = true;
+            }
+        }
+
+        private static void HandleBridgeResponseFailure(Process bridge, string detail)
+        {
+            var failure = new TeamForgeRuntimeException(HostProtocolError, detail);
+            lock (BridgeGate)
+            {
+                if (!ReferenceEquals(_bridge, bridge) || _bridgeResponseFailure != null) return;
+                _bridgeResponseFailure = failure;
+                _bridgeRetiring = true;
+                FailBridgeRequests(failure);
+            }
+
+            // Closing stdin asks the same runtime to stop cooperatively. It
+            // does not prove that the Seed stopped or authorize firewall cleanup.
+            _unitySynchronizationContext?.Post(_ =>
+            {
+                if (!ReferenceEquals(_bridge, bridge)) return;
+                CloseBridgeInput(bridge);
+                if (!_editorShuttingDown && State == TeamForgeHostFlowState.Ready)
+                    PresentHostTransportFailure(failure);
+            }, null);
+        }
+
+        private static void PresentHostTransportFailure(TeamForgeRuntimeException failure)
+        {
+            var hadHostRun = State == TeamForgeHostFlowState.Ready || _bridgeMayOwnChildren;
+            _collaborationInvite = string.Empty;
+            _baselineRevision = 0;
+            _processOwnershipState = "owned_runtime_cleanup_unconfirmed";
+            _healthIdentity = "host_runtime_unavailable";
+            if (hadHostRun) TeamForgeConnectionService.Disconnect();
+            var recovery = TeamForgeRecoveryUx.FromStableCode(failure.Code);
+            SetState(TeamForgeHostFlowState.NeedsAction,
+                $"{recovery.Title}\n{recovery.Message}\n\nCode: {failure.Code}", failure.Code, failure.Message);
+        }
+
+        private static void FailBridgeRequests(Exception error = null)
+        {
+            error = error ?? new InvalidOperationException("Host orchestrator exited unexpectedly.");
+            foreach (var pending in Pending)
+                if (Pending.TryRemove(pending.Key, out var completion))
+                    completion.TrySetException(error);
+        }
+
+        private static void HandleBridgeExit(Process bridge)
+        {
+            lock (BridgeGate)
+            {
+                if (!ReferenceEquals(_bridge, bridge)) return;
+                FailBridgeRequests();
+            }
+            var context = _unitySynchronizationContext;
+            context?.Post(_ => MarkUnexpectedBridgeExit(bridge), null);
+        }
+
+        // Called only for a confirmed exited process or a failed start.
+        // Detach under the callback gate, then dispose outside it so pipe
+        // cancellation cannot deadlock a callback waiting for this gate.
+        private static void RetireBridge(Process bridge)
+        {
+            StreamReader output;
+            StreamReader error;
+            lock (BridgeGate)
+            {
+                if (!ReferenceEquals(_bridge, bridge)) return;
+                _bridge = null;
+                _bridgeRuntime = null;
+                output = _bridgeOutput;
+                error = _bridgeError;
+                _bridgeOutput = null;
+                _bridgeError = null;
+                _bridgeResponseFailure = null;
+                FailBridgeRequests();
+            }
+            try
+            {
+                // Process.Dispose does not own a caller-accessed StandardInput
+                // writer on every runtime. Explicitly close it after exit.
+                CloseBridgeInput(bridge);
+                DisposeBridgeReader(output);
+                DisposeBridgeReader(error);
+            }
+            finally { bridge.Dispose(); }
+        }
+
+        private static void CloseBridgeInput(Process bridge)
+        {
+            try { bridge.StandardInput.Close(); }
+            catch (InvalidOperationException) { }
+            catch (IOException) { }
+        }
+
+        private static void DisposeBridgeReader(StreamReader reader)
+        {
+            try { reader?.Dispose(); }
+            catch (IOException) { }
         }
 
         private static async Task<Response> SendAsync(string operation, Arguments arguments, int timeoutMilliseconds = 30000)
         {
-            EnsureBridge();
             var requestId = Guid.NewGuid().ToString("N");
             var request = new Request { requestId = requestId, operation = operation, arguments = arguments };
             var json = JsonUtility.ToJson(request);
@@ -1078,12 +1339,27 @@ namespace EunSung.TeamForge
             {
                 throw new InvalidOperationException("Host bridge request exceeds the 1 MiB UTF-8 input limit.");
             }
-            var completion = new TaskCompletionSource<string>();
-            if (!Pending.TryAdd(requestId, completion)) throw new InvalidOperationException("Duplicate request ID.");
+            var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Process bridge;
+            lock (BridgeGate)
+            {
+                if (_bridgeResponseFailure != null) throw _bridgeResponseFailure;
+                bridge = _bridge;
+                if (bridge == null || bridge.HasExited || _bridgeRetiring || _bridgePipeSetupFailed)
+                {
+                    if (operation == "stop")
+                        throw new TeamForgeRuntimeException(HostStopUnconfirmed,
+                            "The original Host runtime is unavailable to confirm Stop.");
+                    throw new InvalidOperationException("Host orchestrator is unavailable.");
+                }
+                if (!Pending.TryAdd(requestId, completion)) throw new InvalidOperationException("Duplicate request ID.");
+                // A timeout or failed commit does not prove the children stopped.
+                if (operation == "commitHost") _bridgeMayOwnChildren = true;
+            }
             try
             {
-                _bridge.StandardInput.WriteLine(json);
-                _bridge.StandardInput.Flush();
+                bridge.StandardInput.WriteLine(json);
+                bridge.StandardInput.Flush();
             }
             catch
             {
@@ -1097,7 +1373,19 @@ namespace EunSung.TeamForge
                 Pending.TryRemove(requestId, out _);
                 throw new TimeoutException($"Host operation '{operation}' timed out.");
             }
-            return JsonUtility.FromJson<Response>(await completion.Task);
+            var response = JsonUtility.FromJson<Response>(await completion.Task);
+            if (operation == "stop")
+            {
+                lock (BridgeGate)
+                {
+                    if (response?.operation != "stop" || !ReferenceEquals(_bridge, bridge) ||
+                        _bridgeResponseFailure != null)
+                        throw new TeamForgeRuntimeException(HostStopUnconfirmed,
+                            "The original Host runtime did not confirm Stop.");
+                    if (IsIdle(response)) _bridgeMayOwnChildren = false;
+                }
+            }
+            return response;
         }
 
         internal static bool HostRequestFitsBridgeFrameBudget(string json)
@@ -1111,11 +1399,13 @@ namespace EunSung.TeamForge
             string requestId;
             try
             {
-                requestId = JsonUtility.FromJson<Response>(line)?.requestId;
+                var response = JsonUtility.FromJson<Response>(line);
+                if (response == null) throw new InvalidDataException();
+                requestId = response.requestId;
             }
             catch
             {
-                return;
+                throw new InvalidDataException("The Host runtime response is not a valid JSON frame.");
             }
             if (!string.IsNullOrWhiteSpace(requestId) && Pending.TryRemove(requestId, out var completion))
             {
@@ -1253,32 +1543,19 @@ namespace EunSung.TeamForge
             return TeamForgeRecoveryUx.SanitizeDiagnosticText(builder.ToString());
         }
 
-        private static void AppendStandardError(string line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return;
-            lock (StandardError)
-            {
-                StandardError.AppendLine(line);
-                if (StandardError.Length > MaximumStandardErrorCharacters)
-                {
-                    StandardError.Remove(0, StandardError.Length - MaximumStandardErrorCharacters);
-                }
-            }
-        }
-
         private static string StandardErrorSnapshot()
         {
-            lock (StandardError)
+            lock (BridgeGate)
             {
-                return StandardError.ToString();
+                return _bridgeReportedStandardError ? "The Host runtime reported a diagnostic. Raw output is private." : string.Empty;
             }
         }
 
         private static void ClearStandardError()
         {
-            lock (StandardError)
+            lock (BridgeGate)
             {
-                StandardError.Clear();
+                _bridgeReportedStandardError = false;
             }
         }
 
@@ -1326,14 +1603,16 @@ namespace EunSung.TeamForge
 
         internal static void MarkUnexpectedBridgeExit(Process bridge)
         {
-            if (_editorShuttingDown || bridge == null || !ReferenceEquals(_bridge, bridge) ||
-                State != TeamForgeHostFlowState.Ready)
+            if (bridge == null || !ReferenceEquals(_bridge, bridge)) return;
+            var responseFailure = _bridgeResponseFailure;
+            RetireBridge(bridge);
+            if (_editorShuttingDown || State != TeamForgeHostFlowState.Ready) return;
+            if (responseFailure != null)
             {
+                PresentHostTransportFailure(responseFailure);
                 return;
             }
 
-            _bridge = null;
-            _bridgeRuntime = null;
             _collaborationInvite = string.Empty;
             _baselineRevision = 0;
             _processOwnershipState = "not_running";
@@ -1352,7 +1631,8 @@ namespace EunSung.TeamForge
             ClearCheckpointPreview();
             try
             {
-                if (_bridge == null || _bridge.HasExited) return;
+                if (_bridge == null) return;
+                if (_bridge.HasExited) { RetireBridge(_bridge); return; }
                 var request = new Request
                 {
                     requestId = Guid.NewGuid().ToString("N"),

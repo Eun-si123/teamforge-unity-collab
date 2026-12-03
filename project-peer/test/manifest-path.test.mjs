@@ -532,3 +532,47 @@ test("manifest validator rejects case collision and malformed chunk coverage", a
     await cleanup(root);
   }
 });
+
+test("portable path rejects console device names without touching the filesystem", async () => {
+  const {assertOrdinaryLocalPathSyntax}=await import("../src/filesystem-safety.mjs");
+  for (const name of ["CONIN$","conout$","CoNiN$.txt","CONOUT$.meta"]) {
+    assert.throws(()=>normalizeRelativePath("Assets/"+name),{code:"windows_reserved_path"});
+    assert.throws(()=>normalizeRelativePath("Assets/"+name+"/file.txt"),{code:"windows_reserved_path"});
+    if(process.platform==="win32") assert.throws(()=>assertOrdinaryLocalPathSyntax("C:\\fixture\\"+name),{code:"unsafe_filesystem_path"});
+  }
+  for(const name of ["CONIN","CONOUT","CONIN$-asset.txt","myCONOUT$.txt","한글.txt"]) {
+    assert.equal(normalizeRelativePath("Assets/"+name),"Assets/"+name);
+    if(process.platform==="win32") assert.equal(assertOrdinaryLocalPathSyntax("C:\\fixture\\"+name),"C:\\fixture\\"+name);
+  }
+});
+
+test("both release archive verifiers reject reserved console entry names without extraction", {
+  skip: process.platform !== "win32", timeout: 60000,
+}, async t => {
+  const {execFile}=await import("node:child_process");
+  const {promisify}=await import("node:util");
+  const {fileURLToPath}=await import("node:url");
+  const root=await temporaryRoot("teamforge-archive-name-");
+  t.after(()=>cleanup(root));
+  const scripts=fileURLToPath(new URL("../../scripts/",import.meta.url));
+  const fixture=String.raw`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+foreach ($name in @('CONIN$', 'conout$.meta', 'CoNiN$/file.txt')) {
+    $archive=Join-Path $env:TF_NAME_FIXTURE ([Guid]::NewGuid().ToString('N')+'.zip')
+    $zip=[System.IO.Compression.ZipFile]::Open($archive,[System.IO.Compression.ZipArchiveMode]::Create)
+    try { [void]$zip.CreateEntry('fixture/Assets/'+$name) } finally { $zip.Dispose() }
+    foreach ($script in @('verify-current-release-archive.ps1','verify-wp4-archive.ps1')) {
+        $reason=''
+        try { & (Join-Path $env:TF_NAME_SCRIPTS $script) -ArchivePath $archive } catch { $reason=$_.Exception.Message }
+        if ($reason -notmatch '^Windows reserved ZIP entry name:') { throw "Unexpected result from $script : $reason" }
+        Write-Output 'PASS reserved ZIP metadata'
+    }
+}
+`;
+  const result=await promisify(execFile)("pwsh",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(fixture,"utf16le").toString("base64")],{
+    env:{...process.env,TF_NAME_FIXTURE:root,TF_NAME_SCRIPTS:scripts},timeout:45000,windowsHide:true,encoding:"utf8",
+  });
+  assert.equal((result.stdout.match(/PASS reserved ZIP metadata/g)||[]).length,6);
+});

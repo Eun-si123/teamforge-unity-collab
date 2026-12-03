@@ -7,12 +7,13 @@ import {
   open,
   readdir,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 import {
+  isPathInsideOrEqual as isInside,
   assertNoRedirectedDirectorySegments,
   assertOrdinaryLocalPathSyntax,
   canonicalizeThroughExistingDirectory,
@@ -33,17 +34,20 @@ const MARKER_KEYS = Object.freeze([
   "schemaVersion",
 ]);
 const MAXIMUM_MARKER_BYTES = 16_384;
+const INITIALIZATION_WAIT_MS = 2_000;
+
+function isMarkerStagingFile(entry) {
+  const prefix = GUEST_MANAGED_ROOT_MARKER + ".";
+  if (!entry.isFile() || entry.isSymbolicLink() ||
+      !entry.name.startsWith(prefix) || !entry.name.endsWith(".tmp")) return false;
+  const id = entry.name.slice(prefix.length, -4);
+  return UUID_PATTERN.test(id) && id === id.toLowerCase();
+}
 const MAXIMUM_PROJECT_IDENTITY_FENCE_BYTES = 4_096;
 
 function exactKeys(value, expected) {
   return value && typeof value === "object" && !Array.isArray(value) &&
     JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort());
-}
-
-function isInside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." &&
-    !path.isAbsolute(relative));
 }
 
 function validateDestinationText(destinationRoot) {
@@ -115,7 +119,7 @@ async function readPinnedJson(destination, information, maximumBytes) {
   const handle = await open(destination, flags);
   try {
     const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || opened.size <= 0n || opened.size > maximumBytesBigInt ||
+    if (!opened.isFile() || opened.size > maximumBytesBigInt ||
         opened.size !== information.size || opened.dev !== information.dev ||
         opened.ino !== information.ino) {
       throw new Error("Guest ownership metadata changed before read.");
@@ -205,9 +209,12 @@ async function validateProjectIdentityFence(destination, entry) {
   }
 }
 
-async function validateManagedEntries(destination) {
+async function validateManagedEntries(destination, entries, expectedProject) {
   const projects = [];
-  for (const entry of await readdir(destination, { withFileTypes: true })) {
+  const expectedId = expectedProject?.projectId.trim();
+  let unreadableSibling = false;
+  let verifiedTarget = false;
+  for (const entry of entries) {
     if (entry.name === GUEST_MANAGED_ROOT_MARKER) continue;
     if (entry.name === PROJECT_IDENTITY_LOCK_NAME) {
       await validateProjectIdentityFence(destination, entry);
@@ -225,27 +232,63 @@ async function validateManagedEntries(destination) {
     await assertDirectoryNotLink(path.join(projectRoot, "metadata"), "destination_contains_unmanaged_content");
     const metadataPath = path.join(projectRoot, "metadata", "project.json");
     const information = await pathInformation(metadataPath);
+    const isTarget = expectedProject?.projectUuid === entry.name;
     if (!information || !information.isFile() || information.isSymbolicLink() || information.size > 65_536n) {
       fail("destination_contains_unmanaged_content", "A managed Project identity is missing or unsafe.");
     }
     let metadata;
     try {
       metadata = await readPinnedJson(metadataPath, information, 65_536);
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError && expectedProject) {
+        if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is damaged.");
+        unreadableSibling = true;
+        continue;
+      }
       fail("destination_contains_unmanaged_content", "A managed Project identity is damaged.");
     }
-    if (metadata?.schemaVersion !== 1 || metadata?.productVersion !== PRODUCT_VERSION ||
+    if (metadata?.schemaVersion !== 1 ||
         metadata?.projectUuid !== entry.name || typeof metadata?.projectId !== "string" ||
         metadata.projectId.trim().length === 0 || metadata.projectId.length > 128) {
+      if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is incompatible.");
       fail("destination_contains_unmanaged_content", "A managed Project identity is incompatible.");
     }
+    const matchesExpectedId = metadata.projectId.trim() === expectedId;
+    if ((isTarget && !matchesExpectedId) || (!isTarget && matchesExpectedId)) {
+      fail("invite_conflict", "The signed invite conflicts with a stored TeamForge Project identity.");
+    }
+    if (metadata.productVersion !== PRODUCT_VERSION) {
+      if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is incompatible.");
+      if (!expectedProject) fail("destination_contains_unmanaged_content", "A managed Project identity is incompatible.");
+      unreadableSibling = true;
+      continue;
+    }
+    if (isTarget && Number.isSafeInteger(metadata.createdAtUnixMs)) verifiedTarget = true;
     projects.push({ projectId: metadata.projectId, projectUuid: metadata.projectUuid });
+  }
+  // An unreadable sibling can conceal a conflicting ID. Only an existing
+  // independently pinned target can be reused in such a root.
+  if (unreadableSibling && !verifiedTarget) {
+    fail("destination_contains_unmanaged_content", "An unavailable Project identity prevents creating a new Project here.");
   }
   projects.sort((left, right) => left.projectUuid.localeCompare(right.projectUuid, "en"));
   return projects;
 }
 
-export async function inspectGuestDestination({ destinationRoot, forbiddenRoots = [] }) {
+export async function inspectGuestDestination(options) {
+  const deadline = performance.now() + INITIALIZATION_WAIT_MS;
+  for (;;) {
+    const inspected = await inspectGuestDestinationOnce(options);
+    if (inspected !== null) return inspected;
+    if (performance.now() >= deadline) {
+      fail("destination_contains_unmanaged_content",
+        "Guest destination initialization is incomplete. Retry after other TeamForge processes finish, or select another empty folder. No files were removed.");
+    }
+    await delay(25);
+  }
+}
+
+async function inspectGuestDestinationOnce({ destinationRoot, forbiddenRoots = [], expectedProject }) {
   const requestedDestination = validateDestinationText(destinationRoot);
   await assertNoRedirectedDirectorySegments(requestedDestination, {
     code: "unsafe_guest_destination",
@@ -264,8 +307,17 @@ export async function inspectGuestDestination({ destinationRoot, forbiddenRoots 
   if (!information) {
     return { destination, state: "available", managed: false, projects: [] };
   }
-  const marker = await readMarker(destination);
-  const entries = await readdir(destination);
+  // Enumerate before reading the marker. The initializer's final hard-link
+  // cleanup changes the marker inode metadata; do not pin it mid-publication.
+  const entries = await readdir(destination, { withFileTypes: true });
+  const hasMarker = entries.some(entry => entry.name === GUEST_MANAGED_ROOT_MARKER);
+  const staging = entries.filter(isMarkerStagingFile);
+  if (staging.length && (hasMarker || staging.length === entries.length)) {
+    // A staging-looking file is never accepted as managed content. Wait
+    // briefly for the owner to remove it; an abandoned file fails closed.
+    return null;
+  }
+  const marker = hasMarker ? await readMarker(destination) : null;
   if (!marker) {
     if (entries.length !== 0) {
       fail(
@@ -275,16 +327,17 @@ export async function inspectGuestDestination({ destinationRoot, forbiddenRoots 
     }
     return { destination, state: "available", managed: false, projects: [] };
   }
-  const projects = await validateManagedEntries(destination);
+  const projects = await validateManagedEntries(destination, entries, expectedProject);
   return { destination, state: "managed", managed: true, marker, projects };
 }
 
-export async function prepareGuestDestination({ destinationRoot, forbiddenRoots = [] }) {
-  let inspected = await inspectGuestDestination({ destinationRoot, forbiddenRoots });
+export async function prepareGuestDestination({ destinationRoot, forbiddenRoots = [], expectedProject }) {
+  const options = { forbiddenRoots, expectedProject };
+  let inspected = await inspectGuestDestination({ destinationRoot, ...options });
   const destination = inspected.destination;
   if (!inspected.managed) {
     await mkdir(destination, { recursive: true });
-    inspected = await inspectGuestDestination({ destinationRoot: destination, forbiddenRoots });
+    inspected = await inspectGuestDestination({ destinationRoot: destination, ...options });
     if (!inspected.managed) {
       const marker = {
         schemaVersion: 1,
@@ -295,21 +348,35 @@ export async function prepareGuestDestination({ destinationRoot, forbiddenRoots 
       };
       const markerPath = path.join(destination, GUEST_MANAGED_ROOT_MARKER);
       const temporary = `${markerPath}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-      let installed = false;
+      const handle = await open(temporary, "wx", 0o600);
       try {
-        await link(temporary, markerPath);
-        installed = true;
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
+        try {
+          await handle.writeFile(`${JSON.stringify(marker, null, 2)}\n`, "utf8");
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        // Do not claim a folder that acquired unrelated content before link.
+        const entries = await readdir(destination, { withFileTypes: true });
+        if (!entries.some(entry => entry.name === GUEST_MANAGED_ROOT_MARKER) &&
+            entries.some(entry => !isMarkerStagingFile(entry))) {
+          fail("destination_contains_unmanaged_content",
+            "The selected TeamForge destination contains content that is not managed by TeamForge.");
+        }
+        try {
+          await link(temporary, markerPath);
+        } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+        }
       } finally {
         await rm(temporary, { force: true });
       }
-      try {
-        inspected = await inspectGuestDestination({ destinationRoot: destination, forbiddenRoots });
-      } catch (error) {
-        if (installed) await rm(markerPath, { force: true }).catch(() => {});
-        throw error;
+      // Once published, the marker may already be used by another process.
+      // Never roll back the shared identity based on a later scan failure.
+      // Unknown entries still make the directory inadmissible.
+      inspected = await inspectGuestDestination({ destinationRoot: destination, ...options });
+      if (!inspected.managed) {
+        fail("invalid_guest_destination_marker", "Guest destination ownership changed during initialization.");
       }
     }
   }
