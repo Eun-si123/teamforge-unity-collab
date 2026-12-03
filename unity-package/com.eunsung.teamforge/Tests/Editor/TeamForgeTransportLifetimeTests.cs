@@ -18,6 +18,44 @@ namespace EunSung.TeamForge.Tests
         private const int TimeoutMilliseconds = 5000;
 
         [Test]
+        public async Task FragmentedTextAcceptsTheExactUtf8BudgetAndRejectsOneByteOver()
+        {
+            const int byteLimit = 1024 * 1024;
+            var exactText = new string('\u00e9', byteLimit / 2);
+            var accepted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var faulted = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receivedCount = 0;
+            using (var pair = await LoopbackPair.ConnectAsync())
+            {
+                pair.Transport.TextReceived += text =>
+                {
+                    Interlocked.Increment(ref receivedCount);
+                    accepted.TrySetResult(text);
+                };
+                pair.Transport.Faulted += exception => faulted.TrySetResult(exception);
+                pair.Transport.Closed += _ => closed.TrySetResult(true);
+
+                var exactBytes = Encoding.UTF8.GetBytes(exactText);
+                Assert.That(exactBytes.Length, Is.EqualTo(byteLimit));
+                await pair.SendFragmentedTextAsync(exactBytes);
+                await Within(accepted.Task);
+                Assert.That(string.Equals(await accepted.Task, exactText, StringComparison.Ordinal), Is.True);
+                Assert.That(faulted.Task.IsCompleted, Is.False);
+
+                var aboveLimit = Encoding.UTF8.GetBytes(exactText + "x");
+                Assert.That(aboveLimit.Length, Is.EqualTo(byteLimit + 1));
+                await pair.SendFragmentedTextAsync(aboveLimit);
+                await Within(closed.Task);
+                Assert.That(faulted.Task.IsCompleted, Is.True);
+                Assert.That(await faulted.Task, Is.TypeOf<WebSocketException>());
+                Assert.That((await faulted.Task).Message, Does.Contain("client safety limit"));
+                Assert.That(Volatile.Read(ref receivedCount), Is.EqualTo(1),
+                    "The over-budget message must never reach the application.");
+            }
+        }
+
+        [Test]
         public async Task DisposeSettlesQueuedSendsAndDisconnectBeforeGateHolderReleases()
         {
             using (var pair = await LoopbackPair.ConnectAsync())
@@ -287,6 +325,18 @@ namespace EunSung.TeamForge.Tests
                 var message = await ReceiveMessageAsync().ConfigureAwait(false);
                 Assert.That(message.Item1, Is.EqualTo(WebSocketMessageType.Text));
                 return message.Item2;
+            }
+
+            internal async Task SendFragmentedTextAsync(byte[] payload)
+            {
+                const int split = 64 * 1024;
+                using (var deadline = new CancellationTokenSource(TimeoutMilliseconds))
+                {
+                    await _peer.SendAsync(new ArraySegment<byte>(payload, 0, split),
+                        WebSocketMessageType.Text, false, deadline.Token).ConfigureAwait(false);
+                    await _peer.SendAsync(new ArraySegment<byte>(payload, split, payload.Length - split),
+                        WebSocketMessageType.Text, true, deadline.Token).ConfigureAwait(false);
+                }
             }
 
             internal async Task<List<string>> ReceiveUntilCloseAsync()
