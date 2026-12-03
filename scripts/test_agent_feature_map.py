@@ -81,6 +81,23 @@ class FeatureMapTests(unittest.TestCase):
         self.assertEqual(route["automatedEvidence"], "not-run")
         self.assertEqual(route["fieldStatus"], "not-run")
 
+    def test_host_source_capture_routes_manifest_and_review_changes(self):
+        manifest = "project-peer/src/manifest.mjs"
+        host = "project-peer/src/host-orchestrator.mjs"
+        for source in (manifest, host):
+            with self.subTest(source=source):
+                report = summarize(validate(self.real), [source])
+                self.assertEqual(report["unmappedSourceFiles"], [])
+                route, = report["affectedFeatures"]
+                self.assertEqual(route["feature"], "host-source-capture")
+                self.assertEqual(route["changedSource"], [source])
+                self.assertEqual(route["existingRegressionTests"], [
+                    "project-peer/test/manifest-path.test.mjs",
+                    "project-peer/test/host-orchestrator.test.mjs",
+                ])
+                self.assertEqual(route["automatedEvidence"], "not-run")
+                self.assertEqual(route["fieldStatus"], "not-run")
+
     def test_unmapped_production_file_remains_visible(self):
         report = summarize(validate(self.real), ["server/src/not-yet-mapped.mjs"])
         self.assertEqual(report["unmappedSourceFiles"], ["server/src/not-yet-mapped.mjs"])
