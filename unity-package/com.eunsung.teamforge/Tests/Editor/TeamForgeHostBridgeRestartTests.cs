@@ -12,6 +12,7 @@ namespace EunSung.TeamForge.Tests
     {
         private const BindingFlags HostMembers = BindingFlags.Static | BindingFlags.NonPublic;
         private const string WorkspaceVariable = "TEAMFORGE_WORKSPACE_ROOT";
+        private const string NodeVariable = "TEAMFORGE_NODE_PATH";
         private const string TokenVariable = "TEAMFORGE_AUTH_TOKEN";
         private static readonly Type Host = typeof(TeamForgeHostFlow);
 
@@ -27,6 +28,8 @@ namespace EunSung.TeamForge.Tests
             var root = Path.Combine(Path.GetTempPath(), "teamforge-bridge-restart-" + Guid.NewGuid().ToString("N"));
             var script = Path.Combine(root, "project-peer", "src", "host-orchestrator-cli.mjs");
             var oldWorkspace = Environment.GetEnvironmentVariable(WorkspaceVariable);
+            var originalNode = Environment.GetEnvironmentVariable(NodeVariable);
+            var primaryCi = Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") >= 0;
             var settings = TeamForgeConnectionService.Settings;
             var originalToken = settings.AuthenticationToken;
             var ownsChildren = Host.GetField("_bridgeMayOwnChildren", HostMembers);
@@ -40,6 +43,15 @@ namespace EunSung.TeamForge.Tests
 
             try
             {
+                string ciNode = null;
+                if (primaryCi)
+                {
+                    ciNode = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..",
+                        "test-results", "host-bridge-node", "node"));
+                    Assert.That(File.Exists(ciNode), Is.True, "The CI Host bridge fixture needs the staged Node executable.");
+                    Environment.SetEnvironmentVariable(NodeVariable, ciNode);
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(script));
                 // No network or credential handling: the child only waits for
                 // stdin EOF and leaves a non-secret marker before exiting.
@@ -49,7 +61,7 @@ namespace EunSung.TeamForge.Tests
                 Environment.SetEnvironmentVariable(WorkspaceVariable, root);
                 TeamForgeRuntimeResolution resolution;
                 try { resolution = TeamForgeRuntimeDiscovery.Resolve(); }
-                catch (TeamForgeRuntimeException error) when (error.Code == "runtime_version_unsupported")
+                catch (TeamForgeRuntimeException error) when (!primaryCi && error.Code == "runtime_version_unsupported")
                 {
                     Assert.Ignore("The batch Editor does not have an independently installed Node 22/24.");
                     return;
@@ -57,6 +69,8 @@ namespace EunSung.TeamForge.Tests
                 if (!string.Equals(resolution.BridgePath, script,
                     Application.platform == RuntimePlatform.WindowsEditor ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     Assert.Ignore("The verified bundled runtime takes precedence over a disposable child fixture.");
+                if (primaryCi)
+                    Assert.That(resolution.NodeExecutable, Is.EqualTo(ciNode), "The fixture must use the pinned CI Node executable.");
 
                 const string originalFixtureValue = "public-fixture-original";
                 const string changedFixtureValue = "public-fixture-changed";
@@ -115,6 +129,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     settings.AuthenticationToken = originalToken;
                     Environment.SetEnvironmentVariable(WorkspaceVariable, oldWorkspace);
+                    Environment.SetEnvironmentVariable(NodeVariable, originalNode);
                     ownsChildren.SetValue(null, originalOwnership);
                     retiring.SetValue(null, initialRetiring);
                     setupFailed.SetValue(null, initialSetup);
