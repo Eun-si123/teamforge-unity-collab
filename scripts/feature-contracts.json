@@ -38,6 +38,12 @@
       "fieldEvidence": ["docs/STATUS.md"]
     },
     {
+      "id": "host-source-capture",
+      "source": ["project-peer/src/manifest.mjs", "project-peer/src/host-orchestrator.mjs"],
+      "regressions": ["project-peer/test/manifest-path.test.mjs", "project-peer/test/host-orchestrator.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
       "id": "guest-active-activation",
       "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs"],
       "regressions": ["project-peer/test/managed-project.test.mjs", "project-peer/test/guest-refresh.test.mjs", "project-peer/test/orphan-active-activation.test.mjs"],
