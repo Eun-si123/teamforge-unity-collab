@@ -49,6 +49,7 @@ internal static class Program
             ("Launcher splash uses honest indeterminate progress", LauncherStartupTests.SplashIsIndeterminate),
             ("closing the real App splash cancels startup and retires activation", LauncherStartupTests.ClosingSplashCancelsAppStartup),
             ("real App promotion survives splash retirement and duplicate activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
+            ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
