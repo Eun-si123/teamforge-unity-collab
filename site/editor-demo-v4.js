@@ -1,28 +1,13 @@
-(() => {
-  'use strict';
-
-  const ready = (fn) => document.readyState === 'loading'
-    ? document.addEventListener('DOMContentLoaded', fn, { once: true })
-    : fn();
-
-  ready(async () => {
+export async function startEditorDemo() {
     const lab = document.getElementById('collabLab');
     const demo = document.getElementById('demo');
-    if (!lab || !demo) return;
+    if (!lab || !demo) return false;
     lab.setAttribute('role','region');
 
-    // Preserve the accessible lightweight interaction until WebGL is ready.
-    const announceFailure = () => {
-      // Keep existing event listeners alive on failure (the DOM is not replaced).
-      const start = document.getElementById('loadDemo');
-      if (start) { start.disabled = false; start.hidden = true; }
-      const status = document.getElementById('fallback-status');
-      if (status) status.textContent = 'The 3D illustration is unavailable. The lightweight controls and real capture still work.';
-    };
     // Probe the native context first: unavailable GPUs should not produce Three errors.
     const probeCanvas = document.createElement('canvas');
     const context = probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
-    if (!context) { announceFailure(); return; }
+    if (!context) return false;
     context.getExtension('WEBGL_lose_context')?.loseContext();
     let THREE, OrbitControls, TransformControls;
     try {
@@ -36,8 +21,7 @@
       TransformControls = modules[2].TransformControls;
       if (!THREE || !OrbitControls || !TransformControls) throw new Error('3D controls unavailable');
     } catch {
-      announceFailure();
-      return;
+      return false;
     }
     lab.classList.add('v4');
 
@@ -238,11 +222,11 @@
     function animate(){requestAnimationFrame(animate);if(!site.running||document.hidden)return;site.editors.forEach(e=>{if(e.dirty&&e.root.getBoundingClientRect().width){e.render();e.dirty=false;}});}animate();
     if(restoreLabFocus && document.activeElement===document.body)editorA.canvas.focus({preventScroll:true});
     window.addEventListener('beforeunload',()=>{themeObserver.disconnect();unsubscribe();resizeObserver.disconnect();intersectionObserver.disconnect();},{once:true});
+    return true;
     } catch {
       allocatedRenderers.forEach(renderer => { renderer.dispose(); renderer.forceContextLoss(); });
       lab.replaceChildren(...fallbackNodes);
       lab.classList.remove('v4');
-      announceFailure();
+      return false;
     }
-  });
-})();
+}
