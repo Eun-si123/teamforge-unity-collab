@@ -134,7 +134,10 @@ test('direction-dependent brand and capability spacing use logical margins',()=>
   assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:35px/);
 });
 
-test('document diagrams keep source, focus, and render queue stable across failure and theme changes', async () => {
+// Loads site/doc-diagrams.js over a small fake DOM so the documented lifecycle
+// can be driven without a browser or extra dependencies. Real-browser
+// confirmation of the rendered SVG, focus and theme refresh is PR evidence.
+const loadDiagramPage = async ({sources, mermaid, existingIds = [], leftoverIds = [], activeTheme = 'dark'}) => {
   const {runInNewContext} = await import('node:vm');
   const elements = [];
   class Element {
@@ -147,45 +150,114 @@ test('document diagrams keep source, focus, and render queue stable across failu
     focus(){document.activeElement=this;}
     click(){if(!this.disabled)this.handlers.click?.();}
   }
-  const pre=new Element('pre'), code=new Element('code');
-  code.parentElement=pre;code.textContent='flowchart LR\n A --> B';
-  const document={documentElement:{lang:'en',dataset:{theme:'dark'}},activeElement:null,
-    querySelectorAll:()=>[code],createElement:tag=>new Element(tag)};
-  let mutate, fail=true, calls=[], resolveRender;
-  const mermaid={
-    initialize(config){assert.equal(config.securityLevel,'strict');this.theme=config.theme;},
-    async render(id,source){
-      calls.push({id,source,theme:this.theme});
-      if(fail)throw Error('fixture render failed');
-      if(calls.length===2)await new Promise(resolve=>{resolveRender=resolve;});
-      return {svg:'<svg></svg>'};
-    }
-  };
-  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const pres = sources.map(text => {
+    const pre=new Element('pre'), code=new Element('code');
+    code.parentElement=pre;code.textContent=text;
+    return {pre,code};
+  });
+  const removals=[];
+  const body=new Element('body');
+  const leftovers=leftoverIds.map(id=>({id,parentElement:body,remove(){removals.push(id);}}));
+  const document={documentElement:{lang:'en',dataset:{theme:activeTheme}},activeElement:null,body,
+    getElementById:id=>existingIds.includes(id)?{id}:leftovers.find(entry=>entry.id===id)??null,
+    querySelectorAll:()=>pres.map(entry=>entry.code),createElement:tag=>new Element(tag)};
+  let mutate;
   runInNewContext(read('site/doc-diagrams.js').replace('import(\'https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.esm.min.mjs\')','loadMermaid()'),
     {document,loadMermaid:async()=>({default:mermaid}),MutationObserver:class{constructor(fn){mutate=fn;}observe(){}}});
-  const button=elements.find(x=>x.tagName==='button'),result=elements.find(x=>x.tagName==='div'),details=elements.find(x=>x.tagName==='details');
+  return {document,pres,removals,fire:()=>mutate(),
+    buttons:elements.filter(x=>x.tagName==='button'),results:elements.filter(x=>x.tagName==='div'),
+    details:elements.filter(x=>x.tagName==='details'),status:elements.find(x=>x.tagName==='p')};
+};
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const diagramErrorLabel='The diagram could not load. The source below is still available.';
+
+test('document diagrams stay out of the tab order, keep the source, and announce a failure once', async () => {
+  let fail=true, calls=[];
+  const mermaid={
+    initialize(config){assert.equal(config.securityLevel,'strict');assert.equal(config.startOnLoad,false);this.theme=config.theme;},
+    async render(id,source){calls.push({id,source,theme:this.theme});if(fail)throw Error('fixture render failed');return {svg:'<svg></svg>'};}
+  };
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B'],mermaid});
+  const [button]=page.buttons,[result]=page.results,[details]=page.details;
+  assert.deepEqual(page.status.attributes,{role:'status'});
+  assert.equal(page.status.className,'visually-hidden');
+  assert.equal(result.attributes['aria-live'],undefined);
+  assert.equal(result.attributes['aria-label'],'Diagram 1 of 1');
   assert.equal(result.hidden,true);
   assert.equal(result.tabIndex,-1);
-  assert.ok(details.children.includes(pre));
+  assert.ok(details.children.includes(page.pres[0].pre));
   button.focus();button.click();await tick();
+  assert.equal(calls.length,1);
   assert.equal(button.disabled,false);
   assert.equal(button.hidden,false);
   assert.equal(details.open,true);
   assert.equal(result.tabIndex,-1);
+  assert.equal(page.status.textContent,diagramErrorLabel);
+  assert.equal(page.document.activeElement,button);
   fail=false;button.click();await tick();
   assert.equal(calls.length,2);
-  for(let i=0;i<30;i++){document.documentElement.dataset.theme=i%2?'light':'dark';mutate();}
+  assert.equal(result.hidden,false);
+  assert.equal(result.tabIndex,0);
+  assert.equal(page.document.activeElement,result);
+  assert.equal(button.hidden,true);
+  assert.equal(page.status.textContent,'');
+  assert.ok(details.children.includes(page.pres[0].pre));
+});
+
+test('a failed diagram render removes the syntax-error graphic mermaid leaves on the page', async () => {
+  const mermaid={initialize(){},async render(){throw Error('parse error');}};
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> '],mermaid,leftoverIds:['dteamforge-diagram-0-1']});
+  page.buttons[0].focus();page.buttons[0].click();await tick();
+  assert.deepEqual(page.removals,['dteamforge-diagram-0-1']);
+  assert.equal(page.status.textContent,diagramErrorLabel);
+  assert.equal(page.results[0].textContent,diagramErrorLabel);
+});
+
+test('diagram render queue coalesces theme changes, keeps ids unique, and never reuses a page id', async () => {
+  let resolveRender, calls=[];
+  const mermaid={
+    initialize(config){this.theme=config.theme;},
+    async render(id,source){calls.push({id,source,theme:this.theme});if(calls.length===1)await new Promise(resolve=>{resolveRender=resolve;});return {svg:'<svg></svg>'};}
+  };
+  // A page element already owns the first candidate id of the diagram.
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B'],mermaid,existingIds:['teamforge-diagram-0-1']});
+  const [button]=page.buttons,[result]=page.results;
+  button.focus();button.click();await tick();
+  for(let i=0;i<30;i++){page.document.documentElement.dataset.theme=i%2?'light':'dark';page.fire();}
+  assert.equal(typeof resolveRender,'function');
   resolveRender();await tick();await tick();
-  assert.equal(calls.length,3);
-  assert.equal(calls[2].theme,'neutral');
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].id,'teamforge-diagram-0-2');
+  assert.equal(calls[1].id,'teamforge-diagram-0-3');
+  assert.equal(calls[1].theme,'neutral');
   assert.equal(new Set(calls.map(x=>x.id)).size,calls.length);
   assert.equal(result.hidden,false);
   assert.equal(result.tabIndex,0);
-  assert.equal(document.activeElement,result);
+  assert.equal(page.document.activeElement,result);
   assert.equal(button.hidden,true);
   assert.equal(button.attributes['aria-busy'],undefined);
-  assert.ok(details.children.includes(pre));
+});
+
+test('several diagrams label themselves, render independently, and keep their own source fallback', async () => {
+  let calls=[];
+  const mermaid={
+    initialize(config){this.theme=config.theme;},
+    async render(id,source){calls.push({id,source,theme:this.theme});return {svg:'<svg></svg>'};}
+  };
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B','flowchart LR\n C --> D'],mermaid});
+  assert.deepEqual(page.results.map(x=>x.attributes['aria-label']),['Diagram 1 of 2','Diagram 2 of 2']);
+  page.buttons[1].focus();page.buttons[1].click();await tick();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].id,'teamforge-diagram-1-1');
+  assert.equal(page.results[0].hidden,true);
+  assert.equal(page.results[1].hidden,false);
+  assert.equal(page.document.activeElement,page.results[1]);
+  page.document.documentElement.dataset.theme='light';page.fire();await tick();await tick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].id,'teamforge-diagram-1-2');
+  assert.equal(calls[1].theme,'neutral');
+  assert.equal(new Set(calls.map(x=>x.id)).size,calls.length);
+  page.details.forEach((details,index)=>assert.ok(details.children.includes(page.pres[index].pre)));
 });
 
 test('raw homepage Korean link points at the published locale rather than a missing anchor', () => {
