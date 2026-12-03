@@ -29,6 +29,7 @@ import {PRODUCT_VERSION} from "../src/constants.mjs";
 import {inspectGuestTransition} from "../src/guest-transition-inspection.mjs";
 import {createGuestTransitionRecoveryCopy} from "../src/guest-transition-recovery-copy.mjs";
 import {rebindOfflineGuestTransition} from "../src/guest-transition-rebind.mjs";
+import {stageOfflineTransitionCandidate} from "../src/offline-transition-candidate.mjs";
 import {withProcessBoundLock} from "../src/process-bound-lock.mjs";
 import {generateIdentity} from "../src/identity.mjs";
 import {signGuestReconciliationReceipt,verifyGuestReconciliationReceipts,
@@ -41,6 +42,11 @@ import {beginOfflineGuestReconciliation,finishOfflineRollbackRelease,finishOffli
 import {openDurableSessionStore} from "../../server/src/durable-session-store.mjs";
 import {rollbackOfflineHostTransition} from "../../server/src/project-transition-host-rollback.mjs";
 import {inspectPendingProjectTransitions} from "../../server/src/project-transition-recovery.mjs";
+
+const packagedBackend = process.env.TEAMFORGE_TEST_PACKAGED_BACKEND;
+if (packagedBackend !== undefined) {
+  assert.ok(path.isAbsolute(packagedBackend), "The packaged backend test path must be absolute.");
+}
 
 async function fixture(t){
   const root=await temporaryRoot("teamforge-guest-transition-");
@@ -85,6 +91,124 @@ const assertFenced=r=>{
   assert.equal(r.automaticRollbackPermitted,false);
   assert.equal(r.unsavedEditorStateVerified,false);
 };
+
+test("offline CLI transfers a Host candidate to a Guest with only the prior Baseline", {timeout:30000}, async t=>{
+  const f = await fixture(t);
+  const { projectId, projectUuid, previousDescriptorHash, candidateDescriptorHash, managedRoot, stateRoot } = f.request;
+  const hostRoot = path.join(f.root, "host-managed");
+  const hostMetadata = path.join(hostRoot, projectUuid, "metadata");
+  const hostPointer = path.join(hostMetadata, "published.json");
+  const guestPointer = path.join(f.managed.metadataRoot, "published.json");
+  const prior = f.previous.descriptor;
+  const publication = JSON.stringify({ schemaVersion: 1, projectUuid, baselineRevision: 1,
+    manifestHash: prior.manifestHash, descriptorHash: prior.descriptorHash, ownerKeyId: prior.ownerKeyId,
+    approvedAtUnixMs: Date.now() });
+  await writeFile(hostPointer, publication);
+  await writeFile(guestPointer, publication);
+  const active = await f.managed.validatedCurrent();
+  const previousPointer = await readFile(f.managed.currentPath);
+  const trustPath = path.join(f.state.guestRoot, "trust", `${projectUuid}.json`);
+  const trust = await readFile(trustPath);
+  const savedAsset = path.join(active.activePath, "Assets", "Test.txt");
+  const originalSaved = await readFile(savedAsset);
+  await writeFile(savedAsset, "Guest edits before Host transition\n");
+
+  const bundleRoot = path.join(f.root, "offline candidate bundle");
+  const cli = packagedBackend
+    ? path.join(packagedBackend, "project-peer", "src", "guest-transition-candidate-cli.mjs")
+    : fileURLToPath(new URL("../src/guest-transition-candidate-cli.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {encoding:"utf8", timeout:12000});
+  const exportArgs = ["export", hostRoot, bundleRoot, projectId, projectUuid,
+    previousDescriptorHash, candidateDescriptorHash, f.candidate.manifest.manifestHash];
+  const stageArgs = ["stage", managedRoot, stateRoot, bundleRoot, previousDescriptorHash, candidateDescriptorHash];
+
+  const fence = path.join(hostMetadata, "host-transition-recovery.json");
+  await writeFile(fence, "{}");
+  assert.match(run(...exportArgs).stderr, /host_transition_recovery_required/u);
+  await assert.rejects(readdir(bundleRoot), {code:"ENOENT"});
+  await rm(fence);
+  const signedPath = path.join(hostMetadata, "descriptors", `${candidateDescriptorHash}.json`);
+  const signed = await readFile(signedPath);
+  await writeFile(signedPath, JSON.stringify({...f.candidate.descriptor, extraField:"unreviewed metadata"}));
+  assert.match(run(...exportArgs).stderr, /offline_candidate_metadata_invalid/u);
+  await assert.rejects(readdir(bundleRoot), {code:"ENOENT"});
+  await writeFile(signedPath, signed);
+
+  const exported = run(...exportArgs);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.equal(JSON.parse(exported.stdout).status, "offline_candidate_exported");
+  assert.deepEqual((await readdir(bundleRoot)).sort(), ["chunks", "descriptor.json", "manifest.json"]);
+  assert.equal(run(...exportArgs).status, 1, "Retry must preserve an existing bundle folder.");
+  assert.equal(await readFile(hostPointer, "utf8"), publication);
+
+  const guestFence = path.join(f.managed.metadataRoot, "host-transition-recovery.json");
+  await writeFile(guestFence, "{}");
+  assert.match(run(...stageArgs).stderr, /host_transition_recovery_required/u);
+  assert.equal(await readFile(guestFence, "utf8"), "{}");
+  await rm(guestFence);
+
+  const newChunk = f.candidate.manifest.files.find(file => file.path === "Assets/Test.txt").chunks[0];
+  assert.equal(await f.managed.chunkStore.has(newChunk.hash, newChunk.size, true), false);
+  const bundleChunk = new ChunkStore(path.join(bundleRoot, "chunks")).pathForHash(newChunk.hash);
+  const realBytes = await readFile(bundleChunk);
+  await writeFile(bundleChunk, Buffer.alloc(newChunk.size));
+  assert.equal(run(...stageArgs).status, 1);
+  assert.deepEqual(await readdir(f.managed.activeRoot), [path.basename(active.activePath)]);
+  assert.deepEqual(await readFile(f.managed.currentPath), previousPointer);
+  await writeFile(bundleChunk, realBytes);
+  const wrongHash = run(...stageArgs.slice(0, -1), "f".repeat(64));
+  assert.match(wrongHash.stderr, /offline_candidate_conflict/u);
+  await writeGuestTrustPin(f.state.guestRoot, { projectUuid, ownerKeyId: prior.ownerKeyId,
+    publisherKeyId: generateIdentity("Different test Publisher").keyId });
+  assert.match(run(...stageArgs).stderr, /offline_candidate_conflict/u);
+  assert.deepEqual(await readdir(f.managed.activeRoot), [path.basename(active.activePath)]);
+  await writeFile(trustPath, trust);
+  const staged = run(...stageArgs);
+  assert.equal(staged.status, 0, staged.stderr);
+  const receipt = JSON.parse(staged.stdout);
+  assert.equal(receipt.status, "offline_candidate_retained");
+  assert.equal(receipt.candidateDescriptorHash, candidateDescriptorHash);
+  assert.equal(receipt.editorResumePermitted, false);
+  assert.equal(receipt.alreadyRetained, false);
+  assert.equal(JSON.parse(run(...stageArgs).stdout).alreadyRetained, true);
+  assert.deepEqual(await readFile(f.managed.currentPath), previousPointer);
+  assert.equal(await readFile(guestPointer, "utf8"), publication);
+  assert.deepEqual(await readFile(trustPath), trust);
+  assert.equal(await readFile(savedAsset, "utf8"), "Guest edits before Host transition\n");
+  await assert.rejects(f.managed.activate({...f.candidate, trustApproval:async()=>true}), {code:"active_revision_exists"});
+  await assert.rejects(rebindOfflineGuestTransition({request:f.request,targetSide:"candidate",approve:async()=>false}),
+    {code:"guest_transition_saved_work_review_required"});
+  await writeFile(savedAsset, originalSaved);
+  const review = await rebindOfflineGuestTransition({request:f.request,targetSide:"candidate",approve:async value=>{
+    assert.equal(value.targetDescriptorHash, candidateDescriptorHash);
+    return false;
+  }});
+  assert.equal(review.status, "guest_transition_rebind_declined");
+  assert.deepEqual(await readFile(f.managed.currentPath), previousPointer);
+  const candidateFile = path.join(f.managed.activeRoot,
+    `2-${f.candidate.manifest.manifestHash.slice(0, 12)}`, "Assets", "Test.txt");
+  assert.equal(await readFile(candidateFile, "utf8"), "candidate asset\n");
+  await writeFile(candidateFile, "saved in the retained candidate\n");
+  await assert.rejects(stageOfflineTransitionCandidate({...f.request,bundleRoot}), {code:"offline_candidate_conflict"});
+  assert.equal(await readFile(candidateFile, "utf8"), "saved in the retained candidate\n");
+  assert.deepEqual(await readFile(f.managed.currentPath), previousPointer);
+});
+
+test("offline candidate cancellation before retention keeps the previous Active and allows exact retry", async t=>{
+  const f = await fixture(t);
+  await f.cache(f.candidate);
+  const expectedCurrent = await f.managed.validatedCurrent();
+  const pointer = await readFile(f.managed.currentPath);
+  const controller = new AbortController();
+  let reviews = 0;
+  await assert.rejects(f.managed.retainOfflineCandidate({ ...f.candidate, expectedCurrent, signal:controller.signal,
+    verifyBeforeRetain:async()=>{ if (++reviews === 2) controller.abort(); } }), {code:"download_cancelled"});
+  assert.deepEqual(await readdir(f.managed.activeRoot), [path.basename(expectedCurrent.activePath)]);
+  assert.deepEqual(await readFile(f.managed.currentPath), pointer);
+  const retained = await f.managed.retainOfflineCandidate({...f.candidate,expectedCurrent,verifyBeforeRetain:async()=>{}});
+  assert.equal(retained.alreadyRetained, false);
+  assert.deepEqual(await readFile(f.managed.currentPath), pointer);
+});
 
 test("exact prior and candidate Active are independently inspected without modifying pointer, trust or chunks",async t=>{
   const f=await fixture(t);
@@ -2066,11 +2190,6 @@ for(const side of ["candidate","previous"]){
       assert.equal(again.snapshot.locks.length,0);
     } finally {for(const socket of sockets)socket.terminate();for(const server of servers)await server.stop();}
   });
-}
-
-const packagedBackend = process.env.TEAMFORGE_TEST_PACKAGED_BACKEND;
-if (packagedBackend !== undefined) {
-  assert.ok(path.isAbsolute(packagedBackend), "The packaged backend test path must be absolute.");
 }
 
 test("shipped backend layout exposes Host inspection and explicit reconciliation without source scripts",{timeout:30000},async t=>{
