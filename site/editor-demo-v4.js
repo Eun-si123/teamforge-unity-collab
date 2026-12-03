@@ -1,8 +1,7 @@
-export async function startEditorDemo() {
+export async function startEditorDemo({restoreLaunchFocus = false} = {}) {
     const lab = document.getElementById('collabLab');
     const demo = document.getElementById('demo');
     if (!lab || !demo) return false;
-    lab.setAttribute('role','region');
 
     // Probe the native context first: unavailable GPUs should not produce Three errors.
     const probeCanvas = document.createElement('canvas');
@@ -83,7 +82,8 @@ export async function startEditorDemo() {
       toggleLock(id, editorId) { const r=this.records.get(id); if(!r || (r.lockedBy && r.lockedBy!==editorId)) return false; r.lockedBy=r.lockedBy===editorId?null:editorId; this.emit('lock',{id,editorId}); return true; }
     }
 
-    const restoreLabFocus = lab.contains(document.activeElement);
+    const restoreLabFocus = lab.contains(document.activeElement) ||
+      (restoreLaunchFocus && document.activeElement === document.body);
     const fallbackNodes = [...lab.childNodes];
     const allocatedRenderers = [];
     try {

@@ -37,7 +37,7 @@ function lightweightDemo(load = async () => ({})) {
     removeAttribute(key) { delete this.attributes[key]; }
     before() {}
     remove() { const index = sheets.indexOf(this); if (index !== -1) sheets.splice(index, 1); }
-    focus() {}
+    focus() { document.activeElement = this; }
     setPointerCapture(id) { this.capture = id; }
     hasPointerCapture(id) { return this.capture === id; }
     releasePointerCapture() { this.capture = null; }
@@ -48,15 +48,16 @@ function lightweightDemo(load = async () => ({})) {
   const elements = Object.fromEntries(['collabLab','fallback-status','lockButton','moveButton','peerMoveButton','resetButton','loadDemo'].map(id=>[id,new Element()]));
   elements.collabLab.querySelectorAll = selector => selector === '.fallback-cube' ? cubes : outputs;
   elements.collabLab.querySelector = () => new Element();
+  const body = new Element();
+  const document = {body, activeElement:body, currentScript:{src:'https://example.test/demo.js'},
+    getElementById:id=>elements[id], createElement:()=>new Element(), head:{append:sheet=>sheets.push(sheet)}};
   const code = readFileSync(new URL('./editor-demo-v2.js', import.meta.url),'utf8').replace("import(new URL('editor-demo-localize.js', assetBase)).catch(() => {});",'');
   // Substitute only the module-loading boundary, retaining the actual click
   // handler, link events and cleanup logic.
   vm.runInNewContext(code.replaceAll("await import(", "await load("), {
-    URL, load, setTimeout, clearTimeout,
-    document:{currentScript:{src:'https://example.test/demo.js'},getElementById:id=>elements[id],
-      createElement:()=>new Element(),head:{append:sheet=>sheets.push(sheet)}}
+    URL, load, setTimeout, clearTimeout, document
   });
-  return {cubes, outputs, elements, sheets};
+  return {cubes, outputs, elements, sheets, document};
 }
 test('lightweight pointer drag mirrors both directions and refuses locked peer edits', () => {
   const {cubes,outputs,elements} = lightweightDemo();
@@ -129,6 +130,30 @@ test('3D module load failure removes enhancement sheet and leaves fallback usabl
   assert.deepEqual(outputs.map(x=>x.textContent),['1.00','1.00']);
 });
 
+test('3D launch hands off keyboard focus and keeps intervening navigation on failure', async () => {
+  const focusRequests = [];
+  const {elements,sheets,document} = lightweightDemo(async () => ({
+    startEditorDemo: async ({restoreLaunchFocus}) => { focusRequests.push(restoreLaunchFocus); return false; }
+  }));
+  const start = elements.loadDemo;
+
+  start.focus();
+  const pending = start.fire('click');
+  document.activeElement = document.body; // The browser blurs the disabled button.
+  await new Promise(resolve=>setImmediate(resolve));
+  sheets[0].fire('load');
+  await pending;
+  assert.deepEqual(focusRequests, [true]);
+  assert.equal(document.activeElement, start);
+
+  const retry = start.fire('click');
+  elements.moveButton.focus();
+  await new Promise(resolve=>setImmediate(resolve));
+  sheets[0].fire('error');
+  await retry;
+  assert.equal(document.activeElement, elements.moveButton);
+});
+
 test('failed 3D initialization keeps the fallback usable and the cached module can retry', async () => {
   let attempts=0;
   const cachedModule={startEditorDemo:async()=>++attempts===2};
@@ -155,7 +180,7 @@ test('failed 3D initialization keeps the fallback usable and the cached module c
 
 test('3D initializer reports unavailable WebGL without replacing the lightweight DOM', async () => {
   const {startEditorDemo}=await import('./editor-demo-v4.js');
-  const lab={setAttribute(name,value){assert.equal(name,'role');assert.equal(value,'region');}};
+  const lab={};
   const originalDocument=globalThis.document;
   let probes=0;
   globalThis.document={
