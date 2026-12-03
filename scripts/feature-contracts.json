@@ -45,7 +45,7 @@
     },
     {
       "id": "guest-active-activation",
-      "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs"],
+      "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs", "project-peer/src/guest-orchestrator.mjs"],
       "regressions": ["project-peer/test/managed-project.test.mjs", "project-peer/test/guest-refresh.test.mjs", "project-peer/test/orphan-active-activation.test.mjs"],
       "fieldEvidence": ["docs/STATUS.md"]
     }

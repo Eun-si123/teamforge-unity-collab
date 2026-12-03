@@ -64,13 +64,14 @@ class FeatureMapTests(unittest.TestCase):
         source_files = [
             "project-peer/src/managed-project.mjs",
             "project-peer/src/orphan-active.mjs",
+            "project-peer/src/guest-orchestrator.mjs",
         ]
         report = summarize(validate(self.real), source_files)
         self.assertEqual(report["unmappedSourceFiles"], [])
         self.assertEqual(len(report["affectedFeatures"]), 1)
         route = report["affectedFeatures"][0]
         self.assertEqual(route["feature"], "guest-active-activation")
-        self.assertEqual(route["changedSource"], source_files)
+        self.assertEqual(route["changedSource"], sorted(source_files))
         self.assertEqual(route["existingRegressionTests"], [
             "project-peer/test/managed-project.test.mjs",
             "project-peer/test/guest-refresh.test.mjs",

@@ -15,6 +15,23 @@ public static class DiagnosticSupportBundle
     private const int MaximumTextFieldCharacters = 4096;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    public static (string StatusText, string DiagnosticCode) PresentSaveFailure(Exception exception)
+    {
+        // Native exception text can contain the destination chosen in the dialog.
+        // Surface only fixed, actionable text and allowlisted diagnostic codes.
+        if (exception is IOException { HResult: unchecked((int)0x80070050) or unchecked((int)0x800700B7) })
+        {
+            return ("The destination already exists. Choose a new file name and save again.",
+                "diagnostics_bundle_destination_exists");
+        }
+        if (exception is UnauthorizedAccessException)
+        {
+            return ("TeamForge could not write to that destination. Choose a writable folder and save again.",
+                "diagnostics_bundle_destination_not_writable");
+        }
+        return ("The support bundle could not be saved safely.", "diagnostics_bundle_save_failed");
+    }
+
     public static DiagnosticSupportBundleResult Create(
         string outputPath,
         DiagnosticContext state,
