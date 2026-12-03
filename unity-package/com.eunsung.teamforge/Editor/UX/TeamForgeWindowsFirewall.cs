@@ -398,10 +398,17 @@ exit 3
             out int exitCode,
             out string error)
         {
-            exitCode = -1;
-            error = string.Empty;
             var startInfo = BuildPowerShellStartInfo(
                 Environment.GetFolderPath(Environment.SpecialFolder.System), script, elevated, false);
+            return TryRunPowerShellProcess(startInfo, timeoutMilliseconds, Process.Start, out exitCode, out error);
+        }
+
+        internal static bool TryRunPowerShellProcess(
+            ProcessStartInfo startInfo, int timeoutMilliseconds, Func<ProcessStartInfo, Process> start,
+            out int exitCode, out string error)
+        {
+            exitCode = -1;
+            error = string.Empty;
             if (startInfo == null)
             {
                 error = "Windows system PowerShell is unavailable.";
@@ -409,7 +416,7 @@ exit 3
             }
             try
             {
-                using (var process = Process.Start(startInfo))
+                using (var process = start(startInfo))
                 {
                     if (process == null)
                     {

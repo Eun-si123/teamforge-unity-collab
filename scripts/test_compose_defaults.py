@@ -1,4 +1,4 @@
-"""Test resolved Compose security policy without building or starting containers."""
+"""Test Compose security policy and build inputs without starting containers."""
 import json
 import os
 from pathlib import Path
@@ -41,6 +41,19 @@ class ComposeDefaults(unittest.TestCase):
         self.assertTrue(service["read_only"])
         self.assertIn("ALL", service["cap_drop"])
         self.assertIn("no-new-privileges:true", service["security_opt"])
+
+    def test_build_context_allows_only_declared_image_inputs(self):
+        service = self.service(TEAMFORGE_AUTH_TOKEN="public-test-fixture")
+        context = Path(service["build"]["context"])
+        self.assertEqual(context, COMPOSE.parent)
+        patterns = [line.strip() for line in (context / ".dockerignore").read_text(
+            encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(patterns, [
+            "**",
+            "!package.json", "!package-lock.json", "!LICENSE",
+            "!THIRD_PARTY_NOTICES.md", "!src", "!src/**",
+            "**/.env", "**/.env.*", "**/node_modules", "**/node_modules/**",
+        ], "Deny by default; apply the nested local-file exclusions after allowing source")
 
     def test_explicit_lan_and_port(self):
         service = self.service(TEAMFORGE_AUTH_TOKEN="public-test-fixture",

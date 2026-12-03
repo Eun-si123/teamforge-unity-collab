@@ -50,33 +50,58 @@ test("Host bridge malformed JSON cannot echo input, and following valid requests
 test("Host bridge exit status reports unconfirmed owned process shutdown (#667)", { timeout: 10_000 }, async (t) => {
   const orchestratorUrl = new URL("../src/host-orchestrator.mjs", import.meta.url).href;
   const privateDetail = "SYNTHETIC_PRIVATE_SHUTDOWN_DETAIL";
-  for (const [outcome, stop] of [
+  const cases = [
     ["idle", 'return {state:"idle"};'],
     ["incomplete", `return {state:"needs_action",failure:{message:${JSON.stringify(privateDetail)}}};`],
     ["rejected", `throw new Error(${JSON.stringify(privateDetail)});`],
-  ]) {
-    await t.test(outcome, async () => {
-      const preload = `import { TeamForgeHostOrchestrator } from ${JSON.stringify(orchestratorUrl)};
-        TeamForgeHostOrchestrator.prototype.stop = async function () { ${stop} };`;
-      const child = spawn(process.execPath, [
-        "--import", `data:text/javascript,${encodeURIComponent(preload)}`, cliPath,
-        "--workspace-root", path.resolve(os.tmpdir()),
-      ], { stdio: ["pipe", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-      const closed = once(child, "close");
-      // Create the real bridge's orchestrator and then close its input.
-      // Only its stop result is injected, so no real listener is started.
-      child.stdin.end('{"requestId":"health-before-close","operation":"health"}\n');
-      const [code, signal] = await closed;
-      assert.equal(signal, null);
-      assert.equal(JSON.parse(stdout).requestId, "health-before-close");
-      assert.equal(code, outcome === "idle" ? 0 : 1);
-      assert.equal(stderr, outcome === "idle" ? "" : "TeamForge Host bridge stopped: host_stop_incomplete\n");
-      assert.equal(stdout.includes(privateDetail), false);
-    });
+  ];
+  for (const trigger of ["EOF", "SIGTERM"]) {
+    if (trigger === "SIGTERM" && process.platform === "win32") continue;
+    for (const [outcome, stop] of cases) {
+      await t.test(`${trigger} / ${outcome}`, async (subtest) => {
+        const preload = `import { TeamForgeHostOrchestrator } from ${JSON.stringify(orchestratorUrl)};
+          let calls = 0;
+          TeamForgeHostOrchestrator.prototype.stop = async function () {
+            if (++calls > 1) process.stderr.write("UNEXPECTED_DUPLICATE_STOP\\n");
+            ${stop}
+          };`;
+        const child = spawn(process.execPath, [
+          "--import", `data:text/javascript,${encodeURIComponent(preload)}`, cliPath,
+          "--workspace-root", path.resolve(os.tmpdir()),
+        ], { stdio: ["pipe", "pipe", "pipe"] });
+        const closed = once(child, "close");
+        subtest.after(async () => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          await closed.catch(() => {});
+        });
+        let stdout = "";
+        let stderr = "";
+        const { promise: ready, resolve: reportReady } = Promise.withResolvers();
+        child.stdout.setEncoding("utf8").on("data", (chunk) => {
+          stdout += chunk;
+          if (stdout.includes("\n")) reportReady();
+        });
+        child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+        const request = '{"requestId":"health-before-close","operation":"health"}\n';
+        // Instantiate the real bridge's orchestrator first. The signal case
+        // deliberately leaves the pipe open and waits for the health response
+        // so a passing exit cannot come from EOF or from an unused bridge.
+        if (trigger === "SIGTERM") {
+          child.stdin.write(request);
+          await Promise.race([ready, closed]);
+          assert.equal(JSON.parse(stdout.trim()).requestId, "health-before-close", stderr);
+          assert.equal(child.kill("SIGTERM"), true);
+        } else {
+          child.stdin.end(request);
+        }
+        const [code, signal] = await closed;
+        assert.equal(signal, null);
+        assert.equal(JSON.parse(stdout).requestId, "health-before-close");
+        assert.equal(code, outcome === "idle" ? 0 : 1);
+        assert.equal(stderr, outcome === "idle" ? "" : "TeamForge Host bridge stopped: host_stop_incomplete\n");
+        assert.equal(stdout.includes(privateDetail), false);
+      });
+    }
   }
 });
 
