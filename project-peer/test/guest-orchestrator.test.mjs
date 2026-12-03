@@ -578,11 +578,13 @@ test("Guest interruption from ImportingInvite event cannot start a persistent im
         coordinatorFactory: () => { throw new Error("must not connect"); },
       });
       let interrupted = false;
+      const observed = Promise.withResolvers();
       orchestrator.on("guestEvent", (event) => {
         if (event.state !== "ImportingInvite") return;
         interrupted = true;
         if (interruption === "cancel") orchestrator.cancel();
         else orchestrator.pause();
+        observed.resolve();
       });
       operation = orchestrator.start({
         invite: JSON.stringify(invite),
@@ -594,9 +596,10 @@ test("Guest interruption from ImportingInvite event cannot start a persistent im
         await assert.rejects(operation, { code: "guest_cancelled" });
       } else {
         // The state event is synchronous; a paused import must await resume.
-        for (let i = 0; i < 100 && !interrupted; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        await Promise.race([observed.promise, operation]);
         assert.equal(interrupted, true, "ImportingInvite event should be observed");
         await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(imports, 0, "Accepted pause must prevent work before cancellation");
         orchestrator.cancel();
         await assert.rejects(operation, { code: "guest_cancelled" });
       }
@@ -637,11 +640,13 @@ test("Guest interruption from Connecting event prevents Coordinator creation", {
         },
       });
       let interrupted = false;
+      const observed = Promise.withResolvers();
       orchestrator.on("guestEvent", (event) => {
         if (event.state !== "Connecting") return;
         interrupted = true;
         if (interruption === "cancel") orchestrator.cancel();
         else orchestrator.pause();
+        observed.resolve();
       });
       operation = orchestrator.start({
         invite: JSON.stringify(invite),
@@ -650,9 +655,10 @@ test("Guest interruption from Connecting event prevents Coordinator creation", {
       });
       operation.catch(() => {});
       if (interruption === "pause") {
-        for (let i = 0; i < 100 && !interrupted; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        await Promise.race([observed.promise, operation]);
         assert.equal(interrupted, true, "Connecting event should be observed");
         await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(connections, 0, "Accepted pause must prevent work before cancellation");
         orchestrator.cancel();
       }
       await assert.rejects(operation, { code: "guest_cancelled" });

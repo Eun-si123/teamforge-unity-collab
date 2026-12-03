@@ -2171,6 +2171,58 @@ test("WP1 golden authority traces freeze stale-base, exact-base, and operation I
   }
 });
 
+test("pipelined Hierarchy and Transform revision mismatches preserve distinct replies and order", async () => {
+  const socket = await openWebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+  const inbox = createJsonInbox(socket);
+  const { objectId } = hierarchyRecord();
+
+  try {
+    socket.send(JSON.stringify(hierarchyHello({ sessionId: "dispatch-rejection-order" })));
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      assert.equal((await inbox.next()).type, type);
+    }
+    socket.send(JSON.stringify(hierarchySeed()));
+    assert.equal((await inbox.next()).type, "hierarchy_seed_accepted");
+    socket.send(JSON.stringify(lockRequest({ objectId })));
+    assert.equal((await inbox.next()).type, "lock_granted");
+
+    socket.send(JSON.stringify(hierarchyOperation("rename_object", {
+      requestId: "dispatch-hierarchy",
+      operationId: "dispatch-rename",
+      objectId,
+      baseRevision: 1,
+    })));
+    socket.send(JSON.stringify(transformUpdate({
+      requestId: "dispatch-transform",
+      operationId: "dispatch-move",
+      objectId,
+      baseRevision: 1,
+    })));
+    socket.send(JSON.stringify({
+      type: "ping",
+      protocolVersion: 1,
+      requestId: "dispatch-ping",
+      clientTimestampUnixMs: Date.now(),
+    }));
+
+    const hierarchy = await inbox.next();
+    assert.deepEqual(
+      [hierarchy.type, hierarchy.requestId, hierarchy.reason, hierarchy.serverRevision],
+      ["hierarchy_conflict", "dispatch-hierarchy", "stale_revision", 0],
+    );
+    const transform = await inbox.next();
+    assert.deepEqual(
+      [transform.type, transform.requestId, transform.code],
+      ["error", "dispatch-transform", "revision_ahead"],
+    );
+    const ping = await inbox.next();
+    assert.deepEqual([ping.type, ping.requestId], ["pong", "dispatch-ping"]);
+  } finally {
+    inbox.dispose();
+    await closeWebSocket(socket);
+  }
+});
+
 test("WP1 golden lock lifecycle traces freeze expiry, supersede, and disconnect ordering", async (context) => {
   await context.test("lease expiry", async () => {
     const leaseServer = createTeamForgeServer({
