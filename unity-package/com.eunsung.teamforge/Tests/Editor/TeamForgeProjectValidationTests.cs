@@ -260,6 +260,72 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("server", false)]
+        [TestCase("route", false)]
+        [TestCase("project", false)]
+        [TestCase("session", false)]
+        [TestCase("server", true)]
+        public void AcceptedTf1TargetChangeRetiresOnlyTheOrdinaryGuestCredential(string changedField, bool testLab)
+        {
+            var settings = TeamForgeConnectionSettings.instance;
+            if (!UnityEngine.Application.isBatchMode ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride ||
+                !string.IsNullOrEmpty(settings.EffectiveAuthenticationToken) ||
+                Environment.GetEnvironmentVariable("TEAMFORGE_TESTLAB") == "1")
+            {
+                Assert.Ignore("This memory-only fixture does not replace existing credentials or a connection.");
+            }
+
+            var previous = new TeamForgeJoinCodePayload
+            {
+                serverAddress = settings.ServerAddress,
+                realtimePath = settings.RealtimePath,
+                projectId = settings.ProjectId,
+                sessionId = settings.SessionId,
+            };
+            var original = new TeamForgeJoinCodePayload
+            {
+                serverAddress = "https://fixture.example",
+                realtimePath = "ws",
+                projectId = "fixture-project",
+                sessionId = "fixture-session",
+            };
+            var next = new TeamForgeJoinCodePayload
+            {
+                serverAddress = changedField == "server" ? "https://other.example" : original.serverAddress,
+                realtimePath = changedField == "route" ? "other" : original.realtimePath,
+                projectId = changedField == "project" ? "other-project" : original.projectId,
+                sessionId = changedField == "session" ? "other-session" : original.sessionId,
+            };
+            const string fixtureCode = "public-fixture-only";
+            try
+            {
+                TeamForgeJoinCode.ApplyAcceptedConnectionTarget(original, settings);
+                string error;
+                var installed = testLab
+                    ? TeamForgeConnectionSettings.TrySetTestLabGuestAuthenticationOverride(settings, fixtureCode, out error)
+                    : TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(fixtureCode, out error);
+                Assert.That(installed, Is.True, error);
+                TeamForgeJoinCode.ApplyAcceptedConnectionTarget(original, settings);
+                Assert.That(settings.EffectiveAuthenticationToken == fixtureCode, Is.True,
+                    "Applying the same target must preserve the current one-shot credential.");
+
+                TeamForgeJoinCode.ApplyAcceptedConnectionTarget(next, settings);
+                Assert.That(string.IsNullOrEmpty(settings.EffectiveAuthenticationToken), Is.True,
+                    "The changed target must not inherit the previous credential.");
+                TeamForgeJoinCode.ApplyAcceptedConnectionTarget(original, settings);
+                Assert.That(settings.EffectiveAuthenticationToken == (testLab ? fixtureCode : string.Empty),
+                    Is.True, "An ordinary credential must stay retired; Test Lab still owns its override.");
+                Assert.That(TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride, Is.EqualTo(testLab));
+            }
+            finally
+            {
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                TeamForgeJoinCode.ApplyAcceptedConnectionTarget(previous, settings);
+            }
+        }
+
         [Test]
         public void InvitationPolicyAllowsOnlyFullyStoppedConnectionStates()
         {
