@@ -18,6 +18,18 @@
       "source": ["project-peer/src/direct-transfer-client.mjs", "project-peer/src/content-store.mjs"],
       "regressions": ["project-peer/test/direct-transfer.test.mjs", "project-peer/test/content-store.test.mjs"],
       "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "durable-session-receipts",
+      "source": ["server/src/durable-session-runtime.mjs", "server/src/durable-session-store.mjs"],
+      "regressions": ["server/test/durable-session-store.test.mjs", "server/test/primitive-collaboration.test.mjs", "server/test/session-authority.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "signed-publication-recovery",
+      "source": ["project-peer/src/project-peer.mjs", "project-peer/src/publication-metadata.mjs", "project-peer/src/stored-publication.mjs", "project-peer/src/process-bound-lock.mjs"],
+      "regressions": ["project-peer/test/publication-recovery.test.mjs", "project-peer/test/publication-metadata.test.mjs", "project-peer/test/process-bound-lock.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
     }
   ]
 }

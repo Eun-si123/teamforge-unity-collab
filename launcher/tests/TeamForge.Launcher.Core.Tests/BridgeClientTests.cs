@@ -402,6 +402,55 @@ internal static class BridgeClientTests
         }
     }
 
+    public static async Task PipeBackpressureCancellationAsync()
+    {
+        // Use an actual bounded, asynchronous OS pipe, not a Stream that
+        // cooperatively simulates cancellation. Keep the reader under test control.
+        var name = "teamforge-test-" + Guid.NewGuid().ToString("N");
+        using var readEnd = new NamedPipeServerStream(name, PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 4096, 4096);
+        using var writeEnd = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.Asynchronous);
+        using var deadline = new CancellationTokenSource(Deadline + Deadline);
+        var connected = readEnd.WaitForConnectionAsync(deadline.Token);
+        await writeEnd.ConnectAsync(deadline.Token);
+        await connected;
+        await using var fixture = new Fixture("healthy", controlledInput: writeEnd);
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var active = fixture.Bridge.SendRequestAsync("inspect",
+            new Dictionary<string, object?> { ["fixture"] = new string('x', 512 * 1024) }, cancellation.Token);
+        try
+        {
+            var prefix = new byte[512];
+            Require(await readEnd.ReadAsync(prefix, deadline.Token) > 0, "No frame bytes reached the OS pipe.");
+            // Intentionally stop draining. The gate must still be held by the
+            // unfinished frame, rather than an operation waiting for a reply.
+            Require(WriteLock(fixture.Bridge).CurrentCount == 0, "The fixture did not reach pipe backpressure.");
+            var queued = fixture.Bridge.SendRequestAsync("health", cancellationToken: deadline.Token);
+            cancellation.Cancel();
+            try
+            {
+                await active.WaitAsync(Deadline);
+                throw new InvalidOperationException("Interrupted pipe request unexpectedly succeeded.");
+            }
+            catch (OperationCanceledException exception)
+            {
+                Require(exception.CancellationToken == cancellation.Token, "Caller cancellation lost its token.");
+            }
+            var failure = await ExpectBridgeFailureAsync(queued);
+            Require(failure.Code == "runtime_protocol_error", "An interrupted OS write must retire the transport.");
+            var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health"));
+            Require(retry.Code == failure.Code && PendingCount(fixture.Bridge) == 0,
+                "A retired OS pipe must reject later writes and retire all requests.");
+        }
+        finally
+        {
+            // Release the OS handle before teardown, including assertion failure.
+            // Bridge must not attempt a graceful frame on the retired transport.
+            readEnd.Dispose();
+        }
+    }
+
     public static async Task ShutdownPendingAsync()
     {
         foreach (var queued in new[] { false, true })

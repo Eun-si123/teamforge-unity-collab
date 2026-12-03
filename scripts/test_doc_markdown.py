@@ -16,6 +16,13 @@ class DocumentRendering(unittest.TestCase):
     def test_inline_html_remains_escaped(self):
         result = render_markdown('<script>alert(1)</script>', 'docs/example.md')
         self.assertNotIn('<script>', result)
+    def test_mermaid_source_stays_inert_but_readable_without_javascript(self):
+        result = render_markdown('```mermaid\nflowchart LR\n    HU["Host"] --> S["Server"]\n```', 'docs/HOW_IT_WORKS.md')
+        self.assertIn('<pre><code class="language-mermaid">', result)
+        self.assertIn('flowchart LR', result)
+        self.assertIn('Host', result)
+        self.assertNotIn('<svg', result)
+        self.assertNotIn('<script', result)
 
 class LocalizedDocumentNavigation(unittest.TestCase):
     def test_explicit_english_link_leaves_active_locale(self):
@@ -50,6 +57,7 @@ class SharedReadingDesign(unittest.TestCase):
                     self.assertIn('class="doc-header"', markup)
                     self.assertIn('site-theme.css', markup)
                     self.assertIn('theme-toggle.js', markup)
+                    self.assertIn('doc-diagrams.js', markup)
 
     def test_base_styles_are_shared_but_homepage_visuals_are_scoped(self):
         from pathlib import Path

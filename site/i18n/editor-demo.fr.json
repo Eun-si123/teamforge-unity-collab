@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "fr",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · position X",
+    "Editor B · Cube X": "Editor B · Cube · position X",
     "Skip to content": "Aller au contenu",
     "/ Unity collaboration": "/ Collaboration dans Unity",
     "Explore": "Explorer",
