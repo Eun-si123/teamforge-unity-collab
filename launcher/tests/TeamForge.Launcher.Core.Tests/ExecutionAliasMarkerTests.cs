@@ -131,6 +131,71 @@ internal static class ExecutionAliasMarkerTests
             Require(first is not null && first.SequenceEqual(File.ReadAllBytes(Path.Combine(shared, MarkerName))), "Root identity did not remain stable.");
         }
         finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
+
+        AliasSidecarStagingFailureAndCompetition();
+    }
+
+    private static void AliasSidecarStagingFailureAndCompetition()
+    {
+        // Use ordinary sibling directories for the two-rename seam. No junction
+        // or user/Active path is deleted, and native junction CI stays separate.
+        using var fixture = new Fixture(Marker(ValidNonce));
+        var root = fixture.AliasRoot;
+        var final = Path.Combine(root, "alias");
+        var attempt = Path.Combine(root, "first-stage");
+        Directory.CreateDirectory(attempt);
+        var sidecar = final + ".owner.json";
+        var record = new ExecutionAliasRecord(1, ValidNonce, final, fixture.Target,
+            "123e4567-e89b-42d3-a456-426614174000", 1, new string('a', 64),
+            0xA0000003, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "active");
+        try
+        {
+            ExecutionAliasManager.PublishPreparedAlias(attempt, final, record, (path, _) =>
+            {
+                File.WriteAllText(path, "{public partial marker");
+                throw new IOException("public staged sidecar failure");
+            });
+            throw new InvalidOperationException("A staged write failure was ignored.");
+        }
+        catch (IOException exception) when (exception.Message == "public staged sidecar failure") { }
+        Require(!Directory.Exists(final) && !File.Exists(sidecar), "Sidecar write failure occupied the final alias.");
+        Require(Directory.Exists(attempt) && File.Exists(attempt + ".owner.json"), "Failed stage was removed or published.");
+
+        var malformed = Path.Combine(root, "malformed-stage");
+        Directory.CreateDirectory(malformed);
+        ExpectInvalidData(() => ExecutionAliasManager.PublishPreparedAlias(malformed, final, record, (path, _) =>
+            File.WriteAllText(path, "{public malformed owner record")));
+        Require(!Directory.Exists(final) && !File.Exists(sidecar), "Malformed staged record occupied the final alias.");
+        Require(File.ReadAllText(malformed + ".owner.json") == "{public malformed owner record", "Malformed staging data was altered.");
+
+        var mismatched = Path.Combine(root, "mismatched-stage");
+        Directory.CreateDirectory(mismatched);
+        ExpectInvalidData(() => ExecutionAliasManager.PublishPreparedAlias(mismatched, final, record, (path, owner) =>
+            File.WriteAllText(path, JsonSerializer.Serialize(owner with { Revision = owner.Revision + 1 }))));
+        Require(!Directory.Exists(final) && !File.Exists(sidecar), "A mismatched owner record occupied the final alias.");
+
+        var retry = Path.Combine(root, "retry-stage");
+        Directory.CreateDirectory(retry);
+        ExecutionAliasManager.PublishPreparedAlias(retry, final, record);
+        Require(Directory.Exists(final) && !Directory.Exists(retry), "Healthy retry did not publish the alias.");
+        Require(File.Exists(sidecar) && !File.Exists(retry + ".owner.json"), "Healthy retry did not move its owner record.");
+
+        var foreignFinal = Path.Combine(root, "foreign-alias");
+        var foreignRecord = foreignFinal + ".owner.json";
+        var competitorStage = Path.Combine(root, "competing-stage");
+        Directory.CreateDirectory(competitorStage);
+        File.WriteAllText(foreignRecord, "public competing record");
+        try
+        {
+            ExecutionAliasManager.PublishPreparedAlias(competitorStage, foreignFinal,
+                record with { AliasPath = foreignFinal });
+            throw new InvalidOperationException("A foreign marker was replaced.");
+        }
+        catch (IOException) { }
+        Require(File.ReadAllText(foreignRecord) == "public competing record", "Foreign sidecar was altered.");
+        Require(File.Exists(competitorStage + ".owner.json"), "Second rename failure discarded the staged record.");
+        Require(Directory.Exists(foreignFinal), "The incomplete final alias was silently removed.");
+        fixture.AssertUnchanged(expectNoAliasEntries: false);
     }
 
     public static Task ValidOwnerRecordAsync()
@@ -294,10 +359,11 @@ internal static class ExecutionAliasMarkerTests
             File.WriteAllText(Path.Combine(Target, "public-sentinel.txt"), "public unchanged project contents");
         }
 
-        public void AssertUnchanged()
+        public void AssertUnchanged(bool expectNoAliasEntries = true)
         {
             Require(_originalMarker.SequenceEqual(File.ReadAllBytes(_marker)), "Invalid ownership marker was overwritten.");
-            Require(Directory.EnumerateFileSystemEntries(AliasRoot).Count() == 1, "Validation created an execution alias or extra owner file.");
+            if (expectNoAliasEntries)
+                Require(Directory.EnumerateFileSystemEntries(AliasRoot).Count() == 1, "Validation created an execution alias or extra owner file.");
             Require(Directory.EnumerateFileSystemEntries(Target).Count() == 1, "Validation changed the project directory.");
             Require(File.ReadAllText(Path.Combine(Target, "public-sentinel.txt")) == "public unchanged project contents", "Validation modified project contents.");
         }
