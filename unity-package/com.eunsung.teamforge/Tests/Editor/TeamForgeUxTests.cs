@@ -3,11 +3,54 @@ using System.IO;
 using System.Text;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
+        [TestCase(TeamForgeHostFlowState.Preflighting)]
+        [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
+        [TestCase(TeamForgeHostFlowState.Ready)]
+        [TestCase(TeamForgeHostFlowState.Stopping)]
+        public void AdvancedDelayedEditDoesNotWriteWhileHostOwnsConfiguration(TeamForgeHostFlowState blockedState)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+            {
+                Assert.Ignore("This fixture preserves any active collaboration.");
+            }
+
+            var originalHostState = TeamForgeHostFlow.State;
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var current = "approved-session";
+            var saves = 0;
+            var field = new TextField { value = current };
+            try
+            {
+                // Mimic a value queued while editable and delivered after the
+                // Host changed state, without writing Editor settings to disk.
+                setHostState.Invoke(null, new object[] { blockedState });
+                field.SetValueWithoutNotify("late-session");
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => current, value => current = value,
+                    () => saves++, field.value);
+                Assert.That(current, Is.EqualTo("approved-session"));
+                Assert.That(field.value, Is.EqualTo(current));
+                Assert.That(saves, Is.Zero);
+
+                setHostState.Invoke(null, new object[] { originalHostState });
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => current, value => current = value,
+                    () => saves++, "next-session");
+                Assert.That(current, Is.EqualTo("next-session"));
+                Assert.That(field.value, Is.EqualTo(current));
+                Assert.That(saves, Is.EqualTo(1));
+            }
+            finally
+            {
+                setHostState.Invoke(null, new object[] { originalHostState });
+            }
+        }
+
         [Test]
         public void JoinCodeRoundTripsSessionWithoutAuthenticationSecret()
         {

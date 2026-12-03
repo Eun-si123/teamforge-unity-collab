@@ -65,6 +65,85 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void RepeatedCloneLaunchDisposesOnlyTheProcessWrapper()
+        {
+            for (var attempt = 0; attempt < 3; attempt += 1)
+            {
+                var windows = Path.DirectorySeparatorChar == '\\';
+                var start = new ProcessStartInfo
+                {
+                    FileName = windows
+                        ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                        : "/bin/sleep",
+                    Arguments = windows ? "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30" : "30",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = _root,
+                };
+                using (var wrapper = new CloneProcessWrapper { StartInfo = start })
+                {
+                    var started = false;
+                    Process child = null;
+                    try
+                    {
+                        Assert.That(TeamForgeTestLab.TryLaunchClone(_source, "B", string.Empty, ignoredStart =>
+                        {
+                            started = wrapper.Start();
+                            if (!started) return null;
+                            child = Process.GetProcessById(wrapper.Id);
+                            // Open the observer handle before releasing the wrapper.
+                            // Cleanup never searches for a replacement PID.
+                            _ = child.Handle;
+                            return wrapper;
+                        }, out var error), Is.True, error);
+                        Assert.That(wrapper.DisposeCount, Is.EqualTo(1));
+                        Assert.Throws<InvalidOperationException>(() => { _ = wrapper.Id; });
+                        Assert.That(child.HasExited, Is.False, "Disposing the wrapper must leave the child running.");
+                    }
+                    finally
+                    {
+                        var owned = child ?? wrapper;
+                        try
+                        {
+                            if (started)
+                            {
+                                if (!owned.HasExited) owned.Kill();
+                                Assert.That(owned.WaitForExit(10000), Is.True, "Fixture child did not exit.");
+                            }
+                        }
+                        finally
+                        {
+                            child?.Dispose();
+                        }
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void CloneLaunchReportsNullAndThrownStartFailures()
+        {
+            Assert.That(TeamForgeTestLab.TryLaunchClone(
+                _source, "B", string.Empty, _ => null, out var missing), Is.False);
+            Assert.That(missing, Is.EqualTo("Unity clone process did not start."));
+            Assert.That(TeamForgeTestLab.TryLaunchClone(
+                _source, "B", string.Empty,
+                _ => throw new InvalidOperationException("synthetic start failure"), out var failed), Is.False);
+            Assert.That(failed, Does.Contain("InvalidOperationException").And.Contain("synthetic start failure"));
+        }
+
+        private sealed class CloneProcessWrapper : Process
+        {
+            internal int DisposeCount { get; private set; }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) DisposeCount += 1;
+                base.Dispose(disposing);
+            }
+        }
+
+        [Test]
         public void AllocationKeepsExistingFixedRoleFoldersAndTheirEdits()
         {
             foreach (var role in new[] { "B", "C", "D" })

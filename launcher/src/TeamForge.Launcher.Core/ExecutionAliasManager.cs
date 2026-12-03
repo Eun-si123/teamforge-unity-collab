@@ -86,10 +86,9 @@ public static class ExecutionAliasManager
             if (!WindowsJunction.TryInspect(staging, out var tag, out var resolved) ||
                 tag != MountPointReparseTag || !SamePath(resolved, canonicalTarget))
                 throw new InvalidDataException("The prepared execution junction did not match the verified target.");
-            Directory.Move(staging, alias);
             var record = new ExecutionAliasRecord(1, nonce, alias, canonicalTarget, identity.ProjectUuid.ToLowerInvariant(), identity.Revision,
                 identity.ManifestSha256, MountPointReparseTag, createdAt, createdAt, "active");
-            WriteRecord(recordPath, record);
+            PublishPreparedAlias(staging, alias, record);
             Verify(alias, canonicalTarget, identity, record);
             return Task.FromResult(new PreparedExecutionAlias(root, alias, canonicalTarget, identity, nonce, WasCreated: true));
         }
@@ -100,6 +99,21 @@ public static class ExecutionAliasManager
             // proved. Unpublished staging paths are ignored on healthy retry.
             throw new IOException("Execution alias preparation failed. Unverified paths and ownership records were preserved. Retry; if a final alias is incomplete, choose another alias root or inspect it manually.", exception);
         }
+    }
+
+    // The caller has already inspected the staged junction. Stage and flush
+    // the complete sidecar on the same volume before occupying the final alias.
+    // These are still two non-replacing renames; an interrupted second rename
+    // leaves an incomplete final alias to diagnose, not to adopt or delete.
+    internal static void PublishPreparedAlias(string staging, string alias, ExecutionAliasRecord record,
+        Action<string, ExecutionAliasRecord>? writeStagedRecord = null)
+    {
+        var stagedRecord = staging + ".owner.json";
+        (writeStagedRecord ?? WriteNewRecord<ExecutionAliasRecord>)(stagedRecord, record);
+        if (ReadRecord(stagedRecord) != record)
+            throw new InvalidDataException("The staged execution alias ownership record did not match the verified Active identity.");
+        Directory.Move(staging, alias);
+        File.Move(stagedRecord, alias + ".owner.json", overwrite: false);
     }
 
     public static Task RemoveIfOwnedAsync(PreparedExecutionAlias prepared)
@@ -226,12 +240,15 @@ public static class ExecutionAliasManager
     private static void WriteRecord<T>(string path, T record)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(stream, record, JsonOptions);
-            stream.Flush(flushToDisk: true);
-        }
+        WriteNewRecord(temporary, record);
         File.Move(temporary, path);
+    }
+
+    private static void WriteNewRecord<T>(string path, T record)
+    {
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        JsonSerializer.Serialize(stream, record, JsonOptions);
+        stream.Flush(flushToDisk: true);
     }
 
     private static bool SamePath(string left, string right) =>

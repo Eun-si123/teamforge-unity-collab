@@ -79,7 +79,9 @@ test("fixture cleanup retains a bounded Windows handle-release retry budget", ()
   assert.equal(fatalAttempts, 1);
 });
 
-function executeFixture(scenarios, command = "validate", scenarioId = "", { preload, keepLogs = false, onResult } = {}) {
+function executeFixture(scenarios, command = "validate", scenarioId = "", {
+  preload, keepLogs = false, onResult, fixtureTimeoutMs = 10_000,
+} = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-"));
   try {
     mkdirSync(path.join(root, "scripts"));
@@ -93,7 +95,12 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", { prel
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
     const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...(scenarioId ? [scenarioId] : []), ...(keepLogs ? ["--keep-logs"] : [])], {
-      cwd: root, encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024,
+      cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
+    });
+    // A fixture runner can die after creating its evidence directory but
+    // before finalizing the summary. Do not hide a harness timeout as ENOENT.
+    if (result.error) throw new Error("Test Lab fixture subprocess failed before evidence could be read", {
+      cause: result.error,
     });
     const resultDir = path.join(root, "test-results", "test-lab");
     const folders = existsSync(resultDir) ? readdirSync(resultDir) : [];
@@ -109,6 +116,17 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", { prel
     removeFixtureRoot(root);
   }
 }
+
+test("fixture subprocess timeout is not masked by a missing summary", () => {
+  const preload = `
+    import { mkdirSync } from 'node:fs';
+    mkdirSync('test-results/test-lab/unfinished', { recursive: true });
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+  `;
+  assert.throws(() => executeFixture({}, "validate", "", { preload, fixtureTimeoutMs: 500 }),
+    error => error.message === "Test Lab fixture subprocess failed before evidence could be read"
+      && error.cause?.code === "ETIMEDOUT");
+});
 
 test("Windows fixture cleanup waits for a recently exiting detached child cwd", {
   skip: process.platform !== "win32",
@@ -439,28 +457,48 @@ test("Windows hung CIM helper is bounded and taskkill fallback marks timeout evi
   // Only the isolated runner fixture intercepts PowerShell; the real host is
   // untouched. Simulate a CIM helper that never exits and verify the CLI
   // still completes with failed evidence rather than waiting indefinitely.
+  // The synthetic children self-exit after the outer harness deadline, only
+  // as an orphan guard if this regression fails before stopping them.
   const preload = [
     "import childProcess from 'node:child_process';",
     "import { syncBuiltinESMExports } from 'node:module';",
     "const realSpawn = childProcess.spawn;",
-    "childProcess.spawn = (command, args, options) =>",
-    "  command === 'powershell.exe' ? realSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options) :",
-    "  realSpawn(command, args, options);",
+    "let fixturePid;",
+    "childProcess.spawn = (command, args, options) => {",
+    "  if (command === 'powershell.exe') return realSpawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 24_000)'], options);",
+    "  if (command === 'taskkill') {",
+    "    if (!fixturePid || args.join(' ') !== '/PID ' + fixturePid + ' /T /F') throw new Error('Unexpected taskkill fixture target');",
+    "    const child = realSpawn(command, args, options);",
+    "    process.stderr.write('TESTLAB_FIXTURE_TASKKILL_DISPATCHED\\n');",
+    "    return child;",
+    "  }",
+    "  const child = realSpawn(command, args, options);",
+    "  if (command === process.execPath && args[1]?.includes('bounded-helper-test')) fixturePid = child.pid;",
+    "  return child;",
+    "};",
     "syncBuiltinESMExports();",
   ].join("\n");
   const scenarios = { hung: {
     description: "Hung Windows cleanup helper",
     steps: [{ id: "hang", kind: "command", command: process.execPath,
-      args: ["-e", "console.log('bounded-helper-test');setInterval(()=>{},1000)"], timeoutMs: 240 }],
+      args: ["-e", "console.log('bounded-helper-test');setTimeout(()=>process.exit(0),24_000)"], timeoutMs: 240 }],
   } };
-  const started = Date.now();
-  const result = executeFixture(scenarios, "run", "hung", { preload, keepLogs: true });
-  const elapsed = Date.now() - started;
+  // The 8 s CIM deadline can be followed by a separately bounded 8 s
+  // fallback; the 10 s step cleanup grace is not the runner's exit deadline.
+  // Measure CLI completion, not independent fixture-directory teardown.
+  const started = performance.now();
+  let elapsed;
+  const result = executeFixture(scenarios, "run", "hung", {
+    preload, keepLogs: true, fixtureTimeoutMs: 22_000,
+    onResult: () => { elapsed = performance.now() - started; },
+  });
   assert.equal(result.status, 1, "Test Lab must record a failing timeout; " + result.stderr + result.stdout);
   assert.equal(result.summary?.status, "failed");
   assert.equal(result.summary?.steps[0].timedOut, true);
   assert.match(result.logs[0], /Windows process-tree cleanup could not be verified/);
-  assert.ok(elapsed < 9600, "Hung Windows CIM helper must not prevent runner shutdown");
+  assert.equal((result.stderr.match(/^TESTLAB_FIXTURE_TASKKILL_DISPATCHED\r?$/gm) ?? []).length, 1,
+    "Test Lab must dispatch one taskkill fallback for its owned fixture PID");
+  assert.ok(elapsed < 20_000, "Hung Windows CIM helper must not prevent runner shutdown");
 });
 
 test("POSIX runner interruption kills its detached command group and skips later steps", { skip: process.platform === "win32" }, async () => {
