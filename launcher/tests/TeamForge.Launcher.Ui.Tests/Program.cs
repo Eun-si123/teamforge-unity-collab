@@ -77,6 +77,7 @@ internal static class Program
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
+            ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),
             ("mutating recovery actions cannot interrupt an in-flight receive", () => ShutdownTests.RecoveryActionsCannotInterruptReceive(Pump)),
             ("commit-phase cancellation refusal never reports success", () => ShutdownTests.CommittingProjectRefusesCancellationWithoutFalseSuccess(Pump)),
             ("cancel rejection cannot echo the already-retired synthetic access code", () => ShutdownTests.CancelledControlNeverEchoesRetiredCredential(Pump)),

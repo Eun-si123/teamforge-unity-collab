@@ -662,6 +662,41 @@ internal static class ShutdownTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
+    public static void UnwritablePreferenceDoesNotBlockReceive(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-preference-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, holdInspection: true);
+            var state = Path.Combine(root, "state");
+            var preference = Path.Combine(state, "state.json");
+            Directory.CreateDirectory(preference);
+            var marker = Path.Combine(preference, "keep.txt");
+            File.WriteAllText(marker, "public preference collision fixture");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), state, preference);
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public blocked-preference fixture";
+            ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            var receive = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+            fixture.WaitForShutdown();
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted, pump, "The blocked preference fixture did not settle.");
+            receive.GetAwaiter().GetResult();
+            var code = ((TextBlock)fixture.Window.FindName("FailureCodeText")).Text;
+            var diagnostics = ((TextBox)fixture.Window.FindName("DiagnosticsTextBox")).Text;
+            Require(code == "Code: unexpected_start",
+                "The fixture's synthetic start outcome must reach the Launcher after successful inspection.");
+            Require(diagnostics.Contains("projects_root_preference_not_saved", StringComparison.Ordinal),
+                "Launcher must identify that its optional preference was not saved.");
+            Require(File.ReadAllText(marker) == "public preference collision fixture" &&
+                    Directory.GetFileSystemEntries(state).Length == 1,
+                "The preference collision must not overwrite existing contents or leave a temporary file.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
     public static void CancelDuringInspection(Action pump)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-inspect-" + Guid.NewGuid().ToString("N"));
