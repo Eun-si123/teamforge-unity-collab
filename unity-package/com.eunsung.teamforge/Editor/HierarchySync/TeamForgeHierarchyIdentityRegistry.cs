@@ -14,8 +14,9 @@ namespace EunSung.TeamForge
         private const string PersistencePath = "Library/TeamForge/hierarchy-ids-v1.json";
         private static readonly Dictionary<EntityId, string> LogicalByEntityId = new Dictionary<EntityId, string>();
         private static readonly Dictionary<string, EntityId> EntityIdByLogical = new Dictionary<string, EntityId>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, string> GlobalByLogical = new Dictionary<string, string>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, string> LogicalByGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly SavedAliasFile AliasFile = new SavedAliasFile(PersistencePath);
+        private static Dictionary<string, string> GlobalByLogical => AliasFile.GlobalByLogical;
+        private static Dictionary<string, string> LogicalByGlobal => AliasFile.LogicalByGlobal;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
         private static string _connectionIdentityEpoch = string.Empty;
         private static bool _preserveDurableIdentities;
@@ -342,53 +343,92 @@ namespace EunSung.TeamForge
 
         private static void Load()
         {
-            try
+            if (!AliasFile.TryLoad())
             {
-                if (!File.Exists(PersistencePath))
-                {
-                    return;
-                }
-                var snapshot = JsonUtility.FromJson<PersistedSnapshot>(File.ReadAllText(PersistencePath));
-                if (snapshot?.entries == null)
-                {
-                    return;
-                }
-                foreach (var entry in snapshot.entries)
-                {
-                    if (entry == null || !IsLogicalId(entry.logicalId) || string.IsNullOrWhiteSpace(entry.globalObjectId))
-                    {
-                        continue;
-                    }
-                    GlobalByLogical[entry.logicalId] = entry.globalObjectId;
-                    LogicalByGlobal[entry.globalObjectId] = entry.logicalId;
-                }
-            }
-            catch (Exception exception)
-            {
-                TeamForgeDiagnostics.Warning($"Hierarchy identity cache could not be loaded: {exception.Message}");
+                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be loaded. The original cache will be preserved until Unity reloads the cache.");
             }
         }
 
         private static void Persist()
         {
-            try
+            if (AliasFile.CanPersist && !AliasFile.TryPersist())
             {
-                var directory = Path.GetDirectoryName(PersistencePath);
-                if (!string.IsNullOrWhiteSpace(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-                var entries = new List<PersistedEntry>();
-                foreach (var pair in GlobalByLogical)
-                {
-                    entries.Add(new PersistedEntry { logicalId = pair.Key, globalObjectId = pair.Value });
-                }
-                entries.Sort((left, right) => string.CompareOrdinal(left.logicalId, right.logicalId));
-                File.WriteAllText(PersistencePath, JsonUtility.ToJson(new PersistedSnapshot { entries = entries.ToArray() }, true));
+                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be saved.");
             }
-            catch (Exception exception)
+        }
+
+        internal sealed class SavedAliasFile
+        {
+            private readonly string _path;
+            private bool _preserveOriginal;
+            internal bool CanPersist => !_preserveOriginal;
+            internal Dictionary<string, string> GlobalByLogical { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+            internal Dictionary<string, string> LogicalByGlobal { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            internal SavedAliasFile(string path) { _path = path; }
+
+            internal bool TryLoad()
             {
-                TeamForgeDiagnostics.Warning($"Hierarchy identity cache could not be saved: {exception.Message}");
+                try
+                {
+                    string json;
+                    try { json = File.ReadAllText(_path); }
+                    catch (FileNotFoundException) { return true; }
+                    catch (DirectoryNotFoundException) { return true; }
+
+                    var snapshot = JsonUtility.FromJson<PersistedSnapshot>(json);
+                    if (snapshot?.entries == null) throw new InvalidDataException();
+
+                    var byLogical = new Dictionary<string, string>(StringComparer.Ordinal);
+                    var byGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var entry in snapshot.entries)
+                    {
+                        if (entry == null || !IsLogicalId(entry.logicalId) ||
+                            string.IsNullOrWhiteSpace(entry.globalObjectId) ||
+                            !GlobalObjectId.TryParse(entry.globalObjectId, out var parsed) ||
+                            parsed.identifierType == 0 || parsed.targetObjectId == 0UL ||
+                            !string.Equals(entry.globalObjectId, parsed.ToString(), StringComparison.Ordinal) ||
+                            !byLogical.TryAdd(entry.logicalId, entry.globalObjectId) ||
+                            !byGlobal.TryAdd(entry.globalObjectId, entry.logicalId))
+                        {
+                            throw new InvalidDataException();
+                        }
+                    }
+
+                    // Publish only a complete one-to-one map; an invalid row
+                    // cannot leave half of either lookup pointing at another object.
+                    GlobalByLogical = byLogical;
+                    LogicalByGlobal = byGlobal;
+                    return true;
+                }
+                catch (Exception)
+                {
+                    _preserveOriginal = true;
+                    return false;
+                }
+            }
+
+            internal bool TryPersist()
+            {
+                // A failed startup read must not become an empty/partial
+                // replacement at reconnect, assembly reload, or Editor exit.
+                // The load warning already explains why this save is skipped.
+                if (!CanPersist) return false;
+
+                try
+                {
+                    var directory = Path.GetDirectoryName(_path);
+                    if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+                    var entries = new List<PersistedEntry>();
+                    foreach (var pair in GlobalByLogical)
+                    {
+                        entries.Add(new PersistedEntry { logicalId = pair.Key, globalObjectId = pair.Value });
+                    }
+                    entries.Sort((left, right) => string.CompareOrdinal(left.logicalId, right.logicalId));
+                    File.WriteAllText(_path, JsonUtility.ToJson(new PersistedSnapshot { entries = entries.ToArray() }, true));
+                    return true;
+                }
+                catch (Exception) { return false; }
             }
         }
 

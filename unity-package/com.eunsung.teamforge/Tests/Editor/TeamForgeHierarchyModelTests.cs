@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
@@ -16,6 +17,81 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("tf:0123456789ABCDEF0123456789abcdef"), Is.False);
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("tf:0123"), Is.False);
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("GlobalObjectId_V1-2-scene-1-0"), Is.False);
+        }
+
+        [Test]
+        public void SavedHierarchyAliasesRoundTripAsOneToOneMap()
+        {
+            WithSavedAliasFile(path =>
+            {
+                var writer = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(writer.TryLoad(), Is.True, "A missing cache is an empty writable starting point.");
+                writer.GlobalByLogical[LogicalA] = GlobalA;
+                writer.GlobalByLogical[LogicalB] = GlobalB;
+                Assert.That(writer.TryPersist(), Is.True);
+
+                var reader = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(reader.TryLoad(), Is.True);
+                Assert.That(reader.GlobalByLogical, Has.Count.EqualTo(2));
+                Assert.That(reader.LogicalByGlobal, Has.Count.EqualTo(2));
+                Assert.That(reader.GlobalByLogical[LogicalA], Is.EqualTo(GlobalA));
+                Assert.That(reader.GlobalByLogical[LogicalB], Is.EqualTo(GlobalB));
+                Assert.That(reader.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+                Assert.That(reader.LogicalByGlobal[GlobalB], Is.EqualTo(LogicalB));
+            });
+        }
+
+        [TestCase("logical")]
+        [TestCase("global")]
+        [TestCase("missing-entries")]
+        [TestCase("invalid-json")]
+        [TestCase("invalid-logical-id")]
+        [TestCase("invalid-global-id")]
+        [TestCase("noncanonical-global-id")]
+        public void InvalidHierarchyAliasCacheDoesNotReplaceLiveAliasesOrSavedBytes(string defect)
+        {
+            WithSavedAliasFile(path =>
+            {
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                File.WriteAllText(path, AliasJson(AliasRow(LogicalA, GlobalA)));
+                Assert.That(cache.TryLoad(), Is.True);
+
+                var invalid = defect == "logical" ? AliasJson(AliasRow(LogicalB, GlobalA), AliasRow(LogicalB, GlobalB)) :
+                    defect == "global" ? AliasJson(AliasRow(LogicalA, GlobalB), AliasRow(LogicalB, GlobalB)) :
+                    defect == "missing-entries" ? "{\"entries\":null}" :
+                    defect == "invalid-logical-id" ? AliasJson(AliasRow("not-a-logical-id", GlobalA)) :
+                    defect == "invalid-global-id" ? AliasJson(AliasRow(LogicalA, "not-a-global-id")) :
+                    defect == "noncanonical-global-id" ? AliasJson(AliasRow(LogicalA, GlobalA),
+                        AliasRow(LogicalB, GlobalA.Replace("-41-0", "-041-0"))) : "{";
+                File.WriteAllText(path, invalid);
+                var original = File.ReadAllBytes(path);
+
+                Assert.That(cache.TryLoad(), Is.False);
+                Assert.That(cache.GlobalByLogical, Has.Count.EqualTo(1));
+                Assert.That(cache.LogicalByGlobal, Has.Count.EqualTo(1));
+                Assert.That(cache.GlobalByLogical[LogicalA], Is.EqualTo(GlobalA));
+                Assert.That(cache.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+                Assert.That(cache.CanPersist, Is.False);
+                Assert.That(cache.TryPersist(), Is.False);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            });
+        }
+
+        private const string LogicalA = "tf:0123456789abcdef0123456789abcdef";
+        private const string LogicalB = "tf:1123456789abcdef0123456789abcdef";
+        private const string GlobalA = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-41-0";
+        private const string GlobalB = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-42-0";
+
+        private static string AliasRow(string logical, string global) =>
+            "{\"logicalId\":\"" + logical + "\",\"globalObjectId\":\"" + global + "\"}";
+        private static string AliasJson(params string[] rows) => "{\"entries\":[" + string.Join(",", rows) + "]}";
+
+        private static void WithSavedAliasFile(System.Action<string> run)
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "teamforge-identity-alias-" + System.Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try { run(Path.Combine(directory, "hierarchy-ids-v1.json")); }
+            finally { Directory.Delete(directory, true); }
         }
 
         [Test]
