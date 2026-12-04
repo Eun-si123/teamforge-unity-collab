@@ -109,8 +109,20 @@ test("Unity Host settings identify the Host PC and surface malformed address inl
   ]);
   assert.match(home, /Host address \(Guests connect here\)/u);
   assert.match(home, /호스트 주소 \(참가자가 접속할 주소\)/u);
-  assert.match(home, /hostAddressField\.RegisterValueChangedCallback[\s\S]*settings\.ServerAddress = evt\.newValue[\s\S]*settings\.SaveSettings\(\)/u);
-  assert.match(home, /TryValidateBaseAddress\(settings\.ServerAddress[\s\S]*hostAddressError\.text = addressError/u);
+  const addressEdit = home.slice(
+    home.indexOf("RegisterDelayedConfigurationEdit(hostAddressField"),
+    home.indexOf("TrackConfigurationField(hostAddressField"),
+  );
+  assert.match(addressEdit, /RegisterDelayedConfigurationEdit\(hostAddressField,\s*\(\) => settings\.ServerAddress,\s*value =>/u);
+  assert.match(addressEdit, /settings\.ServerAddress = value;\s*settings\.SaveSettings\(\);/u);
+  assert.match(addressEdit, /TryValidateBaseAddress\(settings\.ServerAddress[\s\S]*DisplayStyle\.None[\s\S]*hostAddressError\.text = addressError;\s*hostAddressError\.style\.display = DisplayStyle\.Flex;/u);
+
+  const delayedEdit = home.slice(
+    home.indexOf("private static void RegisterDelayedConfigurationEdit("),
+    home.indexOf("private void AddDelayedTextField("),
+  );
+  assert.match(delayedEdit, /field\.RegisterValueChangedCallback\(evt =>\s*ApplyDelayedConfigurationEdit\(field, savedValue, commit, evt\.newValue\)\);/u);
+  assert.match(delayedEdit, /if \(!CanEditConnectionConfiguration\(\)\)\s*\{\s*field\.SetValueWithoutNotify\(savedValue\(\) \?\? string\.Empty\);\s*return;\s*\}\s*commit\(pendingValue \?\? string\.Empty\);/u);
   assert.match(hostFlow, /Use this Host address for Guests\?/u);
   assert.doesNotMatch(home, /T\("Guest address", "Guest 주소"\)/u);
 });
