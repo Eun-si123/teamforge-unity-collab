@@ -4,7 +4,7 @@
   const STORAGE_KEY = 'teamforge-theme';
   const THEMES = new Set(['light', 'dark']);
   const root = document.documentElement;
-  // The homepage has a fixed dark editorial surface; retain the user's
+  // The homepage has a fixed dark editor surface; retain the user's
   // reading-page preference without painting its native chrome light.
   const fixedHome = document.querySelector('meta[name="theme-color"][data-teamforge-home-chrome]') !== null;
   const media = window.matchMedia?.('(prefers-color-scheme: light)');
@@ -33,7 +33,7 @@
       meta.name = 'theme-color';
       document.head.appendChild(meta);
     }
-    meta.content = fixedHome ? '#0d141a' : theme === 'light' ? '#f6f8ef' : '#090d0a';
+    meta.content = fixedHome ? '#232629' : theme === 'light' ? '#f6f8ef' : '#090d0a';
   };
 
   const updateControl = () => {

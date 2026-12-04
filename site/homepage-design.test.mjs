@@ -7,18 +7,26 @@ const read = (path) => readFileSync(join(process.cwd(), path), 'utf8');
 const src = read('site/index.html');
 const registry = JSON.parse(read('site/i18n/locales.json'));
 
-test('homepage scene is part of the source DOM, not runtime injected', () => {
+test('homepage source DOM carries the demo, capture and section anchors, with no decorative art nodes', () => {
   assert.match(src, /<body class="site-home">/);
-  assert.match(src, /<div class="tfc-stage" aria-hidden="true">/);
-  assert.match(src, /<div class="tfc-ticker" aria-hidden="true">/);
-  assert.equal((src.match(/class="tfc-ring"/g) || []).length, 4);
   assert.match(src, /id="collabLab"/);
   assert.match(src, /id="moveButton"/);
   assert.match(src, /data-teamforge-proof-video/);
+  // The forged-cube reactor, its four rings and the scrolling word ticker were
+  // always hidden by CSS; the redesign removed them from the source instead of
+  // shipping dead decoration.
+  assert.doesNotMatch(src, /tfc-reactor/);
+  assert.doesNotMatch(src, /tfc-ring/);
+  assert.doesNotMatch(src, /tfc-ticker/);
+  assert.doesNotMatch(src, /tfc-stage/);
+  for (const id of ['top','main','demo','proof','features','workflow','contribute']) {
+    assert.match(src, new RegExp('id="' + id + '"'), id);
+  }
+  assert.equal((src.match(/<h1/g) || []).length, 1, 'one search-intent headline');
 });
 
 test('homepage has one canonical dedicated stylesheet and progressive motion script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261123-forged3"/);
+  assert.match(src, /href="homepage\.css\?v=20261205-forged4"/);
   assert.match(src, /src="homepage-motion\.js\?v=20261123-forged1"/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
@@ -55,34 +63,71 @@ test('built static pages keep styles and media on root and translated pages', ()
   for (const locale of ['en','ko','ja','de']) {
     const localRoot = registry.locales.find(entry => entry.code === locale)?.path ?? '';
     const html = read(join(root,localRoot,'index.html'));
-    assert.match(html, /tfc-reactor/);
-    assert.match(html, /tfc-ticker/);
-    assert.match(html, /id="collabLab"/);
+    assert.match(html, /collabLab/);
+    assert.match(html, /data-teamforge-proof-video/);
     assert.match(html, /homepage\.css/);
     assert.match(html, /homepage-motion\.js/);
   }
 });
 
 
-test('hero design is a deliberate original comic-poster treatment, not a neon UI overlay', () => {
+test('homepage uses a graphite editor surface with one restrained accent', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /--forge-ember:#ff6342/);
-  assert.match(css, /\.site-home header\.hero\.wrap/);
-  assert.match(css, /\.tfc-stage::before/);
-  assert.match(css, /\.site-home \.tfc-reactor,[\s\S]*?\.site-home \.tfc-ticker \{display:none\}/);
-  assert.doesNotMatch(css, /transform-style:preserve-3d/);
-  assert.doesNotMatch(css, /clip-path:polygon\(/);
-  assert.match(css, /\.site-home #demo/);
-  assert.match(css, /\.site-home #proof/);
-  assert.match(css, /\.site-home #features/);
-  assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.doesNotMatch(css, /box-shadow:\s*0 0 [0-9]+px/);
-  assert.doesNotMatch(css, /@keyframes tfc-marquee/);
+  // Unity-editor neutrality: mid-tone graphite, not near-black plus neon.
+  assert.match(css, /--bg:#232629/);
+  assert.match(css, /--accent:#9cc0e2/);
+  assert.match(css, /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#232629\}/);
+  // Tells of generated landing pages that the redesign removed.
   assert.doesNotMatch(css, /radial-gradient\(/);
+  assert.doesNotMatch(css, /linear-gradient\(/);
+  assert.doesNotMatch(css, /text-transform:uppercase/);
+  assert.doesNotMatch(css, /Impact/);
+  assert.doesNotMatch(css, /letter-spacing:\.0[6-9]em/);
+  assert.doesNotMatch(css, /box-shadow:\s*\d+px\s+\d+px\s+0/);
+  assert.doesNotMatch(css, /@keyframes/);
+});
+
+
+test('layout keeps three readable breakpoints and honours reading preferences', () => {
+  const css = read('site/homepage.css');
+  assert.match(src, /<a class="preview-label"/);
+  assert.match(css, /\.site-home \.hero-grid \{[^}]*grid-template-columns:minmax\(0,1\.14fr\) minmax\(0,\.86fr\)/);
+  assert.match(css, /@media \(max-width:1000px\)/);
+  assert.match(css, /@media \(max-width:760px\)/);
+  assert.match(css, /@media \(max-width:420px\)/);
+  assert.match(css, /prefers-reduced-motion:reduce/);
+  assert.match(css, /:focus-visible/);
+  // Physical side properties would break the Arabic/RTL landing page.
+  assert.doesNotMatch(css, /padding-left:|padding-right:|border-left:|border-right:/);
+});
+
+
+test('hero typography is sentence case with a clear scale, not a poster template', () => {
+  const css = read('site/homepage.css');
+  assert.match(css, /header\.hero h1 \{[^}]*font:600 clamp\(37px,4\.4vw,57px\)\/1\.06/);
+  assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
+  assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
+  assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(25px,2\.7vw,34px\)/);
+  // The build pipeline rewrites this class for search copy; it must stay flat.
+  assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:currentColor/);
+  assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16\.5px\/1\.68/);
+  assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
+  assert.doesNotMatch(css, /--tfc-head/);
+  assert.doesNotMatch(css, /word-break:normal;text-wrap|clip-path/);
+});
+
+
+test('the recorded capture gets the full column and the demo card is plain', () => {
+  const css = read('site/homepage.css');
+  assert.match(css, /The capture is the product's own evidence/);
+  assert.match(css, /\.site-home \.proof-layout \{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css, /\.site-home \.proof-frame \{[^}]*border:1px solid var\(--line-2\)/);
+  assert.match(css, /\.site-home \.collab-lab \{[^}]*box-shadow:none/);
+  assert.match(css, /@media \(max-width:1000px\) \(?[\s\S]*?proof-layout \.section-title \{grid-template-columns:1fr/);
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261123-forged3/);
+  assert.match(src, /homepage\.css\?v=20261205-forged4/);
   assert.match(src, /homepage-motion\.js\?v=20261123-forged1/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
@@ -93,28 +138,24 @@ test('landing release CSS/JS URL versions match the reviewed locale source pin',
 });
 
 
-test('hero has NO giant cube artwork at desktop, tablet or mobile widths', () => {
+test('every section states its place once, in sentence case, above the heading', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /A concise collaboration relationship/);
-  assert.match(css, /\.site-home \.tfc-reactor,[\s\S]*?\.site-home \.tfc-ticker \{display:none\}/);
-  assert.match(css, /@media \(max-width:1100px\)/);
-  assert.match(css, /html\[dir="rtl"\] \.site-home \.tfc-stage \{right:auto;left:0\}/);
-  assert.match(css, /@media \(max-width:760px\)/);
-  assert.doesNotMatch(css, /\.tfc-cube \{/);
-  assert.doesNotMatch(css, /\.tfc-ring:nth-child/);
-  assert.doesNotMatch(css, /transform-style:preserve-3d/);
-  assert.doesNotMatch(css, /clip-path:polygon\(/);
+  assert.match(css, /\.site-home \.section-index \{[^}]*text-transform:none/);
+  assert.match(css, /\.site-home \.section-index \{[^}]*font:520 12\.5px\/1\.4 var\(--sans\)/);
+  assert.match(css, /\.site-home \.section-index \{[^}]*font-variant-numeric:tabular-nums/);
+  // Section labels keep their reviewed copy; only the treatment changed.
+  for (const label of ['01 / Interactive illustration','02 / Actual Unity capture','03 / Selected workflows','04 / Between commits']) {
+    assert.ok(src.includes('>' + label + '<'), label);
+  }
 });
 
-test('mobile hero illustration is replaced by a compact editor relationship', () => {
+
+test('mobile keeps the reading column and drops decorative density', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /Mobile hero usability/);
-  assert.match(css, /\.site-home \.tfc-reactor,[\s\S]*?\.site-home \.tfc-ticker \{display:none\}/);
-  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.site-home \.tfc-stage,[\s\S]*?grid-template-columns:minmax\(0,1fr\) 33px minmax\(0,1fr\)/);
-  assert.match(css, /\.site-home header\.hero\.wrap \{[\s\S]*?min-height:0/);
-  assert.match(css, /\.site-home \.tfc-scene-label \+ \.tfc-scene-label \{grid-column:3\}/);
-  assert.match(css, /@media \(max-width:410px\)/);
-  assert.doesNotMatch(css, /@media \(max-width:760px\)\s*\{\s*\.site-home \.tfc-stage \{height:385px/);
+  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?header\.hero h1 \{font-size:clamp\(31px,8\.6vw,38px\)/);
+  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.capabilities > div \{grid-template-columns:1fr/);
+  assert.match(css, /@media \(max-width:420px\)/);
+  assert.doesNotMatch(css, /min-height:860px|min-height:980px/);
 });
 
 test('dark demo defines its foreground and no-JS light docs preserve highlight contrast', () => {
@@ -128,7 +169,9 @@ test('dark demo defines its foreground and no-JS light docs preserve highlight c
 });
 
 test('direction-dependent brand and capability spacing use logical margins',()=>{
-  assert.match(read('site/homepage.css'),/\.site-home \.brand::before\s*\{[^}]*margin-inline-end:12px/);
+  assert.match(read('site/homepage.css'),/\.site-home \.brand-sub \{[^}]*margin-inline-start:0/);
+  assert.match(read('site/homepage.css'),/\.site-home \.hero-copy \{[^}]*border-inline-start:1px solid var\(--line\)/);
+  assert.match(read('site/homepage.css'),/\.site-home \.capabilities > div \{[^}]*border-top/);
   const css=read('site/site-theme.css');
   assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:36px/);
   assert.match(css,/\.capabilities dd\s*\{[^}]*margin-inline-start:35px/);
@@ -326,10 +369,10 @@ test('raw homepage Korean link points at the published locale rather than a miss
 });
 
 test('homepage fixed chrome is independent of reading-page theme preference', () => {
-  assert.match(src, /<meta name="theme-color" content="#0d141a" data-teamforge-home-chrome>/u);
+  assert.match(src, /<meta name="theme-color" content="#232629" data-teamforge-home-chrome>/u);
   const theme=read('site/theme-toggle.js');
-  assert.match(theme, /fixedHome \? '#0d141a' : theme === 'light'/u);
+  assert.match(theme, /fixedHome \? '#232629' : theme === 'light'/u);
   assert.match(theme, /fixedHome \? 'dark' : next/u);
-  assert.match(read('site/homepage.css'), /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#0d141a\}/u);
+  assert.match(read('site/homepage.css'), /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#232629\}/u);
   assert.match(read('site/locale-picker.js'), /\.locale-picker-search:focus \{ border-color: var\(--accent\); outline: 2px solid var\(--accent\); outline-offset: -2px; \}/u);
 });
