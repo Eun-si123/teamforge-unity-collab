@@ -527,17 +527,17 @@ async function inspectPaths({ launchSettingsPath, projectRoot, managedRoot }) {
 }
 
 function serverProbeFromOptions(options, launch) {
-  if (options.serverPort !== undefined || options.serverHost) {
-    return { host: options.serverHost ?? "127.0.0.1", port: options.serverPort ?? 5080 };
+  if (options.serverPort !== undefined) {
+    return { host: options.serverHost ?? "127.0.0.1", port: options.serverPort };
   }
   if (launch) {
     const url = new URL(launch.settings.serverAddress);
     return {
-      host: url.hostname.replace(/^\[|\]$/gu, ""),
+      host: options.serverHost || url.hostname.replace(/^\[|\]$/gu, ""),
       port: Number(url.port || (url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80)),
     };
   }
-  return { host: "127.0.0.1", port: 5080 };
+  return { host: options.serverHost || "127.0.0.1", port: 5080 };
 }
 
 export async function inspectPreflight(options = {}) {

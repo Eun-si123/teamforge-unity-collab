@@ -93,7 +93,7 @@ function runtimeOptions(root) {
   };
 }
 
-async function createLaunchFixture(root) {
+async function createLaunchFixture(root, serverAddress = "http://127.0.0.1:5080") {
   const projectRoot = path.join(root, "Unity Project");
   const managedRoot = path.join(root, "TeamForgeProjects");
   await mkdir(path.join(projectRoot, "ProjectSettings"), { recursive: true });
@@ -104,7 +104,7 @@ async function createLaunchFixture(root) {
   const launchPath = path.join(root, "teamforge-project-peer.launch.json");
   await writeJson(launchPath, {
     schemaVersion: 1,
-    serverAddress: "http://127.0.0.1:5080",
+    serverAddress,
     realtimePath: "ws",
     projectId: "wp1-project",
     sessionId: "editors",
@@ -138,6 +138,58 @@ test("unified inspect validates runtime, locked dependencies, launch paths, Unit
     assert.equal(result.checks.find((item) => item.id === "project.version").status, "pass");
     assert.equal(result.checks.find((item) => item.id === "managed_root").state, "creatable_parent_writable");
     await assert.rejects(() => readFile(fixture.managedRoot), { code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("host-only preflight override still probes the Coordinator port from launch settings", async () => {
+  const root = await createWorkspace();
+  const listener = net.createServer((socket) => socket.end());
+  try {
+    await new Promise((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(0, "127.0.0.1", resolve);
+    });
+    const { port } = listener.address();
+    const fixture = await createLaunchFixture(root, `http://localhost:${port}`);
+    const seen = [];
+    const result = await inspectPreflight({
+      ...runtimeOptions(root),
+      launchSettingsPath: fixture.launchPath,
+      serverHost: "127.0.0.1",
+      portProbe: async (target) => {
+        seen.push([target.host, target.port]);
+        // Only connect to this test's owned socket; never touch port 5080 from the old code.
+        return target.port === port && target.host === "127.0.0.1"
+          ? probePort(target)
+          : passPortProbe(target);
+      },
+    });
+    assert.deepEqual(seen, [["127.0.0.1", port], ["127.0.0.1", 0]]);
+    assert.equal(result.checks.find((item) => item.id === `port.127.0.0.1:${port}`).state, "occupied_unverified");
+    assert.equal(result.state, "needs_action");
+  } finally {
+    if (listener.listening) await new Promise((resolve) => listener.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("preflight keeps explicit-port precedence and defaults when no launch port applies", async () => {
+  const root = await createWorkspace();
+  try {
+    const fixture = await createLaunchFixture(root, "https://localhost");
+    for (const [overrides, expected] of [
+      [{ launchSettingsPath: fixture.launchPath, serverHost: "127.0.0.1" }, ["127.0.0.1", 443]],
+      [{ launchSettingsPath: fixture.launchPath, serverPort: 9999 }, ["127.0.0.1", 9999]],
+      [{ serverHost: "127.0.0.1" }, ["127.0.0.1", 5080]],
+      [{ launchSettingsPath: fixture.launchPath, serverHost: "" }, ["localhost", 443]],
+      [{ serverHost: "" }, ["127.0.0.1", 5080]],
+    ]) {
+      const result = await inspectPreflight({ ...runtimeOptions(root), ...overrides });
+      const [probe] = result.checks.filter((item) => item.id.startsWith("port."));
+      assert.deepEqual([probe.host, probe.port], expected);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
