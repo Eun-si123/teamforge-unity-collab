@@ -9,11 +9,13 @@ import { cleanup, temporaryRoot } from "./helpers.mjs";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+// Seed loads the peer identity, then fails on the omitted project ID before it
+// can access a publication or open a listener.
 const run = async (root) => {
   try {
-    await exec(process.execPath, [cli, "identity-regression-unknown-command", "--managed-root", root],
+    await exec(process.execPath, [cli, "seed", "--managed-root", root],
       { timeout: 15000, windowsHide: true, encoding: "utf8" });
-    assert.fail("Unknown fixture command unexpectedly succeeded");
+    assert.fail("Fixture seed without a project ID unexpectedly succeeded");
   } catch (error) {
     assert.equal(error.code, 1, String(error.stderr ?? error.message));
     assert.equal(error.killed, false);
@@ -26,7 +28,7 @@ test("concurrent CLI startup establishes one complete identity without rotating 
   t.after(() => cleanup(root));
   const managed = path.join(root, "fresh");
   const results = await Promise.all(Array.from({ length: 8 }, () => run(managed)));
-  for (const stderr of results) assert.match(stderr, /^invalid_command:/);
+  for (const stderr of results) assert.match(stderr, /^missing_cli_option: --project-id is required\./);
   const filename = path.join(managed, "peer-client.json");
   const initial = await readFile(filename, "utf8");
   const identity = JSON.parse(initial);
@@ -35,7 +37,7 @@ test("concurrent CLI startup establishes one complete identity without rotating 
   assert.equal(identity.schemaVersion, 1);
   assert.deepEqual(await readdir(managed), ["peer-client.json"]);
   if (process.platform !== "win32") assert.equal((await stat(filename)).mode & 0o777, 0o600);
-  assert.match(await run(managed), /^invalid_command:/);
+  assert.match(await run(managed), /^missing_cli_option: --project-id is required\./);
   assert.equal(await readFile(filename, "utf8"), initial);
 });
 
@@ -84,7 +86,7 @@ test("failed atomic publication cleans its temporary file and never falls back t
   await exec(process.execPath, ["--input-type=module", "-e", script, root],
     {timeout:15000, windowsHide:true, encoding:"utf8"});
   assert.deepEqual(await readdir(root), []);
-  assert.match(await run(root), /^invalid_command:/);
+  assert.match(await run(root), /^missing_cli_option: --project-id is required\./);
   assert.equal((await readdir(root)).length, 1);
 });
 
@@ -106,7 +108,7 @@ test("process interrupted before publishing cannot leave a partial final identit
   assert.equal(before.length, 1);
   assert.match(before[0], /^\.peer-client-.*\.tmp$/);
   const abandoned = await readFile(path.join(root, before[0]), "utf8");
-  assert.match(await run(root), /^invalid_command:/);
+  assert.match(await run(root), /^missing_cli_option: --project-id is required\./);
   assert.equal(await readFile(path.join(root, before[0]), "utf8"), abandoned);
   assert.ok(JSON.parse(await readFile(path.join(root,"peer-client.json"), "utf8")).userId);
 });
