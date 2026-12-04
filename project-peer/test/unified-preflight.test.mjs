@@ -9,6 +9,7 @@ import { parsePreflightArguments } from "../src/preflight-cli.mjs";
 import {
   inspectPreflight,
   resolveNpmCli,
+  runProcess,
   probePort,
   repairDependencies,
 } from "../src/unified-preflight.mjs";
@@ -464,4 +465,32 @@ test("npm discovery returns a valid existing CLI before reading unrelated PATH e
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a stalled npm version probe reports an actionable check and continues preflight", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = path.join(root, "slow-npm.cjs");
+  await writeFile(script, 'process.on("SIGTERM", () => {}); setTimeout(() => console.log("11.16.0"), 400);');
+  let actualProbeSignal;
+  const result = await inspectPreflight({
+    ...runtimeOptions(root),
+    nodePath: process.execPath,
+    npmCliPath: script,
+    runtimeKind: "external_development",
+    commandRunner: (executable, args, options) => {
+      actualProbeSignal = options?.signal;
+      // Use the real child/abort path with a short test budget; the fixture
+      // exits on its own in the old version rather than hanging the suite.
+      return runProcess(executable, args, options?.signal
+        ? { ...options, signal: AbortSignal.timeout(75) }
+        : options);
+    },
+  });
+  assert.equal(result.state, "needs_action");
+  assert.ok(actualProbeSignal instanceof AbortSignal);
+  const npm = result.checks.find(({ id }) => id === "runtime.npm");
+  assert.equal(npm.failure.rawCode, "npm_unavailable");
+  assert.match(npm.message, /within five seconds/);
+  assert.ok(result.checks.some(({ id }) => id === "port.127.0.0.1:5080"));
 });

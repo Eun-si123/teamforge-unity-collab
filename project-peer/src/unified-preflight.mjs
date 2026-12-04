@@ -30,6 +30,7 @@ export const PREFLIGHT_CHECK_STATUS = Object.freeze({
   notRequested: "not_requested",
 });
 
+const NPM_VERSION_PROBE_TIMEOUT_MS = 5_000;
 const DEPENDENCY_TARGETS = Object.freeze(["server", "project-peer"]);
 const REPAIR_ARGUMENTS = Object.freeze([
   "ci",
@@ -255,11 +256,12 @@ export async function resolveNpmCli({ nodePath = process.execPath, env = process
   return "";
 }
 
-export function runProcess(executable, arguments_, { cwd, env = process.env } = {}) {
+export function runProcess(executable, arguments_, { cwd, env = process.env, signal } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, arguments_, {
       cwd,
       env,
+      ...(signal ? { signal, killSignal: "SIGKILL" } : {}),
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -269,7 +271,13 @@ export function runProcess(executable, arguments_, { cwd, env = process.env } = 
       if (stdout.length < 4_096) stdout += chunk.toString("utf8", 0, 4_096 - stdout.length);
     });
     child.stderr.on("data", () => {});
-    child.once("error", reject);
+    child.once("error", (error) => {
+      if (error.name === "AbortError") {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+      reject(error);
+    });
     child.once("close", (code) => resolve({ code, stdout: stdout.trim() }));
   });
 }
@@ -279,7 +287,9 @@ async function inspectNpm({ nodePath, npmCliPath, commandRunner }) {
     return failureCheck("runtime.npm", "npm_unavailable", "npm CLI could not be resolved to an absolute path.");
   }
   try {
-    const result = await commandRunner(nodePath, [npmCliPath, "--version"]);
+    const result = await commandRunner(nodePath, [npmCliPath, "--version"], {
+      signal: AbortSignal.timeout(NPM_VERSION_PROBE_TIMEOUT_MS),
+    });
     if (result.code !== 0 || !/^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(result.stdout)) {
       return failureCheck("runtime.npm", "npm_unavailable", "npm CLI version probe failed.", {
         executable: npmCliPath,
@@ -289,8 +299,11 @@ async function inspectNpm({ nodePath, npmCliPath, commandRunner }) {
       executable: npmCliPath,
       version: result.stdout,
     });
-  } catch {
-    return failureCheck("runtime.npm", "npm_unavailable", "npm CLI version probe failed.", {
+  } catch (error) {
+    const message = error?.name === "AbortError"
+      ? "npm did not respond to the version probe within five seconds."
+      : "npm CLI version probe failed.";
+    return failureCheck("runtime.npm", "npm_unavailable", message, {
       executable: npmCliPath,
     });
   }
