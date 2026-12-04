@@ -35,8 +35,8 @@
   const NARROW = window.matchMedia('(max-width:760px)');
   const LOOP = 18000;
   const STILL = 14000;
-  const TRAVEL = 460;          // ms a Transform packet needs to cross the pair
-  const LAG = 130;             // ms Editor B trails the authority during a drag
+  const LAG = 130;             // illustrative one-way Transform delay, not a measurement
+  const TRAVEL = LAG;
   const HOST = '#9cc0e2';
   const PEER = '#e0b27c';
 
@@ -143,7 +143,13 @@
       [BEAT.bLeave - 500, anchor.u + 0.035, anchor.v + 0.06],
       [BEAT.bLeave + 320, 0.6, 1.03],
     ]);
-    if (peer) out.b = peer;
+    const peerDrag = cursorTrack(t, [
+      [10100, 0.96, 0.08],
+      [BEAT.bDrag[0], anchor.u + 0.035, anchor.v + 0.06],
+      [BEAT.bDrag[1], anchor.u + 0.035, anchor.v + 0.06],
+      [14500, 0.98, 0.08],
+    ]);
+    if (peer || peerDrag) out.b = peer || peerDrag;
     return out;
   }
 
@@ -528,7 +534,7 @@
     const cursors = cursorsAt(state.t, { u: cubeCx / w, v: (floorY - size) / h });
     const cursor = cursors[which];
     if (cursor) {
-      drawCursor(ctx, [cursor.u * w, cursor.v * h], which === 'a' ? HOST : PEER, which.toUpperCase(), false);
+      drawCursor(ctx, [cursor.u * w, cursor.v * h], which === 'a' ? HOST : PEER, which.toUpperCase(), which === 'b' && state.locked && state.t >= BEAT.bTry[0] && state.t < BEAT.bTry[1]);
     }
 
     return { cx: cubeCx, cy: faces.centre[1], w, h };
@@ -647,14 +653,15 @@
 
   function render(t) {
     const state = stateAt(t);
-    // The editor that is not dragging is the one that trails, whichever it is.
-    const dragging = t >= BEAT.aDrag[0] && t < BEAT.aDrag[1] ? 'a'
-      : t >= BEAT.bDrag[0] && t < BEAT.bDrag[1] ? 'b' : null;
-    const lagged = Math.max(0, stateAt(t - LAG).x);
-    const aX = dragging === 'b' ? lagged : state.x;
-    const bX = dragging === 'a' ? lagged : state.x;
-    const host = paintView(canvases.a, state, 'a', aX);
-    const peer = paintView(canvases.b, state, 'b', bX);
+    // Keep the receiver delayed until the final update has arrived, including rotation.
+    const aReceiving = t >= BEAT.bDrag[0] && t < BEAT.bDrag[1] + LAG;
+    const bReceiving = t >= BEAT.aDrag[0] && t < BEAT.aDrag[1] + LAG;
+    const aTime = aReceiving ? t - LAG : t;
+    const bTime = bReceiving ? t - LAG : t;
+    const aX = cubeX(aTime);
+    const bX = cubeX(bTime);
+    const host = paintView(canvases.a, { ...state, yaw: cubeYaw(aTime) }, 'a', aX);
+    const peer = paintView(canvases.b, { ...state, yaw: cubeYaw(bTime) }, 'b', bX);
     setReadout('a', aX, false);
     setReadout('b', bX, state.locked);
     setTree(state);
@@ -669,15 +676,17 @@
     if (!last) last = now;
     const delta = Math.min(64, now - last);
     last = now;
-    if (!paused && visible && !REDUCED.matches) {
+    if (canAnimate()) {
       elapsed = (elapsed + delta) % LOOP;
       render(elapsed);
       frame = window.requestAnimationFrame(loop);
     }
   }
 
+  const canAnimate = () => !paused && visible && !document.hidden && !REDUCED.matches;
+
   function play() {
-    if (frame || REDUCED.matches) return;
+    if (frame || !canAnimate()) return;
     last = 0;
     frame = window.requestAnimationFrame(loop);
   }
@@ -687,21 +696,18 @@
     frame = 0;
   }
 
-  if (toggle) {
-    const pauseLabel = toggle.getAttribute('aria-label') || 'Pause the scene';
-    const playLabel = toggle.dataset.playLabel || 'Play the scene';
-    toggle.addEventListener('click', () => {
-      paused = !paused;
+  const pauseLabel = toggle?.getAttribute('aria-label') || 'Pause the scene';
+  const playLabel = toggle?.dataset.playLabel || 'Play the scene';
+  function setPaused(value) {
+    paused = value;
+    if (toggle) {
       toggle.setAttribute('aria-pressed', String(paused));
       toggle.setAttribute('aria-label', paused ? playLabel : pauseLabel);
-      if (paused) {
-        stop();
-        render(elapsed);
-      } else {
-        play();
-      }
-    });
+    }
+    if (paused) stop();
+    else play();
   }
+  if (toggle) toggle.addEventListener('click', () => setPaused(!paused));
 
   /* Pointer parallax: a few tenths of a degree, damped, fine pointers only. */
   if (window.matchMedia('(hover:hover) and (pointer:fine)').matches) {
@@ -711,6 +717,7 @@
     let currentY = 0;
     let settling = false;
     const settle = () => {
+      if (!canAnimate()) { settling = false; return; }
       currentX += (targetX - currentX) * 0.12;
       currentY += (targetY - currentY) * 0.12;
       rig.style.setProperty('--stage-ry', `${currentX.toFixed(2)}deg`);
@@ -722,7 +729,7 @@
       }
     };
     const push = () => {
-      if (REDUCED.matches || settling) return;
+      if (!canAnimate() || settling) return;
       settling = true;
       window.requestAnimationFrame(settle);
     };
@@ -744,6 +751,7 @@
     new IntersectionObserver((entries) => {
       visible = entries.some(entry => entry.isIntersecting);
       if (visible) play();
+      else stop();
     }, { threshold: 0.05 }).observe(stage);
   }
 
@@ -787,16 +795,11 @@
   window.__teamforgeStage = {
     seek(seconds) {
       elapsed = Math.max(0, Math.min(LOOP - 1, seconds * 1000));
-      paused = true;
-      stop();
+      setPaused(true);
       render(elapsed);
-      if (toggle) {
-        toggle.setAttribute('aria-pressed', 'true');
-      }
     },
     play() {
-      paused = false;
-      play();
+      setPaused(false);
     },
     started: () => started,
     frames: () => stateAt(elapsed),

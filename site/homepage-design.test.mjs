@@ -63,8 +63,8 @@ test('the install path is the hero\'s primary action, with demo and docs beside 
 });
 
 test('homepage has one canonical stylesheet and one versioned hero script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-studio1"/);
-  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio1"/);
+  assert.match(src, /href="homepage\.css\?v=20261205-studio2"/);
+  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio2"/);
   assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
@@ -211,8 +211,8 @@ test('the recorded capture gets the full column and the demo card is plain', () 
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-studio1/);
-  assert.match(src, /homepage-hero\.js\?v=20261205-studio1/);
+  assert.match(src, /homepage\.css\?v=20261205-studio2/);
+  assert.match(src, /homepage-hero\.js\?v=20261205-studio2/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
       locale.code !== registry.defaultLocale)

@@ -60,7 +60,7 @@
   --text:#171b1f;
   --body:#3b444d;
   --muted:#5a646d;
-  --quiet:#6e7883;
+  --quiet:#59636e;
   --line:#d5dbe0;
   --line-2:#bfc7ce;
   --accent:#1f5f96;
@@ -315,7 +315,7 @@
   background:
     radial-gradient(closest-side ellipse at 50% 50%,rgba(126,176,226,.22),rgba(126,176,226,.06) 58%,transparent 78%);
   pointer-events:none;
-  animation:stage-light 9s var(--ease) infinite alternate;
+  opacity:1;
 }
 .site-home .stage-windows {
   position:relative;
@@ -746,8 +746,6 @@
 @keyframes hero-rise {from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:none}}
 @keyframes hero-fade {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
 @keyframes stage-settle {from {opacity:.4;transform:scale(.985)} to {opacity:1;transform:none}}
-/* One quiet light: the studio lamp behind the windows breathes. */
-@keyframes stage-light {from {opacity:.72} to {opacity:1}}
 @media (prefers-reduced-motion:no-preference) {
   .site-home .preview-label {animation:hero-fade .5s var(--ease-enter) both}
   .site-home header.hero h1 {animation:hero-rise .7s var(--ease-enter) .06s both}
