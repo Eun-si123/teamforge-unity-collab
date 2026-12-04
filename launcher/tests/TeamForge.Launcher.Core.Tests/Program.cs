@@ -754,6 +754,13 @@ static Task TestReceiveProgressAsync()
     Equal(240, unsafeStatus.StatusText.Length);
     True(!unsafeStatus.StatusText.Any(char.IsControl));
     Equal("Receiving project data…", Read(JsonSerializer.Serialize(new { message = "\n\r" })).StatusText);
+
+    string DisplayStatus(string value) => Read(JsonSerializer.Serialize(new { state = "Downloading", message = value })).StatusText;
+    Equal("프로젝트 🚀 𠀀 준비", DisplayStatus("프로젝트 🚀 𠀀 준비"));
+    var nearLimit = new string('x', 238);
+    Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
+    Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
+    Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
     return Task.CompletedTask;
 }
 
