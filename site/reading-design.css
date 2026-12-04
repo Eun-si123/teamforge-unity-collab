@@ -259,6 +259,11 @@
   .site-reading .doc-footer:before {font-size:clamp(46px,12vw,75px)}
   .site-reading .doc-toc {overflow:visible}
 }
+/* Restore the compact shared navigation gap at the narrowest breakpoint.
+   Long locale names otherwise force a third sticky header row. */
+@media(max-width:360px) {
+  .site-reading .nav-links {gap:7px}
+}
 @media(prefers-reduced-motion:reduce){
  .site-reading .hub-links a {transition:none}
  .site-reading .hub-links a:hover {transform:none}
