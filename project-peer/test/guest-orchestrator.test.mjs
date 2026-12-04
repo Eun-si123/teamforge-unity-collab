@@ -199,6 +199,7 @@ test("Guest rejects an individual managed Project UUID directory as the Projects
       productVersion: "0.5.1",
       projectId: fixture.projectInvite.projectId,
       projectUuid: fixture.projectInvite.projectUuid,
+      createdAtUnixMs: Date.now(),
     }));
     const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: fixture.coordinatorFactory });
     await assert.rejects(
