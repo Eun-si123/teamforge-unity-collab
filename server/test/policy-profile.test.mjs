@@ -80,10 +80,23 @@ test("Editor-bound message budgets cannot exceed the Unity Editor receive limit 
     ["TEAMFORGE_MAX_SNAPSHOT_BYTES", "maxSnapshotBytes"],
   ]) {
     assert.equal(configFromEnv({ [env]: String(limit) })[option], limit, "the exact limit is accepted");
-    assert.throws(() => configFromEnv({ [env]: String(limit + 1) }), new RegExp(env));
+    assert.throws(
+      () => configFromEnv({ [env]: String(limit + 1) }),
+      new RegExp(`${env}.*${limit} bytes.*Unity Editors.*lower byte budget`, "u"),
+    );
+    const minimum = env === "TEAMFORGE_MAX_MESSAGE_BYTES" ? 1_024 : 16_384;
+    for (const invalid of ["1", "1.5", "not a number", " \t"]) {
+      assert.throws(() => configFromEnv({ [env]: invalid }),
+        new RegExp(`${env} must be an integer between ${minimum} and ${limit}`, "u"));
+    }
     assert.throws(() => createTeamForgeServer({ [option]: 4 * limit, logger: { info() {}, warn() {}, error() {} } }),
       new RegExp(`${option}.*Unity Editors`));
   }
+  assert.equal(configFromEnv({ TEAMFORGE_MAX_MESSAGE_BYTES: "" }).maxMessageBytes, DEFAULTS.maxMessageBytes);
+  let reads = 0;
+  const numericSetting = { valueOf: () => ++reads === 1 ? limit : limit + 1 };
+  assert.equal(profileFromEnv({ TEAMFORGE_MAX_MESSAGE_BYTES: numericSetting }).connectionPolicy.maxMessageBytes, limit);
+  assert.equal(reads, 1, "a programmatic numeric setting is resolved once");
   // The send buffer is not a per-message budget and keeps its own range.
   assert.equal(configFromEnv({ TEAMFORGE_MAX_BUFFERED_BYTES: String(4 * limit) }).maxBufferedBytes, 4 * limit);
 });
