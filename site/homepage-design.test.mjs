@@ -7,7 +7,7 @@ const read = (path) => readFileSync(join(process.cwd(), path), 'utf8');
 const src = read('site/index.html');
 const registry = JSON.parse(read('site/i18n/locales.json'));
 
-test('homepage source DOM carries the demo, capture and section anchors, with no decorative art nodes', () => {
+test('homepage source DOM carries the demo, capture, hero stage and section anchors', () => {
   assert.match(src, /<body class="site-home">/);
   assert.match(src, /id="collabLab"/);
   assert.match(src, /id="moveButton"/);
@@ -25,22 +25,74 @@ test('homepage source DOM carries the demo, capture and section anchors, with no
   assert.equal((src.match(/<h1/g) || []).length, 1, 'one search-intent headline');
 });
 
-test('homepage has one canonical dedicated stylesheet and progressive motion script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-forged4"/);
-  assert.match(src, /src="homepage-motion\.js\?v=20261123-forged1"/);
+test('the hero puts a live two-Editor Scene above the fold, not a still image', () => {
+  // Two Editor windows share one Scene: hierarchy, viewport and the Transform
+  // readout that proves both editors hold the same value.
+  assert.match(src, /data-hero-stage/);
+  assert.equal((src.match(/data-hero-window=/g) || []).length, 2);
+  assert.equal((src.match(/data-hero-canvas=/g) || []).length, 2);
+  assert.equal((src.match(/data-hero-readout=/g) || []).length, 2);
+  assert.match(src, /data-tree-item="cube"/);
+  assert.match(src, /data-hero-beam/);
+  assert.match(src, /data-hero-rig/);
+  // The visual is an illustration and must say so; it is never a video, and it
+  // is never presented as a Unity capture.
+  assert.match(src, />Illustration · not Unity</);
+  assert.doesNotMatch(src, /<video[^>]*data-hero/);
+  // Decorative window chrome stays out of the accessibility tree, while the
+  // figure itself and its pause control are named.
+  assert.match(src, /<figure class="hero-stage" data-hero-stage role="group" aria-label="Interactive collaboration illustration">/);
+  assert.match(src, /data-hero-window="a" aria-hidden="true"/);
+  assert.match(src, /data-hero-window="b" aria-hidden="true"/);
+});
+
+test('the live Scene can be paused, and its control is announced in the page language', () => {
+  assert.match(src, /<button class="stage-toggle" type="button" data-hero-toggle aria-pressed="false" aria-label="Pause the scene" data-play-label="Play the scene">/);
+  // Pausing must be reachable without a pointer: it is a real button, not a
+  // canvas click target.
+  assert.match(read('site/homepage-hero.js'), /toggle\.addEventListener\('click'/);
+  assert.match(read('site/homepage-hero.js'), /setAttribute\('aria-label'/);
+});
+
+test('the install path is the hero\'s primary action, with demo and docs beside it', () => {
+  const actions = src.slice(src.indexOf('<div class="actions">'), src.indexOf('</div>', src.indexOf('<div class="actions">')));
+  assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/source\/">Get started<\/a>/);
+  assert.match(actions, /<a class="btn" href="#demo">Try the collaboration<\/a>/);
+  assert.match(actions, /<span aria-hidden="true">→<\/span>/);
+  assert.ok(actions.indexOf('Get started') < actions.indexOf('Try the collaboration'));
+});
+
+test('homepage has one canonical stylesheet and one versioned hero script', () => {
+  assert.match(src, /href="homepage\.css\?v=20261205-studio1"/);
+  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio1"/);
+  assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
   assert.ok(!existsSync('site/cinematic-home.css'));
   assert.ok(!existsSync('site/cinematic-home.js'));
-  for (const path of ['homepage.css','homepage-motion.js']) {
+  assert.ok(!existsSync('site/homepage-motion.js'), 'the scroll-reveal script is gone');
+  for (const path of ['homepage.css','homepage-hero.js']) {
     assert.ok(registry.sharedAssets.includes(path), path + ' missing from localized assets');
   }
 });
 
-test('motion script adds effects but never inserts or overwrites homepage markup', () => {
-  const motion = read('site/homepage-motion.js');
-  assert.doesNotMatch(motion, /innerHTML|insertAdjacentHTML|appendChild|\.prepend\(|\.after\(/);
-  assert.match(motion, /prefers-reduced-motion/);
+test('the hero script draws, never injects markup, and respects motion preferences', () => {
+  const hero = read('site/homepage-hero.js');
+  assert.doesNotMatch(hero, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(/);
+  assert.match(hero, /getContext\('2d'\)/);
+  assert.match(hero, /prefers-reduced-motion: reduce/);
+  assert.match(hero, /requestAnimationFrame/);
+  // No third-party runtime, no network calls, no remote assets.
+  assert.doesNotMatch(hero, /https?:\/\//);
+  assert.doesNotMatch(hero, /import\s*\(/);
+});
+
+test('scrolling never animates content: the entrance runs once, at load only', () => {
+  const css = read('site/homepage.css');
+  assert.match(css, /@keyframes hero-rise/);
+  assert.match(css, /@media \(prefers-reduced-motion:no-preference\) \{[\s\S]*?hero-rise \.7s var\(--ease-enter\)/);
+  assert.doesNotMatch(css, /tfc-reveal|tfc-visible/);
+  assert.doesNotMatch(read('site/homepage-hero.js'), /IntersectionObserver\([\s\S]{0,400}classList\.add\('tfc/);
 });
 
 test('all published homepage translations have reviewed source and first-class routes', () => {
@@ -55,43 +107,70 @@ test('all published homepage translations have reviewed source and first-class r
   }
 });
 
-test('built static pages keep styles and media on root and translated pages', () => {
+test('every new hero string is translated in every published locale', () => {
+  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"'];
+  for (const locale of registry.locales.filter(loc => loc.publish !== false)) {
+    if (locale.code === registry.defaultLocale) continue;
+    const manifest = JSON.parse(read(locale.homepageManifest));
+    const sources = new Set(manifest.replacements.map(rule => rule.source));
+    for (const anchor of required) {
+      assert.ok(sources.has(anchor), `${locale.code} does not translate ${anchor}`);
+    }
+  }
+});
+
+test('built static pages keep styles and the hero script on root and translated pages', () => {
   const root = '.pages-site';
   if (!existsSync(join(root,'index.html'))) return;
   assert.ok(existsSync(join(root,'homepage.css')));
-  assert.ok(existsSync(join(root,'homepage-motion.js')));
+  assert.ok(existsSync(join(root,'homepage-hero.js')));
   for (const locale of ['en','ko','ja','de']) {
     const localRoot = registry.locales.find(entry => entry.code === locale)?.path ?? '';
     const html = read(join(root,localRoot,'index.html'));
     assert.match(html, /collabLab/);
     assert.match(html, /data-teamforge-proof-video/);
     assert.match(html, /homepage\.css/);
-    assert.match(html, /homepage-motion\.js/);
+    assert.match(html, /homepage-hero\.js/);
+    assert.match(html, /data-hero-stage/);
   }
 });
 
-
-test('homepage uses a graphite editor surface with one restrained accent', () => {
+test('homepage uses a graphite studio surface with one restrained accent', () => {
   const css = read('site/homepage.css');
   // Unity-editor neutrality: mid-tone graphite, not near-black plus neon.
   assert.match(css, /--bg:#232629/);
   assert.match(css, /--accent:#9cc0e2/);
   assert.match(css, /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#232629\}/);
-  // Tells of generated landing pages that the redesign removed.
-  assert.doesNotMatch(css, /radial-gradient\(/);
-  assert.doesNotMatch(css, /linear-gradient\(/);
+  // Tells of generated landing pages that the redesign removed. Gradients and
+  // animation are not forbidden on their own: only the poster grammar is.
   assert.doesNotMatch(css, /text-transform:uppercase/);
   assert.doesNotMatch(css, /Impact/);
   assert.doesNotMatch(css, /letter-spacing:\.0[6-9]em/);
   assert.doesNotMatch(css, /box-shadow:\s*\d+px\s+\d+px\s+0/);
-  assert.doesNotMatch(css, /@keyframes/);
+  // Two collaborator identities, and the Unity gizmo axes, are the only
+  // product-meaning colours beyond the accent.
+  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#e0b27c/);
 });
 
+test('the homepage follows the reading pages\' light/dark choice instead of forcing one', () => {
+  const css = read('site/homepage.css');
+  const theme = read('site/theme-toggle.js');
+  assert.match(css, /\[data-theme="light"\] \.site-home \{/);
+  assert.match(css, /:root:has\(> body\.site-home\)\[data-theme="light"\] \{color-scheme:light;background:#f1f3f5\}/);
+  // The toggle is visible in the homepage navigation.
+  assert.match(css, /\.site-home \.theme-toggle \{\s*display:inline-flex/);
+  assert.doesNotMatch(css, /\.site-home \.theme-toggle \{display:none\}/);
+  // Browser chrome follows the actual theme rather than a pinned dark value.
+  assert.match(theme, /const chrome = theme === 'light' \? '#f1f3f5' : '#232629'/);
+  assert.match(theme, /root\.style\.colorScheme = next/);
+  assert.match(src, /<meta name="theme-color" content="#232629" data-teamforge-home-chrome>/);
+});
 
 test('layout keeps three readable breakpoints and honours reading preferences', () => {
   const css = read('site/homepage.css');
   assert.match(src, /<a class="preview-label"/);
-  assert.match(css, /\.site-home \.hero-grid \{[^}]*grid-template-columns:minmax\(0,1\.14fr\) minmax\(0,\.86fr\)/);
+  assert.match(css, /\.site-home \.hero-grid \{[^}]*grid-template-columns:minmax\(0,1\.12fr\) minmax\(0,\.88fr\)/);
+  assert.match(css, /\.site-home \.stage-windows \{[^}]*grid-template-columns:minmax\(0,1fr\) 46px minmax\(0,1fr\)/);
   assert.match(css, /@media \(max-width:1000px\)/);
   assert.match(css, /@media \(max-width:760px\)/);
   assert.match(css, /@media \(max-width:420px\)/);
@@ -99,26 +178,28 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
   assert.match(css, /:focus-visible/);
   // Physical side properties would break the Arabic/RTL landing page.
   assert.doesNotMatch(css, /padding-left:|padding-right:|border-left:|border-right:/);
+  // Stacked windows on a phone, one column, no horizontal overflow.
+  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.stage-windows \{grid-template-columns:minmax\(0,1fr\);gap:16px\}/);
+  assert.match(css, /\.site-home \{[^}]*overflow-x:clip/);
 });
-
 
 test('hero typography is sentence case with a clear scale, not a poster template', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /header\.hero h1 \{[^}]*font:600 clamp\(37px,4\.4vw,57px\)\/1\.06/);
+  assert.match(css, /header\.hero h1 \{[^}]*font:600 clamp\(34px,3\.9vw,52px\)\/1\.03/);
   assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
   assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
   assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(25px,2\.7vw,34px\)/);
-  // The build pipeline rewrites this class for search copy; it must stay flat.
-  assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:currentColor/);
-  assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16\.5px\/1\.68/);
+  // The build pipeline rewrites the headline span for search copy; it must keep
+  // working as one flat block without a fixed colour.
+  assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:transparent/);
+  assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16px\/1\.66/);
   // Korean headlines must break at word boundaries even though the shared
   // heading rule allows anywhere-breaks for long Latin words.
   assert.match(css, /header\.hero h1:lang\(ko\) \{word-break:keep-all\}/);
   assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
   assert.doesNotMatch(css, /--tfc-head/);
-  assert.doesNotMatch(css, /word-break:normal;text-wrap|clip-path/);
+  assert.doesNotMatch(css, /clip-path/);
 });
-
 
 test('the recorded capture gets the full column and the demo card is plain', () => {
   const css = read('site/homepage.css');
@@ -130,8 +211,8 @@ test('the recorded capture gets the full column and the demo card is plain', () 
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-forged4/);
-  assert.match(src, /homepage-motion\.js\?v=20261123-forged1/);
+  assert.match(src, /homepage\.css\?v=20261205-studio1/);
+  assert.match(src, /homepage-hero\.js\?v=20261205-studio1/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
       locale.code !== registry.defaultLocale)
@@ -139,7 +220,6 @@ test('landing release CSS/JS URL versions match the reviewed locale source pin',
   );
   assert.equal(pinned.size, 1, 'localizations must review one exact source blob');
 });
-
 
 test('every section states its place once, in sentence case, above the heading', () => {
   const css = read('site/homepage.css');
@@ -152,10 +232,9 @@ test('every section states its place once, in sentence case, above the heading',
   }
 });
 
-
 test('mobile keeps the reading column and drops decorative density', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?header\.hero h1 \{font-size:clamp\(31px,8\.6vw,38px\)/);
+  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?header\.hero h1 \{font-size:clamp\(30px,8\.4vw,37px\)/);
   assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.capabilities > div \{grid-template-columns:1fr/);
   assert.match(css, /@media \(max-width:420px\)/);
   assert.doesNotMatch(css, /min-height:860px|min-height:980px/);
@@ -371,11 +450,10 @@ test('raw homepage Korean link points at the published locale rather than a miss
   assert.match(html, /href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/ko\/" lang="ko" hreflang="ko" translate="no"/u);
 });
 
-test('homepage fixed chrome is independent of reading-page theme preference', () => {
+test('homepage navigation exposes the same theme control as the reading pages', () => {
   assert.match(src, /<meta name="theme-color" content="#232629" data-teamforge-home-chrome>/u);
   const theme=read('site/theme-toggle.js');
-  assert.match(theme, /fixedHome \? '#232629' : theme === 'light'/u);
-  assert.match(theme, /fixedHome \? 'dark' : next/u);
+  assert.match(theme, /document\.querySelector\('meta\[name="theme-color"\]\[data-teamforge-home-chrome\]'\)/u);
   assert.match(read('site/homepage.css'), /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#232629\}/u);
   assert.match(read('site/locale-picker.js'), /\.locale-picker-search:focus \{ border-color: var\(--accent\); outline: 2px solid var\(--accent\); outline-offset: -2px; \}/u);
 });
