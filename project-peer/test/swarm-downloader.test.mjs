@@ -2248,7 +2248,8 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
       assetFiles: { "Assets/EndgameCancel.bin": Buffer.alloc(65_536, 191) },
     });
     const bytes = await bytesByHash(fixture);
-    const tail = uniqueManifestChunks(fixture.manifest).at(-1).hash;
+    const hashes = uniqueManifestChunks(fixture.manifest).map(({ hash }) => hash);
+    const tail = hashes.at(-1);
     let startedHedge;
     const hedgeStarted = new Promise(resolve => { startedHedge = resolve; });
     const requests = [];
@@ -2259,7 +2260,7 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
       store: {
         has: (...a) => store.has(...a),
         deleteInvalid: (...a) => store.deleteInvalid(...a),
-        async put(hash, ...args) { writes.push(hash); return store.put(hash, ...args); },
+        async put(bytes, hash) { writes.push(hash); return store.put(bytes, hash); },
       },
       endgameMode: "hedged", maxConcurrency: 1, retryRounds: 0,
     }).download({
@@ -2293,6 +2294,7 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
       assert.deepEqual(settled.map(request => [request.status, request.reason?.code]),
         [["rejected", "download_cancelled"], ["rejected", "download_cancelled"]]);
       assert.equal(writes.includes(tail), false, "Neither cancelled tail request may start a store write");
+      assert.deepEqual(writes, hashes.slice(0, -1), "The spy must observe the verified writes before the tail");
       assert.equal(await store.has(tail), false);
     } finally {
       clearTimeout(watchdog);
