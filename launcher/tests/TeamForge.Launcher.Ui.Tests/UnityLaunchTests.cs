@@ -259,6 +259,16 @@ internal static class UnityLaunchTests
 
     public static void LaunchFailureRedactsWorkingCode(Action pump, bool afterRefresh)
     {
+        AssertLaunchFailureRedactsWorkingCode(pump, afterRefresh);
+        if (afterRefresh)
+        {
+            ExecutionAliasVolumeGuidance(pump, existingActive: false);
+            ExecutionAliasVolumeGuidance(pump, existingActive: true);
+        }
+    }
+
+    private static void AssertLaunchFailureRedactsWorkingCode(Action pump, bool afterRefresh)
+    {
         using var f = new Fixture(pump);
         // The opt-out input is empty, but the receive-scoped working code still exists.
         Require(((TeamForge.Launcher.AccessCodeInput)f.Window.FindName("AccessCodeBox")).Password.Length == 0,
@@ -290,6 +300,28 @@ internal static class UnityLaunchTests
             Require(f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
                 && File.Exists(f.UnrelatedHandoff) && Directory.Exists(f.Project.ActivePath),
                 "Failed Unity launch must remove only its unused refreshed handoff.");
+    }
+
+    private static void ExecutionAliasVolumeGuidance(Action pump, bool existingActive)
+    {
+        using var f = new Fixture(pump);
+        var refusal = new ExecutionAliasUnavailableException(
+            activeDriveSupported: !existingActive, aliasDriveSupported: existingActive);
+        if (existingActive)
+            f.PrepareExisting = (_, _) => Task.FromException<PreparedUnityLaunchPath>(refusal);
+        else
+            f.PrepareActive = (_, _) => Task.FromException<PreparedUnityLaunchPath>(refusal);
+        f.Install();
+        f.Wait(existingActive ? f.OpenExisting() : f.OpenActive());
+
+        var context = (DiagnosticContext)Get(f.Window, "_diagnosticContext")!;
+        var expectedDrive = existingActive ? "The verified Active project drive" : "The execution alias drive";
+        Require(f.Status.Text.StartsWith(expectedDrive, StringComparison.Ordinal)
+            && f.Status.Text.Contains("choose a shorter Projects folder", StringComparison.OrdinalIgnoreCase),
+            "Launch must show the specific volume recovery guidance in the primary status.");
+        Require(context.StableErrorCode == "unity_open_failed" && f.Starts == 0
+            && Directory.Exists(f.Project.ActivePath),
+            "Volume refusal must preserve the stable code and verified project without launching Unity.");
     }
 
     public static void ExistingActive(Action pump, bool changeContext)
