@@ -34,7 +34,7 @@
   const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
   const NARROW = window.matchMedia('(max-width:760px)');
   const LOOP = 18000;
-  const STILL = 15000;
+  const STILL = 14000;
   const TRAVEL = 460;          // ms a Transform packet needs to cross the pair
   const LAG = 130;             // ms Editor B trails the authority during a drag
   const HOST = '#9cc0e2';
