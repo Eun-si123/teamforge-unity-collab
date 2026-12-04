@@ -184,8 +184,14 @@ public sealed class BridgeClient : IAsyncDisposable
                     await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
                     await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
                 }
-                catch
+                catch (Exception exception)
                 {
+                    // The linked write token can resume this handler before the
+                    // caller's cancellation registration removes its pending
+                    // response. Settle only the active caller before FailAll.
+                    if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        pending.TrySetCanceled(cancellationToken);
+
                     // A started write may have emitted a partial NDJSON frame.
                     // Retire the transport while still owning the write gate.
                     Volatile.Write(ref _inputFrameUncertain, 1);
