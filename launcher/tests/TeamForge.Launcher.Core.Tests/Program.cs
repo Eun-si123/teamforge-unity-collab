@@ -759,6 +759,22 @@ static Task TestReceiveProgressAsync()
 
 static Task TestWp5RecoveryModelAsync()
 {
+    var transferOnlyInvite = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext());
+    Equal("This invite is for transfer only", transferOnlyInvite.Title);
+    True(transferOnlyInvite.Message.Contains("new signed Collaboration Invite", StringComparison.Ordinal));
+    True(transferOnlyInvite.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+    var transferOnlyWithPrevious = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.Retry));
+
     var version = RecoveryUx.Resolve("teamforge_version_mismatch", new DiagnosticContext
     {
         LauncherVersion = "0.5.0",
