@@ -13,14 +13,19 @@ It is a how-to guide, not a release-readiness declaration.
 
 ## Normal packaged Windows deployment
 
-1. Obtain the exact intended TeamForge packaged artifact from the trusted distribution source.
-2. Verify the artifact identity/hash published for those exact bytes.
-3. Extract the complete artifact as one set; do not overlay individual files from another candidate.
-4. Keep the extraction/destination path within the currently supported Windows path policy.
-5. Start the Host through the packaged Unity workflow.
-6. Start a fresh Guest through the packaged Windows Guest Launcher.
-7. Share the signed Collaboration Invite and the access code through the intended separate channels.
-8. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
+1. Follow the exact Release link in the [current build archive](../builds/README.md#current-published-candidate), or select the intended older candidate explicitly for a documented test. Under **Assets**, download the named Windows x64 package and compare its filename with the release record. GitHub's automatic **Source code (zip)** and **Source code (tar.gz)** downloads are not packaged Windows builds. A published pre-release is not a stable release.
+2. Before extracting or running anything, compute the ZIP's SHA-256 in Windows PowerShell. Replace the example path with the downloaded ZIP's actual path:
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\Users\YourName\Downloads\candidate-win-x64.zip'
+   ```
+
+   Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.
+3. Extract the complete ZIP into a new, short local folder you can write to. Leave the old installation separate; do not extract over it or copy individual files between candidates.
+4. Start the Host through the packaged Unity workflow.
+5. Start a fresh Guest through the packaged Windows Guest Launcher.
+6. Share the signed Collaboration Invite and the access code through the intended separate channels.
+7. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
 
 Generated packaged Launcher/Runtime output is a release artifact and is intentionally absent from a normal public source checkout.
 

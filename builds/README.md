@@ -41,7 +41,7 @@ Changes on current `main` do not retroactively change immutable released ZIP byt
 
 ## Earlier candidates and superseded builds
 
-The r8 candidate (`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r8-win-x64.zip`) is superseded by r9 but remains immutable.\n\nOlder published candidates remain useful for historical reproducibility and regression investigation, but they are not the latest packaged candidate once r8 exists.
+The r8 candidate (`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r8-win-x64.zip`) was superseded by r9 and is retained for reference. Older published candidates remain useful for historical reproducibility and regression investigation; use the **Current published candidate** section above to identify the current download.
 
 Known WP5.1 older/superseded artifact classes include:
 
