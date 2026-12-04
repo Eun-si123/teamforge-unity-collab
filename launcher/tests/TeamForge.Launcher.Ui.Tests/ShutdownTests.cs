@@ -26,6 +26,7 @@ internal static class ShutdownTests
         string? invalidTrustReceiveId = null;
         var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
+        var reportsReady = true;
         while (Console.ReadLine() is { } line)
         {
             using var document = JsonDocument.Parse(line);
@@ -36,12 +37,30 @@ internal static class ShutdownTests
                 shutdown.Set(); // Prove the child received the complete frame.
                 continue;
             }
+            if (type == "report-unready")
+            {
+                reportsReady = false;
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { accepted = true },
+                }));
+                continue;
+            }
             if (type == "health" && args[4] != "hold-health")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     id = document.RootElement.GetProperty("id").GetString(),
-                    @event = "complete", result = new { productVersion = "0.5.1" },
+                    @event = "complete",
+                    result = new
+                    {
+                        ready = reportsReady,
+                        bridge = "teamforge-guest-bridge-v1",
+                        productVersion = "0.5.1",
+                        backend = "project-peer",
+                        runtimeStrategy = "bundled-verified-only",
+                    },
                 }));
                 continue;
             }
@@ -964,6 +983,24 @@ internal static class ShutdownTests
         ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
         Require(((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
             "Healthy startup must keep the normal Guest workflow available.");
+    }
+
+    public static void UnreadyStartup(Action pump)
+    {
+        using var fixture = new Fixture(pump);
+        var prepare = fixture.Bridge.SendRequestAsync("report-unready");
+        WaitUntil(() => prepare.IsCompleted, pump, "Synthetic unready setup did not settle.");
+        Require(prepare.GetAwaiter().GetResult().GetProperty("accepted").GetBoolean(),
+            "Synthetic child must acknowledge scripted readiness state.");
+        var initialization = Initialize(fixture.Window,
+            () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ => fixture.Bridge);
+        WaitUntil(() => initialization.IsCompleted, pump, "Unready initialization did not settle.");
+        initialization.GetAwaiter().GetResult();
+        ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
+        Require(GetField(fixture.Window, "_runtimeReady") is false &&
+            !((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled &&
+            ((TextBlock)fixture.Window.FindName("FailureCodeText")).Text == "Code: runtime_protocol_error",
+            "An otherwise exact health reply with ready:false must leave receive unavailable.");
     }
 
     public static void RejectedEnvelopes(Action pump)
