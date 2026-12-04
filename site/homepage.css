@@ -159,6 +159,8 @@
 }
 /* The build pipeline rewrites this headline node for search intent and pins
  * the span's class name; it is a plain-text hook here, not a gradient. */
+/* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
+.site-home header.hero h1:lang(ko) {word-break:keep-all}
 .site-home header.hero h1 .gradient {
   background:none;
   -webkit-text-fill-color:currentColor;

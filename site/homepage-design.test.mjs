@@ -111,6 +111,9 @@ test('hero typography is sentence case with a clear scale, not a poster template
   // The build pipeline rewrites this class for search copy; it must stay flat.
   assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:currentColor/);
   assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16\.5px\/1\.68/);
+  // Korean headlines must break at word boundaries even though the shared
+  // heading rule allows anywhere-breaks for long Latin words.
+  assert.match(css, /header\.hero h1:lang\(ko\) \{word-break:keep-all\}/);
   assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
   assert.doesNotMatch(css, /--tfc-head/);
   assert.doesNotMatch(css, /word-break:normal;text-wrap|clip-path/);
