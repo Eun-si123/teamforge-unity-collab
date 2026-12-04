@@ -108,9 +108,11 @@
 .site-reading .doc-main {
   max-width:1240px;width:calc(100% - 48px);
   display:grid;grid-template-columns:minmax(0,840px) minmax(185px,1fr);
+  grid-template-areas:"content toc";
   gap:clamp(32px,5vw,78px);align-items:start;
 }
 .site-reading .doc-content {
+  grid-area:content;
   padding:48px 0 110px;overflow-wrap:anywhere;min-width:0;
   font:400 15px/1.95 var(--reading-sans);
   color:var(--muted);
@@ -162,6 +164,7 @@
   background:var(--panel);padding:18px 22px;
 }
 .site-reading .doc-toc {
+  grid-area:toc;
   top:106px;margin-top:46px;padding:25px 18px;
   border:1px solid var(--line);
   border-top:2px solid var(--reading-highlight);
@@ -233,7 +236,7 @@
 @media(max-width:960px) {
   .site-reading .doc-main {display:flex;flex-direction:column;gap:0}
   .site-reading .doc-toc {
-    order:-1;position:static;margin:22px 0 0;padding:16px 18px;
+    position:static;margin:22px 0 0;padding:16px 18px;
     width:100%;max-height:none;
   }
   .site-reading .doc-content {width:100%;padding-top:18px}
