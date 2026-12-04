@@ -885,6 +885,7 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
   let server;
   let outcome;
   let guard;
+  const allResponsesClosed = Promise.withResolvers();
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: Object.fromEntries(Array.from({ length: 16 }, (_, index) => [
@@ -892,7 +893,6 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       ])),
     });
     const chunks = uniqueManifestChunks(fixture.manifest);
-    const held = [];
     let failingResponse;
     let started = 0;
     let closed = 0;
@@ -908,8 +908,9 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       started += 1;
       if (request.url.endsWith(chunks[15].hash)) failingResponse = response;
       else {
-        held.push(response);
-        response.on("close", () => { closed += 1; });
+        response.once("close", () => {
+          if (++closed === 15) allResponsesClosed.resolve(true);
+        });
       }
       if (started === 16) failingResponse.writeHead(403, { "content-type": "application/json" }).end("{}");
     });
@@ -926,18 +927,14 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       sessionId: "editors",
       signal: caller.signal,
     }).then(() => assert.fail("Download should fail"), (error) => error);
-    const error = await Promise.race([
-      outcome,
-      new Promise((resolve) => { guard = setTimeout(() => resolve(null), 2_000); }),
-    ]);
+    const deadline = new Promise((resolve) => { guard = setTimeout(() => resolve(null), 2_000); });
+    const error = await Promise.race([outcome, deadline]);
     assert.equal(error?.code, "direct_transfer_unavailable");
     assert.equal(error.details.failures.at(-1).httpStatus, 403);
     assert.equal(started, 16);
     assert.equal(getEventListeners(caller.signal, "abort").length, 0);
-    for (let attempt = 0; closed < 15 && attempt < 50; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.equal(closed, 15, "Every held HTTP response must close after sibling cancellation");
+    assert.equal(await Promise.race([allResponsesClosed.promise, deadline]), true,
+      `Every held HTTP response must close after sibling cancellation (${closed}/15 closed)`);
     assert.deepEqual(warnings, []);
     for (const chunk of chunks) assert.equal(await store.has(chunk.hash), false);
   } finally {
