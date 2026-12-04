@@ -261,6 +261,31 @@
     return canvas;
   }
 
+  /* The Scene view's own camera icon, parked in the corner of the viewport. */
+  function drawCameraGizmo(ctx, w, h, size) {
+    const x = w * 0.8;
+    const y = h * 0.26;
+    const s = size * 0.8;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(150,180,210,.30)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - s, y - s * 0.5, s * 1.0, s);
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.05, y - s * 0.5);
+    ctx.lineTo(x + s * 1.35, y - s * 0.85);
+    ctx.lineTo(x + s * 1.35, y + s * 0.85);
+    ctx.lineTo(x + s * 0.05, y + s * 0.5);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - s * 0.5, y + s * 0.5);
+    ctx.lineTo(x - s * 0.5, y + s * 0.85);
+    ctx.moveTo(x - s * 0.85, y + s * 0.85);
+    ctx.lineTo(x - s * 0.15, y + s * 0.85);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawSphere(ctx, cx, cy, r) {
     ctx.save();
     ctx.translate(cx, cy + r);
@@ -459,6 +484,19 @@
     const sphereCx = w * 0.5 - 2.6 * unit;
     const sphereR = size * 0.86;
 
+    const pool = ctx.createRadialGradient(cubeCx, floorY, 0, cubeCx, floorY, size * 3.4);
+    pool.addColorStop(0, 'rgba(126,176,226,.13)');
+    pool.addColorStop(1, 'rgba(126,176,226,0)');
+    ctx.save();
+    ctx.translate(cubeCx, floorY * 0.92);
+    ctx.scale(1, 0.42);
+    ctx.fillStyle = pool;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 3.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    drawCameraGizmo(ctx, w, h, size);
     drawSphere(ctx, sphereCx, floorY - sphereR, sphereR);
 
     ctx.save();
