@@ -42,3 +42,38 @@ test("unreadable chunks stay unavailable and disconnected reads cannot restore a
   await availability.refresh(isCurrent);
   assert.equal(availability.snapshot().availableChunkCount, 1);
 });
+
+test("a stale Seed audit cannot undo a newer verified cache write (#675)", { timeout: 5_000 }, async () => {
+  const chunk = { hash: "required", size: 65_536 };
+  const readStarted = Promise.withResolvers();
+  const heldRead = Promise.withResolvers();
+  const checks = [];
+  const availability = new SeedAvailability([chunk], {
+    async has(hash, expectedSize, verify) {
+      checks.push({ hash, size: expectedSize, verify });
+      if (checks.length === 1) {
+        readStarted.resolve();
+        return heldRead.promise;
+      }
+      return false;
+    },
+  });
+  const isCurrent = () => true;
+
+  const staleAudit = availability.refresh(isCurrent);
+  await readStarted.promise;
+  try {
+    availability.recordVerifiedWrite(chunk.hash);
+    assert.equal(availability.snapshot().availableChunkCount, 1);
+  } finally {
+    heldRead.resolve(false);
+    await staleAudit;
+  }
+  assert.equal(availability.snapshot().availableChunkCount, 1,
+    "the in-flight absence check predates the verified write");
+
+  await availability.refresh(isCurrent);
+  assert.equal(availability.snapshot().availableChunkCount, 0,
+    "a fresh absence check must still mark the chunk unavailable");
+  assert.deepEqual(checks, Array.from({ length: 2 }, () => ({ ...chunk, verify: true })));
+});
