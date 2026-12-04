@@ -18,6 +18,10 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         f.Wait(f.OpenActive());
         Require(f.Starts == 1, "Healthy Active should start exactly once.");
+        Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
+            && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+            && f.Status.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+            "Process start must not imply that Unity finished loading or joined collaboration.");
         Require(f.TokenSeen && f.LastStartInfo is not null, "Active start must receive the selected working code.");
         Require(!f.LastStartInfo!.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
             "The process-start environment must retire its access-code copy.");
@@ -312,6 +316,10 @@ internal static class UnityLaunchTests
         {
             Require(!f.TokenSeen && !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
                 "Existing Active must not inherit realtime handoff or auth state.");
+            Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
+                && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+                && f.Status.Text.Contains("does not join the failed session", StringComparison.Ordinal),
+                "Offline recovery must report process start and distinguish it from session join.");
         }
     }
 

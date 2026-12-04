@@ -101,7 +101,7 @@ public partial class MainWindow
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
             using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
             ClearPendingAccessCode();
-            StatusText.Text = $"Opened the existing verified project in Unity {existing.UnityVersion} without joining the failed session. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.";
             _diagnosticContext = _diagnosticContext with { Operation = "existing_active_opened", StableErrorCode = "none" };
             AppendDiagnostic("existing_verified_active_open_started");
             ClearFailure();
@@ -151,7 +151,7 @@ public partial class MainWindow
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
-            StatusText.Text = $"Opened the verified Active project in Unity {openedVersion}. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.";
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };
             AppendDiagnostic("unity_open_started");
             ClearFailure();
