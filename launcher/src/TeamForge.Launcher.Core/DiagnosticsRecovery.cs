@@ -161,9 +161,15 @@ public static class RecoveryUx
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
                 break;
+            case "guest_activation_failed":
+                title = "TeamForge could not prepare the project on this PC";
+                message = "Check that the TeamForge Projects folder is writable and the drive has enough free space. Then retry. Copy diagnostics if the problem persists." +
+                    (!string.IsNullOrWhiteSpace(state.ActivePath) && state.PreviousVerifiedActiveAvailable ? " If the Open existing verified project button is available, you can use it instead." : "");
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "direct_transfer_unavailable":
             case "peer_http_error":
-            case "guest_activation_failed":
             case "required_revision_download_failed":
                 title = "Required project revision could not be downloaded";
                 message = state.PreviousVerifiedActiveAvailable

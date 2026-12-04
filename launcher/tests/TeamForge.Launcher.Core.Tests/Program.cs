@@ -794,6 +794,25 @@ static Task TestWp5RecoveryModelAsync()
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
 
+    var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
+    Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);
+    True(failedActivation.Message.Contains("writable", StringComparison.Ordinal));
+    True(failedActivation.Message.Contains("free space", StringComparison.Ordinal));
+    False(failedActivation.Message.Contains("Host", StringComparison.OrdinalIgnoreCase));
+    True(failedActivation.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+    var failedActivationWithPrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(failedActivationWithPrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    True(failedActivationWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var incompletePrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext { PreviousVerifiedActiveAvailable = true });
+    False(incompletePrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    False(incompletePrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    True(RecoveryUx.Resolve("direct_transfer_unavailable", new DiagnosticContext())
+        .Message.Contains("Keep the Host online", StringComparison.Ordinal));
+
     var protocol = RecoveryUx.Resolve("runtime_protocol_error", new DiagnosticContext
     {
         PreviousVerifiedActiveAvailable = true,
