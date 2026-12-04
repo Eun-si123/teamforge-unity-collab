@@ -285,7 +285,7 @@ namespace EunSung.TeamForge
         internal void UpdateTarget(TeamForgeHostLanTarget target)
         {
             if (_disposed || string.Equals(Target?.Key, target?.Key, StringComparison.Ordinal)) return;
-            Cancel();
+            Retire();
             Target = target;
         }
 
@@ -329,7 +329,7 @@ namespace EunSung.TeamForge
             if (_disposed || check == null) return false;
             if (check.Generation != _generation || !string.Equals(check.Key, Target?.Key, StringComparison.Ordinal))
             {
-                Cancel();
+                Retire();
                 return false;
             }
             if (check.Token.IsCancellationRequested)
@@ -346,6 +346,13 @@ namespace EunSung.TeamForge
 
         internal void Cancel()
         {
+            if (_check == null) return;
+            Retire();
+            Result = TeamForgeHostLanResult.Cancelled();
+        }
+
+        private void Retire()
+        {
             var check = _check;
             _check = null;
             _generation += 1;
@@ -360,7 +367,7 @@ namespace EunSung.TeamForge
         {
             if (_disposed) return;
             _disposed = true;
-            Cancel();
+            Retire();
             Target = null;
         }
     }
