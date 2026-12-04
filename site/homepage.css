@@ -1,382 +1,503 @@
-/* TeamForge / Issue 01: the builders' hero.
- * Homepage-only visual layer. Shared docs and interactive demo keep their own CSS.
- * Editorial comic-poster energy: ink, bone paper, industrial orange; no neon or glows.
- * No images/third-party code are copied from reference galleries.
+/* TeamForge homepage — "editor surface" visual layer (2026-12-05).
+ *
+ * Homepage only. Shared documentation, the interactive demo runtime and the
+ * generated reading pages keep their own CSS.
+ *
+ * Direction: the page borrows the grammar of the product it describes — a
+ * Unity Editor workspace. Neutral graphite surfaces instead of near-black, one
+ * hairline system instead of offset poster shadows, sentence-case labels
+ * instead of tracked all-caps, tabular numerals, and a single steel-blue accent
+ * for links and focus. No gradients, no glow, no invented UI.
+ *
+ * Layout order of this file:
+ *   1. tokens            6. capabilities
+ *   2. base / nav        7. workflow steps
+ *   3. hero              8. status band + contribute
+ *   4. section rhythm    9. footer
+ *   5. demo + capture   10. responsive + motion
  */
 /* Match the fixed homepage canvas in no-script mode as well. */
-:root:has(> body.site-home) {color-scheme:dark;background:#0d141a}
+:root:has(> body.site-home) {color-scheme:dark;background:#232629}
 .site-home {
-  /* Scoped homepage tokens also keep locale-picker/demo chrome consistent
-     when the device chooses light mode for documentation pages. */
-  --bg:#0d141a;
-  --panel:#16222a;
-  --surface:#263741;
-  --text:#f1eee5;
-  --muted:#c5ceca;
-  --quiet:#afbebb;
-  --line:#4b606b;
-  --line-strong:#7c9299;
-  --accent:#ff6342;
-  --accent-soft:#ffd0ae;
-  --good:#b8d6bd;
-  --warn:#ffbd96;
-  --forge-ink:#0d141a;
-  --forge-ink-2:#16222a;
-  --forge-paper:#f2efe6;
-  --forge-paper-2:#e6e2d8;
-  --forge-ember:#ff6342;
-  --forge-ember-2:#f64e32;
-  --forge-line:#41515a;
-  --forge-caption:#c1cbc8;
-  --tfc-head:Impact,"Arial Narrow","Arial Black",system-ui,sans-serif;
-  background:var(--forge-ink);
-  color:var(--forge-paper);
+  /* Scoped tokens: locale-picker and demo chrome inherit the homepage surface
+     even when the device prefers light mode for documentation pages. */
+  --max:1120px;
+  --bg:#232629;
+  --bg-deep:#1b1e21;
+  --panel:#282c30;
+  --panel-2:#2e3338;
+  --panel-3:#353b41;
+  --text:#e8ebee;
+  --body:#c6ccd2;
+  --muted:#9aa2aa;
+  --quiet:#949ca4;
+  --line:#3b4146;
+  --line-2:#4b535a;
+  --accent:#9cc0e2;
+  --accent-soft:#c9ddf1;
+  --live:#8cc48f;
+  --radius:10px;
+  --radius-sm:6px;
+  --ease:cubic-bezier(.4,0,.2,1);
+  background:var(--bg);
+  color:var(--text);
   overflow-x:clip;
 }
-.site-home :is(a,button,summary):focus-visible {outline:3px solid var(--forge-ember);outline-offset:4px}
-.site-home .site-nav {background:#10181e;border-bottom:1px solid #51616a;box-shadow:none}
-.site-home .site-nav .wrap {width:min(calc(100% - 72px),1440px)}
-.site-home .nav-inner {min-height:79px;gap:20px}
-.site-home .brand {font:850 21px/1 system-ui,sans-serif;letter-spacing:-.065em;color:#faf5e9;display:inline-flex;align-items:center}
+.site-home ::selection {background:#3d5a75;color:#fff}
+.site-home :is(a,button,summary):focus-visible {outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
+
+/* ---------- 2. base ---------- */
+.site-home .wrap {width:min(calc(100% - 56px),var(--max))}
+.site-home p {color:var(--body)}
+.site-home a {color:var(--accent)}
+.site-home a:hover {color:var(--accent-soft)}
+
+/* Navigation: one quiet bar, no boxed chrome around the links. */
+.site-home .site-nav {
+  background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+  box-shadow:none;
+}
+.site-home .nav-inner {min-height:64px;gap:20px}
+.site-home .brand {
+  font:620 17px/1 var(--sans);
+  letter-spacing:-.02em;
+  color:var(--text);
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+}
 .site-home .brand::before {
-  content:"TF";display:inline-flex;align-items:center;justify-content:center;
-  width:33px;height:33px;margin-inline-end:12px;background:var(--forge-ember);
-  color:var(--forge-ink);font:900 14px/1 var(--tfc-head);letter-spacing:-.055em;
-  transform:skew(-9deg);
+  content:"TF";
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:26px;
+  height:26px;
+  margin-inline-end:0;
+  border-radius:7px;
+  background:var(--text);
+  color:var(--bg-deep);
+  font:700 10.5px/1 var(--sans);
+  letter-spacing:.01em;
 }
-.site-home .brand-sub {font:500 10px var(--mono);letter-spacing:0;color:#b0bdbb}
-.site-home .nav-links {gap:19px;font:600 12px var(--mono)}
-.site-home .nav-links a,.site-home .site-menu summary {color:#e6e9e0}
-.site-home .nav-links a:hover {color:var(--forge-ember)}
-.site-home .github-link {padding:11px 15px;border:1px solid #8b9697;border-radius:0}
+.site-home .brand-sub {font:480 12px/1 var(--sans);letter-spacing:0;color:var(--quiet);margin-inline-start:0}
+.site-home .nav-links {gap:8px;font:520 13px/1 var(--sans)}
+.site-home .site-menu-links {gap:4px}
+.site-home .site-menu-links a {
+  padding:7px 10px;
+  border-radius:var(--radius-sm);
+  color:var(--body);
+  font-size:13px;
+  transition:background .15s var(--ease),color .15s var(--ease);
+}
+.site-home .site-menu-links a:hover {background:var(--panel-2);color:#fff;text-decoration:none}
+.site-home .nav-links > a[lang] {padding:7px 10px;border-radius:var(--radius-sm);color:var(--body);font-size:13px}
+.site-home .nav-links > a[lang]:hover {background:var(--panel-2);color:#fff}
+.site-home .github-link {
+  padding:7px 12px;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius-sm);
+  color:var(--text);
+  font-size:13px;
+  transition:background .15s var(--ease),border-color .15s var(--ease);
+}
+.site-home .github-link:hover {background:var(--panel-2);border-color:#5c656d;color:#fff}
 .site-home .theme-toggle {display:none}
-.site-home .site-menu-links {background:#10181e}
-.site-home .preview-label {
-  position:relative;z-index:5;display:inline-flex;gap:10px;align-items:center;
-  padding:9px 14px;color:var(--forge-paper);border:1px solid #9aa5a3;
-  font:700 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.03em;
-  margin-bottom:30px;background:#162128;
-}
-.site-home .preview-label::before {background:var(--forge-ember);width:8px;height:8px}
+.site-home .locale-menu summary {color:var(--body);font-size:13px}
+.site-home .locale-menu summary:hover {color:#fff}
+.site-home .site-menu-links {background:var(--bg)}
+
+/* ---------- 3. hero ---------- */
 .site-home header.hero.wrap {
-  position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:center;
-  min-height:750px;padding:96px 0 96px;
-  width:min(calc(100% - 72px),1440px);max-width:none;overflow:hidden;
+  display:block;
+  padding-block:clamp(56px,8vw,92px) clamp(48px,7vw,76px);
+  min-height:0;
+  border:0;
 }
-.site-home header.hero::before {
-  content:"01 / TEAMFORGE / REALTIME UNITY COLLABORATION";
-  position:absolute;top:26px;left:0;z-index:4;
-  color:#93a9a7;font:10px/1.4 var(--mono);letter-spacing:.08em;
+.site-home .preview-label {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  padding:5px 12px 5px 10px;
+  margin-bottom:clamp(28px,4vw,44px);
+  border:1px solid var(--line-2);
+  border-radius:999px;
+  background:var(--panel-2);
+  color:var(--body);
+  font:520 12.5px/1.45 var(--sans);
+  text-decoration:none;
+  transition:border-color .15s var(--ease),background .15s var(--ease),color .15s var(--ease);
 }
-.site-home header.hero::after {
-  content:"";position:absolute;left:0;right:0;bottom:26px;height:1px;z-index:4;
-  background:#475961;
+.site-home .preview-label:hover {border-color:#5f686f;background:var(--panel-3);color:#fff}
+.site-home .preview-label::before {content:none}
+.site-home .preview-dot {
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:var(--live);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--live) 22%,transparent);
 }
 .site-home .hero-grid {
-  position:relative;z-index:4;display:block;width:min(66%,940px);max-width:none;
+  display:grid;
+  grid-template-columns:minmax(0,1.14fr) minmax(0,.86fr);
+  gap:clamp(28px,5vw,64px);
+  align-items:start;
+  width:100%;
 }
 .site-home header.hero h1 {
-  color:#f4eee2;margin:0;
-  font:900 clamp(65px,6.2vw,100px)/.86 "DejaVu Sans Condensed","Arial Narrow",Impact,system-ui,sans-serif;
-  letter-spacing:-.052em;text-transform:uppercase;
-  overflow-wrap:anywhere;word-break:normal;text-wrap:balance;
+  margin:0;
+  max-width:19ch;
+  color:var(--text);
+  font:600 clamp(37px,4.4vw,57px)/1.06 var(--sans);
+  letter-spacing:-.028em;
+  text-transform:none;
+  text-wrap:balance;
+  overflow-wrap:anywhere;
+  word-break:normal;
 }
+/* The build pipeline rewrites this headline node for search intent and pins
+ * the span's class name; it is a plain-text hook here, not a gradient. */
+/* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
+.site-home header.hero h1:lang(ko) {word-break:keep-all}
 .site-home header.hero h1 .gradient {
-  background:none;-webkit-text-fill-color:var(--forge-ember);color:var(--forge-ember);
-  -webkit-text-stroke:0;display:inline;position:relative;
+  background:none;
+  -webkit-text-fill-color:currentColor;
+  -webkit-text-stroke:0;
+  color:inherit;
+  display:inline;
 }
-.site-home header.hero h1 .gradient::after {content:none}
 .site-home .hero-copy {
-  margin:35px 0 0 2px;padding-left:21px;border-left:3px solid var(--forge-ember);
-  max-width:490px;position:relative;
+  margin:0;
+  padding:6px 0 0 clamp(24px,3vw,36px);
+  border:0;
+  border-inline-start:1px solid var(--line);
+  max-width:none;
 }
 .site-home .hero .lead {
-  font:500 clamp(15px,1.55vw,19px)/1.64 system-ui,sans-serif;
-  color:#e0e5e0;max-width:47ch;margin-bottom:0;
+  margin:0 0 26px;
+  max-width:46ch;
+  font:400 16.5px/1.68 var(--sans);
+  color:var(--body);
 }
-.site-home .hero .lead strong {color:#fff;font-weight:800}
-.site-home .hero .actions {gap:21px;margin-top:29px}
+.site-home .hero .lead strong {color:var(--text);font-weight:620}
+.site-home .actions {display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.site-home .btn {
+  min-height:40px;
+  padding:0 15px;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius-sm);
+  background:var(--panel-2);
+  color:var(--text);
+  font:560 13.5px/1 var(--sans);
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+.site-home .btn:hover {background:var(--panel-3);border-color:#5c656d;color:#fff}
+.site-home .btn:active {transform:none}
 .site-home .btn.primary {
-  border:1px solid var(--forge-ember);border-radius:0;
-  background:var(--forge-ember);color:#14191c;padding:13px 20px;
-  min-height:51px;box-shadow:none;font:800 12px/1.3 var(--mono);
-  text-transform:uppercase;letter-spacing:.04em;
-  transition:background .15s,color .15s,border-color .15s;
+  border-color:var(--text);
+  background:var(--text);
+  color:var(--bg-deep);
+  font-weight:600;
+  box-shadow:none;
 }
-.site-home .btn.primary:hover {background:#ffd2a8;border-color:#ffd2a8;color:#14191c;transform:none;filter:none}
-.site-home .hero .text-link {
-  color:#f6ede1;text-transform:uppercase;
-  font:700 11px/1.4 var(--mono);letter-spacing:.03em;
-  border-bottom:1px solid #eae9e2;padding:11px 0;
-}
-.site-home .hero .text-link:hover {color:var(--forge-ember);border-color:var(--forge-ember)}
-.site-home .hero-note {margin:25px 0 0;color:#a9bdb7;font:11px/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase}
-/* A concise collaboration relationship — deliberately not a mock editor
- * screenshot. The oversized 3-D reactor is hidden at ALL widths. */
-.site-home .tfc-stage {
-  position:absolute;
-  z-index:1;
-  right:0;
-  top:50%;
-  transform:translateY(-50%);
-  width:34%;
-  min-height:210px;
-  padding:65px 8px 50px;
-  display:grid;
-  grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr);
-  gap:6px;
-  align-items:center;
-  background:transparent;
-  border-top:1px solid #65737a;
-  border-bottom:1px solid #65737a;
-  clip-path:none;
-  overflow:visible;
-  pointer-events:none;
-}
-.site-home .tfc-stage::before {
-  content:"TWO EDITORS / ONE SHARED SCENE";
-  position:absolute;
-  top:22px;
-  left:8px;
-  color:#aabcb8;
-  font:700 10px/1.5 var(--mono);
-  letter-spacing:.045em;
-  background:none;
-  transform:none;
-  inset-block-end:auto;
-}
-.site-home .tfc-stage::after {
-  content:"↔";
-  position:static;
-  grid-column:2;
-  grid-row:1;
-  align-self:center;
-  justify-self:center;
-  color:var(--forge-ember);
+.site-home .btn.primary:hover {background:#fff;border-color:#fff;color:var(--bg-deep);filter:none}
+.site-home .text-link {
+  display:inline-block;
+  padding:0;
   border:0;
-  clip-path:none;
-  pointer-events:none;
-  font:800 26px/1 var(--mono);
+  color:var(--accent);
+  font:520 13.5px/1.5 var(--sans);
+  text-decoration:none;
+  text-underline-offset:4px;
 }
-.site-home .tfc-reactor,
-.site-home .tfc-scanline,
-.site-home .tfc-ticker {display:none}
-.site-home .tfc-scene-label,
-.site-home .tfc-scene-label + .tfc-scene-label {
-  position:static;
-  inset:auto;
-  grid-row:1;
-  min-height:82px;
-  width:100%;
-  min-width:0;
-  padding:16px 10px;
-  display:flex;
-  justify-content:center;
-  align-items:center;
-  border:1px solid #667880;
-  background:#1b2931;
-  color:#f4eee5;
-  text-align:center;
-  white-space:normal;
-  overflow-wrap:break-word;
-  font:750 11px/1.6 var(--mono);
+.site-home .text-link:hover {color:var(--accent-soft);text-decoration:underline}
+.site-home .hero-note {
+  margin:26px 0 0;
+  color:var(--quiet);
+  font:480 12.5px/1.5 var(--sans);
   letter-spacing:0;
+  text-transform:none;
 }
-.site-home .tfc-scene-label {grid-column:1}
-.site-home .tfc-scene-label + .tfc-scene-label {grid-column:3}
-/* Sections: alternating print-like paper and dark proof pages. */
-.site-home main>section {border:0;padding:clamp(86px,10vw,145px) 0}
+
+/* ---------- 4. section rhythm ---------- */
+.site-home main > section {
+  padding-block:clamp(56px,6.5vw,84px);
+  border:0;
+  border-top:1px solid var(--line);
+}
+.site-home #demo {background:var(--bg)}
+.site-home #proof {background:var(--panel)}
+.site-home #features {background:var(--bg)}
+.site-home #workflow {background:var(--panel)}
+.site-home #status {background:var(--bg)}
+.site-home #contribute {background:var(--panel)}
 .site-home .section-index {
-  color:var(--forge-ember);font:800 11px/1.5 var(--mono);
-  text-transform:uppercase;letter-spacing:.09em;
+  display:block;
+  margin:0 0 12px;
+  color:var(--quiet);
+  font:520 12.5px/1.4 var(--sans);
+  letter-spacing:.005em;
+  text-transform:none;
+  font-variant-numeric:tabular-nums;
 }
-.site-home h2 {font:900 clamp(52px,6vw,102px)/.95 var(--tfc-head);text-transform:uppercase;letter-spacing:-.035em}
-.site-home :is(.section-head h2,.proof-layout h2,.scope-layout h2,.contribution h2,.preview-summary h2) {
-  font-size:clamp(54px,6.4vw,106px);line-height:.91;max-width:850px;
+.site-home h2 {
+  margin:0 0 14px;
+  color:var(--text);
+  font:620 clamp(25px,2.7vw,34px)/1.16 var(--sans);
+  letter-spacing:-.022em;
+  text-transform:none;
 }
-.site-home .section-head {grid-template-columns:1.08fr .92fr;gap:6%;align-items:end}
-.site-home .section-head .section-intro {font:500 15px/1.8 system-ui,sans-serif;max-width:49ch}
-.site-home #demo {
-  background:var(--forge-paper);color:var(--forge-ink);
-  border-top:10px solid var(--forge-ember);
+.site-home .section-title > p,
+.site-home .section-head .section-intro {
+  margin:0 0 18px;
+  max-width:52ch;
+  color:var(--body);
+  font:400 15px/1.7 var(--sans);
 }
-.site-home #demo :is(h2,p.section-intro) {color:var(--forge-ink)}
-.site-home #demo .section-index {color:#b73c21}
+.site-home .section-head {
+  display:grid;
+  grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);
+  gap:clamp(24px,5vw,64px);
+  align-items:end;
+  margin-bottom:clamp(24px,3vw,36px);
+}
+.site-home .section-head .section-intro {margin-bottom:0;max-width:46ch}
+
+/* ---------- 5. demo + capture ---------- */
 .site-home .collab-lab {
-  border:2px solid #223037;border-radius:0;
-  background:#18232b;box-shadow:12px 12px 0 #d1cbbf;overflow:hidden;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius);
+  background:#1e2226;
+  box-shadow:none;
+  overflow:hidden;
 }
-.site-home .demo-fallback {background:#18232b;color:#eaf1e9}
-.site-home .demo-fallback p {color:#c6d1cd}
-.site-home .demo-fallback .btn {background:#202c34;border-color:#738b91;color:#f3f4ee}
-.site-home .demo-fallback .btn:hover {background:#304149}
-.site-home .demo-fallback .btn.primary {background:var(--forge-ember);color:#121c24;border-color:var(--forge-ember)}
-.site-home .fallback-scene {background:#152027}
+.site-home .demo-fallback {background:#1e2226;color:var(--text)}
+.site-home .demo-fallback p {color:var(--muted)}
+.site-home .demo-fallback .btn {background:#2b3035;border-color:#4d555c;color:var(--text)}
+.site-home .demo-fallback .btn:hover {background:#353b41}
+.site-home .demo-fallback .btn.primary {background:var(--text);border-color:var(--text);color:var(--bg-deep)}
+.site-home .fallback-scene {background:#232a2f}
+.site-home .fallback-pair code {color:var(--accent)}
 .site-home .collab-lab.v4 {
-  --bg:#121b23;--panel:#1d2b34;--surface:#283b46;
-  --text:#eef2ea;--muted:#ced7d3;--quiet:#b3c2c3;
-  --line:#4d6470;--line-strong:#8599a0;
-  --accent:#ffb286;--good:#bcdec5;--warn:#ffb986;
-  color:var(--text);color-scheme:dark;
-  box-shadow:12px 12px 0 #d1cbbf;
+  --bg:#181c1f;--panel:#22272b;--surface:#2b3136;
+  --text:#e8ebee;--muted:#b7bfc7;--quiet:#9aa2aa;
+  --line:#434a51;--line-strong:#5c656d;
+  --accent:#9cc0e2;--good:#8cc48f;--warn:#e8b47a;
+  color:var(--text);
+  color-scheme:dark;
+  box-shadow:none;
 }
-.site-home #proof {background:#131e26;color:#f3efe6}
-.site-home #proof :is(h2,.section-intro) {color:#e9eee9}
-.site-home #proof .section-intro {font-size:15px;line-height:1.8}
-.site-home #proof .text-link {color:#ffb194}
-.site-home .proof-layout {grid-template-columns:.74fr 1.26fr;gap:6%}
-.site-home .proof-frame {border:2px solid #819098;box-shadow:14px 14px 0 #283c47;border-radius:0;overflow:hidden}
-.site-home .proof-frame video {width:100%;height:auto;border:0}
-.site-home #proof figcaption {color:#cad3cf}
-.site-home #proof figcaption a {color:#ffb194}
-.site-home #features {background:var(--forge-paper);color:var(--forge-ink)}
-.site-home #features :is(h2,p,.capabilities dt strong) {color:var(--forge-ink)}
-.site-home #features .section-index {color:#b73c21}
-.site-home #features .scope-layout p {color:#3d4546}
-.site-home #features .text-link {color:#a73f2d}
-.site-home .capabilities>div {padding:22px 0;border-top:1px solid #b8b4ab}
-.site-home .capabilities dt {color:#af462f;font:800 12px/1.6 var(--mono)}
-.site-home .capabilities dt strong {font:750 20px/1.4 system-ui,sans-serif;color:#17222a}
-.site-home .capabilities dd {color:#444f51;font-size:14px;line-height:1.7;margin-top:10px}
-.site-home #workflow {background:#f26443;color:#111b20}
-.site-home #workflow :is(h2,p,.workflow-steps span) {color:#121d22}
-.site-home #workflow .section-index,.site-home #workflow .text-link {color:#1c2730}
-.site-home .workflow-steps li {border-top:1px solid #642c2470;padding:24px 0}
-.site-home .workflow-steps li::before {color:#2b2526;font-size:15px}
-.site-home .workflow-steps li strong {color:#12212a;font-weight:780}
-.site-home .workflow-steps span {font-size:14px}
-.site-home #contribute {background:#111b22;border-top:1px solid #6a7272}
-.site-home #contribute :is(h2,p) {color:#eeeae2}
-.site-home .contribution {gap:55px}
-.site-home #contribute .text-link {color:#ffae89}
-.site-home .site-footer {padding:68px 0 50px;background:#0b1217;border-top:1px solid #55626b}
-.site-home .site-footer::before {
-  content:"BUILD BEYOND THE COMMIT.";display:block;max-width:1400px;margin:0 auto 60px;
-  padding:0 32px;font:900 clamp(55px,9.1vw,146px)/.89 var(--tfc-head);
-  letter-spacing:-.04em;color:var(--forge-paper);
+/* The capture is the product's own evidence, so it runs the full column while
+ * the annotation sits above it in two columns. */
+.site-home .proof-layout {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:clamp(22px,3vw,32px);
 }
-.site-home .footer-links a:hover {color:var(--forge-ember)}
-.site-home .site-footer .machine-resources {border-color:#53626b}
-.site-home .tfc-reveal {opacity:0;transform:translateY(12px);transition:opacity .45s ease,transform .45s ease}
-.site-home .tfc-reveal.tfc-visible {opacity:1;transform:none}
-/* Readability-first hero at tablet/mobile sizes; no absolutely
- * positioned artwork or fixed-height placeholder. */
-/* In right-to-left desktop layouts the title occupies the right column.
- * Place the small relationship on the opposite side, not over its text. */
-html[dir="rtl"] .site-home .tfc-stage {right:auto;left:0}
-html[dir="rtl"] .site-home .hero-copy {
-  border-left:0;
-  border-right:3px solid var(--forge-ember);
-  padding-left:0;
-  padding-right:21px;
+.site-home .proof-layout .section-title {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  column-gap:clamp(24px,5vw,64px);
+  align-items:start;
 }
-@media (max-width:1100px) {
-  .site-home header.hero.wrap {
-    display:flex;
-    flex-direction:column;
-    align-items:stretch;
-    justify-content:flex-start;
-    gap:24px;
-    height:auto;
-    min-height:0;
-    padding:95px 0 55px;
-  }
-  .site-home .hero-grid {
-    order:1;
-    display:block;
-    width:100%;
-    max-width:790px;
-  }
-  .site-home header.hero h1 {font-size:clamp(57px,7vw,94px)}
-  .site-home .tfc-stage,
-  html[dir="rtl"] .site-home .tfc-stage {
-    position:relative;
-    order:2;
-    inset:auto;
-    right:auto;
-    left:auto;
-    top:auto;
-    bottom:auto;
-    transform:none;
-    width:100%;
-    min-height:0;
-    padding:48px 8px 16px;
-  }
-  .site-home .tfc-stage::before {top:13px}
-  .site-home .tfc-scene-label,
-  .site-home .tfc-scene-label + .tfc-scene-label {min-height:54px}
+.site-home .proof-layout .section-index {grid-column:1/-1}
+.site-home .proof-layout .section-title h2 {grid-column:1;grid-row:2;margin:0;padding-top:4px}
+.site-home .proof-layout .section-title .section-intro {grid-column:2;grid-row:2;margin:0 0 10px;max-width:46ch}
+.site-home .proof-layout .section-title .text-link {grid-column:2;grid-row:3;justify-self:start}
+.site-home .proof-frame {
+  border:1px solid var(--line-2);
+  border-radius:var(--radius);
+  overflow:hidden;
+  background:#171a1d;
+  box-shadow:none;
 }
-@media (max-width:760px) {
-  .site-home .site-nav .wrap,.site-home .wrap {width:calc(100% - 36px)}
-  .site-home .nav-inner {min-height:68px}
-  .site-home .brand {font-size:20px}
-  .site-home .brand-sub {display:none}
-  .site-home header.hero.wrap {
-    width:calc(100% - 36px);
-    padding:78px 0 46px;
-    gap:23px;
+.site-home .proof-frame video {display:block;width:100%;height:auto;border:0}
+.site-home #proof figure {margin:0}
+.site-home #proof figcaption {
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px 16px;
+  margin-top:12px;
+  color:var(--quiet);
+  font:480 12.5px/1.5 var(--sans);
+}
+.site-home #proof figcaption a {color:var(--accent);font-weight:520;text-decoration:none}
+.site-home #proof figcaption a:hover {text-decoration:underline}
+
+/* ---------- 6. capabilities ---------- */
+.site-home .scope-layout {
+  display:grid;
+  grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+  gap:clamp(28px,5vw,64px);
+  align-items:start;
+}
+.site-home .scope-layout p {max-width:44ch;font-size:15px;line-height:1.7;color:var(--body)}
+.site-home .capabilities {margin:0;display:block}
+.site-home .capabilities > div {
+  display:grid;
+  grid-template-columns:minmax(0,.68fr) minmax(0,1fr);
+  gap:4px 20px;
+  padding:16px 0;
+  border-top:1px solid var(--line);
+}
+.site-home .capabilities > div:last-child {border-bottom:1px solid var(--line)}
+.site-home .capabilities dt {
+  display:grid;
+  grid-template-columns:22px minmax(0,1fr);
+  gap:0 12px;
+  align-items:baseline;
+  margin:0;
+  color:var(--quiet);
+  font:500 12.5px/1.5 var(--sans);
+  font-variant-numeric:tabular-nums;
+}
+.site-home .capabilities dt strong {
+  color:var(--text);
+  font:600 15px/1.45 var(--sans);
+  letter-spacing:-.01em;
+}
+.site-home .capabilities dd {
+  margin:0;
+  margin-inline-start:0;
+  color:var(--muted);
+  font:400 13.5px/1.65 var(--sans);
+}
+
+/* ---------- 7. workflow ---------- */
+.site-home .workflow-steps {
+  list-style:none;
+  margin:0;
+  padding:0;
+  counter-reset:flow;
+}
+.site-home .workflow-steps li {
+  counter-increment:flow;
+  display:grid;
+  grid-template-columns:30px minmax(0,1fr);
+  gap:2px 16px;
+  padding:16px 0;
+  border-top:1px solid var(--line);
+}
+.site-home .workflow-steps li:last-child {border-bottom:1px solid var(--line)}
+.site-home .workflow-steps li::before {
+  content:counter(flow,decimal-leading-zero);
+  grid-row:span 2;
+  margin-top:2px;
+  color:var(--quiet);
+  font:500 12.5px/1.5 var(--sans);
+  font-variant-numeric:tabular-nums;
+}
+.site-home .workflow-steps li strong {
+  color:var(--text);
+  font:600 15px/1.45 var(--sans);
+  letter-spacing:-.01em;
+}
+.site-home .workflow-steps span {
+  grid-column:2;
+  color:var(--muted);
+  font:400 13.5px/1.65 var(--sans);
+}
+
+/* ---------- 8. status band + contribute ---------- */
+.site-home .preview-summary {padding-block:clamp(40px,5vw,58px);
+}
+.site-home .preview-summary > .wrap {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:clamp(24px,5vw,64px);
+  align-items:end;
+}
+.site-home .preview-summary h2 {font:620 clamp(22px,2.2vw,26px)/1.2 var(--sans);margin-bottom:10px}
+.site-home .preview-summary p {margin:0 0 14px;color:var(--body);font-size:14.5px;line-height:1.7}
+.site-home .contribution {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:clamp(24px,4vw,48px);
+  align-items:center;
+}
+.site-home .contribution .actions {flex-direction:row;align-items:center}
+.site-home .contribution p {max-width:44ch;font-size:15px;line-height:1.7;color:var(--body)}
+
+/* ---------- 9. footer ---------- */
+.site-home .site-footer {
+  padding:clamp(40px,5vw,56px) 0 48px;
+  background:var(--bg-deep);
+  border-top:1px solid var(--line);
+}
+.site-home .site-footer::before {content:none}
+.site-home .footer-top {align-items:baseline;gap:14px;margin-bottom:22px}
+.site-home .footer-top .brand {font-size:15px}
+.site-home .footer-top .brand::before {width:22px;height:22px;border-radius:6px;font-size:9px}
+.site-home .footer-top p {color:var(--quiet);font-size:12.5px}
+.site-home .footer-links {gap:10px 20px}
+.site-home .footer-links a {color:var(--muted);font-size:13px;text-decoration:none;transition:color .15s var(--ease)}
+.site-home .footer-links a:hover {text-decoration:underline;text-underline-offset:3px}
+.site-home .footer-links a:hover {color:var(--text)}
+.site-home .site-footer .machine-resources {margin-top:26px;padding-top:22px;border-top:1px solid var(--line);border-color:var(--line);font-size:13px;color:var(--quiet)}
+.site-home .site-footer .machine-resources summary {font-size:13px;color:var(--body)}
+.site-home .site-footer .machine-resources .footer-links {margin-top:14px}
+.site-home .site-footer .machine-resources .btn {font-size:12.5px;min-height:34px;padding:0 12px}
+.site-home .translation-notice {font-size:12.5px;line-height:1.6;color:var(--quiet);max-width:70ch;margin-block:20px 0}
+
+/* ---------- 10. responsive ---------- */
+@media (max-width:1000px) {
+  .site-home .hero-grid {grid-template-columns:1fr;gap:28px;align-items:start}
+  .site-home header.hero h1 {max-width:none;font-size:clamp(34px,5.4vw,46px)}
+  .site-home .hero-copy {
+    border-inline-start:0;
+    padding-inline-start:0;
+    padding-bottom:0;
+    max-width:640px;
   }
-  .site-home header.hero::before {top:18px;font-size:8px}
-  .site-home header.hero h1 {
-    font-size:clamp(41px,10.7vw,64px);
-    max-width:none;
-    line-height:.9;
-    letter-spacing:-.04em;
-  }
-  .site-home .hero-grid {max-width:none}
-  .site-home .preview-label {margin-bottom:28px;font-size:10px}
-  .site-home .hero-copy {max-width:440px;margin-top:25px;padding-left:15px}
-  html[dir="rtl"] .site-home .hero-copy {padding-left:0;padding-right:15px}
-  .site-home .hero .lead {font-size:14px;line-height:1.65}
-  .site-home .hero .actions {gap:12px}
-  .site-home .hero .btn.primary {min-height:48px;font-size:11px;padding:12px 15px}
-  .site-home .hero-note {font-size:10px}
-  /* Mobile hero usability: 80px context instead of a 340px fake editor. */
-  .site-home .tfc-stage,
-  html[dir="rtl"] .site-home .tfc-stage {
-    padding:17px 0;
-    grid-template-columns:minmax(0,1fr) 33px minmax(0,1fr);
-    gap:6px;
-  }
-  .site-home .tfc-stage::before {
-    content:"↔";
-    position:static;
-    grid-column:2;
-    grid-row:1;
-    color:var(--forge-ember);
-    font:800 22px/1 var(--mono);
-    text-align:center;
-    letter-spacing:0;
-  }
-  .site-home .tfc-stage::after {content:none}
-  .site-home .tfc-scene-label,
-  .site-home .tfc-scene-label + .tfc-scene-label {
-    min-height:0;
-    padding:12px 8px;
-    font:700 10px/1.45 var(--mono);
-  }
-  .site-home main>section {padding:56px 0}
   .site-home .section-head,
   .site-home .proof-layout,
   .site-home .scope-layout,
-  .site-home .preview-summary>.wrap {grid-template-columns:1fr;gap:28px}
-  .site-home :is(.section-head h2,.proof-layout h2,.scope-layout h2,.contribution h2,.preview-summary h2) {
-    font-size:clamp(51px,12vw,78px);line-height:.94;
-  }
-  .site-home .collab-lab {box-shadow:6px 6px 0 #d1cbbf}
-  .site-home .proof-frame {box-shadow:8px 8px 0 #283c47}
-  .site-home .site-footer::before {font-size:clamp(49px,13vw,94px);margin-bottom:36px}
+  .site-home .preview-summary > .wrap,
+  .site-home .contribution {grid-template-columns:1fr;gap:24px}
+  .site-home .contribution .actions {flex-direction:row}
+  .site-home .section-head .section-intro,
+  .site-home .proof-layout .section-intro,
+  .site-home .scope-layout p {max-width:56ch}
+  .site-home .capabilities > div {grid-template-columns:minmax(0,.6fr) minmax(0,1fr)}
+  .site-home .proof-layout .section-title {grid-template-columns:1fr;align-items:start}
+  .site-home .proof-layout .section-title h2,
+  .site-home .proof-layout .section-title .section-intro,
+  .site-home .proof-layout .section-title .text-link {grid-column:1;grid-row:auto}
+  .site-home .proof-layout .section-title .section-intro {margin:0 0 14px}
 }
-@media (max-width:410px) {
-  .site-home header.hero.wrap {padding-top:72px}
-  .site-home header.hero h1 {font-size:clamp(41px,10.6vw,47px)}
-  .site-home .hero .actions {align-items:flex-start;flex-direction:column}
-  .site-home .hero .btn.primary {width:auto}
-  .site-home .nav-links {gap:10px}
+@media (max-width:760px) {
+  .site-home .wrap {width:calc(100% - 36px)}
+  .site-home .nav-inner {min-height:58px}
+  .site-home .brand {font-size:16px}
+  .site-home .brand-sub {display:none}
+  .site-home header.hero.wrap {padding-block:44px 40px}
+  .site-home .preview-label {margin-bottom:26px;font-size:12px}
+  .site-home header.hero h1 {font-size:clamp(31px,8.6vw,38px);line-height:1.1;letter-spacing:-.024em}
+  .site-home .hero .lead {font-size:15.5px;line-height:1.66}
+  .site-home .actions {gap:12px 16px}
+  .site-home .btn {min-height:42px;padding:0 14px}
+  .site-home .hero-note {margin-top:22px;font-size:12px}
+  .site-home main > section {padding-block:44px}
+  .site-home h2 {font-size:clamp(23px,6.4vw,28px)}
+  .site-home .capabilities > div {grid-template-columns:1fr;gap:2px}
+  .site-home .capabilities dt {gap:10px}
+  .site-home .proof-layout {gap:20px}
+  .site-home #proof figcaption {font-size:12px}
+}
+@media (max-width:420px) {
+  .site-home header.hero h1 {font-size:30px}
+  .site-home .contribution .actions {flex-direction:column;align-items:flex-start}
 }
 @media (prefers-reduced-motion:reduce) {
   .site-home *,.site-home *::before,.site-home *::after {
-    animation:none!important;transition:none!important;scroll-behavior:auto!important
+    animation:none!important;
+    transition:none!important;
+    scroll-behavior:auto!important
   }
-  .site-home .tfc-reveal {opacity:1;transform:none}
+  .site-home .tfc-reveal {opacity:1}
 }
+/* Section reveal: opacity only. No translate, no per-element choreography. */
+.site-home .tfc-reveal {opacity:0;transition:opacity .3s var(--ease)}
+.site-home .tfc-reveal.tfc-visible {opacity:1}
