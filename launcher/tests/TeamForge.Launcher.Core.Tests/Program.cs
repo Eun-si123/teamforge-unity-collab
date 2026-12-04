@@ -32,6 +32,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
     ("path containment boundary", TestPathContainmentAsync),
@@ -139,6 +140,32 @@ static Task TestKnownFoldersAsync()
     Equal(@"C:\Profiles\Guest\AppData\Local\TeamForge\Launcher", paths.StateDirectory);
     var missingDocuments = LauncherPaths.FromKnownFolders(string.Empty, @"C:\State");
     Equal(string.Empty, missingDocuments.DefaultProjectsRoot);
+    return Task.CompletedTask;
+}
+
+static Task TestMissingDocumentsDefaultsAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), "tf-known-folders-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var profile = Path.Combine(root, "Guest");
+        var localAppData = Path.Combine(profile, "AppData", "Local");
+        var paths = LauncherPaths.FromKnownFolders(string.Empty, localAppData, profile);
+        Equal(Path.Combine(profile, "TF"), paths.DefaultProjectsRoot);
+        Equal(Path.Combine(localAppData, "TeamForge", "Launcher", "state.json"), paths.StateFile);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData).DefaultProjectsRoot);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData, "relative profile").DefaultProjectsRoot);
+        True(!Directory.Exists(root));
+
+        var documents = Path.Combine(profile, "Documents");
+        var retained = Path.Combine(documents, "TeamForge Projects");
+        Directory.CreateDirectory(retained);
+        Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
     return Task.CompletedTask;
 }
 
