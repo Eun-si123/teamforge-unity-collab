@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -15,8 +16,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<EntityId, string> LogicalByEntityId = new Dictionary<EntityId, string>();
         private static readonly Dictionary<string, EntityId> EntityIdByLogical = new Dictionary<string, EntityId>(StringComparer.Ordinal);
         private static readonly SavedAliasFile AliasFile = new SavedAliasFile(PersistencePath);
-        private static Dictionary<string, string> GlobalByLogical => AliasFile.GlobalByLogical;
-        private static Dictionary<string, string> LogicalByGlobal => AliasFile.LogicalByGlobal;
+        private static readonly Dictionary<string, string> GlobalByLogical;
+        private static readonly Dictionary<string, string> LogicalByGlobal;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
         private static string _connectionIdentityEpoch = string.Empty;
         private static bool _preserveDurableIdentities;
@@ -25,7 +26,13 @@ namespace EunSung.TeamForge
 
         static TeamForgeHierarchyIdentityRegistry()
         {
-            Load();
+            var loaded = AliasFile.TryLoad();
+            GlobalByLogical = AliasFile.GlobalByLogical;
+            LogicalByGlobal = AliasFile.LogicalByGlobal;
+            if (!loaded)
+            {
+                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be loaded. TeamForge will not overwrite it before Unity reloads the cache.");
+            }
             AssemblyReloadEvents.beforeAssemblyReload += Persist;
             EditorApplication.quitting += Persist;
         }
@@ -341,14 +348,6 @@ namespace EunSung.TeamForge
             return sessionIdentityChanged;
         }
 
-        private static void Load()
-        {
-            if (!AliasFile.TryLoad())
-            {
-                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be loaded. The original cache will be preserved until Unity reloads the cache.");
-            }
-        }
-
         private static void Persist()
         {
             if (AliasFile.CanPersist && !AliasFile.TryPersist())
@@ -359,6 +358,11 @@ namespace EunSung.TeamForge
 
         internal sealed class SavedAliasFile
         {
+            // The v1 writer emits entries as its only top-level field.
+            // JsonUtility treats an explicit null array as empty, so validate
+            // the wire type before accepting a genuinely empty cache.
+            private static readonly Regex EntryArrayStart = new Regex(
+                @"\A[ \t\r\n]*\{[ \t\r\n]*""entries""[ \t\r\n]*:[ \t\r\n]*\[", RegexOptions.CultureInvariant);
             private readonly string _path;
             private bool _preserveOriginal;
             internal bool CanPersist => !_preserveOriginal;
@@ -376,6 +380,7 @@ namespace EunSung.TeamForge
                     catch (FileNotFoundException) { return true; }
                     catch (DirectoryNotFoundException) { return true; }
 
+                    if (!EntryArrayStart.IsMatch(json)) throw new InvalidDataException();
                     var snapshot = JsonUtility.FromJson<PersistedSnapshot>(json);
                     if (snapshot?.entries == null) throw new InvalidDataException();
 

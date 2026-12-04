@@ -41,9 +41,25 @@ namespace EunSung.TeamForge.Tests
             });
         }
 
+        [Test]
+        public void ExplicitEmptyHierarchyAliasArrayStaysValidAndWritable()
+        {
+            WithSavedAliasFile(path =>
+            {
+                File.WriteAllText(path, "{ \n  \"entries\" : [ ] }");
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(cache.TryLoad(), Is.True);
+                Assert.That(cache.GlobalByLogical, Is.Empty);
+                Assert.That(cache.LogicalByGlobal, Is.Empty);
+                Assert.That(cache.TryPersist(), Is.True);
+                Assert.That(cache.TryLoad(), Is.True, "The writer must continue to emit a valid empty array.");
+            });
+        }
+
         [TestCase("logical")]
         [TestCase("global")]
         [TestCase("missing-entries")]
+        [TestCase("null-entries")]
         [TestCase("invalid-json")]
         [TestCase("invalid-logical-id")]
         [TestCase("invalid-global-id")]
@@ -58,7 +74,8 @@ namespace EunSung.TeamForge.Tests
 
                 var invalid = defect == "logical" ? AliasJson(AliasRow(LogicalB, GlobalA), AliasRow(LogicalB, GlobalB)) :
                     defect == "global" ? AliasJson(AliasRow(LogicalA, GlobalB), AliasRow(LogicalB, GlobalB)) :
-                    defect == "missing-entries" ? "{\"entries\":null}" :
+                    defect == "missing-entries" ? "{}" :
+                    defect == "null-entries" ? "{\"entries\":null}" :
                     defect == "invalid-logical-id" ? AliasJson(AliasRow("not-a-logical-id", GlobalA)) :
                     defect == "invalid-global-id" ? AliasJson(AliasRow(LogicalA, "not-a-global-id")) :
                     defect == "noncanonical-global-id" ? AliasJson(AliasRow(LogicalA, GlobalA),
