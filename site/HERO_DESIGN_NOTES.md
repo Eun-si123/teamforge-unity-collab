@@ -133,3 +133,98 @@ cannot survive the deploy.
   `verify-agent-site.py`, `verify-site-experience.py`), `verify_translation_review_pins.py`.
 - Real browser: 1920 desktop, 390 mobile, light/dark not applicable (fixed dark
   surface), Arabic/RTL layout, keyboard focus ring, reduced motion.
+
+
+## 2026-12-05 (later) — the live Scene in the first screen
+
+### What the owner reported
+
+The merged "editor surface" pass was *correct* but still read as a quiet grey
+documentation site: the only product evidence on the first screen was a
+screenshot further down, the demo illustration sat below the fold, an install
+path was not visible at all, and the homepage was pinned dark while the reading
+pages had a light/dark preference the visitor could set.
+
+### What changed
+
+1. **The hero is a live scene, not a picture.** Two Unity Editor windows
+   (`Editor A`, `Editor B`) share one Scene. In an 18-second loop Editor A
+   selects the Cube, drags its Transform, packets travel along a beam to Editor
+   B (whose `X` readout visibly trails A's by ~130 ms and catches up), Editor B
+   is refused by the ownership lock, then the peer drags the Cube back and
+   rotates it. The windows sit in one perspective (`rotateY(±8.5deg)`), the
+   scene is drawn with a perspective floor, a studio light, contact shadows, a
+   Unity-style gizmo and selection brackets.
+
+2. **Drawn, not shipped.** `site/homepage-hero.js` (no dependencies, no WebGL,
+   no fonts, no network) paints both viewports on canvas and drives the
+   choreography as a pure function of loop time. `seek()`, a paused frame, the
+   first paint and the reduced-motion still all render through one path, so a
+   single frame can be inspected and photographed. Off-screen and hidden tabs
+   stop the loop.
+
+3. **Install first.** The hero's primary action is now `Get started` →
+   `source/` (the real build-from-source path for an early preview), with
+   `Try the collaboration` (#demo) and `Explore the docs` beside it. The
+   previous primary action moved down a level instead of disappearing.
+
+4. **One theme.** The homepage now follows the same `data-theme` preference as
+   the reading pages: a light surface (`#f1f3f5`) with its own tokens, a
+   visible theme toggle in the navigation, and browser chrome
+   (`theme-color`) that follows the actual theme. The editor windows stay dark
+   in both themes — a Unity Editor is a dark application, and the contrast is
+   the point. `theme-toggle.js` lost its fixed-home special case.
+
+5. **Motion with a reason, and an off switch.** The hero entrance runs once on
+   load (headline rise, then lead/actions/note 60 ms apart, stage settles from
+   .985), and the old scroll-reveal script (`homepage-motion.js`, an
+   IntersectionObserver fade on every section) was deleted rather than tuned:
+   scrolling now moves nothing. The scene is the page's single timed loop and
+   carries a real pause button (`aria-pressed`, localized `aria-label`),
+   `prefers-reduced-motion` freezes it on the settled frame, and hovering the
+   stage tilts the rig by at most 3° for a fine pointer only.
+
+### Copy, translations and pins
+
+Four English strings are new and are translated in all 20 published locale
+manifests by hand (drafted, not independently reviewed — the preview locales
+stay `noindex`):
+
+| source | role |
+| --- | --- |
+| `>Get started<` | hero primary action |
+| `>Illustration · not Unity<` | stage label (moved above the visual, not a caption under it) |
+| `aria-label="Pause the scene"` | pause control |
+| `data-play-label="Play the scene"` | play control (swapped by script) |
+
+Everything else the locale manifests anchor is unchanged: all **1,760**
+published anchors (1,680 previous + 80 new) resolve in the new source, no
+visible text was removed, and `site/index.html` + `site/theme-toggle.js` were
+repinned in the 20 manifests after that verification. `site/homepage-motion.js`
+was removed from `sharedAssets` and `site/homepage-hero.js` added, so localized
+pages load the same script from the published root.
+
+### The design rules this revision follows
+
+Reviewed against `taste-skill` (`design-taste-frontend`, MIT) in
+`pickle-skills/skills/taste-skill`:
+
+- hero entrance once, ~1.1 s, `cubic-bezier(.22,1,.36,1)`, transform/opacity only
+- **no scroll reveals** — nothing fades or rises as the page scrolls
+- hover/press: buttons step 1px up, press sinks 1px and scales .985; no glow sweep
+- no caption under any visual: the "not Unity" disclosure is a label above the stage
+- scenes/effects only on a technical subject (this is a developer tool), and a
+  live scene carries a pause control and a reduced-motion still
+- one system: the windows borrow Unity's own vocabulary (Hierarchy, Scene,
+  Transform X/Y/Z, gizmo axes) instead of invented UI
+
+### Evidence expected for this revision
+
+- `node --test site/*.test.mjs` (72 tests, including the rewritten
+  `homepage-design.test.mjs`), the local Pages build (21 pages,
+  `build-agent-web.py`, `verify-agent-site.py`, `verify-site-experience.py`),
+  `verify_translation_review_pins.py`, and the repository validators.
+- Real browser 1920 / 1440 / 1024 / 768 / 390: no horizontal overflow, the
+  hero and its stage inside the first screen at 1440x900 and 1024x900, the two
+  windows stacked at 390.
+- Mid-drag and lock frames, light and dark themes, Korean and RTL text flow.

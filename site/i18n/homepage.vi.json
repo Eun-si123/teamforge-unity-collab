@@ -5,13 +5,13 @@
   "htmlLang": "vi",
   "path": "vi/",
   "reviewedSources": {
-    "site/index.html": "009bd00df9fabba4323744103a36a17f1c59ce39",
+    "site/index.html": "443128385bf3d361461cf0c087484aadd03b764a",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
     "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
-    "site/theme-toggle.js": "0204b3149df59884837f202bef3355eca5d0dcf6"
+    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0"
   },
   "metadata": {
     "title": "TeamForge — Cộng tác thời gian thực · Unity Editor",
@@ -361,6 +361,22 @@
     {
       "source": ">Compatibility<",
       "target": ">Tương thích và yêu cầu<"
+    },
+    {
+      "source": ">Get started<",
+      "target": ">Bắt đầu<"
+    },
+    {
+      "source": ">Illustration · not Unity<",
+      "target": ">Minh họa · không phải Unity<"
+    },
+    {
+      "source": "aria-label=\"Pause the scene\"",
+      "target": "aria-label=\"Tạm dừng cảnh\""
+    },
+    {
+      "source": "data-play-label=\"Play the scene\"",
+      "target": "data-play-label=\"Phát cảnh\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"
