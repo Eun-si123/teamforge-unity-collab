@@ -181,12 +181,12 @@ function validateConfig(config) {
 
 function expandScenario(config, scenarioId, stack) {
   const scenario = config.scenarios[scenarioId];
-  if (!scenario) fail(`Unknown Test Lab scenario: ${scenarioId}`);
+  if (!Object.hasOwn(config.scenarios, scenarioId)) fail(`Unknown Test Lab scenario: ${scenarioId}`);
   if (stack.includes(scenarioId)) fail(`Test Lab include cycle: ${[...stack, scenarioId].join(" -> ")}`);
 
   const expanded = [];
   for (const includeId of scenario.includes ?? []) {
-    if (!config.scenarios[includeId]) fail(`Scenario ${scenarioId} includes unknown scenario ${includeId}.`);
+    if (!Object.hasOwn(config.scenarios, includeId)) fail(`Scenario ${scenarioId} includes unknown scenario ${includeId}.`);
     expanded.push(...expandScenario(config, includeId, [...stack, scenarioId]));
   }
   expanded.push(...scenario.steps.map((step) => ({ ...step, ownerScenario: scenarioId })));
@@ -199,6 +199,85 @@ function expandScenario(config, scenarioId, stack) {
   return expanded;
 }
 
+// Merge only shared declarations, not similarly named commands. The adjacent
+// edges in each expansion preserve that scenario's full order in the batch.
+function selectScenarios(config, requestedIds) {
+  const scenarioIds = [...new Set(requestedIds)];
+  const expansions = new Map(scenarioIds.map(id => [id, expandScenario(config, id, [])]));
+  if (requestedIds.length === 1) {
+    return {
+      scenarioId: scenarioIds[0], scenarioIds, steps: expansions.get(scenarioIds[0]),
+      description: config.scenarios[scenarioIds[0]].description,
+    };
+  }
+
+  const graph = new Map();
+  for (const [id, expanded] of expansions) {
+    let previous;
+    for (const step of expanded) {
+      const key = JSON.stringify([step.ownerScenario, step.id]);
+      if (!graph.has(key)) {
+        graph.set(key, { step: { ...step, requestedBy: [] }, after: new Set(), incoming: 0 });
+      }
+      const entry = graph.get(key);
+      entry.step.requestedBy.push(id);
+      if (previous && !previous.after.has(entry)) {
+        previous.after.add(entry);
+        entry.incoming += 1;
+      }
+      previous = entry;
+    }
+  }
+
+  const steps = [];
+  const pending = new Set(graph.values());
+  while (pending.size > 0) {
+    let next;
+    for (const entry of pending) {
+      if (entry.incoming === 0) {
+        next = entry;
+        break;
+      }
+    }
+    if (!next) {
+      fail(`Test Lab batch has conflicting step order for: ${scenarioIds.join(", ")}. Run them separately.`);
+    }
+    pending.delete(next);
+    steps.push(next.step);
+    for (const following of next.after) following.incoming -= 1;
+  }
+
+  const unmergedCommands = requestedIds.reduce((count, id) =>
+    count + expansions.get(id).filter(step => step.kind === "command").length, 0);
+  const commandCount = steps.filter(step => step.kind === "command").length;
+  return {
+    scenarioId: null, scenarioIds, steps, commandCount,
+    savedCommands: unmergedCommands - commandCount,
+    description: `Combined Test Lab scenarios: ${scenarioIds.join(", ")}`,
+  };
+}
+
+function selectedRequirements(config, scenarioIds) {
+  const requirements = new Set();
+  const seen = new Set();
+  function include(id) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const requirement of config.scenarios[id].requires ?? []) requirements.add(requirement);
+    for (const included of config.scenarios[id].includes ?? []) include(included);
+  }
+  scenarioIds.forEach(include);
+  return [...requirements];
+}
+
+function scenarioStatus(id, results) {
+  const relevant = results.filter(step => step.requestedBy.includes(id));
+  if (relevant.some(step => step.status === "failed")) return "failed";
+  if (relevant.some(step => step.kind === "command" && step.status === "not-run")) return "not-run";
+  if (relevant.some(step => step.status === "not-run")) return "incomplete";
+  return "passed";
+}
+
 function compactTimestamp(date = new Date()) {
   return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
@@ -207,27 +286,36 @@ function displayCommand(step) {
   return [step.command, ...step.args].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(" ");
 }
 
-function printPlan(config, scenarioId) {
-  const scenario = config.scenarios[scenarioId];
-  if (!scenario) fail(`Unknown Test Lab scenario: ${scenarioId}`);
-  const steps = expandScenario(config, scenarioId, []);
-  console.log(`Test Lab scenario: ${scenarioId}`);
-  console.log(scenario.description);
+function printPlan({ scenarioId, scenarioIds, description, steps, commandCount, savedCommands }, physical) {
+  const batch = scenarioId === null;
+  console.log(batch ? `Test Lab batch: ${scenarioIds.join(", ")}` : `Test Lab scenario: ${scenarioId}`);
+  console.log(description);
+  if (batch) {
+    console.log(`Command steps: ${commandCount} unique; ${savedCommands} duplicate invocation(s) avoided.`);
+    if (physical) console.log("This batch includes physical-field work: plan and doctor are available; run it separately.");
+  }
   console.log("");
   for (const [index, step] of steps.entries()) {
+    const name = batch ? `${step.ownerScenario}/${step.id}` : step.id;
     if (step.kind === "command") {
-      console.log(`${index + 1}. [command] ${step.id}: ${displayCommand(step)}`);
+      console.log(`${index + 1}. [command] ${name}: ${displayCommand(step)}`);
     } else {
-      console.log(`${index + 1}. [${step.kind}] ${step.id}: ${step.reference}`);
+      console.log(`${index + 1}. [${step.kind}] ${name}: ${step.reference}`);
       console.log(`   ${step.reason}`);
     }
+    if (batch) console.log(`   Requested by: ${step.requestedBy.join(", ")}`);
   }
   if (steps.length === 0) console.log("(no steps)");
 }
 
-async function runCommandStep(step, directory, keepLogs) {
+function printStepName(step) {
+  const label = step.requestedBy ? `${step.ownerScenario}/${step.id}` : step.id;
+  console.log(`\n=== ${label} ===`);
+}
+
+async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.log`) {
   const startedAt = new Date();
-  const logPath = path.join(directory, `${step.id}.log`);
+  const logPath = path.join(directory, logName);
   const writer = fs.createWriteStream(logPath, { encoding: "utf8", flags: "wx" });
   let writtenBytes = 0;
   let truncated = false;
@@ -250,7 +338,7 @@ async function runCommandStep(step, directory, keepLogs) {
     }
   }
 
-  console.log(`\n=== ${step.id} ===`);
+  printStepName(step);
   console.log(`$ ${displayCommand(step)}`);
 
   const result = await new Promise((resolve) => {
@@ -370,26 +458,26 @@ async function runCommandStep(step, directory, keepLogs) {
   };
 }
 
-async function runScenario(config, scenarioId, keepLogs) {
-  const scenario = config.scenarios[scenarioId];
-  if (!scenario) fail(`Unknown Test Lab scenario: ${scenarioId}`);
-  const steps = expandScenario(config, scenarioId, []);
+async function runScenario({ scenarioId, scenarioIds, description, steps }, keepLogs) {
+  const batch = scenarioId === null;
   const resultsRoot = path.join(repoRoot, "test-results", "test-lab");
   fs.mkdirSync(resultsRoot, { recursive: true });
   // Atomic unique directory prevents concurrent runs from sharing or overwriting evidence.
-  const directory = fs.mkdtempSync(path.join(resultsRoot, `${compactTimestamp()}-${scenarioId}-`));
+  const directory = fs.mkdtempSync(path.join(resultsRoot, `${compactTimestamp()}-${batch ? "batch" : scenarioId}-`));
 
   const startedAt = new Date();
   const results = [];
   let commandFailed = false;
   let incomplete = false;
 
-  for (const step of steps) {
+  for (const [index, step] of steps.entries()) {
+    const membership = batch ? { requestedBy: step.requestedBy } : {};
     if (commandFailed) {
       results.push({
         id: step.id,
         ownerScenario: step.ownerScenario,
         kind: step.kind,
+        ...membership,
         status: "not-run",
         reason: "A previous command step failed.",
       });
@@ -397,8 +485,9 @@ async function runScenario(config, scenarioId, keepLogs) {
     }
 
     if (step.kind === "command") {
-      const result = await runCommandStep(step, directory, keepLogs);
-      results.push(result);
+      const logName = batch ? `${index + 1}-${step.id}.log` : undefined;
+      const result = await runCommandStep(step, directory, keepLogs, logName);
+      results.push({ ...result, ...membership });
       if (result.status !== "passed") commandFailed = true;
       continue;
     }
@@ -408,11 +497,12 @@ async function runScenario(config, scenarioId, keepLogs) {
       id: step.id,
       ownerScenario: step.ownerScenario,
       kind: step.kind,
+      ...membership,
       status: "not-run",
       reference: step.reference,
       reason: step.reason,
     });
-    console.log(`\n=== ${step.id} ===`);
+    printStepName(step);
     console.log(`[${step.kind}] NOT RUN: ${step.reference}`);
     console.log(step.reason);
   }
@@ -422,7 +512,8 @@ async function runScenario(config, scenarioId, keepLogs) {
   const summary = {
     schemaVersion: 1,
     scenario: scenarioId,
-    description: scenario.description,
+    ...(batch ? { scenarios: scenarioIds.map(id => ({ id, status: scenarioStatus(id, results) })) } : {}),
+    description,
     status,
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
@@ -439,6 +530,9 @@ async function runScenario(config, scenarioId, keepLogs) {
   fs.writeFileSync(path.join(directory, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
 
   console.log(`\nTest Lab result: ${status.toUpperCase()}`);
+  if (batch) {
+    for (const scenario of summary.scenarios) console.log(`[${scenario.status.toUpperCase()}] ${scenario.id}`);
+  }
   console.log(`Evidence: ${path.relative(repoRoot, directory)}`);
   if (status === "incomplete") {
     console.log("External/manual evidence is still required. Test Lab intentionally does not convert those lanes into a PASS.");
@@ -452,63 +546,72 @@ function usage() {
   console.log("");
   console.log("Usage:");
   console.log("  node scripts/test-lab.mjs list");
-  console.log("  node scripts/test-lab.mjs plan <scenario>");
-  console.log("  node scripts/test-lab.mjs doctor <scenario> [--json] [--unity-root <path>] [--editor <path>]");
-  console.log("  node scripts/test-lab.mjs run <scenario> [--keep-logs]");
+  console.log("  node scripts/test-lab.mjs plan <scenario> [scenario...]");
+  console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
+  console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs]");
   console.log("  node scripts/test-lab.mjs validate");
 }
 
 const config = loadConfig();
 validateConfig(config);
 
-const [command = "", scenarioId = "", ...rest] = process.argv.slice(2);
+const [command = "", ...arguments_] = process.argv.slice(2);
 if (command === "validate") {
   console.log(`PASS Test Lab configuration (${Object.keys(config.scenarios).length} scenarios)`);
 } else if (command === "list") {
   for (const [id, scenario] of Object.entries(config.scenarios)) {
     console.log(`${id.padEnd(18)} ${scenario.description}`);
   }
-} else if (command === "plan") {
-  if (!scenarioId) fail("plan requires a scenario id.");
-  printPlan(config, scenarioId);
-} else if (command === "doctor") {
-  if (!scenarioId) fail("doctor requires a scenario id.");
-  const steps = expandScenario(config, scenarioId, []);
-  const unityRoots = [];
-  let editor;
-  let json = false;
-  for (let index = 0; index < rest.length; index += 1) {
-    const option = rest[index];
-    if (option === "--json") { json = true; continue; }
-    if (option !== "--unity-root" && option !== "--editor") fail(`Unknown Test Lab doctor option: ${option}`);
-    const value = rest[++index];
-    if (!value || value.startsWith("--")) fail(`${option} requires a path.`);
-    if (option === "--editor") editor = value;
-    else unityRoots.push(path.resolve(value));
+} else if (["plan", "doctor", "run"].includes(command)) {
+  const firstOption = arguments_.findIndex(arg => arg.startsWith("-"));
+  const scenarioIds = firstOption < 0 ? arguments_ : arguments_.slice(0, firstOption);
+  const options = firstOption < 0 ? [] : arguments_.slice(firstOption);
+  if (scenarioIds.length === 0) fail(`${command} requires a scenario id.`);
+  const selection = selectScenarios(config, scenarioIds);
+  const batch = selection.scenarioId === null;
+  const requirements = selectedRequirements(config, selection.scenarioIds);
+  const physical = requirements.includes("physical-field");
+
+  if (command === "plan") {
+    if (options.length > 0) fail(`Unknown Test Lab plan option(s): ${options.join(", ")}`);
+    printPlan(selection, physical);
+  } else if (command === "doctor") {
+    const unityRoots = [];
+    let editor;
+    let json = false;
+    for (let index = 0; index < options.length; index += 1) {
+      const option = options[index];
+      if (option === "--json") { json = true; continue; }
+      if (option !== "--unity-root" && option !== "--editor") fail(`Unknown Test Lab doctor option: ${option}`);
+      const value = options[++index];
+      if (!value || value.startsWith("--")) fail(`${option} requires a path.`);
+      if (option === "--editor") editor = value;
+      else unityRoots.push(path.resolve(value));
+    }
+    const report = inspectEnvironment({
+      repoRoot, scenario: selection.scenarioId, steps: selection.steps, requirements,
+      unityRoots: unityRoots.length ? unityRoots : undefined, editor,
+    });
+    if (batch) report.scenarios = selection.scenarioIds;
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else {
+      const label = batch ? selection.scenarioIds.join(", ") : selection.scenarioId;
+      console.log(`Test Lab preflight: ${report.status.toUpperCase()} (${label}; tests NOT RUN)`);
+      for (const check of report.checks) console.log(`[${check.status}] ${check.id}: ${check.detail}`);
+      for (const candidate of report.unity.editors) console.log(`[discovered; version unverified] Unity ${candidate.versionHint ?? "unknown"}: ${candidate.path}`);
+      for (const issue of report.unity.issues) console.log(`[discovery warning] ${issue.code}: ${issue.message}`);
+      for (const external of report.external) console.log(`[NOT RUN] ${external.id}: ${external.reference}`);
+      for (const limitation of report.limitations) console.log(limitation);
+    }
+    process.exitCode = report.status === "ready" ? 0 : 2;
+  } else {
+    const unknown = options.filter(arg => arg !== "--keep-logs");
+    if (unknown.length > 0) fail(`Unknown Test Lab option(s): ${unknown.join(", ")}`);
+    if (batch && physical) {
+      fail("Test Lab batch run cannot include physical-field scenarios. Plan the batch or run a field scenario separately.");
+    }
+    await runScenario(selection, options.includes("--keep-logs"));
   }
-  const requirements = new Set();
-  function includeRequirements(id) {
-    for (const requirement of config.scenarios[id].requires ?? []) requirements.add(requirement);
-    for (const included of config.scenarios[id].includes ?? []) includeRequirements(included);
-  }
-  includeRequirements(scenarioId);
-  const report = inspectEnvironment({ repoRoot, scenario: scenarioId, steps, requirements: [...requirements],
-    unityRoots: unityRoots.length ? unityRoots : undefined, editor });
-  if (json) console.log(JSON.stringify(report, null, 2));
-  else {
-    console.log(`Test Lab preflight: ${report.status.toUpperCase()} (${scenarioId}; tests NOT RUN)`);
-    for (const check of report.checks) console.log(`[${check.status}] ${check.id}: ${check.detail}`);
-    for (const candidate of report.unity.editors) console.log(`[discovered; version unverified] Unity ${candidate.versionHint ?? "unknown"}: ${candidate.path}`);
-    for (const issue of report.unity.issues) console.log(`[discovery warning] ${issue.code}: ${issue.message}`);
-    for (const external of report.external) console.log(`[NOT RUN] ${external.id}: ${external.reference}`);
-    for (const limitation of report.limitations) console.log(limitation);
-  }
-  process.exitCode = report.status === "ready" ? 0 : 2;
-} else if (command === "run") {
-  if (!scenarioId) fail("run requires a scenario id.");
-  const unknown = rest.filter((arg) => arg !== "--keep-logs");
-  if (unknown.length > 0) fail(`Unknown Test Lab option(s): ${unknown.join(", ")}`);
-  await runScenario(config, scenarioId, rest.includes("--keep-logs"));
 } else {
   usage();
   process.exitCode = command ? 1 : 0;

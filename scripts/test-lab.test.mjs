@@ -89,12 +89,15 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     copyFileSync(new URL("./test-lab-environment.mjs", import.meta.url), path.join(root, "scripts", "test-lab-environment.mjs"));
     copyFileSync(new URL("./test-lab-command.mjs", import.meta.url), path.join(root, "scripts", "test-lab-command.mjs"));
     writeFileSync(path.join(root, "test-lab.json"), JSON.stringify({ schemaVersion: 1, scenarios }));
+    copyFileSync(new URL("../release-contract.json", import.meta.url), path.join(root, "release-contract.json"));
+    writeFileSync(path.join(root, "field-evidence.md"), "Synthetic fixture reference.\n");
+    const scenarioArgs = Array.isArray(scenarioId) ? scenarioId : scenarioId ? [scenarioId] : [];
     const nodeArgs = [];
     if (preload) {
       writeFileSync(path.join(root, "preload.mjs"), preload);
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
-    const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...(scenarioId ? [scenarioId] : []), ...(keepLogs ? ["--keep-logs"] : [])], {
+    const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...scenarioArgs, ...(keepLogs ? ["--keep-logs"] : [])], {
       cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
     });
     // A fixture runner can die after creating its evidence directory but
@@ -110,7 +113,7 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     const logs = summary ? summary.steps.filter((step) => step.logFile).map((step) =>
       readFileSync(path.join(resultDir, folders[0], step.logFile), "utf8")) : [];
     const fixtureResult = { ...result, summary, logs };
-    onResult?.(fixtureResult);
+    onResult?.(fixtureResult, root);
     return fixtureResult;
   } finally {
     removeFixtureRoot(root);
@@ -605,4 +608,168 @@ test("timeout followed by interrupt uses a single cleanup deadline", {skip:proce
   assert.equal(result.summary?.steps[0].interruptedSignal,"SIGINT");
   assert.equal(result.summary?.steps[1].status,"not-run");
   assert.equal((result.stdout.match(/fixture-cleanup-timer/g)||[]).length,1);
+});
+
+function batchCommand(id, script = "process.exit(0)") {
+  return { id, kind: "command", command: process.execPath, args: ["-e", script] };
+}
+
+function batchScenario(id, steps, extra = {}) {
+  return { description: `Batch fixture: ${id}`, steps, ...extra };
+}
+
+function noFixtureEvidence(result, root) {
+  assert.equal(result.summary, null);
+  assert.equal(existsSync(path.join(root, "test-results")), false);
+  assert.equal(existsSync(path.join(root, "started")), false);
+}
+
+test("Test Lab batch preserves each scenario order and runs inherited shared steps once", () => {
+  const stage = (id) => batchScenario(id, [
+    batchCommand(id, `require('node:fs').appendFileSync('order.txt', '${id}\\n')`),
+  ]);
+  const scenarios = {
+    prepare: stage("prepare"),
+    common: stage("common"),
+    finish: stage("finish"),
+    trail: batchScenario("trail", [], { includes: ["common", "finish"] }),
+    lead: batchScenario("lead", [], { includes: ["prepare", "common"] }),
+  };
+  const result = executeFixture(scenarios, "run", ["trail", "lead"], {
+    onResult: (_, root) => {
+      assert.equal(readFileSync(path.join(root, "order.txt"), "utf8"), "prepare\ncommon\nfinish\n");
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.scenario, null);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "trail", status: "passed" }, { id: "lead", status: "passed" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, ownerScenario, requestedBy }) => [id, ownerScenario, requestedBy]), [
+    ["prepare", "prepare", ["lead"]],
+    ["common", "common", ["trail", "lead"]],
+    ["finish", "finish", ["trail"]],
+  ]);
+});
+
+test("Test Lab batch keeps independently declared same-ID commands and their separate logs", () => {
+  const step = batchCommand("common", "console.log('separate invocation')");
+  const scenarios = {
+    alpha: batchScenario("alpha", [step]), beta: batchScenario("beta", [step]),
+  };
+  const result = executeFixture(scenarios, "run", ["alpha", "beta"], { keepLogs: true });
+  assert.equal(result.status, 0, result.stderr);
+  const steps = result.summary.steps;
+  assert.deepEqual(steps.map(({ id, ownerScenario, requestedBy }) => [id, ownerScenario, requestedBy]), [
+    ["common", "alpha", ["alpha"]], ["common", "beta", ["beta"]],
+  ]);
+  assert.equal(new Set(steps.map(({ logFile }) => logFile)).size, 2);
+  assert.deepEqual(result.logs.map((line) => line.trim()), ["separate invocation", "separate invocation"]);
+});
+
+test("Test Lab batch plan reports deduplication and never launches a scheduled command", () => {
+  const scenarios = {
+    basic: batchScenario("basic", [batchCommand("noop", "require('node:fs').writeFileSync('started', '')")]),
+    aggregate: batchScenario("aggregate", [], { includes: ["basic"] }),
+  };
+  const result = executeFixture(scenarios, "plan", ["basic", "aggregate"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1 unique; 1 duplicate invocation/);
+  assert.equal((result.stdout.match(/\[command\]/g) ?? []).length, 1);
+
+  const invalid = executeFixture(scenarios, "run", ["basic", "missing"], { onResult: noFixtureEvidence });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Unknown Test Lab scenario: missing/);
+});
+
+test("Test Lab batch rejects conflicting precedence before launch or evidence", () => {
+  const marked = "require('node:fs').writeFileSync('started', '')";
+  const scenarios = {
+    one: batchScenario("one", [batchCommand("step-one", marked)]),
+    two: batchScenario("two", [batchCommand("step-two", marked)]),
+    forward: batchScenario("forward", [], { includes: ["one", "two"] }),
+    reverse: batchScenario("reverse", [], { includes: ["two", "one"] }),
+  };
+  for (const action of ["plan", "run"]) {
+    const result = executeFixture(scenarios, action, ["forward", "reverse"], { onResult: noFixtureEvidence });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /conflicting step order/i);
+  }
+});
+
+test("Test Lab batch fail-fast receipt attributes failure only to scenarios sharing that step", () => {
+  const scenarios = {
+    complete: batchScenario("complete", [batchCommand("ready")]),
+    boom: batchScenario("boom", [batchCommand("break", "console.log('expected failure');process.exit(7)")]),
+    shared: batchScenario("shared", [batchCommand("later", "require('node:fs').writeFileSync('started', '')")], {
+      includes: ["boom"],
+    }),
+    unrelated: batchScenario("unrelated", [batchCommand("unrelated", "require('node:fs').writeFileSync('started', '')")]),
+  };
+  const result = executeFixture(scenarios, "run", ["complete", "boom", "shared", "unrelated"], {
+    onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "complete", status: "passed" }, { id: "boom", status: "failed" },
+    { id: "shared", status: "failed" }, { id: "unrelated", status: "not-run" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, status }) => [id, status]), [
+    ["ready", "passed"], ["break", "failed"], ["later", "not-run"], ["unrelated", "not-run"],
+  ]);
+  assert.equal(result.summary.steps[1].exitCode, 7);
+  assert.deepEqual(result.summary.steps[1].requestedBy, ["boom", "shared"]);
+  assert.deepEqual(result.logs.map((log) => log.trim()), ["expected failure"]);
+});
+
+test("Test Lab batch keeps external and manual evidence incomplete; doctor never runs steps", () => {
+  const scenarios = {
+    local: batchScenario("local", [batchCommand("check")]),
+    external: batchScenario("external", [{
+      id: "external", kind: "external", reference: "field-evidence.md", reason: "Requires external evidence.",
+    }], { includes: ["local"] }),
+    manual: batchScenario("manual", [{
+      id: "manual", kind: "manual", reference: "field-evidence.md", reason: "Requires manual evidence.",
+    }]),
+  };
+  const result = executeFixture(scenarios, "run", ["local", "external", "manual"]);
+  assert.equal(result.status, 2);
+  assert.equal(result.summary.status, "incomplete");
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "local", status: "passed" }, { id: "external", status: "incomplete" }, { id: "manual", status: "incomplete" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, status }) => [id, status]), [
+    ["check", "passed"], ["external", "not-run"], ["manual", "not-run"],
+  ]);
+  const doctor = executeFixture(scenarios, "doctor", ["local", "external", "manual", "--json"], {
+    onResult: noFixtureEvidence,
+  });
+  assert.equal(doctor.status, 2);
+  const report = JSON.parse(doctor.stdout);
+  assert.deepEqual(report.scenarios, ["local", "external", "manual"]);
+  assert.equal(report.testsExecuted, false);
+  assert.deepEqual(report.external.map(({ id, status }) => [id, status]), [
+    ["external", "not-run"], ["manual", "not-run"],
+  ]);
+});
+
+test("Test Lab rejects a batch containing an inherited physical-field requirement before any execution", () => {
+  const scenarios = {
+    local: batchScenario("local", [batchCommand("noop", "require('node:fs').writeFileSync('started', '')")]),
+    field: batchScenario("field", [batchCommand("field-probe", "require('node:fs').writeFileSync('started', '')")], {
+      requires: ["physical-field"],
+    }),
+    parent: batchScenario("parent", [], { includes: ["field"] }),
+  };
+  const result = executeFixture(scenarios, "run", ["local", "parent"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /physical-field/i);
+  const plan = executeFixture(scenarios, "plan", ["local", "parent"], { onResult: noFixtureEvidence });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /field-probe/);
+  const doctor = executeFixture(scenarios, "doctor", ["local", "parent", "--json"], { onResult: noFixtureEvidence });
+  assert.equal(doctor.status, 2);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.testsExecuted, false);
+  assert.ok(report.checks.some(({ id, status }) => id === "physical-field-setup" && status === "unverified"));
 });
