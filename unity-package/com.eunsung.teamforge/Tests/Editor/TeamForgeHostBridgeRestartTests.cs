@@ -157,6 +157,62 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("")]
+        [TestCase("write")]
+        [TestCase("flush")]
+        public void EditorShutdownAttemptsToCloseInputEvenWhenStopWriteOrFlushFails(string failedStage)
+        {
+            const string message = "{\"requestId\":\"fixture-stop\",\"operation\":\"stop\",\"arguments\":{}}";
+            var method = Host.GetMethod("WriteAndCloseEditorShutdownInput", HostMembers);
+            Assert.That(method, Is.Not.Null);
+            var input = new RecordingShutdownInput(failedStage);
+
+            if (failedStage.Length == 0)
+            {
+                method.Invoke(null, new object[] { input, message });
+            }
+            else
+            {
+                var failure = Assert.Throws<TargetInvocationException>(() =>
+                    method.Invoke(null, new object[] { input, message }));
+                Assert.That(failure.InnerException, Is.TypeOf<IOException>());
+            }
+
+            Assert.That(input.WrittenLine, Is.EqualTo(failedStage == "write" ? null : message));
+            Assert.That(input.FlushCount, Is.EqualTo(failedStage == "write" ? 0 : 1));
+            Assert.That(input.CloseCount, Is.EqualTo(1));
+        }
+
+        private sealed class RecordingShutdownInput : StringWriter
+        {
+            private readonly string _failedStage;
+            internal string WrittenLine { get; private set; }
+            internal int FlushCount { get; private set; }
+            internal int CloseCount { get; private set; }
+
+            internal RecordingShutdownInput(string failedStage) { _failedStage = failedStage; }
+
+            public override void WriteLine(string value)
+            {
+                if (_failedStage == "write") throw new IOException("Fixture write failure.");
+                WrittenLine = value;
+                base.WriteLine(value);
+            }
+
+            public override void Flush()
+            {
+                FlushCount++;
+                if (_failedStage == "flush") throw new IOException("Fixture flush failure.");
+                base.Flush();
+            }
+
+            public override void Close()
+            {
+                CloseCount++;
+                base.Close();
+            }
+        }
+
         private static Task RequestFixtureStopAsync()
         {
             var argumentsType = Host.GetNestedType("Arguments", BindingFlags.NonPublic);
