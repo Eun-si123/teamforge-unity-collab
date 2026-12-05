@@ -194,8 +194,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var projectRoot = Directory.GetParent(Application.dataPath).FullName;
-            var fullPath = Path.GetFullPath(Path.Combine(projectRoot, expectedPath));
+            var fullPath = ResolveSavedReconnectScenePath(Application.dataPath, expectedPath);
             if (!File.Exists(fullPath))
             {
                 error =
@@ -278,5 +277,11 @@ namespace EunSung.TeamForge
                 return false;
             }
         }
+        private static string ResolveSavedReconnectScenePath(string projectAssetsPath, string relativeScenePath)
+        {
+            var projectRoot = Directory.GetParent(projectAssetsPath).FullName;
+            return Path.GetFullPath(Path.Combine(projectRoot, relativeScenePath));
+        }
+
     }
 }

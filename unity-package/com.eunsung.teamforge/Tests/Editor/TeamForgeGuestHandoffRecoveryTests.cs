@@ -76,7 +76,21 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [NonParallelizable]
+        public void SavedReconnectScenePathUsesTheSuppliedProjectInsteadOfProcessDirectory()
+        {
+            var resolve = typeof(TeamForgeVerifiedGuestReconnect).GetMethod(
+                "ResolveSavedReconnectScenePath",
+                StaticNonPublic);
+            Assert.That(resolve, Is.Not.Null);
+
+            var projectRoot = Path.Combine(Path.GetTempPath(), "TeamForge Reconnect " + Guid.NewGuid().ToString("N"));
+            var relativeScene = "Assets/Scenes/Shared Scene.unity";
+            var resolved = (string)resolve.Invoke(null, new object[] { Path.Combine(projectRoot, "Assets"), relativeScene });
+
+            Assert.That(resolved, Is.EqualTo(Path.GetFullPath(Path.Combine(projectRoot, relativeScene))));
+        }
+
+        [Test]
         public void VerifiedReconnectAllowsSavedSceneHashChangeButNormalJoinRemainsStrict()
         {
             var previous = SceneManager.GetActiveScene();
@@ -115,21 +129,7 @@ namespace EunSung.TeamForge.Tests
                     StaticNonPublic);
                 Assert.That(reconnectValidator, Is.Not.Null);
                 var reconnectArgs = new object[] { expected, false, null };
-                // The Unity project and an Editor process's working directory need not agree.
-                var oldWorkingDirectory = Directory.GetCurrentDirectory();
-                var foreignWorkingDirectory = Path.Combine(Path.GetTempPath(), "TeamForgeReconnectCwd-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(foreignWorkingDirectory);
-                bool reconnectAccepted;
-                try
-                {
-                    Directory.SetCurrentDirectory(foreignWorkingDirectory);
-                    reconnectAccepted = (bool)reconnectValidator.Invoke(null, reconnectArgs);
-                }
-                finally
-                {
-                    Directory.SetCurrentDirectory(oldWorkingDirectory);
-                    Directory.Delete(foreignWorkingDirectory);
-                }
+                var reconnectAccepted = (bool)reconnectValidator.Invoke(null, reconnectArgs);
                 Assert.That(reconnectAccepted, Is.True, reconnectArgs[2] as string);
 
                 var strictAccepted = TeamForgeBaselineFingerprint.TryValidateLocalScene(
