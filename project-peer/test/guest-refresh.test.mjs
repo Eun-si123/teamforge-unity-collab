@@ -14,6 +14,7 @@ import path from "node:path";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { CoordinatorClient, descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
+import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
 import { readGuestTrustPin } from "../src/guest-trust.mjs";
@@ -940,4 +941,100 @@ test("failed rev2 transfer retains failure staging and preserves verified rev1 A
     for (const seed of seeds) await seed.stop();
     await cleanup(root);
   }
+});
+
+test("first Guest retains signed revision identity after live Coordinator advances mid-transfer", { timeout: 20000 }, async t => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const seeds = [];
+  const receivers = [];
+  let advance;
+  t.after(async () => {
+    for (const receiver of receivers) receiver.cancel();
+    await advance?.catch(() => {});
+    for (const seed of seeds.reverse()) await seed.stop();
+    await server.stop();
+    await cleanup(root);
+  });
+  const endpoint = await server.start();
+  const serverAddress = `http://127.0.0.1:${endpoint.port}`;
+  const realtimePath = endpoint.wsPath;
+  const sessionId = "revision-after-first-chunk";
+  const host = await createHost(root);
+  await writeFile(path.join(host.sourceRoot, "Assets", "Stable.bin"), Buffer.alloc(65536, 42));
+  const publishLive = async revision => {
+    const publication = await publish(host, revision, `revision ${revision}\n`);
+    seeds.push(await host.engine.startSeed({ publication, sessionId, publish: true,
+      coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId,
+        userId: `host-${revision}`, userName: "Host" } }));
+    return publication;
+  };
+  const first = await publishLive(1);
+  const { bootstrapInvite } = signedSessionInvite(first, sessionId, serverAddress, realtimePath);
+  const managedRoot = path.join(root, "Projects");
+  const options = { invite: JSON.stringify(bootstrapInvite), managedRoot, stateRoot: path.join(root, "State"), reviewProjectUpdate: true };
+  let coordinator;
+  let firstProgress;
+  const receiver = new TeamForgeGuestOrchestrator({
+    coordinatorFactory(options) { return coordinator = new CoordinatorClient(options); },
+    engineFactory(root) {
+      const engine = new ProjectPeerEngine({ managedRoot: root });
+      const sync = engine.syncFromSnapshot.bind(engine);
+      engine.syncFromSnapshot = options => sync({ ...options, maxConcurrency: 1, onProgress(progress) {
+        options.onProgress?.(progress);
+        if (progress.transferredChunks === 1 && !advance) {
+          firstProgress = progress;
+          advance = Promise.all([
+            once(coordinator, "project_baseline_changed", {signal: AbortSignal.timeout(7000)}), publishLive(2),
+          ]).then(([[message], publication]) => {
+            assert.equal(message.baseline.descriptorHash, publication.descriptor.descriptorHash);
+            return publication;
+          });
+          void advance.catch(() => {});
+        }
+      } });
+      return engine;
+    }
+  });
+  receivers.push(receiver);
+  const chunk = DirectTransferClient.prototype.chunk;
+  const requests = [];
+  t.mock.method(DirectTransferClient.prototype, "chunk", async function (...args) {
+    const seedIndex = seeds.findIndex(seed => seed.transferToken === this.transferToken);
+    const revision = ["A", "B"][seedIndex] ?? "unexpected seed";
+    requests.push(revision);
+    if (advance && revision === "A") await advance;
+    return chunk.apply(this, args);
+  });
+  function approve(orchestrator, observed = []) {
+    orchestrator.on("guestEvent", event => {
+      if (event.event === "trust") {
+        observed.push(event.baselineRevision);
+        orchestrator.trust({ challengeId: event.challengeId, approved: true });
+      }
+    });
+  }
+  const seen = [];
+  approve(receiver, seen);
+  await assert.rejects(receiver.start(options), { code: "project_update_stale" });
+  assert.ok(firstProgress);
+  const second = await advance;
+  assert.deepEqual(seen, [1]);
+  assert.ok(requests.length >= 2);
+  assert.ok(requests.every(revision => revision === "A"));
+  const boundary = requests.length;
+  const projectRoot = path.join(managedRoot, host.projectUuid);
+  await assert.rejects(access(path.join(projectRoot, "metadata", "current.json")), { code: "ENOENT" });
+  assert.deepEqual(await readdir(path.join(projectRoot, "active")), []);
+  const retry = new TeamForgeGuestOrchestrator();
+  receivers.push(retry);
+  approve(retry);
+  const result = await retry.start(options);
+  assert.ok(requests.slice(boundary).includes("B"));
+  assert.ok(requests.slice(boundary).every(revision => revision === "B"));
+  const handoff = JSON.parse(await readFile(result.handoffPath, "utf8"));
+  assert.equal(result.baselineRevision, 2);
+  assert.equal(handoff.descriptorHash, second.descriptor.descriptorHash);
+  assert.equal(handoff.manifestHash, second.manifest.manifestHash);
+  assert.equal(await readFile(path.join(result.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
 });

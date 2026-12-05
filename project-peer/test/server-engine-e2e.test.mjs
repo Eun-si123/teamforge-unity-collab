@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import path from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { connect as tcpConnect } from "node:net";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
+import { TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
+import { createInvite } from "../src/invite.mjs";
 import { ChunkStore } from "../src/content-store.mjs";
 import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
@@ -24,6 +28,94 @@ function connection(serverAddress, realtimePath, projectId, suffix) {
     sessionId: "editors",
   };
 }
+
+function tcpEndpoint(endpoint) {
+  const { hostname, port } = new URL(endpoint);
+  return new Promise((resolve, reject) => {
+    const connection = tcpConnect({ host: hostname, port: Number(port) });
+    connection.once("connect", () => { connection.destroy(); resolve(); });
+    connection.once("error", reject);
+    connection.setTimeout(2_000, () => { connection.destroy(); reject(new Error("Endpoint probe timed out")); });
+  });
+}
+
+async function matchingEvent(emitter, name, predicate, signal) {
+  for await (const [event] of on(emitter, name, { signal })) {
+    if (predicate(event)) return event;
+  }
+}
+
+test("Guest activation refusal withdraws its relay from a live Coordinator", { timeout: 20_000 }, async (t) => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+  let seed;
+  let observer;
+  let guest;
+  const events = new AbortController();
+  try {
+    const { port, wsPath } = await server.start();
+    const projectId = "activation-refusal";
+    const peer = (suffix) => connection(`http://127.0.0.1:${port}`, wsPath, projectId, suffix);
+    const sourceRoot = path.join(root, "source");
+    await createUnityProject(sourceRoot, { dependencies: { "com.eunsung.teamforge": "0.5.1" } });
+    const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+    const publication = await host.preparePublication({ projectRoot: sourceRoot, projectId, baselineRevision: 1 });
+    seed = await host.startSeed({
+      publication, sessionId: "editors", coordinatorOptions: peer("host"), publish: true,
+    });
+    observer = new CoordinatorClient(peer("observer"));
+    const initial = await observer.connect();
+    assert.deepEqual(initial.peers.map(row => row.connectionId), [seed.coordinator.connectionId]);
+
+    const invite = createInvite({
+      ...peer("guest"), projectUuid: publication.descriptor.projectUuid, ownerIdentity: publication.ownerIdentity,
+    });
+    const managedRoot = path.join(root, "guest");
+    const projectRoot = path.join(managedRoot, publication.descriptor.projectUuid);
+    const candidate = path.join(projectRoot, "active", `1-${publication.manifest.manifestHash.slice(0, 12)}`);
+    const marker = path.join(candidate, "existing-local-file.txt");
+    guest = new TeamForgeGuestOrchestrator();
+    const signal = AbortSignal.any([t.signal, events.signal, AbortSignal.timeout(12_000)]);
+    const complete = (message) => message.peer.completeBaseline &&
+      message.peer.connectionId !== seed.coordinator.connectionId;
+    const visible = Promise.race(["project_peer_joined", "project_peer_updated"].map(
+      name => matchingEvent(observer, name, complete, signal),
+    )).then(message => message.peer);
+    guest.on("guestEvent", (event) => {
+      if (event.event === "progress" && event.state === "Activating") {
+        mkdirSync(candidate);
+        writeFileSync(marker, "existing local file");
+      }
+    });
+    const trust = matchingEvent(guest, "guestEvent", event => event.event === "trust", signal)
+      .then(event => event.challengeId);
+    const receive = guest.start({ invite: JSON.stringify(invite), managedRoot, stateRoot: path.join(root, "state") });
+    const rejected = assert.rejects(receive, { code: "active_revision_exists" });
+    const [relay, challengeId] = await Promise.race([
+      Promise.all([visible, trust]),
+      rejected.then(() => assert.fail("receive rejected before the relay was observed")),
+    ]);
+    await tcpEndpoint(relay.endpoint);
+    const departed = matchingEvent(observer, "project_peer_left",
+      message => message.peer.connectionId === relay.connectionId, signal);
+    guest.trust({ challengeId, approved: true });
+    const [event] = await Promise.all([departed, rejected]);
+    assert.equal(event.peer.connectionId, relay.connectionId);
+    assert(!observer.snapshot.peers.some(row => row.connectionId === relay.connectionId));
+    await assert.rejects(tcpEndpoint(relay.endpoint), { code: "ECONNREFUSED" });
+    assert(observer.snapshot.peers.some(row => row.connectionId === seed.coordinator.connectionId));
+    await tcpEndpoint(seed.endpoint);
+    assert.equal(await readFile(marker, "utf8"), "existing local file");
+    await assert.rejects(readFile(path.join(projectRoot, "metadata", "current.json")), { code: "ENOENT" });
+  } finally {
+    events.abort();
+    guest?.cancel();
+    observer?.close();
+    await seed?.stop();
+    await server.stop();
+    await cleanup(root);
+  }
+});
 
 for (const duringTransfer of [false, true]) {
   const timing = duringTransfer ? "after the first verified chunk" : "before downloading";
