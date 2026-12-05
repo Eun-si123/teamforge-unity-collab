@@ -76,6 +76,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        [NonParallelizable]
         public void VerifiedReconnectAllowsSavedSceneHashChangeButNormalJoinRemainsStrict()
         {
             var previous = SceneManager.GetActiveScene();
@@ -114,7 +115,21 @@ namespace EunSung.TeamForge.Tests
                     StaticNonPublic);
                 Assert.That(reconnectValidator, Is.Not.Null);
                 var reconnectArgs = new object[] { expected, false, null };
-                var reconnectAccepted = (bool)reconnectValidator.Invoke(null, reconnectArgs);
+                // The Unity project and an Editor process's working directory need not agree.
+                var oldWorkingDirectory = Directory.GetCurrentDirectory();
+                var foreignWorkingDirectory = Path.Combine(Path.GetTempPath(), "TeamForgeReconnectCwd-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(foreignWorkingDirectory);
+                bool reconnectAccepted;
+                try
+                {
+                    Directory.SetCurrentDirectory(foreignWorkingDirectory);
+                    reconnectAccepted = (bool)reconnectValidator.Invoke(null, reconnectArgs);
+                }
+                finally
+                {
+                    Directory.SetCurrentDirectory(oldWorkingDirectory);
+                    Directory.Delete(foreignWorkingDirectory);
+                }
                 Assert.That(reconnectAccepted, Is.True, reconnectArgs[2] as string);
 
                 var strictAccepted = TeamForgeBaselineFingerprint.TryValidateLocalScene(

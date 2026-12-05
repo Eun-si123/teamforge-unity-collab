@@ -194,7 +194,8 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), expectedPath));
+            var projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            var fullPath = Path.GetFullPath(Path.Combine(projectRoot, expectedPath));
             if (!File.Exists(fullPath))
             {
                 error =
