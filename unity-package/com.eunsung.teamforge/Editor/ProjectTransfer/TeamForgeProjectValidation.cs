@@ -7,6 +7,8 @@ namespace EunSung.TeamForge
 {
     public static class TeamForgeProjectValidation
     {
+        // Match the Project Peer and Coordinator JSON revision range.
+        private const long MaximumBaselineRevision = 9007199254740991L;
         private const long MaximumUnixMilliseconds = 253402300799999;
         private const long MaximumChunkCount = 10000000;
         private static readonly Regex Unity60003Version = new Regex(
@@ -541,11 +543,17 @@ namespace EunSung.TeamForge
         private static bool TryValidateRevision(long revision, bool allowUnpublished, out string error)
         {
             var minimum = allowUnpublished ? 0 : 1;
-            if (revision < minimum || revision > long.MaxValue - 1)
+            if (revision < minimum)
             {
                 error = allowUnpublished
                     ? "Baseline revision must be zero or a positive integer."
                     : "Baseline revision must be a positive integer.";
+                return false;
+            }
+
+            if (revision > MaximumBaselineRevision)
+            {
+                error = "Baseline revision exceeds the maximum safe integer.";
                 return false;
             }
 
