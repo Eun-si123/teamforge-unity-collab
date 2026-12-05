@@ -257,13 +257,18 @@ async function validateManagedEntries(destination, entries, expectedProject) {
     if ((isTarget && !matchesExpectedId) || (!isTarget && matchesExpectedId)) {
       fail("invite_conflict", "The signed invite conflicts with a stored TeamForge Project identity.");
     }
-    if (metadata.productVersion !== PRODUCT_VERSION) {
-      if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is incompatible.");
-      if (!expectedProject) fail("destination_contains_unmanaged_content", "A managed Project identity is incompatible.");
+    const incompatible = metadata.productVersion !== PRODUCT_VERSION;
+    if (incompatible || !Number.isSafeInteger(metadata.createdAtUnixMs)) {
+      if (isTarget) fail("invalid_project_metadata", incompatible
+        ? "The requested TeamForge Project identity is incompatible."
+        : "The requested TeamForge Project identity is damaged. Restore it from a verified backup.");
+      if (!expectedProject) fail("destination_contains_unmanaged_content", incompatible
+        ? "A managed Project identity is incompatible."
+        : "A managed Project identity is damaged.");
       unreadableSibling = true;
       continue;
     }
-    if (isTarget && Number.isSafeInteger(metadata.createdAtUnixMs)) verifiedTarget = true;
+    if (isTarget) verifiedTarget = true;
     projects.push({ projectId: metadata.projectId, projectUuid: metadata.projectUuid });
   }
   // An unreadable sibling can conceal a conflicting ID. Only an existing
