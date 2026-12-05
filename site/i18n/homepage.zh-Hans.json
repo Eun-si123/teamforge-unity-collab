@@ -5,12 +5,12 @@
   "htmlLang": "zh-Hans",
   "path": "zh-hans/",
   "reviewedSources": {
-    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
     "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
-    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0",
+    "site/theme-toggle.js": "6edade3c9953dc038501410f89bade5402689fb1",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599"
   },
   "metadata": {
@@ -69,10 +69,6 @@
       "target": "> 将协作者连接到 Unity Editor 中。在版本控制提交之间共享支持的 Scene 编辑，了解谁正在工作，并协调编辑所有权。<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">体验协作<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">浏览文档 <"
     },
@@ -81,52 +77,8 @@
       "target": ">开源 · AGPLv3 · 可运行的原型<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / 交互示意<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">同一个 Scene，两个视角。<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">在 Editor A 中移动 Cube，再试试锁定，观察 Editor B 的变化。这是浏览器示意，并非 Unity。<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">已选择 Cube<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">移动 Cube +1<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">锁定对象<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">重置演示<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">两个 Editor 共享相同位置。锁定会将编辑所有权交给 Editor A。<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">打开 3D 示意<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">上方的轻量控件无需 WebGL 也能使用。<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">JavaScript 已关闭。示意图展示两个 Editor 共享一个 Cube。请观看下方的真实开发录像。<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / 真实 Unity 录像<"
+      "source": ">Actual Unity capture<",
+      "target": ">真实 Unity 录像<"
     },
     {
       "source": ">The working prototype.<",
@@ -145,10 +97,6 @@
       "target": ">TeamForge 开发录像：两个 Unity Editor 实时共享更改。<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">开发录像 · 两个已连接的 Unity Editor <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">打开视频 ↗<"
     },
@@ -157,8 +105,8 @@
       "target": ">查看原始录像<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / 特定工作流<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / 特定工作流<"
     },
     {
       "source": ">Shared context.<",
@@ -209,8 +157,8 @@
       "target": ">通过签名邀请和经验证的直接项目传输准备加入。互联网可达性需要配置。<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / 提交之间<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / 提交之间<"
     },
     {
       "source": ">Keep your history.<",
@@ -341,16 +289,8 @@
       "target": "aria-label=\"主导航\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"实时协作示意\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"两个 Unity Editor 实时共享更改的 TeamForge 演示\""
-    },
-    {
-      "source": ">Try Editor B<",
-      "target": ">尝试 Editor B<"
     },
     {
       "source": ">Compatibility<",
@@ -359,30 +299,9 @@
     {
       "source": ">Get started<",
       "target": ">开始使用<"
-    },
-    {
-      "source": ">Illustration · not Unity<",
-      "target": ">示意图 · 并非 Unity<"
-    },
-    {
-      "source": "aria-label=\"Pause the scene\"",
-      "target": "aria-label=\"暂停场景\""
-    },
-    {
-      "source": "data-play-label=\"Play the scene\"",
-      "target": "data-play-label=\"播放场景\""
-    },
-    {
-      "source": ">Drag the Cube or use the position slider.<",
-      "target": ">拖动 Cube，或使用位置滑块。<"
-    },
-    {
-      "source": "aria-label=\"Cube position\"",
-      "target": "aria-label=\"Cube 位置\""
     }
   ],
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."

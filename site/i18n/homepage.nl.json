@@ -5,13 +5,13 @@
   "htmlLang": "nl",
   "path": "nl/",
   "reviewedSources": {
-    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
     "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
-    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0"
+    "site/theme-toggle.js": "6edade3c9953dc038501410f89bade5402689fb1"
   },
   "metadata": {
     "title": "TeamForge — Open-source realtime samenwerking in de Unity Editor",
@@ -20,7 +20,6 @@
     "ogDescription": "Vroege openbare broncode-preview voor samenwerking in de Unity Editor: Scene-synchronisatie, aanwezigheid, gedeelde Hierarchy-bewerking, vergrendeling en P2P-projectoverdracht."
   },
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."
@@ -75,10 +74,6 @@
       "target": "> verbindt medewerkers in de Unity Editor. Deel ondersteunde Scene-wijzigingen, zie wie er werkt en stem eigenaarschap af tussen commits in versiebeheer.<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">Probeer de samenwerking<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">Bekijk de documentatie <"
     },
@@ -87,52 +82,8 @@
       "target": ">Open source · AGPLv3 · Een werkend prototype<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / Interactieve illustratie<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">Eén Scene. Twee perspectieven.<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">Verplaats de Cube in Editor A en probeer daarna de vergrendeling. Bekijk wat er verandert in Editor B. Dit is een illustratie in de browser, niet Unity.<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">Cube geselecteerd<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">Verplaats Cube +1<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">Object vergrendelen<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">Demo resetten<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">Beide editors delen dezelfde positie. Door te vergrendelen krijgt Editor A het eigenaarschap.<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">Open de 3D-illustratie<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">De eenvoudige bediening hierboven werkt ook zonder WebGL.<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">JavaScript is uitgeschakeld. De illustratie toont twee editors die één Cube delen. Bekijk hieronder de echte opname.<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / Echte Unity-opname<"
+      "source": ">Actual Unity capture<",
+      "target": ">Echte Unity-opname<"
     },
     {
       "source": ">The working prototype.<",
@@ -151,10 +102,6 @@
       "target": ">TeamForge-ontwikkelopname met twee Unity Editor-instanties die wijzigingen in realtime delen.<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">Ontwikkelopname · twee verbonden Unity Editors <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">Video openen ↗<"
     },
@@ -163,8 +110,8 @@
       "target": ">Bekijk de oorspronkelijke opname<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / Geselecteerde workflows<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / Geselecteerde workflows<"
     },
     {
       "source": ">Shared context.<",
@@ -215,8 +162,8 @@
       "target": ">Neem deel via een ondertekende uitnodiging en geverifieerde directe projectoverdracht. Bereikbaarheid via internet vereist configuratie.<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / Tussen commits<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / Tussen commits<"
     },
     {
       "source": ">Keep your history.<",
@@ -347,16 +294,8 @@
       "target": "aria-label=\"Hoofdnavigatie\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"Interactieve illustratie van samenwerking\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"TeamForge-demo waarin twee Unity Editor-instanties wijzigingen in realtime delen\""
-    },
-    {
-      "source": ">Try Editor B<",
-      "target": ">Probeer Editor B<"
     },
     {
       "source": ">Compatibility<",
@@ -365,26 +304,6 @@
     {
       "source": ">Get started<",
       "target": ">Aan de slag<"
-    },
-    {
-      "source": ">Illustration · not Unity<",
-      "target": ">Illustratie · geen Unity<"
-    },
-    {
-      "source": "aria-label=\"Pause the scene\"",
-      "target": "aria-label=\"Scène pauzeren\""
-    },
-    {
-      "source": "data-play-label=\"Play the scene\"",
-      "target": "data-play-label=\"Scène afspelen\""
-    },
-    {
-      "source": ">Drag the Cube or use the position slider.<",
-      "target": ">Sleep de Cube of gebruik de schuifregelaar voor de positie.<"
-    },
-    {
-      "source": "aria-label=\"Cube position\"",
-      "target": "aria-label=\"Positie van de Cube\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"
