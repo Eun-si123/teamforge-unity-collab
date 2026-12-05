@@ -161,7 +161,15 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /Regenerate Host access code\?/u);
   assert.match(home, /GUIUtility\.systemCopyBuffer = settings\.AuthenticationToken/u);
   const generate = home.slice(home.indexOf("_generateHostAccessCodeButton = new Button"), home.indexOf("accessActions.Add(_generateHostAccessCodeButton)"));
-  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*Regenerate Host access code\?[\s\S]*if \(!CanEditConnectionConfiguration\(\)\) return;[\s\S]*GenerateHostAccessCode\(\)/u);
+  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*TryRegenerateHostAccessCode\(\s*!string\.IsNullOrWhiteSpace\(settings\.AuthenticationToken\),\s*\(\) => EditorUtility\.DisplayDialog\("Regenerate Host access code\?"[\s\S]*settings\.AuthenticationToken = code;/u);
+  // Keep the static cross-surface wiring check in step with the shared guard;
+  // the Unity EditMode cases separately exercise the actual confirmation race.
+  const rotate = home.slice(home.indexOf("internal static bool TryRegenerateHostAccessCode("),
+    home.indexOf("private void TrackConfigurationField("));
+  assert.match(rotate, /\(!replacingExistingCode \|\| confirm != null\)\s*&&\s*TryBeginHomeSessionAction\(replacingExistingCode \? confirm : null,\s*\(\) => apply\(TeamForgeConnectionSettings\.GenerateHostAccessCode\(\)\)\);/u);
+  const guardedAction = home.slice(home.indexOf("internal static bool TryBeginHomeSessionAction("),
+    home.indexOf("internal static bool TryRegenerateHostAccessCode("));
+  assert.match(guardedAction, /if \(!CanEditConnectionConfiguration\(\)\) return false;[\s\S]*if \(confirm != null && \(!confirm\(\) \|\| !CanEditConnectionConfiguration\(\)\)\) return false;\s*apply\(\);/u);
   assert.match(home, /!connectionDesired && !hostBusy/u);
   assert.match(home, /connectionState == TeamForgeConnectionState\.Disconnected \|\| connectionState == TeamForgeConnectionState\.Faulted/u);
   assert.match(home, /hostState == TeamForgeHostFlowState\.Idle \|\| hostState == TeamForgeHostFlowState\.NeedsAction/u);
