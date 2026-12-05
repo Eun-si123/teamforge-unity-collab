@@ -258,6 +258,7 @@ test('the recorded capture runs the full hero width in a dark editor frame', () 
   assert.doesNotMatch(hero, /<video/);
   // The removed demo and illustration leave no styles behind.
   assert.doesNotMatch(css, /collab-lab|fallback-|stage-window|proof-layout|\.hero-stage/);
+  assert.doesNotMatch(read('site/site-theme.css'), /collab-lab|demo-fallback|fallback-|proof-layout|demo-section/);
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {

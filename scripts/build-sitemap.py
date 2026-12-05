@@ -23,9 +23,7 @@ COMMON_HOMEPAGE_SOURCES: tuple[str, ...] = (
     "site/index.html",
     "site/i18n/locales.json",
     "scripts/build-agent-web.py",
-    "site/editor-demo-v2.js",
     "site/theme-toggle.js",
-    "site/editor-demo-v4.js",
     "release-contract.json",
     "docs/STATUS.md",
 )
@@ -178,7 +176,6 @@ def homepage_entries(
         manifest = str(locale.get("homepageManifest") or "")
         if manifest:
             sources.append(manifest)
-            sources.append("site/editor-demo-localize.js")
         entries.append((relative, tuple(dict.fromkeys(sources))))
     return tuple(entries)
 

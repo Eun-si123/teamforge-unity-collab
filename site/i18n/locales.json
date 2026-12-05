@@ -99,7 +99,6 @@
       "publish": true,
       "indexable": true,
       "homepageManifest": "site/i18n/homepage.ko.json",
-      "runtimeTranslation": "i18n/editor-demo.ko.json",
       "menuAriaLabel": "언어 선택",
       "menuGroupLabel": "언어",
       "searchAliases": [
@@ -250,7 +249,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.ja.json",
-      "runtimeTranslation": "i18n/editor-demo.ja.json",
       "menuAriaLabel": "言語を選択",
       "menuGroupLabel": "言語",
       "searchAliases": [
@@ -391,7 +389,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.zh-Hans.json",
-      "runtimeTranslation": "i18n/editor-demo.zh-Hans.json",
       "menuAriaLabel": "选择语言",
       "menuGroupLabel": "语言",
       "searchAliases": [
@@ -548,7 +545,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.es.json",
-      "runtimeTranslation": "i18n/editor-demo.es.json",
       "menuAriaLabel": "Elegir idioma",
       "menuGroupLabel": "Idiomas",
       "searchAliases": [
@@ -689,7 +685,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.de.json",
-      "runtimeTranslation": "i18n/editor-demo.de.json",
       "menuAriaLabel": "Sprache wählen",
       "menuGroupLabel": "Sprachen",
       "searchAliases": [
@@ -830,7 +825,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.fr.json",
-      "runtimeTranslation": "i18n/editor-demo.fr.json",
       "menuAriaLabel": "Choisir la langue",
       "menuGroupLabel": "Langues",
       "searchAliases": [
@@ -971,7 +965,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.pt-BR.json",
-      "runtimeTranslation": "i18n/editor-demo.pt-BR.json",
       "menuAriaLabel": "Escolher idioma",
       "menuGroupLabel": "Idiomas",
       "searchAliases": [
@@ -1112,7 +1105,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.it.json",
-      "runtimeTranslation": "i18n/editor-demo.it.json",
       "menuAriaLabel": "Scegli lingua",
       "menuGroupLabel": "Lingue",
       "searchAliases": [
@@ -1252,7 +1244,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.pl.json",
-      "runtimeTranslation": "i18n/editor-demo.pl.json",
       "menuAriaLabel": "Wybierz język",
       "menuGroupLabel": "Języki",
       "searchAliases": [
@@ -1392,7 +1383,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.tr.json",
-      "runtimeTranslation": "i18n/editor-demo.tr.json",
       "menuAriaLabel": "Dil seç",
       "menuGroupLabel": "Diller",
       "searchAliases": [
@@ -1532,7 +1522,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.id.json",
-      "runtimeTranslation": "i18n/editor-demo.id.json",
       "menuAriaLabel": "Pilih bahasa",
       "menuGroupLabel": "Bahasa",
       "searchAliases": [
@@ -1672,7 +1661,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.vi.json",
-      "runtimeTranslation": "i18n/editor-demo.vi.json",
       "menuAriaLabel": "Chọn ngôn ngữ",
       "menuGroupLabel": "Ngôn ngữ",
       "searchAliases": [
@@ -1812,7 +1800,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.ru.json",
-      "runtimeTranslation": "i18n/editor-demo.ru.json",
       "menuAriaLabel": "Выбрать язык",
       "menuGroupLabel": "Языки",
       "searchAliases": [
@@ -1952,7 +1939,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.ar.json",
-      "runtimeTranslation": "i18n/editor-demo.ar.json",
       "menuAriaLabel": "اختر اللغة",
       "menuGroupLabel": "اللغات",
       "searchAliases": [
@@ -2092,7 +2078,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.zh-Hant.json",
-      "runtimeTranslation": "i18n/editor-demo.zh-Hant.json",
       "menuAriaLabel": "選擇語言",
       "menuGroupLabel": "語言",
       "searchAliases": [
@@ -2235,7 +2220,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.nl.json",
-      "runtimeTranslation": "i18n/editor-demo.nl.json",
       "menuAriaLabel": "Taal kiezen",
       "menuGroupLabel": "Talen",
       "searchAliases": [
@@ -2323,7 +2307,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.uk.json",
-      "runtimeTranslation": "i18n/editor-demo.uk.json",
       "menuAriaLabel": "Вибрати мову",
       "menuGroupLabel": "Мови",
       "searchAliases": [
@@ -2410,7 +2393,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.sv.json",
-      "runtimeTranslation": "i18n/editor-demo.sv.json",
       "menuAriaLabel": "Välj språk",
       "menuGroupLabel": "Språk",
       "searchAliases": [
@@ -2497,7 +2479,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.cs.json",
-      "runtimeTranslation": "i18n/editor-demo.cs.json",
       "menuAriaLabel": "Vybrat jazyk",
       "menuGroupLabel": "Jazyky",
       "searchAliases": [
@@ -2585,7 +2566,6 @@
       "publish": true,
       "indexable": false,
       "homepageManifest": "site/i18n/homepage.et.json",
-      "runtimeTranslation": "i18n/editor-demo.et.json",
       "menuAriaLabel": "Vali keel",
       "menuGroupLabel": "Keeled",
       "searchAliases": [
@@ -2663,12 +2643,8 @@
     }
   ],
   "sharedAssets": [
-    "editor-demo-v2.js",
     "theme-toggle.js",
-    "editor-demo-v4.js",
-    "editor-demo-localize.js",
     "locale-picker.js",
-    "editor-demo-v4.css",
     "site-theme.css",
     "assets/teamforge-demo.gif",
     "assets/teamforge-demo.webm",

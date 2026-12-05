@@ -40,7 +40,7 @@ class SiteUtf8Tests(unittest.TestCase):
     def test_real_locale_registry_with_non_utf8_default(self):
         result = self.run_validator('verify_site_locale_data.py', ROOT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('locale bundles', result.stdout)
+        self.assertIn('Verified 20 locale homepage manifests', result.stdout)
 
     def test_generated_route_utf8_and_invalid_bytes(self):
         with tempfile.TemporaryDirectory() as name:

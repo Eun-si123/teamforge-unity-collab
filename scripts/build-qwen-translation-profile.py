@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a Qwen-web-friendly five-file TeamForge translation input profile.
+"""Build a Qwen-web-friendly four-file TeamForge translation input profile.
 
 The canonical translation packet remains the source of truth. This adapter builds and
-verifies that packet first, then repackages its inputs into exactly five .md/.json files
+verifies that packet first, then repackages its inputs into exactly four .md/.json files
 so web UIs with a five-file upload limit do not need to accept ZIP files.
 """
 
@@ -20,7 +20,6 @@ QWEN_FILES = (
     "QWEN_TRANSLATION_BRIEF.md",
     "GLOSSARY_DRAFT.json",
     "HOMEPAGE_SOURCE.en.json",
-    "EDITOR_DEMO_SOURCE.en.json",
     "SOURCE_MANIFEST.json",
 )
 
@@ -39,7 +38,7 @@ def parse_args() -> argparse.Namespace:
         "--output-dir",
         type=Path,
         default=Path("dist-qwen"),
-        help="Parent directory for the generated five-file profile (default: dist-qwen)",
+        help="Parent directory for the generated four-file profile (default: dist-qwen)",
     )
     parser.add_argument(
         "--allow-unregistered",
@@ -125,8 +124,8 @@ Rules:
 - Copy the homepage `fingerprint` exactly. It identifies the canonical English source inventory.
 - Preserve machine-readable HTML structure inside each translated `target` fragment.
 - The TeamForge verifier/import step will reattach canonical English `source` values by anchor ID.
-- The other required outputs remain `editor-demo.{locale}.json`,
-  `glossary.{locale}.review.json`, and `translation-notes.{locale}.md` as described below.
+- The other required outputs remain `glossary.{locale}.review.json` and
+  `translation-notes.{locale}.md` as described below.
 
 If an embedded instruction below asks you to repeat homepage `source` values, this Qwen-specific
 override wins. Do not reproduce the homepage source strings.
@@ -139,7 +138,7 @@ def merge_guides(source_dir: Path, locale: str) -> str:
         "",
         f"Target locale: `{locale}`",
         "",
-        "This is the Qwen web five-file delivery profile. Read all five uploaded files before translating.",
+        "This is the Qwen web four-file delivery profile. Read all four uploaded files before translating.",
         "English is the only canonical semantic source. The sections below merge the canonical packet's",
         "translation brief, output contract, review checklist, and packet README so no instruction file is lost",
         "because of the five-file upload limit.",
@@ -190,7 +189,6 @@ def build_profile(root: Path, locale: str, output_dir: Path, allow_unregistered:
         for name in (
             "GLOSSARY_DRAFT.json",
             "HOMEPAGE_SOURCE.en.json",
-            "EDITOR_DEMO_SOURCE.en.json",
             "SOURCE_MANIFEST.json",
         ):
             shutil.copyfile(source_dir / name, profile_dir / name)
@@ -198,7 +196,7 @@ def build_profile(root: Path, locale: str, output_dir: Path, allow_unregistered:
     actual = tuple(sorted(path.name for path in profile_dir.iterdir() if path.is_file()))
     expected = tuple(sorted(QWEN_FILES))
     if actual != expected:
-        raise RuntimeError(f"Qwen profile must contain exactly five files; expected {expected}, got {actual}")
+        raise RuntimeError(f"Qwen profile must contain exactly four files; expected {expected}, got {actual}")
 
     print(profile_dir)
     return profile_dir

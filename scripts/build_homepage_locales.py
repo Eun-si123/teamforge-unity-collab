@@ -31,12 +31,11 @@ I18N_HEAD_END = "<!-- teamforge-i18n-head:end -->"
 # Historical locale manifests pinned some rendering/loader implementation files
 # before translation content was separated from that plumbing. Those files can
 # change without changing source copy, so they are not translation freshness
-# boundaries. English product/UI sources (for example site/index.html and
-# editor-demo-v4.js) remain exact reviewed-source pins.
+# boundaries. English product/UI sources (for example site/index.html) remain
+# exact reviewed-source pins.
 NON_TRANSLATABLE_REVIEW_PINS = {
     "scripts/build_homepage_locales.py",
     "scripts/render_doc_pages.py",
-    "site/editor-demo-localize.js",
 }
 
 LOCALE_STYLE = r"""

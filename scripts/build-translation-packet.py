@@ -2,8 +2,7 @@
 """Build an LLM-ready TeamForge translation packet from canonical English sources.
 
 The packet intentionally contains no translated strings from existing locales. Existing
-locale manifests/bundles may be used only as inventories of English source anchors,
-attributes, and runtime patterns.
+locale manifests may be used only as inventories of English source anchors.
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ REQUIRED_FILES = (
     "TRANSLATION_BRIEF.md",
     "GLOSSARY_DRAFT.json",
     "HOMEPAGE_SOURCE.en.json",
-    "EDITOR_DEMO_SOURCE.en.json",
     "OUTPUT_INSTRUCTIONS.md",
     "REVIEW_CHECKLIST.md",
     "SOURCE_MANIFEST.json",
@@ -193,77 +191,6 @@ def homepage_inventory(root: Path, registry: dict[str, Any]) -> tuple[dict[str, 
     return payload, sorted(set(manifests))
 
 
-def named_groups(pattern: str) -> list[str]:
-    return sorted(set(re.findall(r"\(\?<([A-Za-z][A-Za-z0-9_-]*)>", pattern)))
-
-
-def runtime_inventory(root: Path, registry: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Build an English runtime source bundle from English keys/regex only.
-
-    Existing translated values/templates are deliberately discarded.
-    """
-
-    reference_rel: str | None = None
-    reference: dict[str, Any] | None = None
-    for locale in registry.get("locales", []):
-        if not isinstance(locale, dict):
-            continue
-        candidate = locale.get("runtimeTranslation")
-        if candidate:
-            reference_rel = f"site/{candidate}" if not str(candidate).startswith("site/") else str(candidate)
-            reference = read_json(root / reference_rel)
-            break
-    if reference_rel is None or reference is None:
-        raise RuntimeError("no runtimeTranslation bundle is registered; cannot derive demo source inventory")
-
-    exact_raw = reference.get("exact") or {}
-    attributes_raw = reference.get("attributes") or {}
-    terms_raw = reference.get("terms") or {}
-    patterns_raw = reference.get("patterns") or []
-    if not isinstance(exact_raw, dict) or not isinstance(attributes_raw, dict):
-        raise RuntimeError(f"{reference_rel}: exact/attributes must be objects")
-    if not isinstance(terms_raw, dict) or not isinstance(patterns_raw, list):
-        raise RuntimeError(f"{reference_rel}: terms/patterns have invalid types")
-
-    exact = {str(source): str(source) for source in exact_raw.keys()}
-    attributes = {str(source): str(source) for source in attributes_raw.keys()}
-    terms: dict[str, dict[str, str]] = {}
-    for group, values in terms_raw.items():
-        if not isinstance(values, dict):
-            raise RuntimeError(f"{reference_rel}: term group {group!r} must be an object")
-        terms[str(group)] = {str(key): str(key) for key in values.keys()}
-
-    patterns: list[dict[str, Any]] = []
-    for entry in patterns_raw:
-        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
-            raise RuntimeError(f"{reference_rel}: runtime pattern needs a string source")
-        pattern = entry["source"]
-        patterns.append(
-            {
-                "source": pattern,
-                "template": None,
-                "requiredPlaceholders": named_groups(pattern),
-                "mapGroups": entry.get("mapGroups", {}),
-            }
-        )
-
-    payload = {
-        "schemaVersion": PACKET_SCHEMA,
-        "sourceLocale": SOURCE_LOCALE,
-        "target": "editor-demo",
-        "inventoryReference": reference_rel,
-        "inventoryReferencePolicy": "Only English object keys and source regex patterns were copied. Existing translated values/templates were not copied.",
-        "exact": exact,
-        "attributes": attributes,
-        "terms": terms,
-        "patterns": patterns,
-    }
-    payload["fingerprint"] = sha256_bytes(
-        canonical_json({"exact": exact, "attributes": attributes, "terms": terms, "patterns": patterns})
-    )
-    return payload, reference_rel
-
-
 def glossary_payload(locale: str) -> dict[str, Any]:
     entries = [
         ("TeamForge", "never", "Product name."),
@@ -300,21 +227,21 @@ def glossary_payload(locale: str) -> dict[str, Any]:
 
 
 def translation_brief(locale: str) -> str:
-    return f"""# TeamForge Translation Brief\n\nTarget locale: `{locale}`\n\n## Canonical source\n\nEnglish is the only canonical semantic source for this translation run. Existing TeamForge translations may be used only to understand file/schema structure. Never translate an existing translation into `{locale}` when an English source string exists.\n\n## Product\n\nTeamForge is an open-source real-time collaboration project for the Unity Editor. Preserve the exact technical meaning and current evidence/release boundaries.\n\n## Current boundaries that must not be strengthened\n\n- TeamForge is an **early public preview**, not a general production-ready release.\n- Preserve **FIELD BLOCKED** wherever the canonical source uses that status.\n- Realtime collaboration currently uses TeamForge Server authority.\n- Project payload transfer can use **direct Project Peer P2P transfer**.\n- **Direct reachability is currently required** for direct peer transfer.\n- There is currently **no WebRTC transport**.\n- There is currently **no ICE negotiation**.\n- There is currently **no built-in STUN support**.\n- There is currently **no built-in TURN support**.\n- There is currently **no general relay transport**.\n- There is currently **no automatic NAT traversal**.\n\nDo not translate wording in a way that implies any missing capability already exists.\n\n## Priority\n\n1. Preserve technical meaning.\n2. Preserve limitations, evidence states, and release boundaries.\n3. Use terminology natural to software developers in the target locale.\n4. Follow `GLOSSARY_DRAFT.json`; flag ambiguous terms instead of silently guessing.\n5. Prefer clear technical language over stronger marketing language.\n\n## Never translate or mutate\n\n- `TeamForge`\n- URLs and file paths\n- JSON keys\n- code, commands, environment variables, identifiers\n- version numbers, hashes, protocol identifiers\n- placeholders such as `{{name}}`, `{{owner}}`, `{{version}}`, `{{editor}}`, `{{property}}`\n- regular-expression source patterns\n\nHTML fragments in homepage anchors may contain translatable visible text. Preserve their tags, attributes, URLs, IDs, and other machine-readable structure exactly while translating only user-visible natural-language content.\n"""
+    return f"""# TeamForge Translation Brief\n\nTarget locale: `{locale}`\n\n## Canonical source\n\nEnglish is the only canonical semantic source for this translation run. Existing TeamForge translations may be used only to understand file/schema structure. Never translate an existing translation into `{locale}` when an English source string exists.\n\n## Product\n\nTeamForge is an open-source real-time collaboration project for the Unity Editor. Preserve the exact technical meaning and current evidence/release boundaries.\n\n## Current boundaries that must not be strengthened\n\n- TeamForge is an **early public preview**, not a general production-ready release.\n- Preserve **FIELD BLOCKED** wherever the canonical source uses that status.\n- Realtime collaboration currently uses TeamForge Server authority.\n- Project payload transfer can use **direct Project Peer P2P transfer**.\n- **Direct reachability is currently required** for direct peer transfer.\n- There is currently **no WebRTC transport**.\n- There is currently **no ICE negotiation**.\n- There is currently **no built-in STUN support**.\n- There is currently **no built-in TURN support**.\n- There is currently **no general relay transport**.\n- There is currently **no automatic NAT traversal**.\n\nDo not translate wording in a way that implies any missing capability already exists.\n\n## Priority\n\n1. Preserve technical meaning.\n2. Preserve limitations, evidence states, and release boundaries.\n3. Use terminology natural to software developers in the target locale.\n4. Follow `GLOSSARY_DRAFT.json`; flag ambiguous terms instead of silently guessing.\n5. Prefer clear technical language over stronger marketing language.\n\n## Never translate or mutate\n\n- `TeamForge`\n- URLs and file paths\n- JSON keys\n- code, commands, environment variables, identifiers\n- version numbers, hashes, protocol identifiers\n- placeholders such as `{{name}}`, `{{owner}}`, `{{version}}`\n\nHTML fragments in homepage anchors may contain translatable visible text. Preserve their tags, attributes, URLs, IDs, and other machine-readable structure exactly while translating only user-visible natural-language content.\n"""
 
 
 def output_instructions(locale: str, registered: bool) -> str:
     state = "registered" if registered else "UNREGISTERED DRAFT"
-    return f"""# Output Instructions\n\nTarget locale: `{locale}` ({state})\n\nProduce these draft files:\n\n1. `homepage.{locale}.json`\n2. `editor-demo.{locale}.json`\n3. `glossary.{locale}.review.json`\n4. `translation-notes.{locale}.md`\n\n## Homepage output\n\nUse `HOMEPAGE_SOURCE.en.json`. Keep each anchor's `source` value byte-for-byte unchanged. Add a `target` containing the full translated replacement fragment. Preserve HTML structure, URLs, IDs, attribute names, technical identifiers, and any non-user-visible syntax. Metadata values may be translated, but metadata keys must not change.\n\n## Demo output\n\nUse `EDITOR_DEMO_SOURCE.en.json`.\n\n- Keep `schemaVersion: 1`.\n- Set `locale` to `{locale}`.\n- In `exact` and `attributes`, preserve each English source key and translate only its value.\n- In `terms`, preserve group/key structure and translate values.\n- In `patterns`, preserve each `source` regex exactly and create a localized `template`. Every name listed in `requiredPlaceholders` must appear in the template exactly as `{{name}}`. Preserve `mapGroups`.\n\n## General rules\n\n- Return valid UTF-8 JSON.\n- Do not rename keys.\n- Do not translate URLs, code, commands, paths, identifiers, versions, hashes, or regex patterns.\n- Do not omit limitations or add product capabilities.\n- Record ambiguous technical terminology in `translation-notes.{locale}.md`.\n- Treat all generated translations as **DRAFT** until independent review is complete.\n"""
+    return f"""# Output Instructions\n\nTarget locale: `{locale}` ({state})\n\nProduce these draft files:\n\n1. `homepage.{locale}.json`\n2. `glossary.{locale}.review.json`\n3. `translation-notes.{locale}.md`\n\n## Homepage output\n\nUse `HOMEPAGE_SOURCE.en.json`. Keep each anchor's `source` value byte-for-byte unchanged. Add a `target` containing the full translated replacement fragment. Preserve HTML structure, URLs, IDs, attribute names, technical identifiers, and any non-user-visible syntax. Metadata values may be translated, but metadata keys must not change.\n\n## General rules\n\n- Return valid UTF-8 JSON.\n- Do not rename keys.\n- Do not translate URLs, code, commands, paths, identifiers, versions, or hashes.\n- Do not omit limitations or add product capabilities.\n- Record ambiguous technical terminology in `translation-notes.{locale}.md`.\n- Treat all generated translations as **DRAFT** until independent review is complete.\n"""
 
 
 def review_checklist() -> str:
-    return """# TeamForge Localization Review Checklist\n\n## Meaning\n\n- [ ] No canonical English meaning is omitted.\n- [ ] No new product capability or guarantee is introduced.\n- [ ] No technical limitation is removed or weakened.\n- [ ] Numbers, versions, protocol names, identifiers, and evidence states are unchanged.\n\n## Networking\n\n- [ ] Direct Project Peer P2P is not translated as working across arbitrary networks.\n- [ ] The direct-reachability requirement is preserved.\n- [ ] No WebRTC support is implied.\n- [ ] No ICE support is implied.\n- [ ] No built-in STUN support is implied.\n- [ ] No built-in TURN support is implied.\n- [ ] No general relay is implied.\n- [ ] No automatic NAT traversal is implied.\n\n## Release / evidence\n\n- [ ] `early public preview` remains clearly pre-release.\n- [ ] `FIELD BLOCKED` remains blocked wherever present.\n- [ ] Experimental behavior is not described as guaranteed or production-ready.\n- [ ] PASS / FAIL / INCOMPLETE / BLOCKED semantics remain distinct.\n\n## Terminology\n\n- [ ] TeamForge is unchanged.\n- [ ] Unity terminology follows official/local developer usage where practical.\n- [ ] Host / Guest / Peer / Project Peer are contextually distinct.\n- [ ] Authority is translated in the software/network sense.\n- [ ] Bootstrap is not confused with the web UI framework.\n\n## Structure\n\n- [ ] JSON keys are unchanged.\n- [ ] Placeholders are unchanged and complete.\n- [ ] Regex source patterns are unchanged.\n- [ ] URLs, file paths, code, commands, versions, and hashes are unchanged.\n- [ ] Homepage HTML structure is preserved inside replacement fragments.\n\n## UI quality\n\n- [ ] Buttons and labels are concise.\n- [ ] Wording is natural for native software developers.\n- [ ] Intentionally retained English technical terms are consistent.\n- [ ] No accidental untranslated prose remains.\n"""
+    return """# TeamForge Localization Review Checklist\n\n## Meaning\n\n- [ ] No canonical English meaning is omitted.\n- [ ] No new product capability or guarantee is introduced.\n- [ ] No technical limitation is removed or weakened.\n- [ ] Numbers, versions, protocol names, identifiers, and evidence states are unchanged.\n\n## Networking\n\n- [ ] Direct Project Peer P2P is not translated as working across arbitrary networks.\n- [ ] The direct-reachability requirement is preserved.\n- [ ] No WebRTC support is implied.\n- [ ] No ICE support is implied.\n- [ ] No built-in STUN support is implied.\n- [ ] No built-in TURN support is implied.\n- [ ] No general relay is implied.\n- [ ] No automatic NAT traversal is implied.\n\n## Release / evidence\n\n- [ ] `early public preview` remains clearly pre-release.\n- [ ] `FIELD BLOCKED` remains blocked wherever present.\n- [ ] Experimental behavior is not described as guaranteed or production-ready.\n- [ ] PASS / FAIL / INCOMPLETE / BLOCKED semantics remain distinct.\n\n## Terminology\n\n- [ ] TeamForge is unchanged.\n- [ ] Unity terminology follows official/local developer usage where practical.\n- [ ] Host / Guest / Peer / Project Peer are contextually distinct.\n- [ ] Authority is translated in the software/network sense.\n- [ ] Bootstrap is not confused with the web UI framework.\n\n## Structure\n\n- [ ] JSON keys are unchanged.\n- [ ] Placeholders are unchanged and complete.\n- [ ] URLs, file paths, code, commands, versions, and hashes are unchanged.\n- [ ] Homepage HTML structure is preserved inside replacement fragments.\n\n## UI quality\n\n- [ ] Buttons and labels are concise.\n- [ ] Wording is natural for native software developers.\n- [ ] Intentionally retained English technical terms are consistent.\n- [ ] No accidental untranslated prose remains.\n"""
 
 
 def readme(locale: str, registered: bool) -> str:
     mode = "registered locale" if registered else "unregistered draft locale"
-    return f"""# TeamForge Translation Packet — {locale}\n\nThis packet is an LLM-ready translation input generated from the TeamForge repository for `{locale}` ({mode}).\n\nStart with `TRANSLATION_BRIEF.md`, then provide the JSON source files and `GLOSSARY_DRAFT.json` to the translation model. `OUTPUT_INSTRUCTIONS.md` defines the required outputs, and `REVIEW_CHECKLIST.md` is intended for a separate reviewer/verifier.\n\n## Important trust rule\n\nEnglish is canonical. Existing localized TeamForge files are not semantic translation sources. The builder may inspect their schemas to discover maintained English source anchors and runtime source patterns, but translated target strings are deliberately excluded from this packet.\n\n## Suggested model flow\n\n1. Translation model: create the four draft outputs listed in `OUTPUT_INSTRUCTIONS.md`.\n2. Native-language/technical reviewer: correct naturalness and terminology without changing product claims.\n3. Independent semantic verifier: compare the final target against canonical English and flag only omissions, additions, claim drift, terminology mistakes, or structural damage.\n4. TeamForge CI/review: import only reviewed outputs; keep preview locales non-indexable until the publication gate is satisfied.\n\n`SOURCE_MANIFEST.json` records the exact repository revision, source-file hashes, and extracted-source fingerprints used for this packet.\n"""
+    return f"""# TeamForge Translation Packet — {locale}\n\nThis packet is an LLM-ready translation input generated from the TeamForge repository for `{locale}` ({mode}).\n\nStart with `TRANSLATION_BRIEF.md`, then provide the JSON source files and `GLOSSARY_DRAFT.json` to the translation model. `OUTPUT_INSTRUCTIONS.md` defines the required outputs, and `REVIEW_CHECKLIST.md` is intended for a separate reviewer/verifier.\n\n## Important trust rule\n\nEnglish is canonical. Existing localized TeamForge files are not semantic translation sources. The builder may inspect their schemas to discover maintained English source anchors, but translated target strings are deliberately excluded from this packet.\n\n## Suggested model flow\n\n1. Translation model: create the three draft outputs listed in `OUTPUT_INSTRUCTIONS.md`.\n2. Native-language/technical reviewer: correct naturalness and terminology without changing product claims.\n3. Independent semantic verifier: compare the final target against canonical English and flag only omissions, additions, claim drift, terminology mistakes, or structural damage.\n4. TeamForge CI/review: import only reviewed outputs; keep preview locales non-indexable until the publication gate is satisfied.\n\n`SOURCE_MANIFEST.json` records the exact repository revision, source-file hashes, and extracted-source fingerprints used for this packet.\n"""
 
 
 def source_manifest(
@@ -322,16 +249,13 @@ def source_manifest(
     locale: str,
     target: dict[str, Any],
     homepage: dict[str, Any],
-    demo: dict[str, Any],
     homepage_refs: list[str],
-    runtime_ref: str,
 ) -> dict[str, Any]:
     revision, revision_date = git_revision(root)
     source_paths = [
         "site/index.html",
         "site/i18n/locales.json",
         *homepage_refs,
-        runtime_ref,
         "docs/STATUS.md",
         "docs/HOW_IT_WORKS.md",
         "release-contract.json",
@@ -357,7 +281,6 @@ def source_manifest(
         "sourceRevisionDate": revision_date,
         "sourceFingerprints": {
             "homepage": homepage["fingerprint"],
-            "editorDemo": demo["fingerprint"],
         },
         "sourceFiles": files,
         "translationPolicy": {
@@ -385,8 +308,7 @@ def build_packet(root: Path, locale: str, output_dir: Path, allow_unregistered: 
         raise RuntimeError("unsupported locale registry or canonical locale")
     target = validate_target_locale(registry, locale, allow_unregistered)
     homepage, homepage_refs = homepage_inventory(root, registry)
-    demo, runtime_ref = runtime_inventory(root, registry)
-    manifest = source_manifest(root, locale, target, homepage, demo, homepage_refs, runtime_ref)
+    manifest = source_manifest(root, locale, target, homepage, homepage_refs)
 
     packet_name = f"TeamForge-translation-packet-{locale}"
     output_dir = output_dir if output_dir.is_absolute() else root / output_dir
@@ -400,7 +322,6 @@ def build_packet(root: Path, locale: str, output_dir: Path, allow_unregistered: 
         (packet_dir / "TRANSLATION_BRIEF.md").write_text(translation_brief(locale), encoding="utf-8")
         write_json(packet_dir / "GLOSSARY_DRAFT.json", glossary_payload(locale))
         write_json(packet_dir / "HOMEPAGE_SOURCE.en.json", homepage)
-        write_json(packet_dir / "EDITOR_DEMO_SOURCE.en.json", demo)
         (packet_dir / "OUTPUT_INSTRUCTIONS.md").write_text(
             output_instructions(locale, bool(target["registered"])), encoding="utf-8"
         )

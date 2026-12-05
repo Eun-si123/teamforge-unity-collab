@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,6 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, required=True, help="Qwen/source profile directory")
     parser.add_argument("--homepage", type=Path, required=True, help="LLM homepage output JSON")
-    parser.add_argument("--demo", type=Path, required=True, help="LLM editor-demo output JSON")
     parser.add_argument("--glossary", type=Path, required=True, help="LLM glossary review JSON")
     parser.add_argument("--notes", type=Path, help="Optional translation notes Markdown")
     parser.add_argument("--expected-locale", required=True)
@@ -60,25 +58,21 @@ def require_nonempty_string(value: Any, label: str) -> str:
     return value
 
 
-def source_files(source_dir: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+def source_files(source_dir: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     homepage = read_json(source_dir / "HOMEPAGE_SOURCE.en.json")
-    demo = read_json(source_dir / "EDITOR_DEMO_SOURCE.en.json")
     glossary = read_json(source_dir / "GLOSSARY_DRAFT.json")
     manifest = read_json(source_dir / "SOURCE_MANIFEST.json")
-    return homepage, demo, glossary, manifest
+    return homepage, glossary, manifest
 
 
 def validate_source_profile(
     homepage: dict[str, Any],
-    demo: dict[str, Any],
     glossary: dict[str, Any],
     manifest: dict[str, Any],
     locale: str,
 ) -> None:
     if homepage.get("schemaVersion") != 1 or homepage.get("sourceLocale") != "en":
         raise VerificationError("unsupported canonical homepage source schema")
-    if demo.get("schemaVersion") != 1 or demo.get("sourceLocale") != "en":
-        raise VerificationError("unsupported canonical demo source schema")
     if glossary.get("schemaVersion") != 1 or glossary.get("sourceLocale") != "en":
         raise VerificationError("unsupported canonical glossary source schema")
     if glossary.get("targetLocale") != locale:
@@ -92,8 +86,8 @@ def validate_source_profile(
         raise VerificationError("source manifest fingerprints missing")
     if fingerprints.get("homepage") != homepage.get("fingerprint"):
         raise VerificationError("canonical homepage fingerprint mismatch")
-    if fingerprints.get("editorDemo") != demo.get("fingerprint"):
-        raise VerificationError("canonical editor-demo fingerprint mismatch")
+    if set(fingerprints) != {"homepage"}:
+        raise VerificationError(f"unexpected source manifest fingerprints: {sorted(fingerprints)}")
 
 
 def validate_homepage(
@@ -215,89 +209,6 @@ def validate_homepage(
     return normalized, report
 
 
-def validate_demo(source: dict[str, Any], candidate: dict[str, Any], locale: str) -> dict[str, Any]:
-    if candidate.get("schemaVersion") != 1 or candidate.get("locale") != locale:
-        raise VerificationError("editor-demo schema/locale mismatch")
-    if candidate.get("target") != "editor-demo":
-        raise VerificationError("editor-demo target mismatch")
-
-    normalized: dict[str, Any] = {
-        "schemaVersion": 1,
-        "locale": locale,
-        "target": "editor-demo",
-        "inventoryReference": source.get("inventoryReference"),
-        "inventoryReferencePolicy": source.get("inventoryReferencePolicy"),
-    }
-
-    for section in ("exact", "attributes"):
-        source_map = source.get(section)
-        candidate_map = candidate.get(section)
-        if not isinstance(source_map, dict) or not isinstance(candidate_map, dict):
-            raise VerificationError(f"editor-demo {section} must be objects")
-        if set(candidate_map) != set(source_map):
-            raise VerificationError(f"editor-demo {section} source keys changed")
-        normalized[section] = {
-            key: require_nonempty_string(candidate_map[key], f"editor-demo {section} target {key!r}")
-            for key in source_map
-        }
-
-    source_terms = source.get("terms")
-    candidate_terms = candidate.get("terms")
-    if not isinstance(source_terms, dict) or not isinstance(candidate_terms, dict):
-        raise VerificationError("editor-demo terms must be objects")
-    if set(candidate_terms) != set(source_terms):
-        raise VerificationError("editor-demo term groups changed")
-    normalized_terms: dict[str, dict[str, str]] = {}
-    for group, source_group in source_terms.items():
-        candidate_group = candidate_terms.get(group)
-        if not isinstance(source_group, dict) or not isinstance(candidate_group, dict):
-            raise VerificationError(f"editor-demo term group invalid: {group}")
-        if set(candidate_group) != set(source_group):
-            raise VerificationError(f"editor-demo term keys changed: {group}")
-        normalized_terms[group] = {
-            key: require_nonempty_string(candidate_group[key], f"editor-demo term {group}.{key}")
-            for key in source_group
-        }
-    normalized["terms"] = normalized_terms
-
-    source_patterns = source.get("patterns")
-    candidate_patterns = candidate.get("patterns")
-    if not isinstance(source_patterns, list) or not isinstance(candidate_patterns, list):
-        raise VerificationError("editor-demo patterns must be arrays")
-    if len(source_patterns) != len(candidate_patterns):
-        raise VerificationError("editor-demo pattern count changed")
-
-    normalized_patterns: list[dict[str, Any]] = []
-    for index, (source_entry, candidate_entry) in enumerate(zip(source_patterns, candidate_patterns, strict=True)):
-        if not isinstance(source_entry, dict) or not isinstance(candidate_entry, dict):
-            raise VerificationError(f"editor-demo pattern {index} invalid")
-        if candidate_entry.get("source") != source_entry.get("source"):
-            raise VerificationError(f"editor-demo regex source changed at pattern {index}")
-        if candidate_entry.get("requiredPlaceholders") != source_entry.get("requiredPlaceholders"):
-            raise VerificationError(f"editor-demo requiredPlaceholders changed at pattern {index}")
-        if candidate_entry.get("mapGroups", {}) != source_entry.get("mapGroups", {}):
-            raise VerificationError(f"editor-demo mapGroups changed at pattern {index}")
-        template = require_nonempty_string(candidate_entry.get("template"), f"editor-demo template {index}")
-        for placeholder in source_entry.get("requiredPlaceholders", []):
-            token = "{" + str(placeholder) + "}"
-            if token not in template:
-                raise VerificationError(f"editor-demo template {index} missing placeholder {token}")
-        normalized_patterns.append(
-            {
-                "source": source_entry["source"],
-                "template": template,
-                "requiredPlaceholders": source_entry.get("requiredPlaceholders", []),
-                "mapGroups": source_entry.get("mapGroups", {}),
-            }
-        )
-    normalized["patterns"] = normalized_patterns
-
-    if candidate.get("fingerprint") is not None and candidate.get("fingerprint") != source.get("fingerprint"):
-        raise VerificationError("editor-demo source fingerprint changed")
-    normalized["fingerprint"] = source.get("fingerprint")
-    return normalized
-
-
 def validate_glossary(source: dict[str, Any], candidate: dict[str, Any], locale: str) -> dict[str, Any]:
     if candidate.get("schemaVersion") != 1 or candidate.get("sourceLocale") != "en":
         raise VerificationError("glossary output schema/sourceLocale mismatch")
@@ -363,11 +274,10 @@ def write_json(path: Path, data: Any) -> None:
 
 
 def verify(args: argparse.Namespace) -> dict[str, Any]:
-    source_homepage, source_demo, source_glossary, manifest = source_files(args.source_dir)
-    validate_source_profile(source_homepage, source_demo, source_glossary, manifest, args.expected_locale)
+    source_homepage, source_glossary, manifest = source_files(args.source_dir)
+    validate_source_profile(source_homepage, source_glossary, manifest, args.expected_locale)
 
     candidate_homepage = read_json(args.homepage)
-    candidate_demo = read_json(args.demo)
     candidate_glossary = read_json(args.glossary)
 
     homepage, homepage_report = validate_homepage(
@@ -376,7 +286,6 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         args.expected_locale,
         args.repair_homepage_source,
     )
-    demo = validate_demo(source_demo, candidate_demo, args.expected_locale)
     glossary = validate_glossary(source_glossary, candidate_glossary, args.expected_locale)
 
     report: dict[str, Any] = {
@@ -385,11 +294,6 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         "sourceRevision": manifest.get("sourceRevision"),
         "sourceFingerprints": manifest.get("sourceFingerprints"),
         "homepage": homepage_report,
-        "editorDemo": {
-            "exactCount": len(demo["exact"]),
-            "attributeCount": len(demo["attributes"]),
-            "patternCount": len(demo["patterns"]),
-        },
         "glossary": {"termCount": len(glossary["terms"])},
         "status": "verified-draft",
     }
@@ -401,7 +305,6 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         output_dir = args.normalized_output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
         write_json(output_dir / f"homepage.{args.expected_locale}.json", homepage)
-        write_json(output_dir / f"editor-demo.{args.expected_locale}.json", demo)
         write_json(output_dir / f"glossary.{args.expected_locale}.review.json", glossary)
         if args.notes is not None:
             shutil.copyfile(args.notes, output_dir / f"translation-notes.{args.expected_locale}.md")
@@ -410,7 +313,7 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     print(
         "Translation output verified: "
         f"locale={args.expected_locale} homepage={homepage_report['anchorCount']} "
-        f"sourceDrift={homepage_report['sourceDriftCount']} demoPatterns={len(demo['patterns'])} "
+        f"sourceDrift={homepage_report['sourceDriftCount']} "
         f"glossaryTerms={len(glossary['terms'])}"
     )
     return report

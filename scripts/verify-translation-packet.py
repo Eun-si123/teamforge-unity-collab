@@ -15,7 +15,6 @@ REQUIRED_FILES = {
     "TRANSLATION_BRIEF.md",
     "GLOSSARY_DRAFT.json",
     "HOMEPAGE_SOURCE.en.json",
-    "EDITOR_DEMO_SOURCE.en.json",
     "OUTPUT_INSTRUCTIONS.md",
     "REVIEW_CHECKLIST.md",
     "SOURCE_MANIFEST.json",
@@ -54,7 +53,6 @@ def verify(packet: Path, expected_locale: str) -> None:
 
         manifest = read_json(archive, expected_root + "SOURCE_MANIFEST.json")
         homepage = read_json(archive, expected_root + "HOMEPAGE_SOURCE.en.json")
-        demo = read_json(archive, expected_root + "EDITOR_DEMO_SOURCE.en.json")
         glossary = read_json(archive, expected_root + "GLOSSARY_DRAFT.json")
 
         if manifest.get("schemaVersion") != 1 or manifest.get("canonicalLocale") != "en":
@@ -68,8 +66,8 @@ def verify(packet: Path, expected_locale: str) -> None:
             raise RuntimeError("sourceFingerprints missing")
         if fingerprints.get("homepage") != homepage.get("fingerprint"):
             raise RuntimeError("homepage fingerprint mismatch")
-        if fingerprints.get("editorDemo") != demo.get("fingerprint"):
-            raise RuntimeError("editor demo fingerprint mismatch")
+        if set(fingerprints) != {"homepage"}:
+            raise RuntimeError(f"unexpected sourceFingerprints: {sorted(fingerprints)}")
 
         if homepage.get("schemaVersion") != 1 or homepage.get("sourceLocale") != "en":
             raise RuntimeError("unsupported homepage source schema")
@@ -81,28 +79,6 @@ def verify(packet: Path, expected_locale: str) -> None:
                 raise RuntimeError("invalid homepage anchor")
             if "target" in entry:
                 raise RuntimeError("source packet must not contain translated homepage targets")
-
-        if demo.get("schemaVersion") != 1 or demo.get("sourceLocale") != "en":
-            raise RuntimeError("unsupported editor demo source schema")
-        exact = demo.get("exact")
-        attributes = demo.get("attributes")
-        patterns = demo.get("patterns")
-        if not isinstance(exact, dict) or not exact:
-            raise RuntimeError("editor demo exact source inventory is empty")
-        if not isinstance(attributes, dict) or not isinstance(patterns, list):
-            raise RuntimeError("editor demo source inventory types are invalid")
-        if any(source != value for source, value in exact.items()):
-            raise RuntimeError("editor demo exact values must remain canonical English source strings")
-        if any(source != value for source, value in attributes.items()):
-            raise RuntimeError("editor demo attribute values must remain canonical English source strings")
-        for entry in patterns:
-            if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
-                raise RuntimeError("invalid editor demo pattern")
-            if entry.get("template") is not None:
-                raise RuntimeError("source packet runtime pattern templates must be empty")
-            placeholders = entry.get("requiredPlaceholders")
-            if not isinstance(placeholders, list):
-                raise RuntimeError("runtime pattern requiredPlaceholders must be an array")
 
         if glossary.get("schemaVersion") != 1 or glossary.get("sourceLocale") != "en":
             raise RuntimeError("unsupported glossary schema")

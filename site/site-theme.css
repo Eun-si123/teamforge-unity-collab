@@ -371,9 +371,6 @@ section {
   padding:52px 0;
   border-bottom:1px solid var(--line)
 }
-.demo-section {
-  padding-top:18px
-}
 .section-head {
   display:grid;
   grid-template-columns:1fr 1fr;
@@ -388,69 +385,6 @@ section {
 .section-head p {
   font-size:.88rem;
   margin:0
-}
-.collab-lab {
-  border:1px solid var(--line-strong);
-  border-radius:4px;
-  overflow:hidden;
-  background:var(--panel);
-  min-height:330px
-}
-.demo-fallback {
-  padding:28px;
-  text-align:center;
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  min-height:330px
-}
-.fallback-pair {
-  display:grid;
-  grid-template-columns:1fr auto 1fr;
-  gap:28px;
-  width:min(100%,720px);
-  align-items:center
-}
-.fallback-pair>div {
-  border-block:1px solid var(--line);
-  padding:18px;
-  display:grid;
-  gap:8px
-}
-.fallback-pair span {
-  font:.75rem var(--mono);
-  color:var(--quiet)
-}
-.fallback-pair code {
-  color:var(--accent)
-}
-.fallback-controls {
-  display:flex;
-  gap:10px;
-  flex-wrap:wrap;
-  justify-content:center;
-  margin-top:20px
-}
-.demo-fallback p {
-  margin:12px 0;
-  font-size:.8rem
-}
-.demo-fallback [aria-pressed="true"] {
-  border-color:var(--warn);
-  color:var(--warn)
-}
-.proof-layout {
-  display:grid;
-  grid-template-columns:.7fr 1.3fr;
-  gap:7%;
-  align-items:center
-}
-.proof-layout h2 {
-  font-size:2rem
-}
-.proof-layout .section-intro {
-  font-size:.92rem
 }
 figure {
   margin:0;
@@ -880,7 +814,7 @@ blockquote p {
   .hero {
     padding:32px 0
   }
-  .hero-grid,.section-head,.proof-layout,.scope-layout,.preview-summary>.wrap {
+  .hero-grid,.section-head,.scope-layout,.preview-summary>.wrap {
     grid-template-columns:1fr;
     gap:22px
   }
@@ -901,17 +835,11 @@ blockquote p {
   .section-head h2 {
     font-size:1.65rem
   }
-  .demo-section {
-    padding-top:8px
-  }
   section {
     padding:36px 0
   }
   .capabilities dd {
     margin-inline-start:35px
-  }
-  .proof-layout {
-    gap:22px
   }
   .contribution {
     flex-direction:column;
@@ -928,22 +856,6 @@ blockquote p {
   }
   .footer-links {
     gap:12px 20px
-  }
-  .fallback-pair {
-    gap:12px
-  }
-  .fallback-pair>div {
-    padding:12px 0
-  }
-  .demo-fallback {
-    padding:16px
-  }
-  .fallback-controls {
-    gap:6px
-  }
-  .fallback-controls .btn {
-    font-size:.72rem;
-    padding:8px 10px
   }
   .doc-header {
     padding-top:30px
@@ -970,31 +882,6 @@ blockquote p {
     transition:none!important;
     scroll-behavior:auto!important
   }
-}
-.fallback-scene {
-  position:relative;
-  height:92px;
-  border:1px solid var(--line);
-  background-color:var(--bg);
-  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
-  background-size:22px 22px;
-  overflow:hidden
-}
-.fallback-scene .fallback-cube {
-  display:block;
-  position:absolute;
-  left:calc(24px + (100% - 48px) * var(--demo-progress, 0));
-  top:28px;
-  width:30px;
-  height:30px;
-  border:2px solid var(--accent);
-  background:var(--surface);
-  transform:translateX(-50%) rotate(-20deg);
-  box-shadow:4px 4px 0 -2px var(--bg),5px 5px 0 -2px var(--accent);
-  transition:transform .16s
-}
-.collab-lab[data-locked="true"] .fallback-pair>div:last-child {
-  border-color:var(--warn)
 }
 .visually-hidden {
   position:absolute;
@@ -1073,20 +960,6 @@ blockquote p {
 }
 
 .locale-current { font-size: .8rem; color: var(--muted); }
-
-/* Direct horizontal manipulation leaves vertical page scrolling available. */
-.fallback-scene .fallback-cube {
-  touch-action: pan-y;
-  user-select: none;
-  cursor: ew-resize;
-}
-.fallback-cube::after {
-  content: "";
-  position: absolute;
-  inset: -9px;
-}
-.collab-lab[data-dragging="true"] .fallback-cube { transition: none; }
-.collab-lab[data-locked="true"] .fallback-pair>div:last-child .fallback-cube { cursor: not-allowed; }
 @media(max-width:960px) {
   .doc-toc {
     position: sticky;
