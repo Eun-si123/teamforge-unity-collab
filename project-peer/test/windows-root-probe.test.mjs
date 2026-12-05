@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { runWindowsRootProbeWithRetry, windowsRootProbeFailureCause, windowsRootProbeFailureDetails } from "../src/windows-root-probe.mjs";
 
@@ -99,5 +100,43 @@ test("Windows managed-root verification never retries unsupported roots or unrel
       throw Object.assign(new Error("synthetic rejection"), failure);
     }), /synthetic rejection/);
     assert.equal(attempts, 1);
+  }
+});
+
+test("Windows probe retry success is observable only when opted in and never prints error data", () => {
+  const probe = new URL("../src/windows-root-probe.mjs", import.meta.url).href;
+  const script = `
+    import { runWindowsRootProbeWithRetry } from ${JSON.stringify(probe)};
+    let attempts = 0;
+    const outcome = process.argv[1];
+    const fixtureError = Object.assign(new Error("private fixture marker"), {
+      killed: true, signal: "SIGTERM", stdout: "private stdout marker"
+    });
+    try {
+      await runWindowsRootProbeWithRetry(async () => {
+        attempts += 1;
+        if (outcome === "fail" || (outcome === "retry" && attempts === 1)) throw fixtureError;
+      });
+      if (outcome === "fail") process.exitCode = 1;
+    } catch (error) {
+      if (outcome !== "fail" || error !== fixtureError || attempts !== 2) process.exitCode = 1;
+    }
+  `;
+  for (const [outcome, enabled] of [
+    ["retry", true], ["retry", false], ["first", true], ["fail", true],
+  ]) {
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", script, outcome], {
+      encoding: "utf8",
+      env: { ...process.env, NODE_DEBUG: enabled ? "teamforge-identity" : "" },
+      timeout: 5000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout, "");
+    if (outcome === "retry" && enabled) {
+      assert.match(child.stderr.trim(), /^TEAMFORGE-IDENTITY \d+: Windows managed-root probe succeeded on retry after timeout\.$/u);
+    } else {
+      assert.equal(child.stderr, "");
+    }
   }
 });

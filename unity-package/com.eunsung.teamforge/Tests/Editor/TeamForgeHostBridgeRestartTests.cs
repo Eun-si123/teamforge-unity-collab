@@ -53,11 +53,20 @@ namespace EunSung.TeamForge.Tests
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(script));
-                // No network or credential handling: the child only waits for
-                // stdin EOF and leaves a non-secret marker before exiting.
-                File.WriteAllText(script, "import { writeFileSync } from 'node:fs';\n" +
-                    "process.stdin.on('end', () => writeFileSync(new URL('./eof-' + process.pid, import.meta.url), 'closed'));\n" +
-                    "process.stdin.resume();\n");
+                // No network, credentials or OS services: the disposable child
+                // acknowledges the fixture requests over its private pipe only.
+                File.WriteAllText(script,
+                    "import { writeFileSync } from 'node:fs';\n" +
+                    "import { createInterface } from 'node:readline';\n" +
+                    "const lines = createInterface({ input: process.stdin, terminal: false });\n" +
+                    "let stopAttempts = 0;\n" +
+                    "lines.on('line', line => {\n" +
+                    "  const { requestId, operation } = JSON.parse(line);\n" +
+                    "  if (operation !== 'stop') throw new Error('Unexpected fixture operation');\n" +
+                    "  const state = ++stopAttempts === 1 ? 'needs_action' : 'idle';\n" +
+                    "  process.stdout.write(JSON.stringify({ requestId, operation, state }) + '\\n');\n" +
+                    "});\n" +
+                    "lines.on('close', () => writeFileSync(new URL('./eof-' + process.pid, import.meta.url), 'closed'));\n");
                 Environment.SetEnvironmentVariable(WorkspaceVariable, root);
                 TeamForgeRuntimeResolution resolution;
                 try { resolution = TeamForgeRuntimeDiscovery.Resolve(); }
@@ -97,8 +106,17 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(first.HasExited, Is.False);
                 Assert.That(File.Exists(firstEof), Is.False, "An unconfirmed owner must not receive EOF.");
 
-                // Model an already-confirmed Idle Stop, not a successful Stop itself.
-                ownsChildren.SetValue(null, false);
+                // Drive the real acknowledged Stop path without the user-facing
+                // StopCollaboration side effects (disconnect or firewall cleanup).
+                await RequestFixtureStopAsync();
+                Assert.That(ownsChildren.GetValue(null), Is.True, "A non-idle Stop reply must retain ownership.");
+                refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
+                Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
+                Assert.That(File.Exists(firstEof), Is.False);
+
+                await RequestFixtureStopAsync();
+                Assert.That(ownsChildren.GetValue(null), Is.False, "The original bridge confirmed Idle.");
                 await EnsureBridgeAsync();
                 var second = (Process)bridgeField.GetValue(null);
                 Assert.That(second, Is.Not.Null);
@@ -137,6 +155,14 @@ namespace EunSung.TeamForge.Tests
                     if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
                 }
             }
+        }
+
+        private static Task RequestFixtureStopAsync()
+        {
+            var argumentsType = Host.GetNestedType("Arguments", BindingFlags.NonPublic);
+            Assert.That(argumentsType, Is.Not.Null, "The fixture must send the real Host request type.");
+            return (Task)Host.GetMethod("SendAsync", HostMembers).Invoke(null,
+                new[] { "stop", Activator.CreateInstance(argumentsType, nonPublic: true), (object)5000 });
         }
 
         private static Task EnsureBridgeAsync() =>

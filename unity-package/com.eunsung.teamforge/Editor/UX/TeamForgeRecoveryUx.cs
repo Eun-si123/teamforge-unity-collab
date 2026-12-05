@@ -45,12 +45,18 @@ namespace EunSung.TeamForge
                         "Open the matching verified Host project. TeamForge did not change this Project identity.",
                         "Choose Matching Project");
                 case "port_conflict":
-                case "lifecycle_identity_mismatch":
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Collaboration service is already using this port",
                         "The listener was not terminated because TeamForge could not prove ownership. Close its owning application or choose another port, then retry.",
                         "Retry");
+                case "lifecycle_identity_mismatch":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "TeamForge could not verify the Host service",
+                        "This does not confirm a port conflict. Check Technical Details to see which service or Project baseline could not be verified. " +
+                        "Verify that the previous Host service has stopped before retrying.",
+                        "Copy Diagnostics");
                 case "access_code_incorrect":
                 case "invalid_authentication_token":
                     return new TeamForgeRecoveryPresentation(

@@ -1,3 +1,7 @@
+import { debuglog } from "node:util";
+
+const debug = debuglog("teamforge-identity");
+
 const WINDOWS_ROOT_PROBE_CAUSES = new Map([
   [22, "windows_root_unavailable"],
   [23, "windows_root_drive_not_fixed"],
@@ -60,5 +64,8 @@ export async function runWindowsRootProbeWithRetry(runProbe) {
   } catch (error) {
     if (error?.killed !== true || error?.signal !== "SIGTERM") throw error;
     await runProbe();
+    // Record a recovered timeout only after the second bounded probe verified
+    // the root. Never include the process error, root, executable or argv.
+    debug("Windows managed-root probe succeeded on retry after timeout.");
   }
 }
