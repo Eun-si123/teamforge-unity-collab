@@ -20,6 +20,10 @@ namespace EunSung.TeamForge.Tests
     {
         private const string PackageName = "com.eunsung.teamforge";
         private const string BaselineEditor = "6000.3.21f1";
+        private const string FixtureParentAssetPath = "Assets/TeamForge 폴더 검증";
+        private const string FixtureEmptyAssetPath = FixtureParentAssetPath + "/빈 폴더";
+        private const string FixtureParentGuid = "8f3b1d6841aa4c349ceeed58c57fe3f6";
+        private const string FixtureEmptyGuid = "c8fd499a2edd483e97d28ef4692860cb";
         private const long MaximumPackageBytes = 1024L * 1024 * 1024;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -102,6 +106,9 @@ namespace EunSung.TeamForge.Tests
             var clone = clones.Single();
             CopyProject(source, clone);
             Assert.That(snapshot.TryApply(clone, out var applyError), Is.True, applyError);
+            // Stage a disk-only fixture in the disposable clone before its
+            // first Editor import. Do not write Assets or Library in the source.
+            WriteEmptyFolderFixture(clone);
 
             var files = CapturePackageFiles(loaded.resolvedPath);
             var clonedFiles = CapturePackageFiles(Path.Combine(clone, "Packages", PackageName));
@@ -163,6 +170,12 @@ namespace EunSung.TeamForge.Tests
             Assert.That(loaded.name, Is.EqualTo(receipt.packageName));
             Assert.That(loaded.version, Is.EqualTo(receipt.packageVersion));
             Assert.That(loaded.source, Is.EqualTo(PackageSource.Embedded));
+            Assert.That(AssetDatabase.IsValidFolder(FixtureParentAssetPath), Is.True);
+            Assert.That(AssetDatabase.AssetPathToGUID(FixtureParentAssetPath), Is.EqualTo(FixtureParentGuid));
+            Assert.That(AssetDatabase.IsValidFolder(FixtureEmptyAssetPath), Is.True);
+            Assert.That(AssetDatabase.AssetPathToGUID(FixtureEmptyAssetPath), Is.EqualTo(FixtureEmptyGuid));
+            Assert.That(AssetDatabase.GUIDToAssetPath(FixtureEmptyGuid), Is.EqualTo(FixtureEmptyAssetPath));
+            Assert.That(Directory.EnumerateFileSystemEntries(Path.Combine(clone, FixtureEmptyAssetPath)), Is.Empty);
             AssertSamePath(loaded.resolvedPath, Path.Combine(clone, "Packages", PackageName));
             var proof = new Probe
             {
@@ -176,6 +189,7 @@ namespace EunSung.TeamForge.Tests
             };
             WriteNew(Path.Combine(runRoot, "probe.json"), Utf8.GetBytes(JsonUtility.ToJson(proof, true)));
             TestContext.Progress.WriteLine("A separate clone Editor loaded its own embedded TeamForge package and executed this compiled probe.");
+            TestContext.Progress.WriteLine("The clone Editor imported the empty nested UTF-8 folder with its supplied folder GUID.");
         }
 
         private static string EnabledRun(string flag)
@@ -281,6 +295,25 @@ namespace EunSung.TeamForge.Tests
         {
             Assert.That(new FileInfo(path).Length, Is.LessThanOrEqualTo(maximum));
             return File.ReadAllBytes(path);
+        }
+
+        private static void WriteEmptyFolderFixture(string clone)
+        {
+            var parent = Path.Combine(clone, FixtureParentAssetPath);
+            var child = Path.Combine(clone, FixtureEmptyAssetPath);
+            RequireDirectDirectory(Path.Combine(clone, "Assets"));
+            Assert.That(Directory.Exists(parent) || File.Exists(parent) || File.Exists(parent + ".meta"), Is.False);
+            Directory.CreateDirectory(child);
+            WriteFolderMeta(parent, FixtureParentGuid);
+            WriteFolderMeta(child, FixtureEmptyGuid);
+            Assert.That(Directory.EnumerateFileSystemEntries(child), Is.Empty);
+        }
+
+        private static void WriteFolderMeta(string folder, string guid)
+        {
+            WriteNew(folder + ".meta", Utf8.GetBytes(
+                "fileFormatVersion: 2\nguid: " + guid + "\nfolderAsset: yes\nDefaultImporter:\n" +
+                "  externalObjects: {}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"));
         }
 
         private static void WriteNew(string path, byte[] bytes)
