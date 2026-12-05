@@ -442,3 +442,109 @@ test("terminated receiver process restarts and reuses its three verified Chunks"
     await cleanup(root);
   }
 });
+
+test("three paced readers keep verified chunks and finish from an alternative Seed after departure", {
+  timeout: 32_000,
+}, async (t) => {
+  const root = await temporaryRoot("teamforge-paced-seed-departure-");
+  const controller = new AbortController();
+  const signal = AbortSignal.any([t.signal, controller.signal, AbortSignal.timeout(27_000)]);
+  const readers = [];
+  let first;
+  let second;
+  let departure;
+  try {
+    const chunkSize = 65_536;
+    const data = Buffer.alloc(5 * chunkSize);
+    for (let i = 0; i < 5; i++) {
+      data.fill(i + 17, i * chunkSize, (i + 1) * chunkSize);
+    }
+    const fixture = await publicationFixture(root, { assetFiles: { "Assets/Paced.bin": data } });
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    const asset = fixture.manifest.files.find((file) => file.path === "Assets/Paced.bin");
+    const assetHashes = new Set(asset.chunks.map(({ hash }) => hash));
+    const scheduledAssetChunks = chunks.filter(({ hash }) => assetHashes.has(hash));
+    const firstAssetChunk = scheduledAssetChunks[0];
+    const lastAssetChunk = scheduledAssetChunks.at(-1);
+    assert.equal(firstAssetChunk.size, chunkSize);
+    assert.notEqual(firstAssetChunk.hash, lastAssetChunk.hash);
+
+    // The alternative has the same signed manifest but no copy of the first
+    // scheduled Asset chunk. All readers must obtain and verify it from A.
+    const alternative = new ChunkStore(path.join(root, "alternative"));
+    for (const chunk of chunks) {
+      if (chunk.hash !== firstAssetChunk.hash) {
+        await alternative.put(await fixture.store.read(chunk.hash, chunk.size), chunk.hash);
+      }
+    }
+    const readFrom = { A: [], B: [] };
+    let retired = false;
+    let afterRetirementReads = 0;
+    function observed(store, seedId) {
+      return {
+        inventory: (...args) => store.inventory(...args),
+        async read(hash, size) {
+          const bytes = await store.read(hash, size);
+          readFrom[seedId].push(hash);
+          if (retired && seedId === "B") afterRetirementReads++;
+          return bytes;
+        },
+      };
+    }
+
+    first = await startSeed(fixture, { store: observed(fixture.store, "A"), maxBytesPerSecond: chunkSize });
+    second = await startSeed(fixture, { store: observed(alternative, "B"), maxBytesPerSecond: 2 * chunkSize });
+    const seeds = [
+      { id: "A", endpoint: first.endpoint, transferToken: first.transferToken },
+      { id: "B", endpoint: second.endpoint, transferToken: second.transferToken },
+    ];
+    const readerCount = 3;
+    const verifiedInitial = new Set();
+    for (let i = 0; i < readerCount; i++) {
+      const store = new ChunkStore(path.join(root, "receiver-" + i));
+      const saved = [];
+      const tracking = {
+        has: (...args) => store.has(...args),
+        deleteInvalid: (...args) => store.deleteInvalid(...args),
+        async put(bytes, hash) {
+          const result = await store.put(bytes, hash);
+          saved.push(hash);
+          if (hash === firstAssetChunk.hash) {
+            verifiedInitial.add(i);
+            if (verifiedInitial.size === readerCount && !departure) {
+              departure = first.server.stop().then(() => { retired = true; });
+              void departure.catch(() => {});
+            }
+          }
+          return result;
+        },
+      };
+      const pending = new SwarmDownloader({ store: tracking, maxConcurrency: 1, retryRounds: 0 })
+        .download({ manifest: fixture.manifest, seeds, sessionId: "editors", signal });
+      readers.push({ store, saved, pending });
+    }
+
+    const results = await Promise.all(readers.map(({ pending }) => pending));
+    assert.ok(departure, "All readers must verify A's first chunk before retirement");
+    await departure;
+    assert.equal(readFrom.A.filter((hash) => hash === firstAssetChunk.hash).length, readerCount);
+    assert.equal(readFrom.B.includes(firstAssetChunk.hash), false);
+    assert.equal(readFrom.B.filter((hash) => hash === lastAssetChunk.hash).length, readerCount);
+    assert.ok(afterRetirementReads >= readerCount, "B must keep serving real bytes after A stops");
+    for (const [i, reader] of readers.entries()) {
+      assert.equal(results[i].completedChunks, chunks.length);
+      assert.equal(reader.saved.length, chunks.length);
+      const verified = await Promise.all(asset.chunks.map((chunk) => reader.store.read(chunk.hash, chunk.size)));
+      assert.deepEqual(Buffer.concat(verified), data);
+    }
+  } finally {
+    controller.abort();
+    await Promise.allSettled(readers.map(({ pending }) => pending));
+    await departure?.catch(() => {});
+    try {
+      await Promise.allSettled([first?.server.stop(), second?.server.stop()]);
+    } finally {
+      await cleanup(root);
+    }
+  }
+});
