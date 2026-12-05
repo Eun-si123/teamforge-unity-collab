@@ -146,6 +146,10 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
                 break;
+            case "destination_contains_unmanaged_content":
+                title = "TeamForge cannot verify this Projects folder";
+                message = "Choose a separate empty folder. If this folder contains a TeamForge Project you want to recover, restore that Project from a verified backup before trying again. Do not delete existing files just to continue.";
+                break;
             case "destination_is_project_directory":
                 title = "Select the TeamForge Projects folder";
                 message = "The selected folder is one individual TeamForge Project. Choose its parent TeamForge Projects folder instead.";
