@@ -131,6 +131,12 @@ Immutable Active Project revisions should remain preferable to destructive in-pl
 - Server restart currently does not imply durable old-session authority recovery; see [STATUS.md](STATUS.md) for the current persistence boundary.
 - Exact physical field evidence applies only to the artifact/source and scenario actually tested.
 
+### Before clearing Unity's Library
+
+Do not clear `Library` while there are unconfirmed edits you may still need to recover. TeamForge currently keeps local recovery records for unconfirmed Transform, Hierarchy and Collider edits under `Library/TeamForge`. Unity can regenerate its cache, but that does not recreate those records.
+
+If a cache rebuild is necessary, close Unity first and keep a private backup of the original workspace, including `Library/TeamForge`. Keep it separate from shared Assets and do not apply it to a different Project or Session. This backup is not a supported migration or a substitute for Server persistence of confirmed edits. For the open storage and migration work, see [#656](https://github.com/Eun-si123/teamforge-unity-collab/issues/656).
+
 ## Release evidence boundary
 
 Source CI, Unity automation, package validation and physical field testing are separate evidence classes.
