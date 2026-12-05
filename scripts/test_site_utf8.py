@@ -47,7 +47,7 @@ class SiteUtf8Tests(unittest.TestCase):
             root = Path(name)
             (root/'i18n').mkdir()
             (root/'i18n/locales.json').write_text('{"locales":[{"path":"","label":"한국어"}]}', encoding='utf-8')
-            ids = ('main','demo','collabLab','moveButton','peerMoveButton','lockButton','resetButton','loadDemo','status')
+            ids = ('main','demo','status')
             page = '<h1>한글 · العربية</h1>' + ''.join(f'<div id="{i}"></div>' for i in ids)
             (root/'index.html').write_text(page, encoding='utf-8')
             for slug in ('docs','about','contributing'):

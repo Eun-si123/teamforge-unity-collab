@@ -5,13 +5,13 @@
   "htmlLang": "de",
   "path": "de/",
   "reviewedSources": {
-    "site/index.html": "483536423906cca02f96e3e297107daa1199011f",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
     "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
-    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0"
+    "site/theme-toggle.js": "6edade3c9953dc038501410f89bade5402689fb1"
   },
   "metadata": {
     "title": "TeamForge — Zusammenarbeit in Echtzeit im Unity Editor, Open Source",
@@ -20,7 +20,6 @@
     "ogDescription": "Frühe öffentliche Quellcode-Vorschau für Zusammenarbeit im Unity Editor: Scene-Synchronisierung, Anwesenheit, gemeinsame Hierarchy-Bearbeitung, Sperren und P2P-Projektübernahme."
   },
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."
@@ -75,10 +74,6 @@
       "target": "> verbindet Beteiligte direkt im Unity Editor. Teilt ausgewählte Scene-Änderungen, seht, wer gerade arbeitet, und stimmt die Bearbeitungsrechte zwischen Commits in der Versionsverwaltung ab.<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">Zusammenarbeit ausprobieren<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">Dokumentation entdecken <"
     },
@@ -87,52 +82,8 @@
       "target": ">Open Source · AGPLv3 · Ein funktionsfähiger Prototyp<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / Interaktive Veranschaulichung<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">Eine Scene. Zwei Perspektiven.<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">Bewege den Cube in Editor A und probiere die Sperre aus. Beobachte die Änderungen in Editor B. Dies ist eine Veranschaulichung im Browser, kein laufendes Unity.<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">Cube ausgewählt<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">Cube um +1 bewegen<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">Objekt sperren<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">Demo zurücksetzen<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">Beide Editoren teilen dieselbe Position. Durch das Sperren erhält Editor A die Bearbeitungsrechte.<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">3D-Veranschaulichung öffnen<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">Die einfachen Steuerelemente oben funktionieren auch ohne WebGL.<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">JavaScript ist deaktiviert. Die Darstellung zeigt zwei Editoren mit einem gemeinsamen Cube. Sieh dir unten die tatsächliche Aufnahme an.<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / Tatsächliche Unity-Aufnahme<"
+      "source": ">Actual Unity capture<",
+      "target": ">Tatsächliche Unity-Aufnahme<"
     },
     {
       "source": ">The working prototype.<",
@@ -151,10 +102,6 @@
       "target": ">TeamForge-Entwicklungsaufnahme mit zwei Unity Editor-Instanzen, die Änderungen in Echtzeit teilen.<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">Entwicklungsaufnahme · zwei verbundene Unity Editor-Instanzen <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">Video öffnen ↗<"
     },
@@ -163,8 +110,8 @@
       "target": ">Originalaufnahme ansehen<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / Ausgewählte Arbeitsabläufe<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / Ausgewählte Arbeitsabläufe<"
     },
     {
       "source": ">Shared context.<",
@@ -215,8 +162,8 @@
       "target": ">Beitritt über eine signierte Einladung und eine geprüfte direkte Projektübertragung. Die Erreichbarkeit über das Internet muss konfiguriert werden.<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / Zwischen Commits<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / Zwischen Commits<"
     },
     {
       "source": ">Keep your history.<",
@@ -347,16 +294,8 @@
       "target": "aria-label=\"Hauptnavigation\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"Interaktive Veranschaulichung der Zusammenarbeit\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"TeamForge-Demo mit zwei Unity Editor-Instanzen, die Änderungen in Echtzeit teilen\""
-    },
-    {
-      "source": ">Try Editor B<",
-      "target": ">Editor B ausprobieren<"
     },
     {
       "source": ">Compatibility<",
@@ -365,26 +304,6 @@
     {
       "source": ">Get started<",
       "target": ">Loslegen<"
-    },
-    {
-      "source": ">Illustration · not Unity<",
-      "target": ">Illustration · nicht Unity<"
-    },
-    {
-      "source": "aria-label=\"Pause the scene\"",
-      "target": "aria-label=\"Szene pausieren\""
-    },
-    {
-      "source": "data-play-label=\"Play the scene\"",
-      "target": "data-play-label=\"Szene abspielen\""
-    },
-    {
-      "source": ">Drag the Cube or use the position slider.<",
-      "target": ">Ziehe den Cube oder nutze den Positionsregler.<"
-    },
-    {
-      "source": "aria-label=\"Cube position\"",
-      "target": "aria-label=\"Position des Cube-Objekts\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

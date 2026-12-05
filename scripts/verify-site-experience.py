@@ -51,11 +51,11 @@ def verify(root):
     registry = json.loads((root / 'i18n/locales.json').read_text(encoding='utf-8'))
     for locale in [item['path'] for item in registry['locales'] if item.get('publish', True)]:
         page = routes[root / locale / 'index.html']
-        required = {'main', 'demo', 'collabLab', 'moveButton', 'peerMoveButton', 'lockButton', 'resetButton', 'loadDemo', 'status'}
-        if required - page.ids: errors.append(f'{locale}: missing accessible demo/landing targets {required - page.ids}')
+        required = {'main', 'demo', 'status'}
+        if required - page.ids: errors.append(f'{locale}: missing landing targets {required - page.ids}')
     for slug in ('docs', 'about', 'contributing'):
         if root / slug / 'index.html' not in routes: errors.append(f'missing {slug} route')
     if errors: raise SystemExit('\n'.join(errors))
-    print(f'Verified {len(routes)} human routes: single titles, local links/fragments/assets, accessible demo controls and user-controlled evidence video.')
+    print(f'Verified {len(routes)} human routes: single titles, local links/fragments/assets, landing targets and user-controlled evidence video.')
 
 if __name__ == '__main__': verify(Path(sys.argv[1]))

@@ -7,7 +7,8 @@ Design revisions are recorded here, oldest first:
 - **2026-12-05 (later)** — the live two-Editor Scene in the first screen, light/dark themes.
 - **2026-12-05 (revision 3)** — the editor vocabulary carried below the fold.
 - **2026-12-05 (revision 4)** — take over the hero: direct Cube movement, the square phone capture, the Cube mark.
-- **2026-12-05 (revision 5)** — display type from the reviewed prototype (the last section; current).
+- **2026-12-05 (revision 5)** — display type from the reviewed prototype.
+- **2026-12-05 (revision 6)** — the real capture is the hero; the reading pages join the same design (the last section; current).
 
 ## Brief and source truth (2026-11-23)
 
@@ -354,8 +355,8 @@ They are proposals, not implemented:
    project (*Stabilizing*); Prefabs and other assets, Internet without setup
    (*Not yet*) — ending with "Release status: field testing is not finished."
    Re-derive every row from `docs/STATUS.md` when implementing.
-3. **A visible "Server" node** on the hero's sync beam, so the authority
-   between the two Editors is named.
+3. ~~**A visible "Server" node** on the hero's sync beam~~ — withdrawn in
+   revision 6, which removed the drawn beam.
 
 ### Verification (revision 5)
 
@@ -365,3 +366,73 @@ They are proposals, not implemented:
 - Local Pages build and its verifiers; translation review pins.
 - Real browser: English, German, Korean, Russian and Arabic at desktop and
   phone widths; no console errors, failed requests or horizontal overflow.
+
+## 2026-12-05 (revision 6) — one demonstration, one site
+
+### What the owner reported
+
+Three problems, with screenshots of the Korean homepage and the Korean
+how-it-works, status and docs pages:
+
+1. **Duplicated.** The homepage told the same story — two Editors sharing one
+   Cube — four times: the canvas illustration in the hero, the 2D demo in
+   `#demo`, the three.js demo behind its "Open the 3D illustration" button,
+   and the recorded Unity capture in `#proof`.
+2. **The 2D demo looked cheap.** It was the default view of `#demo`.
+3. **Not one site.** The reading pages still used the earlier neon-lime layer
+   (Barlow Condensed in upper case, mono letter-spaced navigation, a Google
+   Fonts import), while the homepage was graphite and steel blue.
+
+The owner chose to keep the video only and to bring the reading pages to the
+homepage's design.
+
+### What changed
+
+- **The capture is the hero.** `#demo` is now the `<figure>` under the
+  headline: the recorded Unity footage in a dark editor frame with an
+  "Actual Unity capture" bar, and the evidence boundary ("Recorded development
+  evidence; not a production-readiness claim") in its caption. The canvas
+  illustration, the 2D fallback and the 3D loader are gone from the page, and
+  so are the "Try the collaboration" button and the `#proof` section. The
+  remaining sections are numbered 01 and 02.
+- **Playback** moved unchanged from `homepage-hero.js` (deleted) into
+  `site/homepage-capture.js`: native controls, the square cut on phones, and
+  play only while on screen — never after the reader pauses, in a hidden tab,
+  or with reduced motion. `site/homepage-capture.test.mjs` runs the same
+  scenarios against the new file.
+- **One palette, one type, one mark.** `site/site-theme.css` now holds the
+  graphite tokens, the Archivo `@font-face` rules, the `--display` token with
+  its non-Latin rule, and the cube mark, for the homepage and the reading pages
+  alike. `site/reading-design.css` was rewritten to the homepage's navigation,
+  width (1120 px), pill label, sentence-case Archivo headings, panels and
+  radii. No web-font service remains. `theme-toggle.js` gives the browser
+  chrome the same colour on every page.
+
+### What did not change
+
+- No new English copy. Every string in the new hero already had reviewed
+  translations; the rules for removed copy were deleted from the twenty
+  manifests, "02 / " was dropped from the capture label and the two remaining
+  section numbers moved down, mechanically, in every locale.
+- `editor-demo-v2.js`, `editor-demo-v4.js`, `editor-demo-localize.js`, their
+  translations and the translation-packet pipeline that produces them are
+  still in the repository, unused by the page. Retiring them touches the
+  translation tooling and its workflow, so it is a separate change.
+
+### Pins
+
+`site/index.html` and `site/theme-toggle.js` changed, so all twenty manifests
+were re-pinned after the build re-verified every remaining anchor. The
+`theme-toggle.js` change is the chrome colour only; its translated labels are
+unchanged. The build's required structural ids no longer list the removed
+demo controls or `#proof`; `#demo`, `#main` and `#status` remain required.
+
+### Verification (revision 6)
+
+- `node --test site/*.test.mjs`, with tests for the capture hero, the absence
+  of the removed demo, the shared palette/type/mark and the reading pages'
+  design rules; the canvas runtime tests went with the runtime.
+- Local Pages build and its verifiers.
+- Real browser: English, Korean and Arabic homepages and the Korean
+  how-it-works, status and docs pages, at desktop and phone widths, dark and
+  light; no console errors or horizontal overflow.
