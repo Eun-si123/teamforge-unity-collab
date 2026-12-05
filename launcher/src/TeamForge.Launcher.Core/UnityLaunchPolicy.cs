@@ -717,7 +717,8 @@ public static partial class UnityLaunchPolicy
         string SessionJoinCode,
         long CreatedAtUnixMs);
 
-    [GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]
+    // Project Peer accepts RFC-variant Project UUID versions 1 through 8.
+    [GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]
     private static partial Regex UuidRegex();
 
     [GeneratedRegex("^[1-9][0-9]*-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]

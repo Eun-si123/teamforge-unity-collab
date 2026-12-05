@@ -43,6 +43,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
     ("handoff escape rejected", TestHandoffEscapeRejectedAsync),
@@ -1363,12 +1364,14 @@ sealed class ActiveFixture : IAsyncDisposable
     public static async Task<ActiveFixture> CreateAsync(
         string activeName = "3-abcdefabcdef",
         long createdAtUnixMs = 1_786_642_800_000,
-        string rootPadding = "")
+        string rootPadding = "",
+        string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+        string? handoffProjectUuid = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
         var state = Path.Combine(root, "LocalState");
-        var active = Path.Combine(managed, "123e4567-e89b-42d3-a456-426614174000", "active", activeName);
+        var active = Path.Combine(managed, projectUuid, "active", activeName);
         Directory.CreateDirectory(Path.Combine(active, "Assets"));
         Directory.CreateDirectory(Path.Combine(active, "Packages"));
         Directory.CreateDirectory(Path.Combine(active, "ProjectSettings"));
@@ -1379,7 +1382,7 @@ sealed class ActiveFixture : IAsyncDisposable
         var originalHandoffJson = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+            projectUuid = handoffProjectUuid ?? projectUuid,
             baselineRevision = 3,
             manifestHash = new string('a', 64),
             descriptorHash = new string('b', 64),
