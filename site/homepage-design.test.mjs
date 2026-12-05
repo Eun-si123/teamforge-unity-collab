@@ -84,7 +84,7 @@ test('the install path is the hero\'s primary action, with demo and docs beside 
 });
 
 test('homepage has one canonical stylesheet and one versioned hero script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-studio4"/);
+  assert.match(src, /href="homepage\.css\?v=20261205-studio5"/);
   assert.match(src, /src="homepage-hero\.js\?v=20261205-studio4"/);
   assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
@@ -241,12 +241,33 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
   assert.match(css, /\.site-home \{[^}]*overflow-x:clip/);
 });
 
+test('display type is self-hosted, licensed and scoped to the scripts it covers', () => {
+  const css = read('site/homepage.css');
+  const faces = css.match(/@font-face \{[^}]*\}/g) || [];
+  assert.equal(faces.length, 3);
+  for (const face of faces) {
+    assert.match(face, /font-family:"Archivo"/);
+    assert.match(face, /font-display:swap/);
+    assert.match(face, /unicode-range:U\+/);
+    const file = face.match(/url\("(assets\/fonts\/archivo-[a-z-]+\.woff2)"\)/)[1];
+    assert.ok(existsSync(join('site', file)), file);
+  }
+  // No font CDN: the page makes no third-party request for its type.
+  assert.doesNotMatch(css, /fonts\.googleapis|fonts\.gstatic|@import/);
+  assert.match(read('site/assets/fonts/OFL.txt'), /SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.match(css, /--display:"Archivo",var\(--sans\)/);
+  assert.match(css, /\.site-home \.brand \{[^}]*font:720 18px\/1 "Archivo",var\(--sans\)/);
+  // A headline never mixes Archivo Latin with a system-face script.
+  for (const lang of ['ko','ja','zh','ru','uk','ar']) assert.match(css, new RegExp(':lang\\(' + lang + '\\)'));
+  assert.match(css, /:lang\(ar\)\) \{--display:var\(--sans\)\}/);
+});
+
 test('hero typography is sentence case with a clear scale, not a poster template', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /header\.hero h1 \{[^}]*font:650 clamp\(34px,4\.05vw,56px\)\/1\.04/);
+  assert.match(css, /header\.hero h1 \{[^}]*font:720 clamp\(34px,4\.05vw,56px\)\/1\.04 var\(--display\)/);
   assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
   assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
-  assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(27px,3\.1vw,40px\)/);
+  assert.match(css, /\.site-home h2 \{[^}]*font:680 clamp\(27px,3\.1vw,40px\)\/1\.12 var\(--display\)/);
   // The build pipeline rewrites the headline span for search copy; it must keep
   // working as one flat block without a fixed colour.
   assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:transparent/);
@@ -270,7 +291,7 @@ test('the recorded capture gets the full column and the demo card is plain', () 
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-studio4/);
+  assert.match(src, /homepage\.css\?v=20261205-studio5/);
   assert.match(src, /homepage-hero\.js\?v=20261205-studio4/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&

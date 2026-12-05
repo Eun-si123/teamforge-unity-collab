@@ -5,7 +5,9 @@ Design revisions are recorded here, oldest first:
 - **2026-11-23** — comic-poster hero, then a progressively simplified two-editor hero after desktop and mobile corrections.
 - **2026-12-05** — the "editor surface" redesign, which replaced that poster treatment.
 - **2026-12-05 (later)** — the live two-Editor Scene in the first screen, light/dark themes.
-- **2026-12-05 (revision 3)** — the editor vocabulary carried below the fold (the last section; current).
+- **2026-12-05 (revision 3)** — the editor vocabulary carried below the fold.
+- **2026-12-05 (revision 4)** — take over the hero: direct Cube movement, the square phone capture, the Cube mark.
+- **2026-12-05 (revision 5)** — display type from the reviewed prototype (the last section; current).
 
 ## Brief and source truth (2026-11-23)
 
@@ -316,3 +318,50 @@ site-wide link and focus colors.
 
 The two new control strings are translated in the existing 20 homepage locale
 manifests. No locale lifecycle, shared navigation, or product scope changed.
+
+## 2026-12-05 (revision 5) — display type from the reviewed prototype
+
+The owner reviewed a bolder, English-only private prototype of the landing page
+and asked for a partial port. Revision 4 already brought over its hero
+takeover, phone capture and Cube mark; the one piece still missing was its
+type. This revision changes presentation only: no English copy, DOM ID or
+translation anchor changed, and `site/index.html` differs only in the
+stylesheet cache key, so the locale manifests were re-pinned after the build
+re-verified every anchor.
+
+- **Archivo** (SIL OFL 1.1, `site/assets/fonts/OFL.txt`) sets the headline,
+  section headings and brand. It is self-hosted, instanced at width 112 and
+  weights 560–780, and split by `unicode-range` into Latin (~31 KB, the only
+  file an English page loads), Latin Extended and Vietnamese. No font CDN.
+- Sizes are revision 4's; only family, weight and tracking moved, since the
+  wide face needs less negative tracking.
+- Locales whose script Archivo does not draw (ko, ja, zh, ru, uk, ar) keep
+  headings in the system face, so one headline never mixes two faces. The
+  brand stays Archivo everywhere.
+
+### Handoff: prototype copy that needs translation
+
+These were part of the prototype but change English copy, so they need all
+twenty locales reviewed with them (`reviewedSources`, `reviewedEnglishUi`).
+They are proposals, not implemented:
+
+1. **Headline:** "Edit one Unity Scene together." The build pipeline rewrites
+   the built headline for search intent, so change it there and in
+   `site/index.html` together.
+2. **Capability status board** in place of the four-item list in `#features`:
+   one row per area with a status chip — Presence and selection (*Works*);
+   Transform sync, Locking and ownership, Same-Scene Hierarchy, Joining a
+   project (*Stabilizing*); Prefabs and other assets, Internet without setup
+   (*Not yet*) — ending with "Release status: field testing is not finished."
+   Re-derive every row from `docs/STATUS.md` when implementing.
+3. **A visible "Server" node** on the hero's sync beam, so the authority
+   between the two Editors is named.
+
+### Verification (revision 5)
+
+- `node --test site/homepage-design.test.mjs`, with the h1/h2 pins moved to the
+  display face and a new check for the self-hosted face, its licence and the
+  non-Latin heading rule.
+- Local Pages build and its verifiers; translation review pins.
+- Real browser: English, German, Korean, Russian and Arabic at desktop and
+  phone widths; no console errors, failed requests or horizontal overflow.
