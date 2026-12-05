@@ -26,10 +26,24 @@ function proofFixture() {
   const narrow = events({ matches: false });
   const reduced = events({ matches: false });
   const proof = events({
-    dataset: {}, paused: true, playCount: 0, readyState: 2, currentTime: 3, duration: 33,
+    dataset: {}, paused: true, playCount: 0, nativeLoads: 0, readyState: 2, currentTime: 3, duration: 33,
     poster: 'https://example.test/assets/wide.jpg',
-    querySelectorAll: () => [{ type: 'video/webm', src: 'https://example.test/assets/wide.webm' }],
-    canPlayType: () => 'probably',
+    querySelectorAll: () => [
+      { type: 'video/webm', src: 'https://example.test/assets/wide.webm' },
+      { type: 'video/mp4', src: 'https://example.test/assets/wide.mp4' },
+    ],
+    // Generic WebM support does not guarantee that the wide VP9 file decodes.
+    canPlayType: () => 'maybe',
+    removeAttribute(name) {
+      assert.equal(name, 'src');
+      delete this.explicitSrc;
+    },
+    load() {
+      this.nativeLoads++;
+      this.currentSrc = this.explicitSrc ?? this.querySelectorAll()[1].src;
+      this.currentTime = 0;
+      this.paused = true;
+    },
     play() {
       this.playCount++;
       this.paused = false;
@@ -43,7 +57,7 @@ function proofFixture() {
   });
   // Changing a source stops media and defers restoring its time until metadata.
   Object.defineProperty(proof, 'src', {
-    set(value) { this.currentSrc = value; this.currentTime = 0; this.paused = true; },
+    set(value) { this.explicitSrc = value; this.currentSrc = value; this.currentTime = 0; this.paused = true; },
   });
 
   const stage = events({
@@ -107,3 +121,25 @@ test('explicit playback continues when reframed, but explicit pause stays paused
   assert.equal(fixture.proof.paused, true);
   assert.equal(fixture.proof.dataset.cut, 'wide');
 });
+
+for (const [reason, restore] of [
+  ['viewport grows', fixture => fixture.resize()],
+  ['compact source errors', fixture => fixture.proof.emit('error')],
+]) {
+  test(`native landscape codec fallback remains available when the ${reason}`, () => {
+    const fixture = proofFixture();
+    fixture.reduce();
+    fixture.resize();
+    fixture.visible(true);
+    assert.equal(fixture.proof.dataset.cut, 'stacked');
+    assert.match(fixture.proof.currentSrc, /teamforge-demo-stacked\.webm$/);
+    restore(fixture);
+    assert.equal(fixture.proof.dataset.cut, 'wide');
+    assert.equal(fixture.proof.poster, 'https://example.test/assets/wide.jpg');
+    assert.equal(fixture.proof.explicitSrc, undefined);
+    assert.equal(fixture.proof.nativeLoads, 1);
+    assert.equal(fixture.proof.currentSrc, 'https://example.test/assets/wide.mp4');
+    fixture.proof.emit('loadedmetadata');
+    assert.equal(fixture.proof.playCount, 0);
+  });
+}

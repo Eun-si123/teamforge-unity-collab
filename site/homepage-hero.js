@@ -847,7 +847,7 @@
   const proof = document.querySelector('[data-teamforge-proof-video]');
   if (proof && scriptUrl) {
     const sources = [...proof.querySelectorAll('source')];
-    const landscape = sources.find(source => proof.canPlayType(source.type))?.src;
+    const hasLandscape = sources.some(source => proof.canPlayType(source.type));
     const originalPoster = proof.poster;
     const webm = proof.canPlayType('video/webm; codecs="vp9"');
     const stacked = new URL('assets/teamforge-demo-stacked.' + (webm ? 'webm' : 'mp4'), scriptUrl).href;
@@ -870,9 +870,15 @@
       }
     }
 
+    function restoreLandscape() {
+      // A direct src bypasses the native list and its WebM → MP4 fallback.
+      proof.removeAttribute('src');
+      proof.load();
+    }
+
     function selectCut() {
       const compact = NARROW.matches;
-      if (compact === (proof.dataset.cut === 'stacked') || !landscape) return;
+      if (compact === (proof.dataset.cut === 'stacked') || !hasLandscape) return;
       const generation = ++cutGeneration;
       const time = proof.currentTime;
       const wasPlaying = !proof.paused;
@@ -890,9 +896,8 @@
           updatePlayback();
         }
       }, { once: true });
-      // Assign the new source without a second load; source elements stay for
-      // browsers without JavaScript and for the initial desktop selection.
-      proof.src = compact ? stacked : landscape;
+      if (compact) proof.src = stacked;
+      else restoreLandscape();
     }
 
     proof.loop = true;
@@ -905,11 +910,11 @@
     });
     proof.addEventListener('play', () => { optedOut = false; });
     proof.addEventListener('error', () => {
-      if (proof.dataset.cut !== 'stacked' || !landscape) return;
+      if (proof.dataset.cut !== 'stacked' || !hasLandscape) return;
       cutGeneration++;
       proof.dataset.cut = 'wide';
       proof.poster = originalPoster;
-      proof.src = landscape;
+      restoreLandscape();
     });
     selectCut();
     NARROW.addEventListener?.('change', selectCut);
