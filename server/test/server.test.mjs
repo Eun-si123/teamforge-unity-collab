@@ -2492,6 +2492,80 @@ test("a first Hierarchy seed adopts previously confirmed Transform state instead
 });
 
 
+test("large UTF-8 multi-Scene hierarchy is complete on late join and same-user reconnect (#658)", async () => {
+  const budgetBytes = 768 * 1024;
+  const limited = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, logger: silentLogger,
+    maxMessageBytes: budgetBytes, maxHierarchySnapshotBytes: budgetBytes,
+  });
+  const address = await limited.start();
+  const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+  const sessionId = "multi-scene-hierarchy-reconnect";
+  const clients = [];
+  const connect = async (requestId, userId, name) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    clients.push({ socket, inbox });
+    const frameSizes = [];
+    socket.on("message", (frame) => frameSizes.push(frame.length));
+    socket.send(JSON.stringify(hierarchyHello({ requestId, sessionId, userId, userName: name })));
+    const received = [];
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      const reply = await inbox.next();
+      assert.equal(reply.type, type);
+      received.push(reply);
+    }
+    return { socket, inbox, frameSizes, snapshot: received[2] };
+  };
+  try {
+    const editor = await connect("scene-seeder", "editor-a", "Editor A");
+    const sceneIds = ["fixture-assets-a", "fixture-assets-b", "fixture-assets-c"];
+    const objects = [];
+    let revision = 0;
+    for (const sceneId of sceneIds) {
+      const sceneObjects = Array.from({ length: 600 }, (_, siblingIndex) => hierarchyRecord({
+        objectId: `GlobalObjectId_V1-2-${sceneId}-${1000 + siblingIndex}-0`,
+        siblingIndex,
+        name: `공유 오브젝트 ${sceneId} ${siblingIndex} ${"한국어".repeat(10)}`,
+      }));
+      objects.push(...sceneObjects);
+      const requestId = `seed-${sceneId}`;
+      editor.socket.send(JSON.stringify(hierarchySeed({ requestId, sceneId, objects: sceneObjects, baseRevision: revision })));
+      let response;
+      do {
+        response = await editor.inbox.next();
+      } while (response.type === "hierarchy_snapshot");
+      assert.equal(response.type, "hierarchy_seed_accepted", JSON.stringify(response));
+      assert.equal(response.requestId, requestId);
+      revision = response.serverRevision;
+      assert.ok(Number.isSafeInteger(revision));
+    }
+
+    const late = await connect("늦은 접속", "editor-b", "Editor B");
+    assert.deepEqual(late.snapshot.sceneIds, sceneIds);
+    assert.equal(late.snapshot.serverRevision, revision);
+    assert.equal(late.snapshot.objects.length, objects.length);
+    const names = new Map(late.snapshot.objects.map((item) => [item.objectId, item.name]));
+    for (const item of objects) assert.equal(names.get(item.objectId), item.name);
+    assert.ok(late.frameSizes[2] > 500 * 1024, "the snapshot exercises a genuinely large UTF-8 frame");
+    assert.ok(late.frameSizes.every((size) => size <= budgetBytes), "all messages fit the configured byte limit");
+
+    await closeWebSocket(late.socket);
+    const rejoined = await connect("같은 사용자 재접속", "editor-b", "Editor B");
+    assert.deepEqual(rejoined.snapshot.sceneIds, late.snapshot.sceneIds);
+    assert.equal(rejoined.snapshot.serverRevision, late.snapshot.serverRevision);
+    assert.deepEqual(rejoined.snapshot.objects, late.snapshot.objects);
+    assert.ok(rejoined.frameSizes[2] > 500 * 1024);
+    assert.ok(rejoined.frameSizes.every((size) => size <= budgetBytes));
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    }
+    await limited.stop();
+  }
+});
+
 test("accepted locks and empty Scene seeds always fit the snapshot a late joiner receives (#672)", async () => {
   const limited = createTeamForgeServer({
     host: "127.0.0.1", port: 0, logger: silentLogger,
