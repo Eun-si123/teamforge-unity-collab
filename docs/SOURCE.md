@@ -7,6 +7,11 @@ The experimental TeamForge source is public for testing, review, security feedba
 
 This page is the repository's **source checkout, build, and validation guide**. For question-to-file navigation and code ownership, use **[CODEMAP.md](../CODEMAP.md)**. For the end-to-end conceptual flow, use **[HOW_IT_WORKS.md](HOW_IT_WORKS.md)**. For coding-agent instructions, use **[`../AGENTS.md`](../AGENTS.md)**.
 
+## Choose how to start
+
+- **Try the published Windows preview:** use the [packaged Windows guide](https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md) to find and verify the Windows x64 Release asset. The GitHub source archives are not the Windows package. Check the [current release readiness](STATUS.md) before trying it.
+- **Build or contribute from source:** follow the [fresh-clone quick start](#fresh-clone-quick-start) below.
+
 ## Source tree
 
 - `unity-package/com.eunsung.teamforge/` — Unity Editor package source and Editor tests
