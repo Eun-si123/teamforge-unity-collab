@@ -857,6 +857,7 @@
     let automaticPause = false;
     let scriptPlayback = false;
     let cutGeneration = 0;
+    let pendingCut;
 
     function updatePlayback() {
       if (!inView || document.hidden || REDUCED.matches) {
@@ -876,21 +877,25 @@
       proof.load();
     }
 
-    function selectCut() {
-      const compact = NARROW.matches;
-      if (compact === (proof.dataset.cut === 'stacked') || !hasLandscape) return;
+    function setCut(compact) {
       const generation = ++cutGeneration;
-      const time = proof.currentTime;
-      const wasPlaying = !proof.paused;
-      const wasAutomatic = scriptPlayback;
+      // A superseded load has already cleared currentTime and paused the
+      // media. Keep the last available playback state until a cut is ready.
+      const state = pendingCut ?? {
+        time: proof.currentTime,
+        wasPlaying: !proof.paused,
+        wasAutomatic: scriptPlayback,
+      };
+      pendingCut = state;
       proof.dataset.cut = compact ? 'stacked' : 'wide';
       proof.poster = compact ? squarePoster : originalPoster;
       proof.addEventListener('loadedmetadata', () => {
         if (generation !== cutGeneration) return;
-        if (time > 0) proof.currentTime = Math.min(time, proof.duration);
+        pendingCut = undefined;
+        if (state.time > 0) proof.currentTime = Math.min(state.time, proof.duration);
         // An explicit play can survive reframing. Automatic play must
         // re-check current visibility, motion preference and manual pause.
-        if (wasPlaying && !wasAutomatic && !optedOut && !document.hidden) {
+        if (state.wasPlaying && !state.wasAutomatic && !optedOut && !document.hidden) {
           proof.play().catch(() => {});
         } else {
           updatePlayback();
@@ -898,6 +903,11 @@
       }, { once: true });
       if (compact) proof.src = stacked;
       else restoreLandscape();
+    }
+
+    function selectCut() {
+      const compact = NARROW.matches;
+      if (hasLandscape && compact !== (proof.dataset.cut === 'stacked')) setCut(compact);
     }
 
     proof.loop = true;
@@ -911,10 +921,7 @@
     proof.addEventListener('play', () => { optedOut = false; });
     proof.addEventListener('error', () => {
       if (proof.dataset.cut !== 'stacked' || !hasLandscape) return;
-      cutGeneration++;
-      proof.dataset.cut = 'wide';
-      proof.poster = originalPoster;
-      restoreLandscape();
+      setCut(false);
     });
     selectCut();
     NARROW.addEventListener?.('change', selectCut);

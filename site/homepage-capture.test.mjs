@@ -143,3 +143,20 @@ for (const [reason, restore] of [
     assert.equal(fixture.proof.playCount, 0);
   });
 }
+
+for (const [name, reverse] of [
+  ['a second resize', fixture => fixture.resize()],
+  ['a compact playback error', fixture => fixture.proof.emit('error')],
+]) {
+  test(`a pending capture keeps the playhead and manual intent after ${name}`, () => {
+    const fixture = proofFixture();
+    fixture.reduce();
+    fixture.proof.play();
+    fixture.resize();
+    reverse(fixture);
+    fixture.proof.emit('loadedmetadata');
+    assert.equal(fixture.proof.dataset.cut, 'wide');
+    assert.equal(fixture.proof.currentTime, 3);
+    assert.equal(fixture.proof.playCount, 2);
+  });
+}
