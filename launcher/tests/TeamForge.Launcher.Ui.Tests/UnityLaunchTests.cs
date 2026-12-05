@@ -140,11 +140,30 @@ internal static class UnityLaunchTests
             Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: unity_executable_unavailable",
                 "An automatic Editor check failure is not an Active project launch failure.");
 
-            f.Wait((Task)typeof(MainWindow).GetMethod("VerifyChosenUnityEditorAsync", Private)!
-                .Invoke(f.Window, new object[] { f.Editor.ExecutablePath, Version })!);
+            var originalHandoff = File.ReadAllBytes(f.Project.HandoffPath);
+            var verificationAttempts = 0;
+            f.VerifyEditor = (_, _, _) => ++verificationAttempts == 1
+                ? Task.FromException<VerifiedUnityEditor>(new TimeoutException("public manual probe timeout"))
+                : Task.FromResult(f.Editor);
+            f.Install();
+
+            f.Wait(f.VerifyChosenEditor());
+            Require(verificationAttempts == 1 && f.Starts == 0 && f.Refreshed is null &&
+                Get(f.Window, "_explicitlyVerifiedEditor") is null && choose.IsEnabled,
+                "A timed-out manual check must leave another attempt available without opening Unity.");
+            Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
+                Get(f.Window, "_pendingAccessCode") is string retryCode && retryCode == PublicCode &&
+                File.ReadAllBytes(f.Project.HandoffPath).SequenceEqual(originalHandoff),
+                "The manual timeout must preserve the same verified receive and untouched handoff.");
+
+            f.Wait(f.VerifyChosenEditor());
+            Require(verificationAttempts == 2 && ReferenceEquals(Get(f.Window, "_explicitlyVerifiedEditor"), f.Editor) &&
+                f.Starts == 0 && f.Refreshed is null,
+                "Retry must verify the exact Editor before performing any launch preparation.");
+            f.Wait(f.OpenActive());
             f.Wait(f.OpenActive());
             Require(f.Starts == 1 && f.TokenSeen && Get(f.Window, "_readyProject") is null,
-                "Only a separately verified Editor can launch; successful launch must still retire the receive.");
+                "The verified Editor must open the preserved receive once, then retire it.");
         }
     }
 
