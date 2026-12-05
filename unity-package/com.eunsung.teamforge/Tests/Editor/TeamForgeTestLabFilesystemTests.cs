@@ -132,6 +132,44 @@ namespace EunSung.TeamForge.Tests
             Assert.That(failed, Does.Contain("InvalidOperationException").And.Contain("synthetic start failure"));
         }
 
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(3)]
+        public void CloneBatchReportsProcessStartsSeparatelyFromEditorLoading(int successfulStarts)
+        {
+            var projects = new[] { Path.Combine(_root, "B"), Path.Combine(_root, "C"), Path.Combine(_root, "D") };
+            foreach (var project in projects) Directory.CreateDirectory(project);
+            var attempted = new List<string>();
+            var processes = new List<CloneProcessWrapper>();
+            var result = TeamForgeTestLab.TryLaunchClones(projects, string.Empty, start =>
+            {
+                attempted.Add(start.EnvironmentVariables["TEAMFORGE_TESTLAB_ROLE"]);
+                if (processes.Count == successfulStarts) return null;
+                var wrapper = new CloneProcessWrapper();
+                processes.Add(wrapper);
+                return wrapper;
+            }, out var diagnostic);
+
+            Assert.That(processes.Select(item => item.DisposeCount), Is.All.EqualTo(1));
+            Assert.That(projects.All(Directory.Exists), Is.True);
+            if (successfulStarts == projects.Length)
+            {
+                Assert.That(result, Is.True);
+                Assert.That(attempted, Is.EqualTo(new[] { "B", "C", "D" }));
+                Assert.That(diagnostic, Is.Empty);
+                return;
+            }
+
+            var roles = new[] { "B", "C", "D" };
+            Assert.That(result, Is.False);
+            Assert.That(attempted, Is.EqualTo(roles.Take(successfulStarts + 1)));
+            Assert.That(diagnostic, Does.Contain($"Could not start Unity clone {roles[successfulStarts]}")
+                .And.Contain($"{successfulStarts} of 3 clone processes started")
+                .And.Contain("Editor loading is not verified")
+                .And.Contain("Show Last Lab Folder"));
+            Assert.That(diagnostic, Does.Not.Contain(_root));
+        }
+
         private sealed class CloneProcessWrapper : Process
         {
             internal int DisposeCount { get; private set; }

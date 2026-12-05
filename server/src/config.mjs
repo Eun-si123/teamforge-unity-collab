@@ -7,7 +7,7 @@ import {
 
 const DEFAULTS = LEGACY_SERVER_CONNECTION_DEFAULTS;
 
-function parseInteger(name, rawValue, fallback, minimum, maximum) {
+function parseInteger(name, rawValue, fallback, minimum, maximum, maximumHint) {
   if (rawValue === undefined || rawValue === "") {
     return fallback;
   }
@@ -19,10 +19,21 @@ function parseInteger(name, rawValue, fallback, minimum, maximum) {
     value < minimum ||
     value > maximum
   ) {
+    if (maximumHint && Number.isInteger(value) && value > maximum) {
+      throw new Error(`${name} must not exceed ${maximum} bytes, ${maximumHint}`);
+    }
     throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`);
   }
 
   return value;
+}
+
+const EDITOR_MESSAGE_BUDGET_HINT =
+  "the largest message Unity Editors can receive. Choose a lower byte budget before starting TeamForge.";
+
+function parseEditorMessageBudget(name, rawValue, fallback, minimum) {
+  return parseInteger(name, rawValue, fallback, minimum, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+    EDITOR_MESSAGE_BUDGET_HINT);
 }
 
 export function normalizeHttpPath(value, fallback) {
@@ -52,12 +63,11 @@ export function profileFromEnv(env = process.env) {
     port: parseInteger("TEAMFORGE_PORT", env.TEAMFORGE_PORT, DEFAULTS.port, 0, 65_535),
     wsPath: normalizeHttpPath(env.TEAMFORGE_WS_PATH, DEFAULTS.wsPath),
     healthPath: normalizeHttpPath(env.TEAMFORGE_HEALTH_PATH, DEFAULTS.healthPath),
-    maxMessageBytes: parseInteger(
+    maxMessageBytes: parseEditorMessageBudget(
       "TEAMFORGE_MAX_MESSAGE_BYTES",
       env.TEAMFORGE_MAX_MESSAGE_BYTES,
       DEFAULTS.maxMessageBytes,
       1_024,
-      UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
     ),
     maxConnections: parseInteger(
       "TEAMFORGE_MAX_CONNECTIONS",
@@ -108,12 +118,11 @@ export function profileFromEnv(env = process.env) {
       1,
       200_000,
     ),
-    maxHierarchySnapshotBytes: parseInteger(
+    maxHierarchySnapshotBytes: parseEditorMessageBudget(
       "TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES",
       env.TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES,
       DEFAULTS.maxHierarchySnapshotBytes,
       16_384,
-      UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
     ),
     maxHierarchyDepth: parseInteger(
       "TEAMFORGE_MAX_HIERARCHY_DEPTH",
@@ -143,12 +152,11 @@ export function profileFromEnv(env = process.env) {
       1,
       100_000,
     ),
-    maxSnapshotBytes: parseInteger(
+    maxSnapshotBytes: parseEditorMessageBudget(
       "TEAMFORGE_MAX_SNAPSHOT_BYTES",
       env.TEAMFORGE_MAX_SNAPSHOT_BYTES,
       DEFAULTS.maxSnapshotBytes,
       16_384,
-      UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
     ),
     maxBufferedBytes: parseInteger(
       "TEAMFORGE_MAX_BUFFERED_BYTES",
