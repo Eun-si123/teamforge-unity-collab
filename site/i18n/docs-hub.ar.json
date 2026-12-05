@@ -29,6 +29,11 @@
           "description": "متطلبات المنصة وUnity والشبكة؛ والحدود التي لم تُقَس بعد."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "جرّب الإصدار التجريبي لنظام Windows (دليل بالإنجليزية)",
+          "description": "اعثر على الحزمة المرشحة لنظام Windows x64 وتحقّق منها. لا يلزم البناء من الشيفرة المصدرية."
+        },
+        {
           "href": "security/",
           "label": "ما الذي ينبغي معرفته عن الثقة؟",
           "description": "حدود الأمان والإبلاغ عن الثغرات."
