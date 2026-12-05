@@ -199,5 +199,134 @@ namespace EunSung.TeamForge.Tests
                 Is.Null, "The read-only client must not hydrate remote Component values.");
         }
 
+        [Test]
+        public void ColliderDeclarationHelloRequiresSecondIndependentOptIn()
+        {
+            var offered = new ComponentDeclarationPreviewHelloMessage
+            {
+                type = "hello",
+                protocolVersion = TeamForgeProtocol.Version,
+                requestId = "collider-offered",
+                supportsPresence = true,
+                supportsTransformSync = true,
+                supportsHierarchySync = true,
+            };
+            var json = TeamForgeProtocol.Serialize(offered);
+            Assert.That(json, Does.Contain("\"supportsComponentRecoveryPreview\":true"));
+            Assert.That(json, Does.Contain("\"supportsComponentDeclarationPreview\":true"));
+
+            var onlyRead = TeamForgeProtocol.Serialize(new ComponentRecoveryPreviewHelloMessage
+            {
+                type = "hello",
+                protocolVersion = TeamForgeProtocol.Version,
+                requestId = "read-only",
+            });
+            Assert.That(onlyRead, Does.Not.Contain("supportsComponentDeclarationPreview"));
+
+            var ack = TeamForgeProtocol.Deserialize<HelloAckMessage>(
+                "{\"type\":\"hello_ack\",\"protocolVersion\":1," +
+                "\"componentRecoveryPreviewEnabled\":true,\"componentDeclarationPreviewEnabled\":true}");
+            Assert.That(ack.componentRecoveryPreviewEnabled, Is.True);
+            Assert.That(ack.componentDeclarationPreviewEnabled, Is.True);
+        }
+
+        [Test]
+        public void ColliderDeclarationPropertyRowsSerializeWithExactTypedValues()
+        {
+            var boolean = TeamForgeProtocol.Serialize(new ComponentDeclarationBooleanRow
+            {
+                propertyPath = "m_IsTrigger",
+                value = false,
+            });
+            var center = TeamForgeProtocol.Serialize(new ComponentDeclarationVector3Row
+            {
+                propertyPath = "m_Center",
+                value = new TeamForgeVector3Dto { x = 1f, y = 2f, z = 3f },
+            });
+            var radius = TeamForgeProtocol.Serialize(new ComponentDeclarationFloatRow
+            {
+                propertyPath = "m_Radius", value = 1.25f,
+            });
+            Assert.That(boolean, Does.Contain("\"value\":false"));
+            Assert.That(center, Does.Contain("\"value\":{"));
+            Assert.That(center, Does.Contain("\"x\":1"));
+            Assert.That(radius, Does.Contain("\"value\":1.25"));
+
+            var envelope = TeamForgeProtocol.Serialize(new ComponentDeclarationPreviewSeedEnvelope
+            {
+                type = "component_declaration_preview_seed",
+                protocolVersion = 1, requestId = "collider",
+                userId = "first-editor",
+                sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                objectId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-10-0",
+                componentId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-20-0",
+                typeName = "UnityEngine.SphereCollider",
+                baseRevision = 0,
+                sceneDirty = false,
+            });
+            Assert.That(envelope, Does.Not.Contain("properties"));
+            Assert.That(envelope, Does.Contain("\"sceneDirty\":false"));
+        }
+
+        [Test]
+        public void UnverifiedColliderPeerSummaryHasCountsButNeverContainsPeerOrRemotePropertyValues()
+        {
+            var result = TeamForgeProtocol.Deserialize<ComponentRecoveryCompareResultMessage>(
+                "{\"type\":\"component_recovery_compare_result\",\"protocolVersion\":1," +
+                "\"evidenceLevel\":\"unverified_peer_observations\"," +
+                "\"agreeingPeerCount\":2,\"divergingPeerCount\":1," +
+                "\"status\":\"observations_differ\",\"differingPaths\":[\"m_Radius\"]}");
+            Assert.That(result.evidenceLevel, Is.EqualTo("unverified_peer_observations"));
+            Assert.That(result.agreeingPeerCount, Is.EqualTo(2));
+            Assert.That(result.divergingPeerCount, Is.EqualTo(1));
+            Assert.That(result.differingPaths, Is.EqualTo(new[] { "m_Radius" }));
+            Assert.That(typeof(ComponentRecoveryCompareResultMessage).GetField("peerUserIds"), Is.Null);
+            Assert.That(typeof(ComponentRecoveryCompareResultMessage).GetField("observedProperties"), Is.Null);
+            Assert.That(typeof(ComponentRecoveryCompareResultMessage).GetField("value"), Is.Null);
+        }
+
+        [Test]
+        public void ColliderReadOnlyComparisonReplyCanReportMismatchPathsWithoutValueHydration()
+        {
+            var json =
+                "{\"type\":\"component_recovery_compare_result\",\"protocolVersion\":1," +
+                "\"requestId\":\"compare-1\",\"status\":\"observations_differ\"," +
+                "\"sceneId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"," +
+                "\"objectId\":\"GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-10-0\"," +
+                "\"componentId\":\"GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-20-0\"," +
+                "\"typeName\":\"UnityEngine.BoxCollider\",\"serverRevision\":0," +
+                "\"comparedProperties\":3,\"differingPaths\":[\"m_IsTrigger\",\"m_Center\"]}";
+            var result = TeamForgeProtocol.Deserialize<ComponentRecoveryCompareResultMessage>(json);
+            Assert.That(result.status, Is.EqualTo("observations_differ"));
+            Assert.That(result.serverRevision, Is.EqualTo(0));
+            Assert.That(result.comparedProperties, Is.EqualTo(3));
+            Assert.That(result.differingPaths, Is.EqualTo(new[] { "m_IsTrigger", "m_Center" }));
+            Assert.That(result.agreeingPeerCount, Is.EqualTo(0));
+            Assert.That(result.divergingPeerCount, Is.EqualTo(0),
+                "Older source-only server comparison replies have no peer evidence.");
+            Assert.That(typeof(ComponentRecoveryCompareResultMessage).GetField("observedProperties"),
+                Is.Null, "No remote Unity SerializedProperty values may be hydrated.");
+            Assert.That(typeof(ComponentRecoveryCompareResultMessage).GetField("value"),
+                Is.Null, "The remote observation is never an Inspector mutation payload.");
+
+            var requestEnvelope = new ComponentDeclarationPreviewSeedEnvelope
+            {
+                type = "component_recovery_compare_request",
+                requestId = "compare-1",
+                protocolVersion = TeamForgeProtocol.Version,
+                userId = "guest",
+                sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                objectId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-10-0",
+                componentId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-20-0",
+                typeName = "UnityEngine.BoxCollider",
+                baseRevision = 0,
+                sceneDirty = false,
+            };
+            var sent = TeamForgeProtocol.Serialize(requestEnvelope);
+            Assert.That(sent, Does.Contain("component_recovery_compare_request"));
+            Assert.That(sent, Does.Contain("\"baseRevision\":0"));
+            Assert.That(sent, Does.Not.Contain("differingPaths"));
+        }
+
     }
 }

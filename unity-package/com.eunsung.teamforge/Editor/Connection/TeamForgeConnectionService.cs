@@ -2,6 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
+using UnityEngine;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -43,6 +45,17 @@ namespace EunSung.TeamForge
         private static bool _resumeAfterAssemblyReloadPending;
         // Explicit Test Lab-only opt-in. Never persisted or carried across assembly reload.
         private static bool _componentPreviewOptInForTestLab;
+        private static bool _componentDeclarationOptInForTestLab;
+        private static bool _componentDeclarationOffered;
+        private static string _componentDeclarationPendingRequestId = string.Empty;
+        private static DateTime _componentDeclarationPendingDeadlineUtc;
+        private static string _componentComparePendingRequestId = string.Empty;
+        private static string _componentComparePendingSceneId = string.Empty;
+        private static string _componentComparePendingObjectId = string.Empty;
+        private static string _componentComparePendingComponentId = string.Empty;
+        private static string _componentComparePendingTypeName = string.Empty;
+        private static long _componentComparePendingRevision;
+        private static DateTime _componentComparePendingDeadlineUtc;
         private static bool _componentPreviewOffered;
         private static string _componentPreviewPendingRequestId = string.Empty;
         private static string _componentPreviewPendingSceneId = string.Empty;
@@ -90,6 +103,12 @@ namespace EunSung.TeamForge
         public static bool TransformSyncAvailable { get; private set; }
         public static bool HierarchySyncAvailable { get; private set; }
         public static bool ComponentRecoveryPreviewAvailable { get; private set; }
+        public static bool ComponentDeclarationPreviewAvailable { get; private set; }
+        public static string ComponentRecoveryCompareStatus { get; private set; } =
+            "OFF — no Collider comparison has been requested.";
+        public static bool ComponentDeclarationOptInForTestLab => _componentDeclarationOptInForTestLab;
+        public static string ComponentDeclarationPreviewStatus { get; private set; } =
+            "OFF — first-Editor Collider declaration not requested.";
         public static bool ComponentRecoveryPreviewOptInForTestLab => _componentPreviewOptInForTestLab;
         public static string ComponentRecoveryPreviewStatus { get; private set; } =
             "OFF — WP6 read-only recovery preview not requested.";
@@ -169,6 +188,12 @@ namespace EunSung.TeamForge
             TransformSyncAvailable = false;
             HierarchySyncAvailable = false;
             ComponentRecoveryPreviewAvailable = false;
+            ComponentDeclarationPreviewAvailable = false;
+            _componentDeclarationOffered = false;
+            _componentDeclarationPendingRequestId = string.Empty;
+            _componentDeclarationPendingDeadlineUtc = default;
+            ClearComponentComparePending();
+            ComponentRecoveryCompareStatus = "OFF — no current Collider comparison is pending.";
             _componentPreviewOffered = false;
             _componentPreviewPendingRequestId = string.Empty;
             _componentPreviewPendingSceneId = string.Empty;
@@ -250,6 +275,12 @@ namespace EunSung.TeamForge
             TransformSyncAvailable = false;
             HierarchySyncAvailable = false;
             ComponentRecoveryPreviewAvailable = false;
+            ComponentDeclarationPreviewAvailable = false;
+            _componentDeclarationOffered = false;
+            _componentDeclarationPendingRequestId = string.Empty;
+            _componentDeclarationPendingDeadlineUtc = default;
+            ClearComponentComparePending();
+            ComponentRecoveryCompareStatus = "OFF — no current Collider comparison is pending.";
             _componentPreviewOffered = false;
             _componentPreviewPendingRequestId = string.Empty;
             _componentPreviewPendingSceneId = string.Empty;
@@ -313,9 +344,13 @@ namespace EunSung.TeamForge
             _helloRequestId = Guid.NewGuid().ToString("N");
 
             _componentPreviewOffered = _componentPreviewOptInForTestLab;
-            HelloMessage hello = _componentPreviewOffered
-                ? new ComponentRecoveryPreviewHelloMessage()
-                : new HelloMessage();
+            _componentDeclarationOffered =
+                _componentPreviewOffered && _componentDeclarationOptInForTestLab;
+            HelloMessage hello = _componentDeclarationOffered
+                ? new ComponentDeclarationPreviewHelloMessage()
+                : _componentPreviewOffered
+                    ? new ComponentRecoveryPreviewHelloMessage()
+                    : new HelloMessage();
             hello.type = "hello";
             hello.protocolVersion = TeamForgeProtocol.Version;
             hello.requestId = _helloRequestId;
@@ -359,6 +394,12 @@ namespace EunSung.TeamForge
                         break;
                     case "component_recovery_preview":
                         HandleComponentRecoveryPreview(epoch, transport, text);
+                        break;
+                    case "component_declaration_preview_accepted":
+                        HandleComponentDeclarationAccepted(epoch, transport, text);
+                        break;
+                    case "component_recovery_compare_result":
+                        HandleComponentRecoveryCompare(epoch, transport, text);
                         break;
                     case "presence_snapshot":
                     case "user_joined":
@@ -460,7 +501,10 @@ namespace EunSung.TeamForge
                 (acknowledgement.hierarchySyncEnabled &&
                  (!acknowledgement.presenceEnabled || !acknowledgement.transformSyncEnabled)) ||
                 (acknowledgement.componentRecoveryPreviewEnabled &&
-                 (!_componentPreviewOffered || !acknowledgement.hierarchySyncEnabled)))
+                 (!_componentPreviewOffered || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.componentDeclarationPreviewEnabled &&
+                 (!_componentDeclarationOffered ||
+                  !acknowledgement.componentRecoveryPreviewEnabled)))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -473,6 +517,13 @@ namespace EunSung.TeamForge
             HierarchySyncAvailable = acknowledgement.hierarchySyncEnabled;
             ComponentRecoveryPreviewAvailable = _componentPreviewOffered &&
                 acknowledgement.componentRecoveryPreviewEnabled;
+            ComponentDeclarationPreviewAvailable = _componentDeclarationOffered &&
+                acknowledgement.componentDeclarationPreviewEnabled;
+            ComponentDeclarationPreviewStatus = ComponentDeclarationPreviewAvailable
+                ? "NEGOTIATED — first-Editor read-only Collider declaration allowed."
+                : _componentDeclarationOffered
+                    ? "DENIED — server disabled the Collider declaration preview."
+                    : "OFF — first-Editor Collider declaration not requested.";
             ComponentRecoveryPreviewStatus = ComponentRecoveryPreviewAvailable
                 ? "NEGOTIATED — read-only preview enabled; no Inspector edits or Unity Scene changes."
                 : _componentPreviewOffered
@@ -523,6 +574,24 @@ namespace EunSung.TeamForge
         private static void HandleProtocolError(int epoch, IRealtimeTransport transport, string text)
         {
             var protocolError = TeamForgeProtocol.Deserialize<ProtocolErrorMessage>(text);
+            if (protocolError != null &&
+                !string.IsNullOrEmpty(_componentComparePendingRequestId) &&
+                protocolError.requestId == _componentComparePendingRequestId)
+            {
+                ClearComponentComparePending();
+                ComponentRecoveryCompareStatus = "REFUSED — " + (protocolError.code ?? "unknown") +
+                    ". No Collider data was changed.";
+            }
+            if (protocolError != null &&
+                !string.IsNullOrEmpty(_componentDeclarationPendingRequestId) &&
+                protocolError.requestId == _componentDeclarationPendingRequestId)
+            {
+                _componentDeclarationPendingRequestId = string.Empty;
+                _componentDeclarationPendingDeadlineUtc = default;
+                ComponentDeclarationPreviewStatus =
+                    "REFUSED — " + (protocolError.code ?? "unknown") +
+                    ". No Collider declaration was accepted.";
+            }
             if (protocolError != null &&
                 !string.IsNullOrEmpty(_componentPreviewPendingRequestId) &&
                 protocolError.requestId == _componentPreviewPendingRequestId)
@@ -615,6 +684,12 @@ namespace EunSung.TeamForge
             TransformSyncAvailable = false;
             HierarchySyncAvailable = false;
             ComponentRecoveryPreviewAvailable = false;
+            ComponentDeclarationPreviewAvailable = false;
+            _componentDeclarationOffered = false;
+            _componentDeclarationPendingRequestId = string.Empty;
+            _componentDeclarationPendingDeadlineUtc = default;
+            ClearComponentComparePending();
+            ComponentRecoveryCompareStatus = "OFF — no current Collider comparison is pending.";
             _componentPreviewOffered = false;
             _componentPreviewPendingRequestId = string.Empty;
             _componentPreviewPendingSceneId = string.Empty;
@@ -671,11 +746,204 @@ namespace EunSung.TeamForge
             }
 
             _componentPreviewOptInForTestLab = enabled;
+            if (!enabled)
+            {
+                _componentDeclarationOptInForTestLab = false;
+                ComponentDeclarationPreviewStatus =
+                    "OFF — first-Editor Collider declaration not requested.";
+            }
             ComponentRecoveryPreviewStatus = enabled
                 ? "ARMED — reconnect to request read-only WP6 preview support."
                 : "OFF — WP6 read-only recovery preview not requested.";
             error = string.Empty;
             RaiseChanged();
+            return true;
+        }
+
+        // The declaration is a separate, stronger developer-only explicit
+        // permission than read-only preview; it is never stored as a setting.
+        public static bool TrySetComponentDeclarationPreviewTestOptIn(bool enabled, out string error)
+        {
+            if (State != TeamForgeConnectionState.Disconnected &&
+                State != TeamForgeConnectionState.Faulted)
+            {
+                error = "Disconnect before changing experimental Collider declaration opt-in.";
+                return false;
+            }
+            if (enabled && !_componentPreviewOptInForTestLab)
+            {
+                error = "Enable read-only WP6 recovery preview first.";
+                return false;
+            }
+            _componentDeclarationOptInForTestLab = enabled;
+            ComponentDeclarationPreviewStatus = enabled
+                ? "ARMED — next connection may declare one selected saved Collider."
+                : "OFF — first-Editor Collider declaration not requested.";
+            error = string.Empty;
+            RaiseChanged();
+            return true;
+        }
+
+        // Source-only first-Editor declaration. This never changes a Scene,
+        // builds Undo or grants Component mutation permission. The Server
+        // independently requires a sole registered Editor and an object lock.
+        // Shared exact JsonUtility schema for declaration and comparison:
+        // three strong-typed property rows, never an arbitrary object union.
+        private static bool TrySerializeColliderObservationPayload(
+            TeamForgeWp6InspectorProbe.Observation observation, string messageType,
+            long baseRevision, out string requestId, out string payload, out string error)
+        {
+            requestId = string.Empty;
+            payload = string.Empty;
+            if (observation == null || observation.SceneDirty || observation.Properties.Count != 3)
+            {
+                error = "Save the Scene first. Only a clean, saved Collider observation is eligible.";
+                return false;
+            }
+
+            requestId = Guid.NewGuid().ToString("N");
+            var envelope = new ComponentDeclarationPreviewSeedEnvelope
+            {
+                type = messageType,
+                protocolVersion = TeamForgeProtocol.Version,
+                requestId = requestId,
+                userId = Settings.UserId.Trim(),
+                sceneId = observation.SceneId,
+                baseRevision = baseRevision,
+                objectId = observation.ObjectId,
+                componentId = observation.ComponentId,
+                typeName = observation.TypeName,
+                sceneDirty = false,
+            };
+            var rows = new List<string>(3);
+            foreach (var row in observation.Properties)
+            {
+                switch (row.Kind)
+                {
+                    case "boolean":
+                        rows.Add(TeamForgeProtocol.Serialize(new ComponentDeclarationBooleanRow
+                        {
+                            propertyPath = row.Path, value = row.Boolean,
+                        }));
+                        break;
+                    case "float":
+                        rows.Add(TeamForgeProtocol.Serialize(new ComponentDeclarationFloatRow
+                        {
+                            propertyPath = row.Path, value = row.Number,
+                        }));
+                        break;
+                    case "vector3":
+                        rows.Add(TeamForgeProtocol.Serialize(new ComponentDeclarationVector3Row
+                        {
+                            propertyPath = row.Path,
+                            value = new TeamForgeVector3Dto
+                            {
+                                x = row.Vector.x, y = row.Vector.y, z = row.Vector.z,
+                            },
+                        }));
+                        break;
+                    default:
+                        error = "Unsupported Collider SerializedProperty kind.";
+                        return false;
+                }
+            }
+
+            // JsonUtility serializes each strongly typed value with its real
+            // bool/float/vector JSON shape. It cannot serialize heterogeneous
+            // object[] value unions; join already serialized rows instead.
+            // All text and dynamic identifiers are escaped by JsonUtility.
+            var prefix = TeamForgeProtocol.Serialize(envelope);
+            if (prefix.Length < 2 || prefix[prefix.Length - 1] != '}')
+            {
+                error = "Collider declaration envelope could not be serialized.";
+                return false;
+            }
+            payload = prefix.Substring(0, prefix.Length - 1) +
+                ",\"properties\":[" + string.Join(",", rows) + "]}";
+            if (Encoding.UTF8.GetByteCount(payload) > 16 * 1024)
+            {
+                error = "Collider observation exceeds the 16 KiB size limit.";
+                return false;
+            }
+            error = string.Empty;
+            return true;
+        }
+
+        public static bool TryDeclareSelectedColliderForPreview(Component component, out string error)
+        {
+            if (State != TeamForgeConnectionState.Connected ||
+                !ComponentDeclarationPreviewAvailable || _transport == null)
+            {
+                error = "Server and Editor must independently negotiate Collider declaration support.";
+                return false;
+            }
+            if (!string.IsNullOrEmpty(_componentDeclarationPendingRequestId))
+            {
+                error = "A Collider declaration is awaiting its acknowledgement.";
+                return false;
+            }
+            if (!TeamForgeWp6InspectorProbe.TryCapture(component, out var observation, out error) ||
+                !TrySerializeColliderObservationPayload(
+                    observation, "component_declaration_preview_seed", 0,
+                    out var requestId, out var payload, out error))
+            {
+                return false;
+            }
+
+            _componentDeclarationPendingRequestId = requestId;
+            _componentDeclarationPendingDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+            ComponentDeclarationPreviewStatus =
+                "SENT — waiting for Server validation; no Unity Scene changes.";
+            MessagesSent += 1;
+            _ = ObserveSendAsync(_transport, _connectionEpoch, payload,
+                "WP6 first-Editor Collider declaration");
+            RaiseChanged();
+            error = string.Empty;
+            return true;
+        }
+
+        // This comparison reads the selected Collider and receives metadata
+        // ONLY. No remote Scalar/Vector values or Undo instructions are ever
+        // parsed, returned to the Inspector, or applied to a Unity Scene.
+        public static bool TryCompareSelectedColliderForPreview(Component component, out string error)
+        {
+            if (State != TeamForgeConnectionState.Connected ||
+                !ComponentRecoveryPreviewAvailable || _transport == null)
+            {
+                error = "Server and Editor must negotiate read-only WP6 preview support.";
+                return false;
+            }
+            if (!string.IsNullOrEmpty(_componentComparePendingRequestId))
+            {
+                error = "Another Collider comparison is awaiting a response.";
+                return false;
+            }
+            if (!TeamForgeWp6InspectorProbe.TryCapture(component, out var observation, out error))
+            {
+                return false;
+            }
+            var knownRevision = _componentPreviewCachedSceneId == observation.SceneId
+                ? _componentPreviewCachedRevision : 0;
+            if (!TrySerializeColliderObservationPayload(
+                observation, "component_recovery_compare_request", knownRevision,
+                out var requestId, out var payload, out error))
+            {
+                return false;
+            }
+            _componentComparePendingRequestId = requestId;
+            _componentComparePendingSceneId = observation.SceneId;
+            _componentComparePendingObjectId = observation.ObjectId;
+            _componentComparePendingComponentId = observation.ComponentId;
+            _componentComparePendingTypeName = observation.TypeName;
+            _componentComparePendingRevision = knownRevision;
+            _componentComparePendingDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+            ComponentRecoveryCompareStatus =
+                "COMPARING — no remote values or Scene edits will be applied.";
+            MessagesSent += 1;
+            _ = ObserveSendAsync(_transport, _connectionEpoch, payload,
+                "WP6 Collider read-only comparison");
+            RaiseChanged();
+            error = string.Empty;
             return true;
         }
 
@@ -729,6 +997,141 @@ namespace EunSung.TeamForge
             ComponentRecoveryPreviewStatus = "REQUESTED — waiting for server; nothing will be applied to the Scene.";
             SendMessage(request, _connectionEpoch, "WP6 read-only preview");
             error = string.Empty;
+            return true;
+        }
+
+        private static void HandleComponentDeclarationAccepted(
+            int epoch, IRealtimeTransport transport, string text)
+        {
+            if (!ComponentDeclarationPreviewAvailable ||
+                State != TeamForgeConnectionState.Connected ||
+                string.IsNullOrEmpty(_componentDeclarationPendingRequestId) ||
+                string.IsNullOrEmpty(text) || text.Length > 8192)
+            {
+                HandleConnectionLoss(epoch, transport,
+                    "Unsolicited or oversized Collider declaration response.", false);
+                return;
+            }
+
+            var result = TeamForgeProtocol.Deserialize<ComponentDeclarationPreviewAcceptedMessage>(text);
+            if (result == null ||
+                result.requestId != _componentDeclarationPendingRequestId ||
+                result.status != "first_editor_declaration_recorded_unverified" ||
+                result.recordedComponents != 1 || result.recordedProperties != 3 ||
+                result.serverRevision != 0)
+            {
+                HandleConnectionLoss(epoch, transport,
+                    "Invalid or uncorrelated Collider declaration acknowledgement.", false);
+                return;
+            }
+            _componentDeclarationPendingRequestId = string.Empty;
+            _componentDeclarationPendingDeadlineUtc = default;
+            // An unrelated declaration ACK must not cancel a pending compare.
+            ComponentDeclarationPreviewStatus =
+                "ACCEPTED (UNVERIFIED) — server retained one Collider observation. " +
+                "No Unity Scene or Inspector changes were applied.";
+        }
+
+        private static void ClearComponentComparePending()
+        {
+            _componentComparePendingRequestId = string.Empty;
+            _componentComparePendingSceneId = string.Empty;
+            _componentComparePendingObjectId = string.Empty;
+            _componentComparePendingComponentId = string.Empty;
+            _componentComparePendingTypeName = string.Empty;
+            _componentComparePendingRevision = 0;
+            _componentComparePendingDeadlineUtc = default;
+        }
+
+        private static void HandleComponentRecoveryCompare(
+            int epoch, IRealtimeTransport transport, string text)
+        {
+            if (!ComponentRecoveryPreviewAvailable ||
+                State != TeamForgeConnectionState.Connected ||
+                string.IsNullOrEmpty(_componentComparePendingRequestId) ||
+                string.IsNullOrEmpty(text) || text.Length > 16 * 1024)
+            {
+                HandleConnectionLoss(epoch, transport,
+                    "Unsolicited or oversized WP6 Collider comparison.", false);
+                return;
+            }
+            var result = TeamForgeProtocol.Deserialize<ComponentRecoveryCompareResultMessage>(text);
+            if (result == null ||
+                result.requestId != _componentComparePendingRequestId ||
+                result.sceneId != _componentComparePendingSceneId ||
+                result.objectId != _componentComparePendingObjectId ||
+                result.componentId != _componentComparePendingComponentId ||
+                result.typeName != _componentComparePendingTypeName ||
+                result.serverRevision != _componentComparePendingRevision ||
+                result.comparedProperties != 3 ||
+                !ValidUnverifiedPeerEvidence(result) ||
+                (result.status != "observations_match" &&
+                 result.status != "observations_differ") ||
+                !ValidComparedColliderPaths(result))
+            {
+                HandleConnectionLoss(epoch, transport,
+                    "Invalid or uncorrelated WP6 Collider comparison result.", false);
+                return;
+            }
+
+            var textStatus = result.status == "observations_match"
+                ? "MATCH at last comparison — the submitted Collider observations agreed; neither proves the Project baseline."
+                : "DIFFER at last comparison — the submitted Collider observations disagreed on: " +
+                  string.Join(", ", result.differingPaths) + ". No Scene edits.";
+            if (result.evidenceLevel == "unverified_peer_observations")
+            {
+                textStatus += " Peer reports at that comparison: " + result.agreeingPeerCount +
+                    " match, " + result.divergingPeerCount +
+                    " differ (up to 64 retained reports; UNVERIFIED Session IDs, not trusted proofs).";
+            }
+            // Presence and local Collider changes do not push fresh comparisons.
+            // Even a MATCH is a snapshot of submitted values, not live Scene state.
+            textStatus += " Session revision " + result.serverRevision +
+                ". Snapshot may be stale; compare again to refresh.";
+            ClearComponentComparePending();
+            ComponentRecoveryCompareStatus = textStatus;
+            RaiseChanged();
+        }
+
+        private static bool ValidUnverifiedPeerEvidence(ComponentRecoveryCompareResultMessage result)
+        {
+            if (string.IsNullOrEmpty(result.evidenceLevel))
+            {
+                // Backward-compatible response from the previous source-only
+                // preview; empty means NO corroboration evidence.
+                return result.agreeingPeerCount == 0 && result.divergingPeerCount == 0;
+            }
+            return result.evidenceLevel == "unverified_peer_observations" &&
+                result.agreeingPeerCount >= 0 && result.agreeingPeerCount <= 64 &&
+                result.divergingPeerCount >= 0 && result.divergingPeerCount <= 64 &&
+                result.agreeingPeerCount + result.divergingPeerCount <= 64;
+        }
+
+        private static bool ValidComparedColliderPaths(ComponentRecoveryCompareResultMessage result)
+        {
+            if (result.differingPaths == null || result.differingPaths.Length > 3)
+            {
+                return false;
+            }
+            if ((result.status == "observations_match" && result.differingPaths.Length != 0) ||
+                (result.status == "observations_differ" && result.differingPaths.Length == 0))
+            {
+                return false;
+            }
+            var allowed = result.typeName == "UnityEngine.BoxCollider"
+                ? new[] { "m_IsTrigger", "m_Center", "m_Size" }
+                : result.typeName == "UnityEngine.SphereCollider"
+                    ? new[] { "m_IsTrigger", "m_Center", "m_Radius" }
+                    : null;
+            if (allowed == null) return false;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in result.differingPaths)
+            {
+                if (!seen.Add(path) || Array.IndexOf(allowed, path) < 0)
+                {
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -977,6 +1380,25 @@ namespace EunSung.TeamForge
                 {
                     TeamForgeDiagnostics.Error($"Main-thread callback failed: {exception}");
                 }
+            }
+
+            if (!string.IsNullOrEmpty(_componentComparePendingRequestId) &&
+                DateTime.UtcNow >= _componentComparePendingDeadlineUtc)
+            {
+                ClearComponentComparePending();
+                ComponentRecoveryCompareStatus =
+                    "TIMEOUT — no comparable state was confirmed; no Scene edits.";
+                RaiseChanged();
+            }
+
+            if (!string.IsNullOrEmpty(_componentDeclarationPendingRequestId) &&
+                DateTime.UtcNow >= _componentDeclarationPendingDeadlineUtc)
+            {
+                _componentDeclarationPendingRequestId = string.Empty;
+                _componentDeclarationPendingDeadlineUtc = default;
+                ComponentDeclarationPreviewStatus =
+                    "TIMEOUT — Collider declaration status unknown; do not blindly retry.";
+                RaiseChanged();
             }
 
             // An unresponsive preview request must not block future diagnostics.
