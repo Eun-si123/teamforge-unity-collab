@@ -17,6 +17,7 @@ function fixture(initialDesktop) {
     addEventListener(name, handler) { keys[name] = handler; },
     querySelectorAll(selector) {
       if (selector === '.site-menu') return [nav];
+      if (selector === '.locale-menu') return [language];
       if (selector === 'details[open]') return panels.filter(panel => panel.open);
       return [];
     },
@@ -53,6 +54,10 @@ function fixture(initialDesktop) {
   return {
     nav, toc, language, content,
     active: () => doc.activeElement,
+    moveFocus(target) {
+      doc.activeElement = target;
+      keys.focusin?.({ target });
+    },
     pressEscape(target, defaultPrevented = false) {
       doc.activeElement = target;
       keys.keydown({ key: 'Escape', target, defaultPrevented, preventDefault() {} });
@@ -96,4 +101,21 @@ test('nested Escape handling is honored and desktop navigation remains exposed',
   assert.equal(page.language.open, false);
   assert.equal(page.active(), page.language.summary);
   assert.equal(page.content.open, true);
+});
+
+test('leaving the language picker closes it without moving focus or collapsing other disclosures', () => {
+  for (const desktop of [false, true]) {
+    const page = fixture(desktop);
+    page.nav.open = page.toc.open = true;
+    for (const target of [page.language.link, page.language.summary]) {
+      page.moveFocus(target);
+      assert.equal(page.language.open, true);
+    }
+    page.moveFocus(page.toc.summary);
+    assert.equal(page.language.open, false);
+    assert.equal(page.active(), page.toc.summary);
+    assert.equal(page.nav.open, true);
+    assert.equal(page.toc.open, true);
+    assert.equal(page.content.open, true);
+  }
 });
