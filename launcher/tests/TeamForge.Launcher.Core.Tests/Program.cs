@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
@@ -617,6 +618,38 @@ static async Task TestHandoffTamperRejectedAsync()
     await File.WriteAllTextAsync(handoff, fixture.OriginalHandoffJson);
     var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
     Equal(fixture.ActivePath, verified.ActivePath);
+}
+
+static async Task TestActiveRevisionCompatibilityAsync()
+{
+    const long peerMaximumRevision = 9_007_199_254_740_991L;
+    const long originalTimestamp = 1_700_000_000_000L;
+    const long launchTimestamp = originalTimestamp + 16 * 60 * 1000;
+    var manifest = new string('a', 64);
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: $"{peerMaximumRevision}-{manifest[..12]}",
+        createdAtUnixMs: originalTimestamp,
+        handoffBaselineRevision: peerMaximumRevision);
+    var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(peerMaximumRevision, verified.BaselineRevision);
+    var existing = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, verified.UnityVersion, verified.ProjectUuid,
+        peerMaximumRevision, manifest);
+    Equal(peerMaximumRevision, existing.BaselineRevision);
+
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(verified, launchTimestamp);
+    using var refreshedJson = JsonDocument.Parse(await File.ReadAllTextAsync(refreshed.HandoffPath));
+    Equal(peerMaximumRevision, refreshed.BaselineRevision);
+    Equal("9007199254740991", refreshedJson.RootElement.GetProperty("baselineRevision").GetRawText());
+    UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+
+    // Exercise out-of-contract scalar metadata only, without making an invalid signed publication.
+    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(1));
+    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(0));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision + 1));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
 }
 
 static async Task TestStaleHandoffRefreshAsync()
@@ -1445,7 +1478,8 @@ sealed class ActiveFixture : IAsyncDisposable
         long createdAtUnixMs = 1_786_642_800_000,
         string rootPadding = "",
         string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
-        string? handoffProjectUuid = null)
+        string? handoffProjectUuid = null,
+        long handoffBaselineRevision = 3L)
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
@@ -1462,7 +1496,7 @@ sealed class ActiveFixture : IAsyncDisposable
         {
             schemaVersion = 1,
             projectUuid = handoffProjectUuid ?? projectUuid,
-            baselineRevision = 3,
+            baselineRevision = handoffBaselineRevision,
             manifestHash = new string('a', 64),
             descriptorHash = new string('b', 64),
             ownerKeyId = new string('c', 64),

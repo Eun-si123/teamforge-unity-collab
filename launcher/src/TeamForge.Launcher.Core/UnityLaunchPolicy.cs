@@ -91,6 +91,8 @@ public static partial class UnityLaunchPolicy
 {
     private const long MaximumProjectVersionBytes = 16 * 1024;
     private const long MaximumHandoffBytes = 64 * 1024;
+    // The signed Project Peer identity contract uses JavaScript safe integers.
+    private const long MaximumActiveBaselineRevision = 9_007_199_254_740_991L;
     internal const int MaximumVersionProbePipeBytes = 64 * 1024;
     private const int MaximumAuthenticationTokenLength = 8 * 1024;
     private const long MaximumHandoffFutureSkewMilliseconds = 5 * 60 * 1000;
@@ -164,7 +166,7 @@ public static partial class UnityLaunchPolicy
         var projects = PathSafety.NormalizeAbsolute(projectsRoot, "Projects folder");
         var active = PathSafety.NormalizeAbsolute(activePath, "Existing verified Active project");
         var expectedProjectUuid = (projectUuid ?? string.Empty).Trim().ToLowerInvariant();
-        if (!UuidRegex().IsMatch(expectedProjectUuid) || baselineRevision < 1)
+        if (!UuidRegex().IsMatch(expectedProjectUuid) || !IsSupportedActiveBaselineRevision(baselineRevision))
         {
             throw new InvalidDataException("The existing verified Active identity is invalid.");
         }
@@ -600,6 +602,9 @@ public static partial class UnityLaunchPolicy
         }
     }
 
+    internal static bool IsSupportedActiveBaselineRevision(long revision) =>
+        revision is > 0 and <= MaximumActiveBaselineRevision;
+
     private static async Task<GuestHandoffSnapshot> ReadVerifiedHandoffAsync(
         string handoffPath,
         string expectedActivePath,
@@ -635,7 +640,7 @@ public static partial class UnityLaunchPolicy
         if (!root.TryGetProperty("schemaVersion", out var schema) ||
             !schema.TryGetInt32(out var schemaVersion) || schemaVersion != 1 ||
             !root.TryGetProperty("baselineRevision", out var revision) ||
-            !revision.TryGetInt64(out var baselineRevision) || baselineRevision <= 0 ||
+            !revision.TryGetInt64(out var baselineRevision) || !IsSupportedActiveBaselineRevision(baselineRevision) ||
             !root.TryGetProperty("createdAtUnixMs", out var timestamp) ||
             !timestamp.TryGetInt64(out var createdAtUnixMs) || createdAtUnixMs <= 0)
         {
