@@ -64,7 +64,11 @@ public partial class MainWindow
         {
             if (!IsCurrentUnityOperation(operation)) return;
             _explicitlyVerifiedEditor = null;
-            ShowFailure($"That executable is not exactly Unity {requiredUnityVersion}.", "unity_version_mismatch", exception.Message);
+            _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
+            var status = exception is TimeoutException
+                ? (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout")
+                : (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch");
+            ShowFailure(status.Message, status.Code, exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }

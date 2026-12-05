@@ -778,6 +778,16 @@ static Task TestWp5RecoveryModelAsync()
     True(staleScene.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     True(staleScene.Message.Contains("will not bypass", StringComparison.OrdinalIgnoreCase));
 
+    var slowEditor = RecoveryUx.Resolve("unity_version_probe_timeout", new DiagnosticContext
+    {
+        UnityVersion = "6000.3.21f1",
+    });
+    Equal("Unity version check timed out", slowEditor.Title);
+    True(slowEditor.Message.Contains("could not verify Unity 6000.3.21f1 in time", StringComparison.Ordinal));
+    True(slowEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    var wrongEditor = RecoveryUx.Resolve("unity_version_mismatch", new DiagnosticContext());
+    False(string.Equals(wrongEditor.Title, slowEditor.Title, StringComparison.Ordinal));
+
     var wrongCode = RecoveryUx.Resolve("access_code_incorrect", new DiagnosticContext());
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
