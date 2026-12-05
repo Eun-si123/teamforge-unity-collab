@@ -80,9 +80,9 @@ test("fixture cleanup retains a bounded Windows handle-release retry budget", ()
 });
 
 function executeFixture(scenarios, command = "validate", scenarioId = "", {
-  preload, keepLogs = false, onResult, fixtureTimeoutMs = 10_000,
+  preload, keepLogs = false, prepare, onResult, parent = os.tmpdir(), fixtureTimeoutMs = 10_000,
 } = {}) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-"));
+  const root = mkdtempSync(path.join(parent, "teamforge-testlab-"));
   try {
     mkdirSync(path.join(root, "scripts"));
     copyFileSync(runner, path.join(root, "scripts", "test-lab.mjs"));
@@ -97,6 +97,7 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
       writeFileSync(path.join(root, "preload.mjs"), preload);
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
+    prepare?.(root);
     const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...scenarioArgs, ...(keepLogs ? ["--keep-logs"] : [])], {
       cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
     });
@@ -185,6 +186,97 @@ test("includes-only scenario inherits steps and still passes", () => {
   assert.equal(result.summary?.status, "passed");
   assert.equal(result.summary?.steps.length, 1);
   assert.equal(result.summary?.steps[0].status, "passed");
+});
+
+function sourceReceiptScenarios(code = "process.exit(0)") {
+  const step = { id: "check", kind: "command", command: process.execPath, args: ["-e", code] };
+  return {
+    base: { description: "Fixture", steps: [step] },
+    aggregate: { description: "Fixture including base", includes: ["base"], steps: [] },
+  };
+}
+
+function fixtureGit(root, ...args) {
+  const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "core.hooksPath=.git/no-fixture-hooks", "-c", "commit.gpgsign=false", ...args],
+  { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  return result.stdout.trim();
+}
+
+function initializeFixtureGit(root) {
+  writeFileSync(path.join(root, ".gitignore"), "test-results/\n");
+  fixtureGit(root, "init", "-q");
+  fixtureGit(root, "add", "--all");
+  fixtureGit(root, "commit", "-qm", "test fixture");
+}
+
+test("a non-Git Test Lab run passes its steps but does not pin source evidence", () => {
+  const result = executeFixture(sourceReceiptScenarios(), "run", ["aggregate", "base"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.summary.source, { status: "unavailable", before: null, after: null });
+  assert.equal(result.summary.steps.length, 1);
+  assert.match(result.stdout, /do not attribute this result to a pinned tree/u);
+});
+
+test("Test Lab records exact Git endpoints without changing batch or single-run outcomes", async t => {
+  if (spawnSync("git", ["--version"], { timeout: 3_000 }).error?.code === "ENOENT") {
+    return t.skip("Git is unavailable");
+  }
+  const cleanReceipt = (snapshot, root) => {
+    assert.deepEqual(snapshot, {
+      commit: fixtureGit(root, "rev-parse", "HEAD"),
+      tree: fixtureGit(root, "rev-parse", "HEAD^{tree}"),
+      clean: true,
+    });
+  };
+  for (const [label, code, prepare, expected] of [
+    ["clean detached checkout", "", root => fixtureGit(root, "checkout", "--detach", "-q", "HEAD"), "same-clean-checkout"],
+    ["untracked addition before run", "", root => writeFileSync(path.join(root, "fixture-untracked.txt"), "dirty"), "dirty"],
+    ["tracked change by a step", "require('node:fs').writeFileSync('field-evidence.md','modified');", () => {}, "changed"],
+    ["HEAD movement by a step", "require('node:child_process').execFileSync('git',['checkout','--detach','--quiet','HEAD^']);",
+      root => fixtureGit(root, "commit", "--allow-empty", "-qm", "second fixture commit"), "changed"],
+  ]) {
+    await t.test(label, () => {
+      const run = executeFixture(sourceReceiptScenarios(code), "run", ["base", "aggregate"], {
+        prepare(root) { initializeFixtureGit(root); prepare(root); },
+        onResult({ summary }, root) {
+          const { source } = summary;
+          assert.equal(source.status, expected);
+          assert.doesNotMatch(JSON.stringify(source), /fixture-untracked|field-evidence/u);
+          assert.ok(!JSON.stringify(source).includes(root));
+          if (expected === "same-clean-checkout") {
+            cleanReceipt(source.before, root);
+            assert.deepEqual(source.after, source.before);
+          } else if (expected === "dirty") {
+            assert.equal(source.before.clean, false);
+            assert.deepEqual(source.after, source.before);
+          } else if (label.startsWith("tracked")) {
+            assert.equal(source.before.clean, true);
+            assert.equal(source.after.clean, false);
+          } else {
+            cleanReceipt(source.after, root);
+            assert.equal(source.before.clean, true);
+            assert.notEqual(source.before.commit, source.after.commit);
+            assert.equal(source.before.tree, source.after.tree);
+          }
+        },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.summary.status, "passed");
+    });
+  }
+  await t.test("archive nested in a Git checkout", () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-parent-"));
+    try {
+      initializeFixtureGit(parent);
+      const result = executeFixture(sourceReceiptScenarios(), "run", "base", { parent });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.summary.source, { status: "unavailable", before: null, after: null });
+    } finally {
+      removeFixtureRoot(parent);
+    }
+  });
 });
 
 test("checked-in Test Lab configuration remains valid", () => {

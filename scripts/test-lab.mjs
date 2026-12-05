@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -460,6 +460,47 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   };
 }
 
+function observeSource() {
+  // An exported source tree may sit inside an unrelated Git checkout.
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) return null;
+
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[name];
+
+  const git = (...args) => {
+    const result = spawnSync("git", ["--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args], {
+      cwd: repoRoot, env, encoding: "utf8", windowsHide: true,
+      timeout: 2_500, killSignal: "SIGKILL", maxBuffer: 1024 * 1024,
+    });
+    return !result.error && result.status === 0 ? result.stdout : null;
+  };
+
+  const root = git("rev-parse", "--show-toplevel");
+  if (root === null) return null;
+  try {
+    if (path.relative(fs.realpathSync(root.trimEnd()), fs.realpathSync(repoRoot)) !== "") return null;
+  } catch {
+    return null;
+  }
+
+  // Resolve HEAD only once, so a concurrent ref move cannot mix commit and tree.
+  const identity = git("log", "-1", "--format=%H%n%T", "--no-show-signature", "--no-notes", "HEAD");
+  if (identity === null) return null;
+  const [commit, tree, ...extra] = identity.trimEnd().split(/\r?\n/u);
+  const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+  if (extra.length || !objectId.test(commit) || !objectId.test(tree) || commit.length !== tree.length) return null;
+  const changes = git("status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none");
+  return changes === null ? null : { commit, tree, clean: changes.length === 0 };
+}
+
+function describeSource(before, after) {
+  const status = !before || !after ? "unavailable"
+    : before.commit !== after.commit || before.tree !== after.tree || before.clean !== after.clean ? "changed"
+    : before.clean ? "same-clean-checkout" : "dirty";
+  return { status, before, after };
+}
+
 async function runScenario({ scenarioId, scenarioIds, description, steps, predecessors }, keepLogs, keepGoing) {
   const batch = scenarioId === null;
   const resultsRoot = path.join(repoRoot, "test-results", "test-lab");
@@ -467,6 +508,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   // Atomic unique directory prevents concurrent runs from sharing or overwriting evidence.
   const directory = fs.mkdtempSync(path.join(resultsRoot, `${compactTimestamp()}-${batch ? "batch" : scenarioId}-`));
 
+  const sourceBefore = observeSource();
   const startedAt = new Date();
   const results = [];
   let commandFailed = false;
@@ -521,9 +563,11 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   }
 
   const endedAt = new Date();
+  const source = describeSource(sourceBefore, observeSource());
   const status = commandFailed ? "failed" : incomplete ? "incomplete" : "passed";
   const summary = {
     schemaVersion: 1,
+    source,
     scenario: scenarioId,
     ...(batch ? { scenarios: scenarioIds.map(id => ({ id, status: scenarioStatus(id, results) })) } : {}),
     description,
@@ -547,6 +591,9 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   if (batch) {
     for (const scenario of summary.scenarios) console.log(`[${scenario.status.toUpperCase()}] ${scenario.id}`);
   }
+  console.log(source.status === "same-clean-checkout"
+    ? `Source: observed the same clean checkout at start and end (${source.before.commit})`
+    : `Source: ${source.status}; do not attribute this result to a pinned tree.`);
   console.log(`Evidence: ${path.relative(repoRoot, directory)}`);
   if (status === "incomplete") {
     console.log("External/manual evidence is still required. Test Lab intentionally does not convert those lanes into a PASS.");
