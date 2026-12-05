@@ -364,12 +364,23 @@ namespace EunSung.TeamForge
             private static readonly Regex EntryArrayStart = new Regex(
                 @"\A[ \t\r\n]*\{[ \t\r\n]*""entries""[ \t\r\n]*:[ \t\r\n]*\[", RegexOptions.CultureInvariant);
             private readonly string _path;
+            private readonly Action<string, string> _commit;
             private bool _preserveOriginal;
             internal bool CanPersist => !_preserveOriginal;
             internal Dictionary<string, string> GlobalByLogical { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
             internal Dictionary<string, string> LogicalByGlobal { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            internal SavedAliasFile(string path) { _path = path; }
+            internal SavedAliasFile(string path, Action<string, string> commit = null)
+            {
+                _path = path;
+                _commit = commit ?? CommitSnapshot;
+            }
+
+            private static void CommitSnapshot(string temporary, string destination)
+            {
+                if (File.Exists(destination)) File.Replace(temporary, destination, null);
+                else File.Move(temporary, destination);
+            }
 
             internal bool TryLoad()
             {
@@ -420,6 +431,8 @@ namespace EunSung.TeamForge
                 // The load warning already explains why this save is skipped.
                 if (!CanPersist) return false;
 
+                var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                var ownsTemporary = false;
                 try
                 {
                     var directory = Path.GetDirectoryName(_path);
@@ -430,10 +443,28 @@ namespace EunSung.TeamForge
                         entries.Add(new PersistedEntry { logicalId = pair.Key, globalObjectId = pair.Value });
                     }
                     entries.Sort((left, right) => string.CompareOrdinal(left.logicalId, right.logicalId));
-                    File.WriteAllText(_path, JsonUtility.ToJson(new PersistedSnapshot { entries = entries.ToArray() }, true));
+                    var json = JsonUtility.ToJson(new PersistedSnapshot { entries = entries.ToArray() }, true);
+                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        ownsTemporary = true;
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+
+                    _commit(temporary, _path);
+                    ownsTemporary = false;
                     return true;
                 }
                 catch (Exception) { return false; }
+                finally
+                {
+                    if (ownsTemporary)
+                    {
+                        try { File.Delete(temporary); }
+                        catch (Exception) { TeamForgeDiagnostics.Warning("Hierarchy identity cache temporary file cleanup failed."); }
+                    }
+                }
             }
         }
 
