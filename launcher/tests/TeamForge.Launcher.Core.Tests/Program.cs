@@ -32,6 +32,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
     ("path containment boundary", TestPathContainmentAsync),
@@ -140,6 +141,32 @@ static Task TestKnownFoldersAsync()
     Equal(@"C:\Profiles\Guest\AppData\Local\TeamForge\Launcher", paths.StateDirectory);
     var missingDocuments = LauncherPaths.FromKnownFolders(string.Empty, @"C:\State");
     Equal(string.Empty, missingDocuments.DefaultProjectsRoot);
+    return Task.CompletedTask;
+}
+
+static Task TestMissingDocumentsDefaultsAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), "tf-known-folders-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var profile = Path.Combine(root, "Guest");
+        var localAppData = Path.Combine(profile, "AppData", "Local");
+        var paths = LauncherPaths.FromKnownFolders(string.Empty, localAppData, profile);
+        Equal(Path.Combine(profile, "TF"), paths.DefaultProjectsRoot);
+        Equal(Path.Combine(localAppData, "TeamForge", "Launcher", "state.json"), paths.StateFile);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData).DefaultProjectsRoot);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData, "relative profile").DefaultProjectsRoot);
+        True(!Directory.Exists(root));
+
+        var documents = Path.Combine(profile, "Documents");
+        var retained = Path.Combine(documents, "TeamForge Projects");
+        Directory.CreateDirectory(retained);
+        Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
     return Task.CompletedTask;
 }
 
@@ -755,11 +782,34 @@ static Task TestReceiveProgressAsync()
     Equal(240, unsafeStatus.StatusText.Length);
     True(!unsafeStatus.StatusText.Any(char.IsControl));
     Equal("Receiving project data…", Read(JsonSerializer.Serialize(new { message = "\n\r" })).StatusText);
+
+    string DisplayStatus(string value) => Read(JsonSerializer.Serialize(new { state = "Downloading", message = value })).StatusText;
+    Equal("프로젝트 🚀 𠀀 준비", DisplayStatus("프로젝트 🚀 𠀀 준비"));
+    var nearLimit = new string('x', 238);
+    Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
+    Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
+    Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
     return Task.CompletedTask;
 }
 
 static Task TestWp5RecoveryModelAsync()
 {
+    var transferOnlyInvite = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext());
+    Equal("This invite is for transfer only", transferOnlyInvite.Title);
+    True(transferOnlyInvite.Message.Contains("new signed Collaboration Invite", StringComparison.Ordinal));
+    True(transferOnlyInvite.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+    var transferOnlyWithPrevious = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.Retry));
+
     var version = RecoveryUx.Resolve("teamforge_version_mismatch", new DiagnosticContext
     {
         LauncherVersion = "0.5.0",

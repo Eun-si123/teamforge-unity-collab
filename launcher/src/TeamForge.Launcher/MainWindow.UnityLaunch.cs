@@ -114,7 +114,10 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
-            ShowFailure("Unity could not open the existing verified project safely.", "unity_open_failed", exception.Message);
+            var status = exception is ExecutionAliasUnavailableException
+                ? exception.Message
+                : "Unity could not open the existing verified project safely.";
+            ShowFailure(status, "unity_open_failed", exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }
@@ -188,8 +191,10 @@ public partial class MainWindow
                 var safeDetail = DiagnosticHistory.Redact(exception.Message, _pendingAccessCode, AccessCodeBox.Password);
                 ClearPendingAccessCode();
                 InvalidateReadyProject();
-                ShowFailure("Unity could not open the verified Active project safely. Receive it again before retrying.",
-                    "unity_open_failed", safeDetail);
+                var status = exception is ExecutionAliasUnavailableException
+                    ? safeDetail
+                    : "Unity could not open the verified Active project safely. Receive it again before retrying.";
+                ShowFailure(status, "unity_open_failed", safeDetail);
             }
             finally
             {

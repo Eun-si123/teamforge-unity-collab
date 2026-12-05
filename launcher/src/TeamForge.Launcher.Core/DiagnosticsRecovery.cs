@@ -73,6 +73,12 @@ public static class RecoveryUx
                 message = "Copy a new signed Collaboration Invite from the Host and paste it again.";
                 actions.Add(RecoveryActionKind.PasteNewInvite);
                 break;
+            case "realtime_session_missing":
+                title = "This invite is for transfer only";
+                message = "Ask the Host to start collaboration and send a new signed Collaboration Invite. Paste the new invite to receive and join the session.";
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "access_code_incorrect":
             case "invalid_authentication_token":
                 title = "Access code is incorrect";

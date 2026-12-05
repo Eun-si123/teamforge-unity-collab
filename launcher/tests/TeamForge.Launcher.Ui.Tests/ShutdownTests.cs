@@ -11,6 +11,8 @@ internal static class ShutdownTests
 {
     private const string ProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174000";
     private const string ResumedProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174001";
+    private const string RetryFixtureInvite = "public synthetic same-invite retry";
+    private const string RetryFixtureCode = "public-synthetic-same-invite-code";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     // Only the self-contained test executable enters this mode. No production
@@ -23,6 +25,9 @@ internal static class ShutdownTests
         using var release = EventWaitHandle.OpenExisting(args[3]);
         using var secondTrustRelease = args.Length == 6 ? EventWaitHandle.OpenExisting(args[5]) : null;
         var trustRequestNumber = 0;
+        var retryInspectionCount = 0;
+        var retryStartCount = 0;
+        var retryMode = args[4] is "retry-keep" or "retry-retire";
         string? invalidTrustReceiveId = null;
         var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
@@ -61,6 +66,40 @@ internal static class ShutdownTests
                         backend = "project-peer",
                         runtimeStrategy = "bundled-verified-only",
                     },
+                }));
+                continue;
+            }
+            if (retryMode && type is ("inspect" or "start"))
+            {
+                var body = document.RootElement;
+                var id = body.GetProperty("id").GetString();
+                var hasCode = body.TryGetProperty("authenticationToken", out var code);
+                var sameInvite = body.GetProperty("invite").GetString() == RetryFixtureInvite;
+                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete", result = new { includesRealtimeSession = true },
+                    }));
+                    continue;
+                }
+                if (type == "start" && ++retryStartCount == retryInspectionCount && retryStartCount <= 2 && sameInvite)
+                {
+                    var expectCode = retryStartCount == 1 || args[4] == "retry-keep";
+                    if (expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            id, @event = "error", code = "coordinator_timeout",
+                            message = $"Verified synthetic start attempt {retryStartCount}.",
+                        }));
+                        continue;
+                    }
+                }
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id, @event = "error", code = "unexpected_retry_fixture_frame",
+                    message = "The synthetic retry did not preserve the expected invite and credential policy.",
                 }));
                 continue;
             }
@@ -746,6 +785,53 @@ internal static class ShutdownTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
+    public static void RetryAfterReceiveStartFailure(Action pump)
+    {
+        foreach (var rememberCode in new[] { true, false })
+        {
+            var root = Path.Combine(Path.GetTempPath(), "tf-retry-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using var fixture = new Fixture(pump, retryMode: rememberCode ? "retry-keep" : "retry-retire");
+                var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+                SetField(fixture.Window, "_userPaths", paths);
+                SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+                SetField(fixture.Window, "_runtimeReady", true);
+                var invite = (TextBox)fixture.Window.FindName("InviteTextBox");
+                invite.Text = RetryFixtureInvite;
+                ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+                ((CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = rememberCode;
+                var input = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+                var retry = (Button)fixture.Window.FindName("RetryButton");
+                var status = (TextBlock)fixture.Window.FindName("StatusText");
+                var failureCode = (TextBlock)fixture.Window.FindName("FailureCodeText");
+                input.Password = RetryFixtureCode;
+
+                var first = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+                WaitUntil(() => first.IsCompleted, pump, "The first synthetic start did not settle.");
+                first.GetAwaiter().GetResult();
+                Require(status.Text == "Verified synthetic start attempt 1." &&
+                        failureCode.Text == "Code: coordinator_timeout",
+                    "Expected a real start failure after successful inspection.");
+                Require(retry.Visibility == Visibility.Visible && retry.IsEnabled,
+                    "The idle recovery UI must offer Retry after the Coordinator failure.");
+                Require(input.Password == (rememberCode ? RetryFixtureCode : string.Empty) &&
+                        GetField(fixture.Window, "_pendingAccessCode") is null,
+                    "The failed start must retain masked input only when opted in and retire its working copy.");
+
+                retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitUntil(() => !(bool)GetField(fixture.Window, "_receiving")! &&
+                    status.Text == "Verified synthetic start attempt 2.", pump,
+                    "Clicking Retry did not re-inspect and start the same invite with the expected code policy.");
+                Require(invite.Text == RetryFixtureInvite && failureCode.Text == "Code: coordinator_timeout" &&
+                        input.Password == (rememberCode ? RetryFixtureCode : string.Empty) &&
+                        GetField(fixture.Window, "_pendingAccessCode") is null && PendingCount(fixture.Bridge) == 0,
+                    "The completed retry must preserve its invite, obey the input policy, and leave no pending credential or bridge request.");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        }
+    }
+
     public static void FailedReceiveRedactsOptOutSecret(Action pump)
     {
         const string syntheticSecret = "public-synthetic-inspect-secret";
@@ -1145,7 +1231,7 @@ internal static class ShutdownTests
         public int ClosedCount { get; private set; }
         public bool ChildExited => _observer.HasExited;
 
-        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null, bool holdRequest = false)
+        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null, bool holdRequest = false, string? retryMode = null)
         {
             _pump = pump;
             var prefix = "Local\\TeamForge.Ui.Shutdown." + Guid.NewGuid().ToString("N");
@@ -1161,9 +1247,9 @@ internal static class ShutdownTests
                 RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             };
             foreach (var arg in new[] { "--shutdown-fixture", prefix + ".ready", prefix + ".shutdown",
-                         prefix + ".release", invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdRequest ? "hold-request" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
+                         prefix + ".release", retryMode ?? (invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdRequest ? "hold-request" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
                              : refuseCommittingCancel ? "refuse-committing-cancel" : rejectControl ? "reject-control" : holdInspection ? "hold-inspection"
-                             : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate" }) info.ArgumentList.Add(arg);
+                             : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate") }) info.ArgumentList.Add(arg);
             if (holdTrust) info.ArgumentList.Add(prefix + ".release-trust-second");
             EnvironmentPolicy.Scrub(info.Environment);
             var process = Process.Start(info) ?? throw new InvalidOperationException("Synthetic child did not start.");
