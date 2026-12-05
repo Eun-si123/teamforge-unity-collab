@@ -463,9 +463,24 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool CanStopCollaboration
+        {
+            get
+            {
+                // A recoverable Stop failure must not strand the original owner.
+                // A missing or unusable bridge cannot acknowledge a retry.
+                var bridge = _bridge;
+                return !_workflowRunning &&
+                    (State == TeamForgeHostFlowState.Ready ||
+                     (State == TeamForgeHostFlowState.NeedsAction && _bridgeMayOwnChildren)) &&
+                    bridge != null && !bridge.HasExited && !_bridgeRetiring &&
+                    !_bridgePipeSetupFailed && _bridgeResponseFailure == null;
+            }
+        }
+
         public static async void StopCollaboration()
         {
-            if (_workflowRunning || _bridge == null)
+            if (!CanStopCollaboration)
             {
                 return;
             }

@@ -20,6 +20,7 @@ namespace EunSung.TeamForge.Tests
         public async Task HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration()
         {
             var bridgeField = Host.GetField("_bridge", HostMembers);
+            var setHostState = Host.GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
             if (!Application.isBatchMode || bridgeField.GetValue(null) != null ||
                 TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
                 TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
@@ -110,6 +111,14 @@ namespace EunSung.TeamForge.Tests
                 // StopCollaboration side effects (disconnect or firewall cleanup).
                 await RequestFixtureStopAsync();
                 Assert.That(ownsChildren.GetValue(null), Is.True, "A non-idle Stop reply must retain ownership.");
+                // Set the state that the UI shows after an unsuccessful Stop.
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True,
+                    "Home must allow a retry when the original owner can still acknowledge Stop.");
+                setupFailed.SetValue(null, true);
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
+                    "Home must not offer a retry through an unusable pipe.");
+                setupFailed.SetValue(null, false);
                 refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
                 Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
@@ -117,6 +126,8 @@ namespace EunSung.TeamForge.Tests
 
                 await RequestFixtureStopAsync();
                 Assert.That(ownsChildren.GetValue(null), Is.False, "The original bridge confirmed Idle.");
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
+                    "After Stop is acknowledged, no owned children remain for a retry.");
                 await EnsureBridgeAsync();
                 var second = (Process)bridgeField.GetValue(null);
                 Assert.That(second, Is.Not.Null);
@@ -145,6 +156,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
+                    setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
                     settings.AuthenticationToken = originalToken;
                     Environment.SetEnvironmentVariable(WorkspaceVariable, oldWorkspace);
                     Environment.SetEnvironmentVariable(NodeVariable, originalNode);
