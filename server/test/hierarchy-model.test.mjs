@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  hierarchyExceedsSnapshotAdmission,
+  hierarchySnapshotMessage,
+  SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   isLogicalHierarchyObjectId,
   prepareHierarchyOperation,
   prepareHierarchySeed,
@@ -52,6 +55,45 @@ function session() {
     hierarchySceneIds: new Set(),
   };
 }
+
+test("Hierarchy byte admission preserves the exact sorted wire budget", () => {
+  const state = session();
+  state.revision = 12;
+  state.hierarchySceneIds = new Set(["scene-b", "scene-a"]);
+  state.hierarchyObjects.set("b", {
+    ...saved("b"),
+    sceneId: "scene-b",
+    name: "  받은 오브젝트 🎭  ",
+    createdRevision: 1,
+    hierarchyRevision: 12,
+  });
+  state.hierarchyObjects.set("a", {
+    ...saved("a"),
+    sceneId: "scene-a",
+    name: "Café",
+    createdRevision: 2,
+    hierarchyRevision: 12,
+  });
+  for (const [objectId, deletedRevision] of [["late", 11], ["early", 3]]) {
+    state.hierarchyTombstones.set(objectId, {
+      sceneId: "scene-a",
+      objectId,
+      deletedRevision,
+      deletedByUserId: "유저",
+      serverTimestampUnixMs: 1700000000000,
+    });
+  }
+  const worst = Number.MAX_SAFE_INTEGER;
+  const wire = hierarchySnapshotMessage({ ...state, revision: worst }, "", worst);
+  assert.deepEqual(wire.sceneIds, ["scene-a", "scene-b"]);
+  assert.deepEqual(wire.objects.map(({ objectId }) => objectId), ["a", "b"]);
+  assert.deepEqual(wire.tombstones.map(({ objectId }) => objectId), ["early", "late"]);
+  const limit = Buffer.byteLength(JSON.stringify(wire)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit - 1), true);
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit), false);
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit + 1), false);
+  assert.deepEqual([...state.hierarchyObjects.keys()], ["b", "a"]);
+});
 
 test("hierarchy names preserve printable leading/trailing spaces instead of revision-loop normalization", () => {
   const message = seed("scene-spaces", 0, [{ ...saved("global-spaced"), name: "  Spaced Name  " }]);
