@@ -55,6 +55,26 @@ test('the live Scene can be paused, and its control is announced in the page lan
   assert.match(read('site/homepage-hero.js'), /setAttribute\('aria-label'/);
 });
 
+test('the hero offers a keyboard position control outside the decorative canvases', () => {
+  assert.match(src, /<div class="stage-controls" data-hero-controls hidden>/);
+  assert.match(src, /<input[^>]+data-hero-position[^>]+type="range"[^>]+aria-label="Cube position"/);
+  const script = read('site/homepage-hero.js');
+  assert.match(script, /stage\.addEventListener\('pointerdown'/);
+  assert.match(script, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(script, /'pointercancel', 'lostpointercapture'/);
+  assert.match(read('site/homepage.css'), /touch-action:pan-y/);
+});
+
+test('the capture retains native controls and an unmodified no-script landscape source', () => {
+  assert.match(src, /<video data-teamforge-proof-video[^>]+controls[^>]+muted[^>]+playsinline/);
+  assert.match(src, /<source src="assets\/teamforge-demo\.webm"/);
+  assert.match(src, /<source src="assets\/teamforge-demo\.mp4"/);
+  for (const suffix of ['.webm', '.mp4', '-poster.jpg']) {
+    assert.ok(existsSync('site/assets/teamforge-demo-stacked' + suffix));
+  }
+  assert.match(read('site/homepage.css'), /video\[data-cut="stacked"\][^}]+aspect-ratio:1 \/ 1/);
+});
+
 test('the install path is the hero\'s primary action, with demo and docs beside it', () => {
   const actions = src.slice(src.indexOf('<div class="actions">'), src.indexOf('</div>', src.indexOf('<div class="actions">')));
   assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/source\/">Get started<\/a>/);
@@ -64,8 +84,8 @@ test('the install path is the hero\'s primary action, with demo and docs beside 
 });
 
 test('homepage has one canonical stylesheet and one versioned hero script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-studio2"/);
-  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio2"/);
+  assert.match(src, /href="homepage\.css\?v=20261205-studio4"/);
+  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio4"/);
   assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
@@ -88,12 +108,48 @@ test('the hero script draws, never injects markup, and respects motion preferenc
   assert.doesNotMatch(hero, /import\s*\(/);
 });
 
-test('scrolling never animates content: the entrance runs once, at load only', () => {
+test('scrolling moves one thing, the recorded capture, with CSS alone', () => {
   const css = read('site/homepage.css');
   assert.match(css, /@keyframes hero-rise/);
   assert.match(css, /@media \(prefers-reduced-motion:no-preference\) \{[\s\S]*?hero-rise \.7s var\(--ease-enter\)/);
+  // No per-section reveals, in CSS or script.
   assert.doesNotMatch(css, /tfc-reveal|tfc-visible/);
   assert.doesNotMatch(read('site/homepage-hero.js'), /IntersectionObserver\([\s\S]{0,400}classList\.add\('tfc/);
+  // Exactly one scroll-linked animation: the evidence capture coming forward.
+  // It is progressive (view() timelines only) and off for reduced motion, and
+  // it never hides the capture: transform only, no opacity.
+  assert.equal((css.match(/^\s*animation-timeline:/gm) || []).length, 1);
+  const approach = css.match(/@supports \(animation-timeline:view\(\)\) \{\s*@media \(prefers-reduced-motion:no-preference\) \{\s*\.site-home \.proof-frame \{[^}]*\}/);
+  assert.ok(approach, 'the capture approach must be gated by support and motion preference');
+  assert.match(approach[0], /animation:proof-approach linear both/);
+  const frames = css.match(/@keyframes proof-approach \{[\s\S]*?\n\}/);
+  assert.ok(frames);
+  assert.doesNotMatch(frames[0], /opacity/);
+});
+
+test('below the fold keeps the editor vocabulary instead of becoming a document', () => {
+  const css = read('site/homepage.css');
+  // Demo panes are Scene views: window bar, floor grid, readout, sync mark.
+  assert.match(css, /\.site-home \.fallback-pair > div \{[^}]*grid-template-areas:"name state" "scene scene" "x x"/);
+  assert.match(css, /\.site-home \.fallback-scene::before \{[^}]*rotateX\(64deg\)/);
+  // The cube is drawn inline: no remote image, and the drag hit area from the
+  // demo runtime (::after) is left alone.
+  const cube = css.match(/\.site-home \.fallback-scene \.fallback-cube \{[\s\S]*?\n\}/)[0];
+  assert.match(cube, /url\("data:image\/svg\+xml,/);
+  assert.doesNotMatch(css, /url\(["']?https?:/);
+  assert.doesNotMatch(css, /\.fallback-cube::after/);
+  assert.match(css, /\.site-home \.collab-lab\[data-dragging="true"\] \.fallback-cube \{transition:none\}/);
+  // The workflow is one path; its line follows the reading direction.
+  assert.match(css, /\.workflow-steps li:not\(:last-child\)::after \{[^}]*inset-inline-start:17px/);
+  // The closing panel stays dark in both themes, so it sets its own foreground.
+  assert.match(css, /\.site-home \.contribution \{[^}]*background:#16191d/);
+  assert.match(css, /\.site-home \.contribution h2 \{color:#eef2f5/);
+  assert.match(css, /\.site-home \.contribution \.btn\.primary,\s*\.site-home \.contribution \.btn\.primary:hover \{[^}]*color:#14181c/);
+  // Direction-dependent decoration mirrors for right-to-left pages.
+  assert.match(css, /\.site-home \.text-link:dir\(rtl\)/);
+  assert.match(css, /\.site-home \.contribution:dir\(rtl\)::before/);
+  // Korean running text breaks between words, not inside them.
+  assert.match(css, /\.site-home:lang\(ko\) \{word-break:keep-all/);
 });
 
 test('all published homepage translations have reviewed source and first-class routes', () => {
@@ -109,7 +165,8 @@ test('all published homepage translations have reviewed source and first-class r
 });
 
 test('every new hero string is translated in every published locale', () => {
-  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"'];
+  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"',
+    '>Drag the Cube or use the position slider.<','aria-label="Cube position"'];
   for (const locale of registry.locales.filter(loc => loc.publish !== false)) {
     if (locale.code === registry.defaultLocale) continue;
     const manifest = JSON.parse(read(locale.homepageManifest));
@@ -150,7 +207,7 @@ test('homepage uses a graphite studio surface with one restrained accent', () =>
   assert.doesNotMatch(css, /box-shadow:\s*\d+px\s+\d+px\s+0/);
   // Two collaborator identities, and the Unity gizmo axes, are the only
   // product-meaning colours beyond the accent.
-  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#e0b27c/);
+  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#ffb780/);
 });
 
 test('the homepage follows the reading pages\' light/dark choice instead of forcing one', () => {
@@ -186,20 +243,21 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
 
 test('hero typography is sentence case with a clear scale, not a poster template', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /header\.hero h1 \{[^}]*font:600 clamp\(34px,3\.9vw,52px\)\/1\.03/);
+  assert.match(css, /header\.hero h1 \{[^}]*font:650 clamp\(34px,4\.05vw,56px\)\/1\.04/);
   assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
   assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
-  assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(25px,2\.7vw,34px\)/);
+  assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(27px,3\.1vw,40px\)/);
   // The build pipeline rewrites the headline span for search copy; it must keep
   // working as one flat block without a fixed colour.
   assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:transparent/);
   assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16px\/1\.66/);
   // Korean headlines must break at word boundaries even though the shared
   // heading rule allows anywhere-breaks for long Latin words.
-  assert.match(css, /header\.hero h1:lang\(ko\) \{word-break:keep-all\}/);
+  assert.match(css, /:is\(header\.hero h1, main h2\):lang\(ko\) \{word-break:keep-all/);
   assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
   assert.doesNotMatch(css, /--tfc-head/);
-  assert.doesNotMatch(css, /clip-path/);
+  assert.doesNotMatch(css.match(/header\.hero h1 \{[^}]*\}/)[0], /clip-path/);
+  assert.match(css, /\.brand::before \{[^}]*clip-path:polygon/);
 });
 
 test('the recorded capture gets the full column and the demo card is plain', () => {
@@ -212,8 +270,8 @@ test('the recorded capture gets the full column and the demo card is plain', () 
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-studio2/);
-  assert.match(src, /homepage-hero\.js\?v=20261205-studio2/);
+  assert.match(src, /homepage\.css\?v=20261205-studio4/);
+  assert.match(src, /homepage-hero\.js\?v=20261205-studio4/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
       locale.code !== registry.defaultLocale)

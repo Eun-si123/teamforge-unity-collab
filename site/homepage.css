@@ -11,6 +11,11 @@
  * collaborator. The hero carries a real, timed collaboration loop drawn on
  * canvas; everything else stays quiet so that loop is the loudest thing here.
  *
+ * Revision 3 carries that vocabulary below the fold instead of falling back to
+ * a document: the demo panes are small Scene views, the workflow is a joined
+ * path, project status is one contained notice, and the page closes on a dark
+ * editor-surface panel. The recorded capture is the only thing scrolling moves.
+ *
  * Layout order of this file:
  *   1. tokens            7. capabilities
  *   2. base / nav        8. workflow steps
@@ -93,18 +98,20 @@
   gap:10px;
 }
 .site-home .brand::before {
-  content:"TF";
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
+  content:"";
+  flex:none;
   width:26px;
   height:26px;
-  margin-inline-end:0;
-  border-radius:7px;
-  background:var(--text);
-  color:var(--bg-deep);
-  font:700 10.5px/1 var(--sans);
-  letter-spacing:.01em;
+  color:var(--accent);
+  background:
+    linear-gradient(150deg,transparent 50%,rgba(0,0,0,.32) 50%) 13px 7px/11px 16px no-repeat,
+    linear-gradient(210deg,#dcecff 50%,var(--accent) 50%);
+  clip-path:polygon(50% 4%,94% 27%,94% 73%,50% 96%,6% 73%,6% 27%);
+}
+[data-theme="light"] .site-home .brand::before {
+  background:
+    linear-gradient(150deg,transparent 50%,rgba(0,0,0,.24) 50%) 13px 7px/11px 16px no-repeat,
+    linear-gradient(210deg,#497aa8 50%,var(--accent) 50%);
 }
 .site-home .brand-sub {font:480 12px/1 var(--sans);letter-spacing:0;color:var(--quiet);margin-inline-start:0}
 .site-home .nav-links {gap:8px;font:520 13px/1 var(--sans)}
@@ -194,7 +201,7 @@
   margin:0;
   max-width:20ch;
   color:var(--text);
-  font:600 clamp(34px,3.9vw,52px)/1.03 var(--sans);
+  font:650 clamp(34px,4.05vw,56px)/1.04 var(--sans);
   letter-spacing:-.03em;
   text-transform:none;
   text-wrap:balance;
@@ -216,7 +223,9 @@
   background-clip:text;
 }
 /* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
-.site-home header.hero h1:lang(ko) {word-break:keep-all}
+.site-home :is(header.hero h1, main h2):lang(ko) {word-break:keep-all;overflow-wrap:anywhere}
+/* The same for Korean running text: 지원되는, not 지 / 원되는. */
+.site-home:lang(ko) {word-break:keep-all;overflow-wrap:break-word}
 .site-home .hero .lead {
   margin:0 0 28px;
   max-width:44ch;
@@ -251,14 +260,17 @@
 .site-home .btn.primary:hover {background:var(--text);border-color:var(--text);color:var(--bg-deep);filter:brightness(1.08)}
 .site-home .text-link {
   display:inline-block;
-  padding:0;
+  padding:0 0 1px;
   border:0;
   color:var(--accent);
   font:520 13.5px/1.5 var(--sans);
   text-decoration:none;
-  text-underline-offset:4px;
+  /* The underline draws in from the reading start instead of snapping on. */
+  background:linear-gradient(currentColor,currentColor) 0 100%/0 1px no-repeat;
+  transition:color .15s var(--ease),background-size .28s var(--ease);
 }
-.site-home .text-link:hover {color:var(--accent-soft);text-decoration:underline}
+.site-home .text-link:dir(rtl) {background-position:100% 100%}
+.site-home .text-link:hover {color:var(--accent-soft);text-decoration:none;background-size:100% 1px}
 .site-home .text-link:active {transform:scale(.99)}
 .site-home .hero-note {
   margin:26px 0 0;
@@ -374,7 +386,7 @@
   background:#9cc0e2;
   box-shadow:0 0 0 3px rgba(156,192,226,.18);
 }
-.site-home .stage-window-peer .window-presence {background:#e0b27c;box-shadow:0 0 0 3px rgba(224,178,124,.18)}
+.site-home .stage-window-peer .window-presence {background:#ffb780;box-shadow:0 0 0 3px rgba(255,183,128,.18)}
 .site-home .window-name {letter-spacing:-.005em}
 .site-home .window-grip {margin-inline-start:auto;width:16px;height:2px;border-radius:2px;background:#4b555e;box-shadow:0 -4px 0 #4b555e}
 .site-home .window-body {display:grid;grid-template-columns:92px minmax(0,1fr)}
@@ -456,8 +468,17 @@
   pointer-events:none;
 }
 .site-home .window-readout b {color:#dfe5ea;font-weight:600;transition:color .2s var(--ease)}
-.site-home .window-readout[data-tick="true"] b[data-axis="x"] {color:#9cc0e2}
-.site-home .stage-window-peer .window-readout[data-blocked="true"] b[data-axis="x"] {color:#e0b27c}
+.site-home .window-readout[data-tick="true"] b[data-axis="x"] {color:#79b7ff}
+.site-home .stage-window-peer .window-readout[data-blocked="true"] b[data-axis="x"] {color:#ffb780}
+
+.site-home .stage-controls {
+  display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;
+  padding-inline:2px;color:var(--quiet);font:500 12px/1.5 var(--sans);
+}
+.site-home .stage-controls[hidden] {display:none}
+.site-home .stage-position {inline-size:clamp(128px,24vw,260px);max-inline-size:100%;accent-color:var(--accent)}
+.site-home .window-canvas {touch-action:pan-y;cursor:grab}
+.site-home .hero-stage[data-dragging="true"] .window-canvas {cursor:grabbing}
 .site-home .stage-beam {position:absolute;inset:0;z-index:3;width:100%;height:100%;pointer-events:none}
 
 /* ---------- 5. section rhythm ---------- */
@@ -484,8 +505,8 @@
 .site-home h2 {
   margin:0 0 14px;
   color:var(--text);
-  font:620 clamp(25px,2.7vw,34px)/1.16 var(--sans);
-  letter-spacing:-.022em;
+  font:620 clamp(27px,3.1vw,40px)/1.12 var(--sans);
+  letter-spacing:-.026em;
   text-transform:none;
 }
 .site-home .section-title > p,
@@ -512,13 +533,135 @@
   box-shadow:none;
   overflow:hidden;
 }
-.site-home .demo-fallback {background:#1e2226;color:#e8ebee}
+.site-home .demo-fallback {padding:clamp(18px,3vw,34px);background:#1e2226;color:#e8ebee}
 .site-home .demo-fallback p {color:#9aa2aa}
 .site-home .demo-fallback .btn {background:#2b3035;border-color:#4d555c;color:#e8ebee}
 .site-home .demo-fallback .btn:hover {background:#353b41}
 .site-home .demo-fallback .btn.primary {background:#e8ebee;border-color:#e8ebee;color:#1b1e21}
-.site-home .fallback-scene {background:#232a2f}
-.site-home .fallback-pair code {color:#9cc0e2}
+.site-home .demo-fallback [aria-pressed="true"] {border-color:#e0b27c;color:#f0cfa6}
+/* The same Scene as the hero, at a size you can hold: two Editor viewports
+ * with a window bar, a floor grid and a readout, joined by one sync mark. The
+ * runtime only moves the cube and writes the X value, so this is CSS only. */
+.site-home .fallback-pair {
+  width:100%;
+  grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr);
+  gap:0;
+  align-items:stretch;
+}
+.site-home .fallback-pair > div {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  grid-template-areas:"name state" "scene scene" "x x";
+  gap:0;
+  padding:0;
+  overflow:hidden;
+  border:1px solid #3d464e;
+  border-radius:11px;
+  background:#181c20;
+  text-align:start;
+  box-shadow:0 1px 0 rgba(255,255,255,.07) inset,0 26px 50px -32px rgba(0,0,0,.95);
+  transition:border-color .2s var(--ease);
+}
+.site-home .fallback-pair > div > span,
+.site-home .fallback-pair > div > strong {
+  display:flex;
+  align-items:center;
+  min-height:32px;
+  padding-inline:12px;
+  border-bottom:1px solid #343d45;
+  background:#252b30;
+}
+.site-home .fallback-pair > div > span {grid-area:name;gap:8px;color:#c8d0d7;font:520 12px/1 var(--sans)}
+.site-home .fallback-pair > div > span::before {
+  content:"";
+  flex:none;
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#9cc0e2;
+  box-shadow:0 0 0 3px rgba(156,192,226,.18);
+}
+.site-home .fallback-pair > div:last-child > span::before {background:#ffb780;box-shadow:0 0 0 3px rgba(255,183,128,.18)}
+.site-home .fallback-pair > div > strong {grid-area:state;color:#8f99a2;font:500 11.5px/1 var(--sans)}
+.site-home .fallback-scene {
+  grid-area:scene;
+  height:clamp(136px,12.5vw,164px);
+  border:0;
+  background-color:#12161a;
+  background-image:radial-gradient(ellipse 70% 55% at 50% 38%,rgba(126,176,226,.13),transparent 72%);
+  background-size:auto;
+  isolation:isolate;
+}
+/* The floor: a grid laid into perspective and faded towards the horizon. */
+.site-home .fallback-scene::before {
+  content:"";
+  position:absolute;
+  inset:auto -60% 0;
+  height:190%;
+  z-index:-1;
+  background-image:
+    linear-gradient(rgba(156,192,226,.16) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(156,192,226,.16) 1px,transparent 1px);
+  background-size:30px 30px;
+  background-position:50% 100%;
+  transform:perspective(260px) rotateX(64deg);
+  transform-origin:50% 100%;
+  -webkit-mask-image:linear-gradient(to top,#000 15%,transparent 80%);
+  mask-image:linear-gradient(to top,#000 15%,transparent 80%);
+  pointer-events:none;
+}
+.site-home .fallback-scene .fallback-cube {
+  top:50%;
+  width:48px;
+  height:48px;
+  margin-top:-8px;
+  border:0;
+  border-radius:0;
+  /* An isometric cube inside Scene-view selection brackets, with a contact
+     shadow on the floor; one element, so the runtime's slider stays intact. */
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M2 10V2h8M34 2h8v8M42 34v8h-8M10 42H2v-8' fill='none' stroke='%239cc0e2' stroke-width='1.6'/%3E%3Cpath d='M22 8l12 7-12 7-12-7z' fill='%23e6ecf1'/%3E%3Cpath d='M10 15l12 7v14l-12-7z' fill='%23a9b5c0'/%3E%3Cpath d='M34 15l-12 7v14l12-7z' fill='%23717e8a'/%3E%3Cpath d='M22 8l12 7v14l-12 7-12-7V15zM22 22v14M10 15l12 7 12-7' fill='none' stroke='%23f4f7fa' stroke-opacity='.35' stroke-width='.7'/%3E%3C/svg%3E") center/100% 100% no-repeat,
+    radial-gradient(ellipse 46% 13% at 50% 90%,rgba(0,0,0,.6),transparent) no-repeat;
+  transform:translateX(-50%);
+  box-shadow:none;
+  transition:left .3s var(--ease-enter),transform .16s var(--ease);
+}
+.site-home .collab-lab[data-dragging="true"] .fallback-cube {transition:none}
+.site-home .fallback-scene .fallback-cube:focus-visible {outline:2px solid #9cc0e2;outline-offset:6px}
+.site-home .collab-lab[data-locked="true"] .fallback-pair > div:last-child {border-color:rgba(224,178,124,.6)}
+.site-home .collab-lab[data-locked="true"] .fallback-pair > div:last-child .fallback-cube {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M2 10V2h8M34 2h8v8M42 34v8h-8M10 42H2v-8' fill='none' stroke='%23e0b27c' stroke-width='1.6'/%3E%3Cpath d='M22 8l12 7-12 7-12-7z' fill='%23e6ecf1'/%3E%3Cpath d='M10 15l12 7v14l-12-7z' fill='%23a9b5c0'/%3E%3Cpath d='M34 15l-12 7v14l12-7z' fill='%23717e8a'/%3E%3Cpath d='M22 8l12 7v14l-12 7-12-7V15zM22 22v14M10 15l12 7 12-7' fill='none' stroke='%23f4f7fa' stroke-opacity='.35' stroke-width='.7'/%3E%3C/svg%3E") center/100% 100% no-repeat,
+    radial-gradient(ellipse 46% 13% at 50% 90%,rgba(0,0,0,.6),transparent) no-repeat;
+}
+.site-home .fallback-pair code {
+  grid-area:x;
+  display:flex;
+  gap:6px;
+  padding:9px 12px;
+  border-top:1px solid #2c343b;
+  background:#15191d;
+  color:#8f99a2;
+  font:500 12px/1 var(--sans);
+  font-variant-numeric:tabular-nums;
+}
+.site-home .fallback-pair code output {color:#e6ecf1;font-weight:600}
+/* The sync mark between the panes. */
+.site-home .fallback-pair > span {
+  align-self:center;
+  justify-self:center;
+  display:grid;
+  place-items:center;
+  width:30px;
+  height:30px;
+  border:1px solid #3d464e;
+  border-radius:50%;
+  background:#1c2125;
+  color:#9cc0e2;
+  font:600 13px/1 var(--sans);
+}
+.site-home .demo-fallback #fallback-drag-hint {margin:20px 0 0}
+.site-home .fallback-controls {margin-top:14px;gap:8px}
 .site-home #demo .collab-lab .small {color:#9aa2aa}
 .site-home .collab-lab.v4 {
   --bg:#181c1f;--panel:#22272b;--surface:#2b3136;
@@ -554,6 +697,7 @@
   box-shadow:0 24px 50px -34px rgba(0,0,0,.8);
 }
 .site-home .proof-frame video {display:block;width:100%;height:auto;border:0}
+.site-home .proof-frame video[data-cut="stacked"] {aspect-ratio:1 / 1}
 .site-home #proof figure {margin:0}
 .site-home #proof figcaption {
   display:flex;
@@ -612,22 +756,47 @@
   padding:0;
   counter-reset:flow;
 }
+/* One path, not a table: numbered stops joined by a line, the last stop lit
+ * in the sync colour because it is where the two Editors meet. */
 .site-home .workflow-steps li {
   counter-increment:flow;
+  position:relative;
   display:grid;
-  grid-template-columns:30px minmax(0,1fr);
-  gap:2px 16px;
-  padding:16px 0;
-  border-top:1px solid var(--line);
+  grid-template-columns:34px minmax(0,1fr);
+  gap:3px 18px;
+  padding:0 0 30px;
+  border:0;
 }
-.site-home .workflow-steps li:last-child {border-bottom:1px solid var(--line)}
+.site-home .workflow-steps li:last-child {padding-bottom:0}
 .site-home .workflow-steps li::before {
-  content:counter(flow,decimal-leading-zero);
+  content:counter(flow);
+  position:relative;
+  z-index:1;
   grid-row:span 2;
-  margin-top:2px;
-  color:var(--quiet);
-  font:500 12.5px/1.5 var(--sans);
+  display:grid;
+  place-items:center;
+  width:34px;
+  height:34px;
+  margin-top:-6px;
+  border:1px solid var(--line-2);
+  border-radius:50%;
+  background:var(--panel);
+  color:var(--text);
+  font:600 13px/1 var(--sans);
   font-variant-numeric:tabular-nums;
+}
+.site-home .workflow-steps li:not(:last-child)::after {
+  content:"";
+  position:absolute;
+  inset-inline-start:17px;
+  top:32px;
+  bottom:2px;
+  width:1px;
+  background:var(--line-2);
+}
+.site-home .workflow-steps li:last-child::before {
+  border-color:var(--accent);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent);
 }
 .site-home .workflow-steps li strong {
   color:var(--text);
@@ -641,23 +810,88 @@
 }
 
 /* ---------- 9. status band + contribute ---------- */
-.site-home .preview-summary {padding-block:clamp(40px,5vw,58px)}
+/* Project status is one contained notice with the same live dot as the hero
+ * chip, so the warning reads as a fact about the project, not a section. */
+.site-home .preview-summary {padding-block:clamp(36px,4.5vw,52px)}
 .site-home .preview-summary > .wrap {
   display:grid;
   grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-  gap:clamp(24px,5vw,64px);
-  align-items:end;
+  gap:clamp(18px,4vw,56px);
+  align-items:center;
+  padding:clamp(22px,3vw,32px) clamp(22px,3.2vw,38px);
+  border:1px solid var(--line);
+  border-radius:14px;
+  background:var(--panel);
 }
-.site-home .preview-summary h2 {font:620 clamp(22px,2.2vw,26px)/1.2 var(--sans);margin-bottom:10px}
-.site-home .preview-summary p {margin:0 0 14px;color:var(--body);font-size:14.5px;line-height:1.7}
+.site-home .preview-summary .section-index {margin-bottom:8px}
+.site-home .preview-summary h2 {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  margin:0;
+  font:620 clamp(22px,2.2vw,26px)/1.2 var(--sans);
+}
+.site-home .preview-summary h2::before {
+  content:"";
+  flex:none;
+  width:8px;
+  height:8px;
+  border-radius:50%;
+  background:var(--live);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--live) 20%,transparent);
+}
+.site-home .preview-summary p {margin:0 0 10px;color:var(--body);font-size:14.5px;line-height:1.7}
+/* The page closes on an editor surface: dark in both themes, like the hero
+ * windows, with the Scene floor grid fading in behind the actions. */
 .site-home .contribution {
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
   display:grid;
   grid-template-columns:minmax(0,1fr) auto;
   gap:clamp(24px,4vw,48px);
   align-items:center;
+  padding:clamp(30px,5vw,64px) clamp(24px,5vw,64px);
+  border:1px solid #3d464e;
+  border-radius:18px;
+  background:#16191d;
+  box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 44px 80px -52px rgba(0,0,0,.9);
 }
+.site-home .contribution::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:-1;
+  background-image:
+    linear-gradient(rgba(156,192,226,.085) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(156,192,226,.085) 1px,transparent 1px);
+  background-size:32px 32px;
+  -webkit-mask-image:radial-gradient(ellipse 62% 120% at 100% 50%,#000 8%,transparent 72%);
+  mask-image:radial-gradient(ellipse 62% 120% at 100% 50%,#000 8%,transparent 72%);
+  pointer-events:none;
+}
+.site-home .contribution::after {
+  content:"";
+  position:absolute;
+  inset-block:-40%;
+  inset-inline-end:-10%;
+  width:55%;
+  z-index:-1;
+  background:radial-gradient(closest-side,rgba(126,176,226,.16),transparent);
+  pointer-events:none;
+}
+.site-home .contribution:dir(rtl)::before {
+  -webkit-mask-image:radial-gradient(ellipse 62% 120% at 0 50%,#000 8%,transparent 72%);
+  mask-image:radial-gradient(ellipse 62% 120% at 0 50%,#000 8%,transparent 72%);
+}
+.site-home .contribution .section-index {color:#8f99a2}
+.site-home .contribution h2 {color:#eef2f5;font-size:clamp(28px,3.4vw,44px)}
 .site-home .contribution .actions {flex-direction:row;align-items:center}
-.site-home .contribution p {max-width:44ch;font-size:15px;line-height:1.7;color:var(--body)}
+.site-home .contribution p {max-width:44ch;margin-bottom:0;font-size:15px;line-height:1.7;color:#b9c2ca}
+.site-home .contribution .btn.primary,
+.site-home .contribution .btn.primary:hover {border-color:#eef2f5;background:#eef2f5;color:#14181c}
+.site-home .contribution .text-link {color:#9cc0e2}
+.site-home .contribution .text-link:hover {color:#c9ddf1}
 
 /* ---------- 10. footer ---------- */
 .site-home .site-footer {
@@ -701,6 +935,7 @@
   .site-home .proof-layout .section-title .text-link {grid-column:1;grid-row:auto}
   .site-home .proof-layout .section-title .section-intro {margin:0 0 14px}
   .site-home .stage-windows {grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr)}
+  .site-home .contribution .actions {justify-content:flex-start}
 }
 @media (max-width:760px) {
   .site-home .wrap {width:calc(100% - 36px)}
@@ -733,6 +968,12 @@
   .site-home .window-body {grid-template-columns:76px minmax(0,1fr)}
   .site-home .tree-list li {font-size:11px;padding-inline:12px 6px}
   .site-home .tree-title {padding-inline:8px;font-size:10px}
+  /* Demo panes stack like the hero windows; the sync mark turns to point down. */
+  .site-home .fallback-pair {grid-template-columns:minmax(0,1fr);gap:10px}
+  .site-home .fallback-pair > span {transform:rotate(90deg)}
+  .site-home .fallback-scene {height:132px}
+  .site-home .preview-summary > .wrap {grid-template-columns:1fr;gap:14px}
+  .site-home .contribution {border-radius:14px}
 }
 @media (max-width:420px) {
   .site-home .contribution .actions {flex-direction:column;align-items:flex-start}
@@ -742,7 +983,10 @@
 
 /* ---------- 12. motion ---------- */
 /* Hero entrance, once per visit: the words arrive, then the stage settles.
- * Nothing else on the page moves on scroll. */
+ * One thing answers scrolling: the recorded capture tilts up and comes forward
+ * as it enters, so the real Unity evidence "arrives" the way the illustration
+ * did. CSS scroll timeline only, no script and no per-section reveals; browsers
+ * without view() timelines, and reduced-motion readers, get the still frame. */
 @keyframes hero-rise {from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:none}}
 @keyframes hero-fade {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
 @keyframes stage-settle {from {opacity:.4;transform:scale(.985)} to {opacity:1;transform:none}}
@@ -753,6 +997,20 @@
   .site-home .hero .actions {animation:hero-fade .52s var(--ease-enter) .34s both}
   .site-home .hero-note {animation:hero-fade .52s var(--ease-enter) .42s both}
   .site-home .hero-stage {animation:stage-settle .9s var(--ease-enter) both}
+}
+@keyframes proof-approach {
+  from {transform:perspective(1600px) rotateX(10deg) scale(.93)}
+  to {transform:none}
+}
+@supports (animation-timeline:view()) {
+  @media (prefers-reduced-motion:no-preference) {
+    .site-home .proof-frame {
+      transform-origin:50% 100%;
+      animation:proof-approach linear both;
+      animation-timeline:view();
+      animation-range:entry 5% cover 40%;
+    }
+  }
 }
 @media (prefers-reduced-motion:reduce) {
   .site-home *,.site-home *::before,.site-home *::after {
