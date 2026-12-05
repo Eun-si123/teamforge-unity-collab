@@ -52,6 +52,64 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void AdvancedRoutingEditCancelsPendingReloadResumeOnlyWhenCommitted()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var settings = TeamForgeConnectionService.Settings;
+            const System.Reflection.BindingFlags staticFields =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var ownedAddress = typeof(TeamForgeConnectionService).GetField("_ownedHostControlAddress", staticFields);
+            if (!string.IsNullOrEmpty((string)ownedAddress.GetValue(null)))
+                Assert.Ignore("This fixture preserves any owned Host identity.");
+            var pending = typeof(TeamForgeConnectionService).GetField("_resumeAfterAssemblyReloadPending", staticFields);
+            var originalPending = (bool)pending.GetValue(null);
+            var originalResume = settings.ResumeAfterAssemblyReload;
+            var originalHostState = TeamForgeHostFlow.State;
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var field = new TextField { value = "current-session" };
+            var current = field.value;
+            var saves = 0;
+
+            try
+            {
+                pending.SetValue(null, true);
+                settings.ResumeAfterAssemblyReload = true;
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Stopping });
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => current, value => current = value,
+                    () => saves++, "next-session", cancelAutomaticResume: true);
+                Assert.That((bool)pending.GetValue(null), Is.True);
+                Assert.That(settings.ResumeAfterAssemblyReload, Is.True);
+                Assert.That(current, Is.EqualTo("current-session"));
+                Assert.That(saves, Is.Zero);
+
+                setHostState.Invoke(null, new object[] { originalHostState });
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => current, value => current = value,
+                    () => saves++, "current-session", cancelAutomaticResume: true);
+                Assert.That((bool)pending.GetValue(null), Is.True, "An unchanged value keeps the queued resume.");
+
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => current, value => current = value,
+                    () =>
+                    {
+                        Assert.That((bool)pending.GetValue(null), Is.False);
+                        Assert.That(settings.ResumeAfterAssemblyReload, Is.False);
+                        saves++;
+                    }, "next-session", cancelAutomaticResume: true);
+                Assert.That(current, Is.EqualTo("next-session"));
+                Assert.That(field.value, Is.EqualTo("next-session"));
+                Assert.That(saves, Is.EqualTo(2));
+            }
+            finally
+            {
+                pending.SetValue(null, originalPending);
+                settings.ResumeAfterAssemblyReload = originalResume;
+                setHostState.Invoke(null, new object[] { originalHostState });
+            }
+        }
+
+        [Test]
         public void JoinCodeRoundTripsSessionWithoutAuthenticationSecret()
         {
             var settings = TeamForgeConnectionSettings.instance;
