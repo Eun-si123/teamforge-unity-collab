@@ -44,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
     ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
@@ -618,6 +619,53 @@ static async Task TestHandoffTamperRejectedAsync()
     await File.WriteAllTextAsync(handoff, fixture.OriginalHandoffJson);
     var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
     Equal(fixture.ActivePath, verified.ActivePath);
+}
+
+static async Task TestGoldenHandoffCompatibilityAsync()
+{
+    var fixturePath = Path.Combine(AppContext.BaseDirectory, "teamforge-compatibility-v1.json");
+    using var golden = JsonDocument.Parse(await File.ReadAllTextAsync(fixturePath));
+    var descriptor = golden.RootElement.GetProperty("descriptor");
+    var uuid = descriptor.GetProperty("projectUuid").GetString()!;
+    var version = descriptor.GetProperty("unityVersion").GetString()!;
+    var manifest = descriptor.GetProperty("manifestHash").GetString()!;
+    var revision = descriptor.GetProperty("baselineRevision").GetInt64();
+    const long originalTimestamp = 1_700_000_000_000L;
+
+    // Project Peer verifies signatures. This verifies that Launcher preserves the
+    // shared, already-verified identity through the local launch boundary.
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: $"{revision}-{manifest[..12]}", createdAtUnixMs: originalTimestamp, projectUuid: uuid,
+        handoffBaselineRevision: revision, manifestHash: manifest, unityVersion: version);
+    var received = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var reopened = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, version, uuid, revision, manifest);
+    Equal(fixture.ActivePath, received.ActivePath);
+    Equal(fixture.ActivePath, reopened.ActivePath);
+    Equal(uuid, received.ProjectUuid);
+    Equal(uuid, reopened.ProjectUuid);
+    Equal(version, received.UnityVersion);
+    Equal(version, reopened.UnityVersion);
+    Equal(revision, received.BaselineRevision);
+    Equal(revision, reopened.BaselineRevision);
+    Equal(manifest, received.ManifestSha256);
+    Equal(manifest, reopened.ManifestSha256);
+
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(
+        received, originalTimestamp + 16 * 60 * 1000);
+    try
+    {
+        Equal(version, refreshed.UnityVersion);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(refreshed.HandoffPath));
+        Equal(uuid, json.RootElement.GetProperty("projectUuid").GetString()!);
+        Equal(revision, json.RootElement.GetProperty("baselineRevision").GetInt64());
+        Equal(manifest, json.RootElement.GetProperty("manifestHash").GetString()!);
+    }
+    finally
+    {
+        UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+    }
 }
 
 static async Task TestActiveRevisionCompatibilityAsync()
@@ -1490,7 +1538,9 @@ sealed class ActiveFixture : IAsyncDisposable
         string rootPadding = "",
         string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
         string? handoffProjectUuid = null,
-        long handoffBaselineRevision = 3L)
+        long handoffBaselineRevision = 3L,
+        string? manifestHash = null,
+        string unityVersion = "6000.0.65f1")
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
@@ -1500,7 +1550,7 @@ sealed class ActiveFixture : IAsyncDisposable
         Directory.CreateDirectory(Path.Combine(active, "Packages"));
         Directory.CreateDirectory(Path.Combine(active, "ProjectSettings"));
         await File.WriteAllTextAsync(Path.Combine(active, "Packages", "manifest.json"), "{}");
-        await File.WriteAllTextAsync(Path.Combine(active, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.0.65f1\n");
+        await File.WriteAllTextAsync(Path.Combine(active, "ProjectSettings", "ProjectVersion.txt"), $"m_EditorVersion: {unityVersion}\n");
         var handoff = Path.Combine(state, "guest-core", "handoff", "guest.json");
         Directory.CreateDirectory(Path.GetDirectoryName(handoff)!);
         var originalHandoffJson = JsonSerializer.Serialize(new
@@ -1508,7 +1558,7 @@ sealed class ActiveFixture : IAsyncDisposable
             schemaVersion = 1,
             projectUuid = handoffProjectUuid ?? projectUuid,
             baselineRevision = handoffBaselineRevision,
-            manifestHash = new string('a', 64),
+            manifestHash = manifestHash ?? new string('a', 64),
             descriptorHash = new string('b', 64),
             ownerKeyId = new string('c', 64),
             publisherKeyId = new string('d', 64),
@@ -1520,7 +1570,7 @@ sealed class ActiveFixture : IAsyncDisposable
         var result = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             activePath = active,
-            unityVersion = "6000.0.65f1",
+            unityVersion,
             handoffPath = handoff,
             handoffSha256 = await PathSafety.Sha256FileAsync(handoff),
         }));
