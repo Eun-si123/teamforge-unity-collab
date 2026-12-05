@@ -29,6 +29,11 @@
           "description": "Conditions de plateforme, Unity et réseau ; limites encore non mesurées."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Essayer l’aperçu pour Windows (guide en anglais)",
+          "description": "Trouvez et vérifiez le paquet candidat pour Windows x64. Aucune compilation depuis les sources n’est nécessaire."
+        },
+        {
           "href": "security/",
           "label": "Que faut-il savoir sur la confiance ?",
           "description": "Limites de sécurité et signalement des vulnérabilités."

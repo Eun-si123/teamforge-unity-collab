@@ -14,6 +14,12 @@
       "fieldEvidence": ["docs/STATUS.md"]
     },
     {
+      "id": "signed-baseline-admission",
+      "source": ["server/src/teamforge-server.mjs", "server/src/project-coordinator-core.mjs"],
+      "regressions": ["server/test/project-coordinator.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
       "id": "editor-receive-budget-policy",
       "source": ["server/src/config.mjs", "server/src/policy-profile.mjs", "unity-package/com.eunsung.teamforge/Editor/Transport/ClientWebSocketTransport.cs"],
       "regressions": ["server/test/policy-profile.test.mjs"],

@@ -256,7 +256,8 @@ public static class UnityPathStrategy
         var aliasCapability = PathCapabilityProbe.Probe(root);
         var route = PathStrategyRouter.Select(original, targetCapability, aliasCapability, executionAliasAvailable: true);
         if (route.Strategy != PathStrategy.ExecutionAlias)
-            throw new InvalidDataException("This PC does not provide a safe TeamForge execution-alias strategy.");
+            throw new ExecutionAliasUnavailableException(
+                targetCapability.ExecutionJunctionSupported, aliasCapability.ExecutionJunctionSupported);
         var identity = new ExecutionAliasIdentity(projectUuid, baselineRevision, manifestSha256);
         var prepared = await ExecutionAliasManager.PrepareAsync(root, activePath, identity).ConfigureAwait(false);
         Directory.CreateDirectory(cache);
@@ -264,5 +265,25 @@ public static class UnityPathStrategy
         var result = new PreparedUnityLaunchPath(activePath, prepared.AliasPath, cache, PathStrategy.ExecutionAlias, prepared);
         result.VerifyImmediatelyBeforeLaunch();
         return result;
+    }
+}
+
+public sealed class ExecutionAliasUnavailableException : IOException
+{
+    public ExecutionAliasUnavailableException(bool activeDriveSupported, bool aliasDriveSupported)
+        : base(DescribeUnavailableAlias(activeDriveSupported, aliasDriveSupported)) { }
+
+    private static string DescribeUnavailableAlias(bool activeDriveSupported, bool aliasDriveSupported)
+    {
+        const string shorter = "Choose a shorter Projects folder in Launcher and receive the project again.";
+        const string shorterLocal = "In Launcher, choose a shorter Projects folder on a local fixed NTFS or ReFS drive and receive the project again.";
+        const string preserve = "Leave the existing files untouched.";
+        return (activeDriveSupported, aliasDriveSupported) switch
+        {
+            (false, false) => $"Neither the verified Active project drive nor the execution alias drive supports a safe TeamForge execution alias. {shorterLocal} {preserve}",
+            (false, true) => $"The verified Active project drive does not support a safe TeamForge execution alias. {shorterLocal} {preserve}",
+            (true, false) => $"The execution alias drive does not support a safe TeamForge execution alias. {shorter} {preserve}",
+            _ => $"This PC does not provide a safe TeamForge execution-alias strategy. {shorter} {preserve}",
+        };
     }
 }

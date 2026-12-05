@@ -140,11 +140,11 @@ export function recommendLocaleFromPreferences(
   browserLanguages = [],
 ) {
   const remembered = locales.find((locale) => locale.code === rememberedCode) || null;
-  if (remembered && remembered.code !== active?.code) return remembered;
+  if (remembered) return remembered.code === active?.code ? null : remembered;
 
   for (const browserLanguage of browserLanguages) {
     const match = locales.find((locale) => browserMatches(locale, browserLanguage));
-    if (match && match.code !== active?.code) return match;
+    if (match) return match.code === active?.code ? null : match;
   }
   return null;
 }

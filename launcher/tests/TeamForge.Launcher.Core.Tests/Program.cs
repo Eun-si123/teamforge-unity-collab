@@ -32,6 +32,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
     ("path containment boundary", TestPathContainmentAsync),
@@ -43,6 +44,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
     ("handoff escape rejected", TestHandoffEscapeRejectedAsync),
@@ -139,6 +141,32 @@ static Task TestKnownFoldersAsync()
     Equal(@"C:\Profiles\Guest\AppData\Local\TeamForge\Launcher", paths.StateDirectory);
     var missingDocuments = LauncherPaths.FromKnownFolders(string.Empty, @"C:\State");
     Equal(string.Empty, missingDocuments.DefaultProjectsRoot);
+    return Task.CompletedTask;
+}
+
+static Task TestMissingDocumentsDefaultsAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), "tf-known-folders-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var profile = Path.Combine(root, "Guest");
+        var localAppData = Path.Combine(profile, "AppData", "Local");
+        var paths = LauncherPaths.FromKnownFolders(string.Empty, localAppData, profile);
+        Equal(Path.Combine(profile, "TF"), paths.DefaultProjectsRoot);
+        Equal(Path.Combine(localAppData, "TeamForge", "Launcher", "state.json"), paths.StateFile);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData).DefaultProjectsRoot);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData, "relative profile").DefaultProjectsRoot);
+        True(!Directory.Exists(root));
+
+        var documents = Path.Combine(profile, "Documents");
+        var retained = Path.Combine(documents, "TeamForge Projects");
+        Directory.CreateDirectory(retained);
+        Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
     return Task.CompletedTask;
 }
 
@@ -754,11 +782,34 @@ static Task TestReceiveProgressAsync()
     Equal(240, unsafeStatus.StatusText.Length);
     True(!unsafeStatus.StatusText.Any(char.IsControl));
     Equal("Receiving project data…", Read(JsonSerializer.Serialize(new { message = "\n\r" })).StatusText);
+
+    string DisplayStatus(string value) => Read(JsonSerializer.Serialize(new { state = "Downloading", message = value })).StatusText;
+    Equal("프로젝트 🚀 𠀀 준비", DisplayStatus("프로젝트 🚀 𠀀 준비"));
+    var nearLimit = new string('x', 238);
+    Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
+    Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
+    Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
     return Task.CompletedTask;
 }
 
 static Task TestWp5RecoveryModelAsync()
 {
+    var transferOnlyInvite = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext());
+    Equal("This invite is for transfer only", transferOnlyInvite.Title);
+    True(transferOnlyInvite.Message.Contains("new signed Collaboration Invite", StringComparison.Ordinal));
+    True(transferOnlyInvite.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+    var transferOnlyWithPrevious = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.Retry));
+
     var version = RecoveryUx.Resolve("teamforge_version_mismatch", new DiagnosticContext
     {
         LauncherVersion = "0.5.0",
@@ -778,6 +829,16 @@ static Task TestWp5RecoveryModelAsync()
     True(staleScene.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     True(staleScene.Message.Contains("will not bypass", StringComparison.OrdinalIgnoreCase));
 
+    var slowEditor = RecoveryUx.Resolve("unity_version_probe_timeout", new DiagnosticContext
+    {
+        UnityVersion = "6000.3.21f1",
+    });
+    Equal("Unity version check timed out", slowEditor.Title);
+    True(slowEditor.Message.Contains("could not verify Unity 6000.3.21f1 in time", StringComparison.Ordinal));
+    True(slowEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    var wrongEditor = RecoveryUx.Resolve("unity_version_mismatch", new DiagnosticContext());
+    False(string.Equals(wrongEditor.Title, slowEditor.Title, StringComparison.Ordinal));
+
     var wrongCode = RecoveryUx.Resolve("access_code_incorrect", new DiagnosticContext());
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
@@ -793,6 +854,25 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
+    Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);
+    True(failedActivation.Message.Contains("writable", StringComparison.Ordinal));
+    True(failedActivation.Message.Contains("free space", StringComparison.Ordinal));
+    False(failedActivation.Message.Contains("Host", StringComparison.OrdinalIgnoreCase));
+    True(failedActivation.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+    var failedActivationWithPrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(failedActivationWithPrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    True(failedActivationWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var incompletePrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext { PreviousVerifiedActiveAvailable = true });
+    False(incompletePrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    False(incompletePrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    True(RecoveryUx.Resolve("direct_transfer_unavailable", new DiagnosticContext())
+        .Message.Contains("Keep the Host online", StringComparison.Ordinal));
 
     var protocol = RecoveryUx.Resolve("runtime_protocol_error", new DiagnosticContext
     {
@@ -1363,12 +1443,14 @@ sealed class ActiveFixture : IAsyncDisposable
     public static async Task<ActiveFixture> CreateAsync(
         string activeName = "3-abcdefabcdef",
         long createdAtUnixMs = 1_786_642_800_000,
-        string rootPadding = "")
+        string rootPadding = "",
+        string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+        string? handoffProjectUuid = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
         var state = Path.Combine(root, "LocalState");
-        var active = Path.Combine(managed, "123e4567-e89b-42d3-a456-426614174000", "active", activeName);
+        var active = Path.Combine(managed, projectUuid, "active", activeName);
         Directory.CreateDirectory(Path.Combine(active, "Assets"));
         Directory.CreateDirectory(Path.Combine(active, "Packages"));
         Directory.CreateDirectory(Path.Combine(active, "ProjectSettings"));
@@ -1379,7 +1461,7 @@ sealed class ActiveFixture : IAsyncDisposable
         var originalHandoffJson = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+            projectUuid = handoffProjectUuid ?? projectUuid,
             baselineRevision = 3,
             manifestHash = new string('a', 64),
             descriptorHash = new string('b', 64),

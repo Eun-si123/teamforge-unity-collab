@@ -29,6 +29,11 @@
           "description": "プラットフォーム、Unity、ネットワークの条件と、まだ測定されていない限界。"
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Windows プレビューを試す（英語のガイド）",
+          "description": "Windows x64 用のパッケージ候補を探して検証します。ソースからのビルドは不要です。"
+        },
+        {
           "href": "security/",
           "label": "信頼について知っておくべきことは？",
           "description": "セキュリティの境界と脆弱性の報告方法。"

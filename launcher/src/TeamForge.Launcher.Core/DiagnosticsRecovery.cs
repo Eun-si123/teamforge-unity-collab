@@ -73,6 +73,12 @@ public static class RecoveryUx
                 message = "Copy a new signed Collaboration Invite from the Host and paste it again.";
                 actions.Add(RecoveryActionKind.PasteNewInvite);
                 break;
+            case "realtime_session_missing":
+                title = "This invite is for transfer only";
+                message = "Ask the Host to start collaboration and send a new signed Collaboration Invite. Paste the new invite to receive and join the session.";
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "access_code_incorrect":
             case "invalid_authentication_token":
                 title = "Access code is incorrect";
@@ -126,6 +132,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
                 AddExistingAction(actions, state);
                 break;
+            case "unity_version_probe_timeout":
+                title = "Unity version check timed out";
+                message = $"The Launcher could not verify Unity {state.UnityVersion} in time. Select its exact Unity.exe again to retry.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
             case "unity_editor_missing":
             case "unity_executable_unavailable":
             case "unity_version_mismatch":
@@ -161,9 +173,15 @@ public static class RecoveryUx
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
                 break;
+            case "guest_activation_failed":
+                title = "TeamForge could not prepare the project on this PC";
+                message = "Check that the TeamForge Projects folder is writable and the drive has enough free space. Then retry. Copy diagnostics if the problem persists." +
+                    (!string.IsNullOrWhiteSpace(state.ActivePath) && state.PreviousVerifiedActiveAvailable ? " If the Open existing verified project button is available, you can use it instead." : "");
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "direct_transfer_unavailable":
             case "peer_http_error":
-            case "guest_activation_failed":
             case "required_revision_download_failed":
                 title = "Required project revision could not be downloaded";
                 message = state.PreviousVerifiedActiveAvailable

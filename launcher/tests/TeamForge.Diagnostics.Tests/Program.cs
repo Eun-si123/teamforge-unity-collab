@@ -100,16 +100,30 @@ try
     True(File.Exists(result.FullPath), "bundle file exists");
     True(result.LengthBytes > 0 && result.LengthBytes < 256 * 1024, "bundle is non-empty and bounded");
 
-    // An existing export must not be silently replaced by a later save attempt.
-    var originalBytes = File.ReadAllBytes(output);
+    // Model a file appearing after the dialog allowed an unused name, before
+    // the writer can claim it. Use a real filesystem collision, not a made-up
+    // IOException or Windows HRESULT.
+    var lateDestination = Path.Combine(root, "occupied-after-selection.zip");
+    False(File.Exists(lateDestination), "selected destination is initially unused");
+    var occupantBytes = Encoding.UTF8.GetBytes("independent writer won");
+    File.WriteAllBytes(lateDestination, occupantBytes);
     try
     {
-        DiagnosticSupportBundle.Create(output, context, history, secret);
-        throw new InvalidOperationException("Existing diagnostics ZIP was overwritten without refusal.");
+        DiagnosticSupportBundle.Create(lateDestination, context, history, secret);
+        throw new InvalidOperationException("Occupied diagnostics destination was not refused.");
     }
-    catch (IOException)
+    catch (IOException exception)
     {
-        True(File.ReadAllBytes(output).SequenceEqual(originalBytes), "existing diagnostics ZIP is preserved");
+        True(File.ReadAllBytes(lateDestination).SequenceEqual(occupantBytes), "competing file bytes are preserved");
+        var presentation = DiagnosticSupportBundle.PresentSaveFailure(exception);
+        NotContains(presentation.StatusText, Path.GetFileName(lateDestination), "collision status does not disclose the destination");
+        NotContains(presentation.DiagnosticCode, Path.GetFileName(lateDestination), "collision code does not disclose the destination");
+        if (OperatingSystem.IsWindows())
+        {
+            Equal("diagnostics_bundle_destination_exists", presentation.DiagnosticCode, "real Windows collision has a stable code");
+            True(presentation.StatusText.Contains("Choose a new file name", StringComparison.Ordinal),
+                "real Windows collision explains how to retry");
+        }
     }
 
     const string privateNativeDetail = "private-destination-from-native-exception";

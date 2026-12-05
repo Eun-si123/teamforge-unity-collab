@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ChunkStore } from "../src/content-store.mjs";
@@ -575,4 +575,78 @@ foreach ($name in @('CONIN$', 'conout$.meta', 'CoNiN$/file.txt')) {
     env:{...process.env,TF_NAME_FIXTURE:root,TF_NAME_SCRIPTS:scripts},timeout:45000,windowsHide:true,encoding:"utf8",
   });
   assert.equal((result.stdout.match(/PASS reserved ZIP metadata/g)||[]).length,6);
+});
+test("stored manifests with legacy folder casing remain readable (#674)", async () => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: {
+      "Assets/Vendor/Visuals/One.txt": "one",
+      "Assets/Vendor/Visuals/Two.txt": "two",
+    } });
+    const { manifest } = await buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => {} },
+    });
+    validateManifest(manifest);
+    const inconsistent = structuredClone(manifest);
+    inconsistent.files.find(file => file.path.endsWith("/Two.txt")).path = "Assets/Vendor/visuals/Two.txt";
+    inconsistent.manifestHash = calculateManifestHash(inconsistent);
+    assert.equal(validateManifest(inconsistent).manifestHash, inconsistent.manifestHash);
+  } finally { await cleanup(root); }
+});
+
+test("publication rejects differently cased Asset folders before storing chunks (#674)", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: {
+      "Assets/Vendor/Visuals/One.txt": "one",
+      "Assets/Vendor/visuals/Two.txt": "two",
+    } });
+    const folders = await readdir(path.join(project, "Assets", "Vendor"));
+    if (!folders.includes("Visuals") || !folders.includes("visuals")) {
+      return t.skip("This volume folds directory casing.");
+    }
+    let writes = 0;
+    await assert.rejects(() => buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    }), { code: "case_collision" });
+    assert.equal(writes, 0);
+    await rename(path.join(project, "Assets", "Vendor", "visuals"), path.join(project, "Assets", "Vendor", "Imported"));
+    const { manifest } = await buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    });
+    validateManifest(manifest);
+    assert(writes > 0);
+    assert(manifest.files.some(file => file.path === "Assets/Vendor/Visuals/One.txt"));
+    assert(manifest.files.some(file => file.path === "Assets/Vendor/Imported/Two.txt"));
+  } finally { await cleanup(root); }
+});
+
+test("publication rejects a file and directory with the same Windows name (#674)", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: { "Assets/Vendor/Art": "file" } });
+    try {
+      await mkdir(path.join(project, "Assets", "Vendor", "art"));
+    } catch (error) {
+      if (error.code === "EEXIST") return t.skip("This volume folds directory casing.");
+      throw error;
+    }
+    await writeFile(path.join(project, "Assets", "Vendor", "art", "Child.txt"), "child");
+    let writes = 0;
+    await assert.rejects(() => buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    }), { code: "case_collision" });
+    assert.equal(writes, 0);
+  } finally { await cleanup(root); }
 });

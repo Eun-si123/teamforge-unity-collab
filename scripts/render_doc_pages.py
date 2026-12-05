@@ -510,10 +510,10 @@ def build_page(
   <p>{html.escape(source_note)}</p></details>
 </header>
 <main id="main" class="doc-main">
+  {toc}
   <article class="doc-content">
 {article}
   </article>
-  {toc}
 </main>
 <footer class="doc-footer"><p>{html.escape(footer)}</p>{translation_notice(locale)}<div class="footer-links">{footer_links(registry, locale)}</div></footer>
 </body>

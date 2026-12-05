@@ -29,6 +29,11 @@
           "description": "Persyaratan platform, Unity, dan jaringan; batas yang belum diukur."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Coba pratinjau Windows (panduan berbahasa Inggris)",
+          "description": "Temukan dan verifikasi paket kandidat Windows x64. Tidak perlu membangun dari kode sumber."
+        },
+        {
           "href": "security/",
           "label": "Apa yang perlu diketahui tentang kepercayaan?",
           "description": "Batas keamanan dan pelaporan kerentanan."
