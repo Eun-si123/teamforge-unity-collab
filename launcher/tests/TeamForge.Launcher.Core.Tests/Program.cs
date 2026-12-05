@@ -926,6 +926,17 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(missingPackage.Message.Contains("publish a new revision", StringComparison.Ordinal));
     True(missingPackage.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var unverified = RecoveryUx.Resolve("destination_contains_unmanaged_content", new DiagnosticContext
+    {
+        DetailedErrorMessage = "fixture raw path",
+        PreviousVerifiedActiveAvailable = true,
+    });
+    Equal("TeamForge cannot verify this Projects folder", unverified.Title);
+    True(unverified.Message.Contains("separate empty folder", StringComparison.Ordinal));
+    True(unverified.Message.Contains("verified backup", StringComparison.Ordinal));
+    False(unverified.Message.Contains("fixture raw path", StringComparison.Ordinal));
+    Equal(RecoveryActionKind.CopyDiagnostics, unverified.Actions.Single());
+
     var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
     True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
     False(identity.Actions.Contains(RecoveryActionKind.Retry));

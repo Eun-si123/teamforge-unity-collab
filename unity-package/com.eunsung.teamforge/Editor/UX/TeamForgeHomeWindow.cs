@@ -876,8 +876,7 @@ namespace EunSung.TeamForge
             _copyProjectInviteButton?.SetEnabled(TeamForgeHostFlow.HasCollaborationInvite);
             _saveProjectInviteButton?.SetEnabled(TeamForgeHostFlow.HasCollaborationInvite);
             _copyGuestShareButton?.SetEnabled(TeamForgeHostFlow.CanCopySensitiveGuestShare);
-            _stopHostButton?.SetEnabled(TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready &&
-                                        !TeamForgeHostFlow.IsBusy);
+            _stopHostButton?.SetEnabled(TeamForgeHostFlow.CanStopCollaboration);
             RefreshCheckpointPreview();
             if (_hostAccessCodeField != null && !_editingHostAccessCode &&
                 _hostAccessCodeField.value != settings.AuthenticationToken)
