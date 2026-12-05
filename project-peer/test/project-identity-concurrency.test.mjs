@@ -19,6 +19,12 @@ const WINDOWS_FENCE = {
 function worker(t, root, uuid = "", pause = "") {
   const child = fork(new URL("../test-support/identity-worker.mjs", import.meta.url), [root, uuid, pause], {
     stdio: ["ignore", "inherit", "inherit", "ipc"],
+    // Windows CI can see a recovered timeout on stderr without changing the
+    // parent environment, the worker IPC protocol, or normal product output.
+    env: WINDOWS_V2 ? {
+      ...process.env,
+      NODE_DEBUG: [process.env.NODE_DEBUG, "teamforge-identity"].filter(Boolean).join(","),
+    } : process.env,
   });
   const messages = [];
   const waiting = [];
