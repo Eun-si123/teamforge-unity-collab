@@ -6,6 +6,55 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeHomeSessionActionTests
     {
         [TestCase(TeamForgeHostFlowState.Preflighting)]
+        [TestCase(TeamForgeHostFlowState.Ready)]
+        [TestCase(TeamForgeHostFlowState.Stopping)]
+        public void HostCodeGenerationCannotCommitAfterOwnershipChangesDuringConfirmation(
+            TeamForgeHostFlowState blockedState)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This test preserves any ongoing collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var originalState = TeamForgeHostFlow.State;
+            var confirmations = 0;
+            var applied = 0;
+            Action<string> apply = code =>
+            {
+                Assert.That(string.IsNullOrWhiteSpace(code), Is.False);
+                applied++;
+            };
+            try
+            {
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true, null, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () => { confirmations++; return false; }, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () =>
+                    {
+                        confirmations++;
+                        setHostState.Invoke(null, new object[] { blockedState });
+                        return true;
+                    }, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(false, null, apply), Is.False);
+                Assert.That(applied, Is.Zero);
+                Assert.That(confirmations, Is.EqualTo(2));
+
+                setHostState.Invoke(null, new object[] { originalState });
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(false,
+                    () => throw new InvalidOperationException("A first-time generation must not prompt."), apply), Is.True);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () => { confirmations++; return true; }, apply), Is.True);
+                Assert.That(applied, Is.EqualTo(2));
+                Assert.That(confirmations, Is.EqualTo(3));
+            }
+            finally
+            {
+                setHostState.Invoke(null, new object[] { originalState });
+            }
+        }
+
+        [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
         public void SceneSaveAndOpenCallbacksCannotApplyJoinSettingsDuringHostTransitions(TeamForgeHostFlowState blockedState)

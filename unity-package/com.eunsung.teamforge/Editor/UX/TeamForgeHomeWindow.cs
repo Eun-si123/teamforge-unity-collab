@@ -557,21 +557,21 @@ namespace EunSung.TeamForge
                         "Stop the Host and leave the current session before changing its access code.", "OK");
                     return;
                 }
-                if (!string.IsNullOrWhiteSpace(settings.AuthenticationToken) &&
-                    !EditorUtility.DisplayDialog("Regenerate Host access code?",
+                TryRegenerateHostAccessCode(
+                    !string.IsNullOrWhiteSpace(settings.AuthenticationToken),
+                    () => EditorUtility.DisplayDialog("Regenerate Host access code?",
                         "This replaces the saved code and invalidates the old code for the next Host start. " +
-                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"))
-                {
-                    return;
-                }
-                if (!CanEditConnectionConfiguration()) return;
-                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.AuthenticationToken = TeamForgeConnectionSettings.GenerateHostAccessCode();
-                settings.SaveSettings();
-                token.SetValueWithoutNotify(settings.AuthenticationToken);
-                revealAccessCode.SetValueWithoutNotify(false);
-                token.isPasswordField = true;
-                RefreshDoctorNow();
+                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"),
+                    code =>
+                    {
+                        TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+                        settings.AuthenticationToken = code;
+                        settings.SaveSettings();
+                        token.SetValueWithoutNotify(settings.AuthenticationToken);
+                        revealAccessCode.SetValueWithoutNotify(false);
+                        token.isPasswordField = true;
+                        RefreshDoctorNow();
+                    });
             })
             {
                 text = T("Generate / regenerate", "생성 / 재생성"),
@@ -1580,6 +1580,12 @@ namespace EunSung.TeamForge
             apply();
             return true;
         }
+
+        internal static bool TryRegenerateHostAccessCode(
+            bool replacingExistingCode, Func<bool> confirm, Action<string> apply) =>
+            (!replacingExistingCode || confirm != null) &&
+            TryBeginHomeSessionAction(replacingExistingCode ? confirm : null,
+                () => apply(TeamForgeConnectionSettings.GenerateHostAccessCode()));
 
         private void TrackConfigurationField(TextField field, Func<string> getter)
         {
