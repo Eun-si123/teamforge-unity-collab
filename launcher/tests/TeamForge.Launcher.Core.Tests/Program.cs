@@ -67,6 +67,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
     ("WP5 existing verified Active opens without session bypass", TestWp5ExistingActiveAsync),
     ("WP5.1 risky existing verified Active opens through short alias", TestRiskyExistingActiveLaunchPreparationAsync),
+    ("WP5.1 canonical preparation leaves an unavailable alias root untouched", TestCanonicalPreparationDoesNotUseAliasAsync),
     ("WP5.1 capability signals do not bypass Unity budget", TestPathCapabilityAsync),
     ("WP5.1 budget boundaries and Unicode", TestPathBudgetBoundariesAsync),
     ("WP5.1 managed root selection is safe and deterministic", TestManagedRootSelectorAsync),
@@ -1174,6 +1175,50 @@ static async Task TestRiskyExistingActiveLaunchPreparationAsync()
     finally
     {
         CleanupOwnedAliasRoot(aliasRoot);
+    }
+}
+
+static async Task TestCanonicalPreparationDoesNotUseAliasAsync()
+{
+    const string uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const string version = "6000.0.65f1";
+    var manifest = new string('a', 64);
+    // Keep the owned directory short enough for the actual path-budget branch.
+    // The separate handoff tests establish the verified records; here we pass
+    // both record types directly and exercise only launch-path preparation.
+    var root = Directory.CreateTempSubdirectory("tf").FullName;
+    try
+    {
+        var active = Directory.CreateDirectory(Path.Combine(root, "A")).FullName;
+        False(PathBudgetAnalyzer.AssessActivePath(active).HighRisk);
+        var received = new VerifiedActiveProject(root, active, version, Path.Combine(root, "handoff.json"), manifest,
+            launcherStateRoot: root, projectUuid: uuid, baselineRevision: 3, manifestSha256: manifest);
+        var reopened = new VerifiedExistingProject(root, active, version, uuid, 3, manifest);
+        var aliasRoot = Path.Combine(root, "unavailable-alias-root");
+        const string sentinel = "Do not replace or reinterpret this ordinary file.";
+        await File.WriteAllTextAsync(aliasRoot, sentinel);
+        var entries = Directory.GetFileSystemEntries(root).OrderBy(path => path).ToArray();
+
+        foreach (var prepared in new[]
+        {
+            await UnityPathStrategy.PrepareAsync(received, aliasRoot),
+            await UnityPathStrategy.PrepareAsync(reopened, aliasRoot),
+        })
+        {
+            Equal(PathStrategy.Canonical, prepared.Strategy);
+            Equal(active, prepared.CanonicalActivePath);
+            Equal(active, prepared.UnityVisiblePath);
+            True(prepared.Alias is null);
+            prepared.VerifyImmediatelyBeforeLaunch();
+        }
+
+        Equal(sentinel, await File.ReadAllTextAsync(aliasRoot));
+        False(Directory.Exists(Path.Combine(aliasRoot, "cache")));
+        True(entries.SequenceEqual(Directory.GetFileSystemEntries(root).OrderBy(path => path)));
+    }
+    finally
+    {
+        Directory.Delete(root, recursive: true);
     }
 }
 
