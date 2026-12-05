@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { WebSocket } from "ws";
@@ -654,6 +655,61 @@ test("presence members receive session snapshot, join, update, and leave", async
       await closeWebSocket(editorB);
     }
     await closeWebSocket(editorA);
+  }
+});
+
+test("a queued Presence recipient is retired without interrupting the remaining recipients", { timeout: 10_000 }, async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const clients = [];
+  async function join(id) {
+    const accepted = once(server.webSocketServer, "connection");
+    const socket = await openWebSocket(url);
+    const [serverSocket] = await accepted;
+    const inbox = createJsonInbox(socket);
+    clients.push({ socket, inbox });
+    socket.send(JSON.stringify(presenceHello({
+      requestId: `bounded-presence-${id}`, sessionId: "bounded-presence-recipients",
+      userId: id, userName: `Editor ${id}`,
+    })));
+    assert.equal((await inbox.next()).type, "hello_ack");
+    assert.equal((await inbox.next()).type, "presence_snapshot");
+    return { socket, serverSocket, inbox };
+  }
+
+  async function nextUpdate(peer, requestId) {
+    for (let i = 0; i < 8; i += 1) {
+      const message = await peer.inbox.next();
+      if (message.type === "presence_updated") {
+        assert.equal(message.requestId, requestId);
+        return message;
+      }
+    }
+    assert.fail("Presence update missing");
+  }
+
+  try {
+    const queued = await join("fixture-queued");
+    const sender = await join("editor-a");
+    const receiver = await join("fixture-receiver");
+    // Simulate one socket's backed-up write queue without flooding the transport.
+    Object.defineProperty(queued.serverSocket, "bufferedAmount", {
+      configurable: true, get: () => server.config.maxBufferedBytes + 1,
+    });
+    const retired = once(queued.socket, "close");
+    for (const requestId of ["bounded-update-1", "bounded-update-2"]) {
+      sender.socket.send(JSON.stringify(presenceUpdate({ requestId })));
+      const [seenBySender, seenByReceiver] = await Promise.all([
+        nextUpdate(sender, requestId), nextUpdate(receiver, requestId),
+      ]);
+      assert.deepEqual(seenBySender, seenByReceiver);
+    }
+    await retired;
+    assert.equal(receiver.socket.readyState, WebSocket.OPEN);
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      await closeWebSocket(socket);
+    }
   }
 });
 

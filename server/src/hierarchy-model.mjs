@@ -334,25 +334,39 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
-export function hierarchySnapshotMessage(session, requestId = "", timestamp = Date.now()) {
+function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
+  const sceneIds = Array.from(session.hierarchySceneIds ?? []);
+  const objects = Array.from(session.hierarchyObjects.values(), cloneRecord);
+  const tombstones = Array.from(session.hierarchyTombstones.values(), cloneTombstone);
+  if (ordered) {
+    sceneIds.sort((left, right) => left.localeCompare(right));
+    objects.sort((left, right) =>
+      left.sceneId.localeCompare(right.sceneId) ||
+      left.parentObjectId.localeCompare(right.parentObjectId) ||
+      left.siblingIndex - right.siblingIndex ||
+      left.objectId.localeCompare(right.objectId));
+    tombstones.sort((left, right) => left.deletedRevision - right.deletedRevision || left.objectId.localeCompare(right.objectId));
+  }
   return {
     type: "hierarchy_snapshot",
     protocolVersion: 1,
     requestId,
     serverRevision: session.revision,
-    sceneIds: Array.from(session.hierarchySceneIds ?? []).sort((left, right) => left.localeCompare(right)),
-    objects: Array.from(session.hierarchyObjects.values())
-      .map(cloneRecord)
-      .sort((left, right) =>
-        left.sceneId.localeCompare(right.sceneId) ||
-        left.parentObjectId.localeCompare(right.parentObjectId) ||
-        left.siblingIndex - right.siblingIndex ||
-        left.objectId.localeCompare(right.objectId)),
-    tombstones: Array.from(session.hierarchyTombstones.values())
-      .map(cloneTombstone)
-      .sort((left, right) => left.deletedRevision - right.deletedRevision || left.objectId.localeCompare(right.objectId)),
+    sceneIds,
+    objects,
+    tombstones,
     serverTimestampUnixMs: timestamp,
   };
+}
+
+export function hierarchySnapshotMessage(session, requestId = "", timestamp = Date.now()) {
+  return projectHierarchySnapshot(session, requestId, timestamp, true);
+}
+
+export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
+  // JSON array element order does not affect UTF-8 length. Use the same
+  // projection and admission envelope but do not sort recovery-only fields.
+  return exceedsSnapshotAdmission(projectHierarchySnapshot(session, "", 0, false), maximumBytes);
 }
 
 export function hierarchySnapshotByteLength(session) {
