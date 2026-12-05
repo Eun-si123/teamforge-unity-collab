@@ -27,7 +27,7 @@
     "test:testlab": "node --test --test-reporter=spec scripts/test-lab*.test.mjs",
     "classify:change": "node scripts/classify-change.mjs",
     "validate": "node scripts/validate-public-source.mjs",
-    "validate:workflows": "node --test scripts/validate-workflows.test.mjs && node scripts/validate-workflows.mjs",
+    "validate:workflows": "node --test scripts/validate-workflows.test.mjs scripts/pr-gitleaks-observer.test.mjs && node scripts/validate-workflows.mjs",
     "validate:docs": "node scripts/validate-documentation.mjs",
     "test:published-candidate": "node --test scripts/validate-published-candidate.test.mjs",
     "validate:published-candidate": "node scripts/validate-published-candidate.mjs",
