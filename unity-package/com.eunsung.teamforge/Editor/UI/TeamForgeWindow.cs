@@ -100,18 +100,18 @@ namespace EunSung.TeamForge
             scrollView.Add(phaseLabel);
 
             scrollView.Add(CreateTitle("Connection", 14));
-            AddTextField(scrollView, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value);
+            AddTextField(scrollView, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value, cancelAutomaticResume: true);
             AddTextField(scrollView, "User Name", () => settings.UserName, value => settings.UserName = value);
             AddTextField(scrollView, "User Color (#RRGGBB)", () => settings.UserColorHtml, value => settings.UserColorHtml = value);
-            AddTextField(scrollView, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value);
-            AddTextField(scrollView, "Session ID", () => settings.SessionId, value => settings.SessionId = value);
+            AddTextField(scrollView, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value, cancelAutomaticResume: true);
+            AddTextField(scrollView, "Session ID", () => settings.SessionId, value => settings.SessionId = value, cancelAutomaticResume: true);
 
             var advanced = new Foldout { text = "Advanced", value = false };
             advanced.style.marginTop = 4;
             advanced.style.marginBottom = 8;
             scrollView.Add(advanced);
-            AddTextField(advanced, "Coordinator Listen Address", () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value);
-            AddTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value);
+            AddTextField(advanced, "Coordinator Listen Address", () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value, cancelAutomaticResume: true);
+            AddTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value, cancelAutomaticResume: true);
 
             var token = new TextField("Bearer Token")
             {
@@ -120,13 +120,13 @@ namespace EunSung.TeamForge
                 isDelayed = true,
                 tooltip = "Stored locally in UserSettings as plain text. Do not reuse an account password.",
             };
-            BindConfigurationField(advanced, token, () => settings.AuthenticationToken, value => settings.AuthenticationToken = value ?? string.Empty);
+            BindConfigurationField(advanced, token, () => settings.AuthenticationToken, value => settings.AuthenticationToken = value ?? string.Empty, cancelAutomaticResume: true);
 
             var timeout = new IntegerField("Connect Timeout (s)") { value = settings.ConnectionTimeoutSeconds };
             BindConfigurationField(advanced, timeout, () => settings.ConnectionTimeoutSeconds, value => settings.ConnectionTimeoutSeconds = Mathf.Clamp(value, 1, 120));
 
             var reconnect = new Toggle("Auto Reconnect") { value = settings.AutoReconnect };
-            BindConfigurationField(advanced, reconnect, () => settings.AutoReconnect, value => settings.AutoReconnect = value);
+            BindConfigurationField(advanced, reconnect, () => settings.AutoReconnect, value => settings.AutoReconnect = value, cancelAutomaticResume: true);
 
             var maximumDelay = new IntegerField("Max Reconnect Delay (s)")
             {
@@ -851,19 +851,21 @@ namespace EunSung.TeamForge
             return label;
         }
 
-        private void AddTextField(VisualElement parent, string label, Func<string> getter, Action<string> assign)
+        private void AddTextField(VisualElement parent, string label, Func<string> getter, Action<string> assign, bool cancelAutomaticResume = false)
         {
             var field = new TextField(label)
             {
                 value = getter() ?? string.Empty,
                 isDelayed = true,
             };
-            BindConfigurationField(parent, field, getter, value => assign(value ?? string.Empty));
+            BindConfigurationField(parent, field, getter, value => assign(value ?? string.Empty), cancelAutomaticResume);
         }
 
-        private void BindConfigurationField<T>(VisualElement parent, BaseField<T> field, Func<T> getter, Action<T> assign)
+        private void BindConfigurationField<T>(VisualElement parent, BaseField<T> field, Func<T> getter, Action<T> assign,
+            bool cancelAutomaticResume = false)
         {
-            field.RegisterValueChangedCallback(evt => ApplyConfigurationEdit(field, getter, assign, SaveSettings, evt.newValue));
+            field.RegisterValueChangedCallback(evt =>
+                ApplyConfigurationEdit(field, getter, assign, SaveSettings, evt.newValue, cancelAutomaticResume));
             field.style.marginBottom = 3;
             parent.Add(field);
             _configurationRefresh.Add(enabled =>
@@ -876,10 +878,12 @@ namespace EunSung.TeamForge
         // A delayed edit can arrive after a Host or connection begins even if
         // the previous refresh left the control enabled.
         internal static void ApplyConfigurationEdit<T>(
-            BaseField<T> field, Func<T> getter, Action<T> assign, Action save, T value)
+            BaseField<T> field, Func<T> getter, Action<T> assign, Action save, T value, bool cancelAutomaticResume = false)
         {
             if (TeamForgeHomeWindow.CanEditConnectionConfiguration())
             {
+                if (cancelAutomaticResume && !EqualityComparer<T>.Default.Equals(getter(), value))
+                    TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
                 assign(value);
                 save();
             }
