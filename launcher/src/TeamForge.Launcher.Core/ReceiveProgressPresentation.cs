@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace TeamForge.Launcher.Core;
@@ -64,8 +66,30 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
     private static string? SafeStatusText(string? value)
     {
         if (value is null) return null;
-        var clean = new string(value.Where(c => !char.IsControl(c) && !char.IsSurrogate(c)).Take(240).ToArray()).Trim();
-        return clean.Length == 0 ? null : clean;
+        const int maximumLength = 240; // UTF-16 code units, without splitting a scalar.
+        var clean = new StringBuilder(Math.Min(value.Length, maximumLength));
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty && clean.Length < maximumLength)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done)
+            {
+                remaining = remaining[1..];
+                continue;
+            }
+
+            // Supplementary format controls were previously discarded along with
+            // all surrogate pairs. Keep dropping those invisible controls.
+            if (!Rune.IsControl(rune) &&
+                (rune.IsBmp || Rune.GetUnicodeCategory(rune) != UnicodeCategory.Format))
+            {
+                if (consumed > maximumLength - clean.Length) break;
+                clean.Append(remaining[..consumed]);
+            }
+            remaining = remaining[consumed..];
+        }
+
+        var text = clean.ToString().Trim();
+        return text.Length == 0 ? null : text;
     }
 
     private static string? ReadString(JsonElement message, string name)

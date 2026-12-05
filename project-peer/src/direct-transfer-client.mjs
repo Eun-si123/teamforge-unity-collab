@@ -8,6 +8,10 @@ import {
 } from "./transfer-source.mjs";
 import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
 
+// Keep the largest supported pacing allowance at its existing ceiling. A
+// locally configured higher Seed concurrency must pair with smaller chunks.
+const MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT = MAXIMUM_CHUNK_SIZE * LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests;
+
 const TRANSIENT_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_NETWORK_CODES = new Set([
   "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETDOWN", "ENETRESET",
@@ -130,6 +134,8 @@ function networkCode(error) {
 }
 
 export class DirectTransferClient {
+  #expectedSeedConcurrency;
+
   constructor({
     endpoint,
     transferToken,
@@ -139,6 +145,7 @@ export class DirectTransferClient {
     timeoutMilliseconds = LEGACY_TRANSFER_DEFAULTS.timeoutMilliseconds,
     maxJsonBytes = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes,
     maxChunkBytes = LEGACY_TRANSFER_DEFAULTS.maxChunkBytes,
+    expectedSeedConcurrency = LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests,
     fetchImplementation = globalThis.fetch,
   }) {
     if (typeof fetchImplementation !== "function") {
@@ -150,7 +157,9 @@ export class DirectTransferClient {
         !UUID_PATTERN.test(projectUuid ?? "") || !SHA256_PATTERN.test(manifestHash ?? "") ||
         !Number.isInteger(timeoutMilliseconds) || timeoutMilliseconds < 100 || timeoutMilliseconds > 300_000 ||
         !Number.isSafeInteger(maxJsonBytes) || maxJsonBytes < 1 || maxJsonBytes > 16_777_216 ||
-        !Number.isSafeInteger(maxChunkBytes) || maxChunkBytes < 1 || maxChunkBytes > MAXIMUM_CHUNK_SIZE) {
+        !Number.isSafeInteger(maxChunkBytes) || maxChunkBytes < 1 || maxChunkBytes > MAXIMUM_CHUNK_SIZE ||
+        !Number.isInteger(expectedSeedConcurrency) || expectedSeedConcurrency < 1 || expectedSeedConcurrency > 256 ||
+        maxChunkBytes * expectedSeedConcurrency > MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT) {
       fail("invalid_peer_configuration", "Direct transfer peer configuration is invalid.");
     }
     this.endpoint = normalizeEndpoint(endpoint);
@@ -161,6 +170,7 @@ export class DirectTransferClient {
     this.timeoutMilliseconds = timeoutMilliseconds;
     this.maxJsonBytes = maxJsonBytes;
     this.maxChunkBytes = maxChunkBytes;
+    this.#expectedSeedConcurrency = expectedSeedConcurrency;
     this.fetchImplementation = fetchImplementation;
     assertProjectTransferSource(this);
   }
@@ -185,11 +195,11 @@ export class DirectTransferClient {
     };
     const timer = setTimeout(timeout, this.timeoutMilliseconds);
     // A Seed shares its pacing budget among admitted requests. Allow a
-    // signed chunk enough total time at the minimum rate and the default
-    // Seed concurrency. Headers and nonempty body reads still need to make
-    // progress within the usual timeout, and a peer cannot extend the total.
+    // signed chunk enough total time at the minimum rate for the locally
+    // configured Seed concurrency. Valid headers and nonempty reads renew the
+    // idle timeout, and the peer cannot extend the total.
     const pacingAllowance = chunkBytes === undefined ? 0 : Math.ceil(
-      chunkBytes * LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests * 1_000 / MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND,
+      chunkBytes * this.#expectedSeedConcurrency * 1_000 / MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND,
     );
     const totalTimer = pacingAllowance > 0 ? setTimeout(timeout, this.timeoutMilliseconds + pacingAllowance) : null;
     const renewProgress = () => {

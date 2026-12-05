@@ -87,6 +87,7 @@ internal static class Program
             ("invalid publisher trust retains primary error across control and terminal outcomes", () => ShutdownTests.InvalidTrustRetainsPrimaryFailure(Pump)),
             ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
             ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
+            ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),
             ("failed receive redacts an opt-out synthetic access code before retiring it", () => ShutdownTests.FailedReceiveRedactsOptOutSecret(Pump)),
             ("repeated Close waits for real bridge cleanup", () => ShutdownTests.RepeatedClose(Pump)),
             ("shutdown cancels pending requests and disables new input", () => ShutdownTests.PendingRequestAndInput(Pump)),

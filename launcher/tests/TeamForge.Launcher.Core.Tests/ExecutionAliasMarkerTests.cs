@@ -74,6 +74,25 @@ internal static class ExecutionAliasMarkerTests
 
     public static async Task RootPublicationFailureAndCompetitionAsync()
     {
+        // A refusal before any root is staged should name the failing side,
+        // including mixed-volume cases that Linux cannot create natively.
+        var aliasUnsupported = new ExecutionAliasUnavailableException(true, false).Message;
+        Require(aliasUnsupported.StartsWith("The execution alias drive", StringComparison.Ordinal),
+            "Unsupported alias drive was not distinguished from the verified Active project drive.");
+        Require(aliasUnsupported.Contains("Choose a shorter Projects folder in Launcher", StringComparison.Ordinal),
+            "Unsupported alias drive did not explain how to avoid needing an alias.");
+        var activeUnsupported = new ExecutionAliasUnavailableException(false, true).Message;
+        Require(activeUnsupported.StartsWith("The verified Active project drive", StringComparison.Ordinal),
+            "Unsupported Active drive was not distinguished from the alias drive.");
+        Require(activeUnsupported.Contains("on a local fixed NTFS or ReFS drive", StringComparison.Ordinal),
+            "Unsupported Active drive did not explain where to receive again.");
+        var bothUnsupported = new ExecutionAliasUnavailableException(false, false).Message;
+        Require(bothUnsupported.Contains("Neither the verified Active project drive nor the execution alias drive", StringComparison.Ordinal),
+            "The launch failure did not identify both unsupported drives.");
+        foreach (var detail in new[] { aliasUnsupported, activeUnsupported, bothUnsupported })
+            Require(detail.Contains("receive the project again. Leave the existing files untouched.", StringComparison.Ordinal),
+                "Unsafe reuse or cleanup was suggested instead of recovering into a new Projects folder.");
+
         var scratch = Path.Combine(Path.GetTempPath(), "teamforge-root-publication-" + Guid.NewGuid().ToString("N"));
         try
         {
