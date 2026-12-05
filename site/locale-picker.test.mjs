@@ -106,6 +106,27 @@ test('current locale is never recommended back to the user', () => {
   assert.equal(recommendation, null);
 });
 
+test('a saved language already in use suppresses a different browser suggestion', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[1], 'ko', ['en-US', 'zh-CN'],
+  );
+  assert.equal(recommendation, null);
+});
+
+test('the first available browser preference decides even if already active', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[0], '', ['es-ES', 'en-US', 'ko-KR'],
+  );
+  assert.equal(recommendation, null);
+});
+
+test('an unavailable saved or browser language does not block a supported suggestion', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[0], 'ja', ['es-ES', 'ko-KR', 'en-US'],
+  );
+  assert.equal(recommendation?.code, 'ko');
+});
+
 test('static locale links can be identified by hreflang before enhancement replaces them', () => {
   const fakeAnchor = {
     textContent: '한국어',

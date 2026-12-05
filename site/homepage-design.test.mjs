@@ -183,7 +183,7 @@ test('direction-dependent brand and capability spacing use logical margins',()=>
 // Loads site/doc-diagrams.js over a small fake DOM so the documented lifecycle
 // can be driven without a browser or extra dependencies. Real-browser
 // confirmation of the rendered SVG, focus and theme refresh is PR evidence.
-const loadDiagramPage = async ({sources, mermaid, existingIds = [], leftoverIds = [], activeTheme = 'dark'}) => {
+const loadDiagramPage = async ({sources, mermaid, existingIds = [], leftoverIds = [], activeTheme = 'dark', lang = 'en'}) => {
   const {runInNewContext} = await import('node:vm');
   const elements = [];
   class Element {
@@ -204,7 +204,7 @@ const loadDiagramPage = async ({sources, mermaid, existingIds = [], leftoverIds 
   const removals=[];
   const body=new Element('body');
   const leftovers=leftoverIds.map(id=>({id,parentElement:body,remove(){removals.push(id);}}));
-  const document={documentElement:{lang:'en',dataset:{theme:activeTheme}},activeElement:null,body,
+  const document={documentElement:{lang,dataset:{theme:activeTheme}},activeElement:null,body,
     getElementById:id=>existingIds.includes(id)?{id}:leftovers.find(entry=>entry.id===id)??null,
     querySelectorAll:()=>pres.map(entry=>entry.code),createElement:tag=>new Element(tag)};
   let mutate;
@@ -248,6 +248,43 @@ test('document diagrams stay out of the tab order, keep the source, and announce
   assert.equal(button.hidden,true);
   assert.equal(page.status.textContent,'');
   assert.ok(details.children.includes(page.pres[0].pre));
+});
+
+test('reviewed diagram controls and source fallback follow the document language', async t => {
+  const english = ['Show diagram', 'Diagram source', 'Diagram 1 of 1', diagramErrorLabel];
+  const cases = [
+    ['ko', ['다이어그램 보기', '다이어그램 원문', '다이어그램 1 / 1',
+      '다이어그램을 불러오지 못했습니다. 아래 원문을 확인하세요.']],
+    ['zh-Hans', ['查看图表', '图表源代码', '图表 1/1', '无法加载图表。请查看下方源代码。']],
+    ['zh-Hant', english],
+    ['ar', english],
+  ];
+  for (const [lang, [show, source, region, error]] of cases) {
+    await t.test(lang, async () => {
+      let fail = true;
+      const mermaid = {initialize(){}, async render(){
+        if (fail) throw Error('fixture render failed');
+        return {svg:'<svg></svg>'};
+      }};
+      const diagram = 'flowchart LR\n A --> B';
+      const page = await loadDiagramPage({sources:[diagram], mermaid, lang});
+      const [button] = page.buttons, [result] = page.results, [details] = page.details;
+      assert.equal(button.textContent, show);
+      assert.equal(details.children[0].textContent, source);
+      assert.equal(result.attributes['aria-label'], region);
+      button.focus(); button.click(); await tick();
+      assert.equal(page.status.textContent, error);
+      assert.equal(result.textContent, error);
+      assert.equal(details.open, true);
+      assert.equal(page.pres[0].code.textContent, diagram);
+      fail = false;
+      button.click(); await tick();
+      assert.equal(page.status.textContent, '');
+      assert.equal(result.hidden, false);
+      assert.equal(button.hidden, true);
+      assert.equal(page.pres[0].code.textContent, diagram);
+    });
+  }
 });
 
 test('a failed diagram render removes the syntax-error graphic mermaid leaves on the page', async () => {
