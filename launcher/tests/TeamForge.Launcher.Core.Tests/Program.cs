@@ -46,6 +46,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("verified Active and handoff", TestVerifiedActiveAsync),
     ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
     ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
+    ("already verified Active still requires the exact Editor patch in both launch paths", TestExactEditorPatchCompatibilityAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
@@ -666,6 +667,37 @@ static async Task TestGoldenHandoffCompatibilityAsync()
     {
         UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
     }
+}
+
+static async Task TestExactEditorPatchCompatibilityAsync()
+{
+    // Use two ordinary final Editor tokens from the same admitted experimental
+    // family. The test begins at the local, already-verified Active boundary;
+    // neither this fixture nor Launcher authenticates a signed publication.
+    const string publishedVersion = "6000.6.8f1";
+    const string otherVersion = "6000.6.7f1";
+    const string activeName = "3-aaaaaaaaaaaa";
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: activeName, unityVersion: publishedVersion);
+    var received = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var reopened = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, publishedVersion, received.ProjectUuid,
+        received.BaselineRevision, received.ManifestSha256);
+    Equal(publishedVersion, received.UnityVersion);
+    Equal(publishedVersion, reopened.UnityVersion);
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, otherVersion, received.ProjectUuid,
+        received.BaselineRevision, received.ManifestSha256));
+
+    var editorPath = Path.Combine(Path.GetTempPath(), "Unity.exe");
+    var exact = new VerifiedUnityEditor(editorPath, publishedVersion);
+    var otherPatch = new VerifiedUnityEditor(editorPath, otherVersion);
+    Equal(fixture.ActivePath, UnityLaunchPolicy.CreateUnityOpenStartInfo(exact, received).ArgumentList[1]);
+    Equal(fixture.ActivePath, UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(exact, reopened).ArgumentList[1]);
+    Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateUnityOpenStartInfo(otherPatch, received));
+    Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(otherPatch, reopened));
+    True(File.Exists(received.HandoffPath));
 }
 
 static async Task TestActiveRevisionCompatibilityAsync()
