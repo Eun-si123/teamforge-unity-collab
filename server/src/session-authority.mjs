@@ -8,6 +8,7 @@ import {
 } from "./protocol.mjs";
 import {
   hierarchyOperationFingerprint,
+  hierarchyExceedsSnapshotAdmission,
   hierarchyRecordForTransform,
   exceedsSnapshotAdmission,
   hierarchySnapshotMessage,
@@ -1337,7 +1338,7 @@ export class SessionAuthority {
     }
     if (
       exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes) ||
-      exceedsSnapshotAdmission(hierarchySnapshotMessage(session), this.config.maxHierarchySnapshotBytes)
+      hierarchyExceedsSnapshotAdmission(session, this.config.maxHierarchySnapshotBytes)
     ) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);

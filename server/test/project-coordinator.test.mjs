@@ -4,6 +4,7 @@ import {
   generateKeyPairSync,
   sign,
 } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { WebSocket } from "ws";
@@ -509,13 +510,21 @@ test("Baseline metadata is project-global while peer endpoints and tokens stay s
   }
 });
 
-test("peer announce, endpoint update, and disconnect emit joined, updated, and left events", async () => {
+test("peer announce, endpoint update, and disconnect send identical ordered events to the remaining observers", { timeout: 10_000 }, async () => {
   const runtime = await startServer();
   const owner = keyMaterial();
+  let failing;
   let observer;
+  let survivor;
+  let departing;
   let peer;
   try {
+    const failingServerConnection = once(runtime.server.webSocketServer, "connection");
+    failing = await connectProject(runtime.url, { requestId: "events-failing", userId: "events-failing" });
+    const [failingServerSocket] = await failingServerConnection;
     observer = await connectProject(runtime.url, { requestId: "events-observer", userId: "events-observer" });
+    survivor = await connectProject(runtime.url, { requestId: "events-survivor", userId: "events-survivor" });
+    departing = await connectProject(runtime.url, { requestId: "events-departing", userId: "events-departing" });
     peer = await connectProject(runtime.url, { requestId: "events-peer", userId: "events-peer" });
     const descriptor = signedDescriptor({ owner, userId: "events-peer" });
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
@@ -529,6 +538,20 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const joined = await observer.inbox.nextType("project_peer_joined");
     assert.equal(joined.peer.userId, "events-peer");
     assert.equal(joined.peer.transferToken, "events-transfer-token-0000001");
+    for (const recipient of [failing, survivor, departing]) {
+      assert.deepEqual(await recipient.inbox.nextType("project_peer_joined"), joined);
+    }
+    await disposeConnections([departing]);
+    departing = null;
+    const send = failingServerSocket.send.bind(failingServerSocket);
+    failingServerSocket.send = (payload, ...options) => {
+      if (JSON.parse(payload).type === "project_peer_updated") {
+        throw new Error("Fixture simulates one failing outbound socket");
+      }
+      return send(payload, ...options);
+    };
+    const failedSocketClosed = once(failing.socket, "close");
+
 
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
       connectionId: peer.acknowledgement.connectionId,
@@ -541,15 +564,18 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const updated = await observer.inbox.nextType("project_peer_updated");
     assert.equal(updated.peer.endpoint, "http://127.0.0.1:5098/teamforge-transfer/v1");
     assert.equal(updated.peer.transferToken, "events-transfer-token-0000002");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_updated"), updated);
+    await failedSocketClosed;
 
     await closeWebSocket(peer.socket);
     const left = await observer.inbox.nextType("project_peer_left");
     assert.equal(left.peer.connectionId, peer.acknowledgement.connectionId);
     assert.equal(left.peer.leaveReason, "connection_closed");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_left"), left);
     peer.inbox.dispose();
     peer = null;
   } finally {
-    await disposeConnections([observer, peer]);
+    await disposeConnections([observer, survivor, departing, failing, peer]);
     await runtime.server.stop();
   }
 });

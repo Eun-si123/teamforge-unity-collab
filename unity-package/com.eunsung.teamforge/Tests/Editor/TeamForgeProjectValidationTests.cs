@@ -46,6 +46,35 @@ namespace EunSung.TeamForge.Tests
                 Is.False);
         }
 
+        [Test]
+        public void RevisionRangeMatchesProjectPeerAndCoordinator()
+        {
+            const long maximumSafeRevision = 9007199254740991L;
+            var descriptor = ValidDescriptor();
+            Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(descriptor, out var error), Is.True, error);
+
+            var baseline = TestProjectData.ValidBaseline(0);
+            Assert.That(TeamForgeProjectValidation.TryValidateBaseline(baseline, out error), Is.False);
+            Assert.That(error, Does.Contain("positive integer"));
+
+            descriptor.manifestHash = TestProjectData.ManifestHash;
+            descriptor.descriptorHash = TestProjectData.DescriptorHash;
+            foreach (var revision in new[] { 1L, maximumSafeRevision - 1, maximumSafeRevision })
+            {
+                descriptor.baselineRevision = revision;
+                baseline.baselineRevision = revision;
+                Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(descriptor, out error), Is.True, error);
+                Assert.That(TeamForgeProjectValidation.TryValidateBaseline(baseline, out error), Is.True, error);
+            }
+
+            descriptor.baselineRevision = maximumSafeRevision + 1;
+            baseline.baselineRevision = maximumSafeRevision + 1;
+            Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(descriptor, out error), Is.False);
+            Assert.That(error, Does.Contain("maximum safe integer"));
+            Assert.That(TeamForgeProjectValidation.TryValidateBaseline(baseline, out error), Is.False);
+            Assert.That(error, Does.Contain("maximum safe integer"));
+        }
+
         [TestCase("/absolute/path")]
         [TestCase("C:/project")]
         [TestCase("Assets/../Secret")]
