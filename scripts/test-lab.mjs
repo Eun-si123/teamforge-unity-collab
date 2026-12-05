@@ -217,12 +217,13 @@ function selectScenarios(config, requestedIds) {
     for (const step of expanded) {
       const key = JSON.stringify([step.ownerScenario, step.id]);
       if (!graph.has(key)) {
-        graph.set(key, { step: { ...step, requestedBy: [] }, after: new Set(), incoming: 0 });
+        graph.set(key, { step: { ...step, requestedBy: [] }, after: new Set(), before: new Set(), incoming: 0 });
       }
       const entry = graph.get(key);
       entry.step.requestedBy.push(id);
       if (previous && !previous.after.has(entry)) {
         previous.after.add(entry);
+        entry.before.add(previous.step);
         entry.incoming += 1;
       }
       previous = entry;
@@ -252,6 +253,7 @@ function selectScenarios(config, requestedIds) {
   const commandCount = steps.filter(step => step.kind === "command").length;
   return {
     scenarioId: null, scenarioIds, steps, commandCount,
+    predecessors: new Map([...graph.values()].map(({ step, before }) => [step, before])),
     savedCommands: unmergedCommands - commandCount,
     description: `Combined Test Lab scenarios: ${scenarioIds.join(", ")}`,
   };
@@ -458,7 +460,7 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   };
 }
 
-async function runScenario({ scenarioId, scenarioIds, description, steps }, keepLogs) {
+async function runScenario({ scenarioId, scenarioIds, description, steps, predecessors }, keepLogs, keepGoing) {
   const batch = scenarioId === null;
   const resultsRoot = path.join(repoRoot, "test-results", "test-lab");
   fs.mkdirSync(resultsRoot, { recursive: true });
@@ -468,18 +470,22 @@ async function runScenario({ scenarioId, scenarioIds, description, steps }, keep
   const startedAt = new Date();
   const results = [];
   let commandFailed = false;
+  let stopBatch = false;
+  const blockedSteps = new Set();
   let incomplete = false;
 
   for (const [index, step] of steps.entries()) {
     const membership = batch ? { requestedBy: step.requestedBy } : {};
-    if (commandFailed) {
+    const blocked = keepGoing && [...predecessors.get(step)].some(prior => blockedSteps.has(prior));
+    if (stopBatch || blocked) {
+      blockedSteps.add(step);
       results.push({
         id: step.id,
         ownerScenario: step.ownerScenario,
         kind: step.kind,
         ...membership,
         status: "not-run",
-        reason: "A previous command step failed.",
+        reason: blocked ? "A required predecessor did not pass." : "A previous command step failed.",
       });
       continue;
     }
@@ -488,7 +494,14 @@ async function runScenario({ scenarioId, scenarioIds, description, steps }, keep
       const logName = batch ? `${index + 1}-${step.id}.log` : undefined;
       const result = await runCommandStep(step, directory, keepLogs, logName);
       results.push({ ...result, ...membership });
-      if (result.status !== "passed") commandFailed = true;
+      if (result.status !== "passed") {
+        commandFailed = true;
+        blockedSteps.add(step);
+        // After timeout, interruption or an abnormal process exit, leave remaining checks unrun.
+        stopBatch = !keepGoing || result.timedOut || Boolean(
+          result.interruptedSignal || result.signal || result.spawnError || result.exitCode === null
+        );
+      }
       continue;
     }
 
@@ -521,6 +534,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps }, keep
     keepLogs,
     policy: {
       automaticRetries: false,
+      ...(keepGoing ? { continueIndependentAfterFailure: true } : {}),
       passedCommandLogsRetainedByDefault: false,
       maximumRetainedLogBytesPerStep: maxLogBytes,
       externalOrManualStepsNeverCountAsPassed: true,
@@ -548,7 +562,7 @@ function usage() {
   console.log("  node scripts/test-lab.mjs list");
   console.log("  node scripts/test-lab.mjs plan <scenario> [scenario...]");
   console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
-  console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs]");
+  console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs] [--keep-going]");
   console.log("  node scripts/test-lab.mjs validate");
 }
 
@@ -605,12 +619,14 @@ if (command === "validate") {
     }
     process.exitCode = report.status === "ready" ? 0 : 2;
   } else {
-    const unknown = options.filter(arg => arg !== "--keep-logs");
+    const unknown = options.filter(arg => !["--keep-logs", "--keep-going"].includes(arg));
     if (unknown.length > 0) fail(`Unknown Test Lab option(s): ${unknown.join(", ")}`);
     if (batch && physical) {
       fail("Test Lab batch run cannot include physical-field scenarios. Plan the batch or run a field scenario separately.");
     }
-    await runScenario(selection, options.includes("--keep-logs"));
+    const keepGoing = options.includes("--keep-going");
+    if (keepGoing && selection.scenarioIds.length < 2) fail("--keep-going requires two distinct Test Lab scenarios.");
+    await runScenario(selection, options.includes("--keep-logs"), keepGoing);
   }
 } else {
   usage();

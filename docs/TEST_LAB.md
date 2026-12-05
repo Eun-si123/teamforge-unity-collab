@@ -56,11 +56,12 @@ Pass several scenario names to `plan`, `doctor`, or `run`:
 npm run testlab -- plan all-local source core launcher
 npm run testlab -- doctor source core --json
 npm run testlab -- run source core --keep-logs
+npm run testlab -- run source field-two-pc-selftest --keep-going
 ```
 
 Use `plan` before selecting lanes for the current machine. The first example plans **10 unique commands instead of 20 separate command launches**. This is not a claim about wall-clock time; the Launcher lane still needs its declared environment. Batch execution runs each shared declared step once and preserves the required order of each scenario. Equal-looking commands declared separately are not treated as the same check. Conflicting scenario orders fail before any command starts.
 
-Commands still stop on the first failure. One `summary.json` records the actual result of each command, the scenarios it served, and a status for each requested scenario. An unrun dependency is not a pass. External/manual work remains incomplete. A batch containing a physical-field scenario can be planned or checked with `doctor`, but cannot be run as a batch; use its dedicated field procedure on the correct machines.
+By default, commands stop on the first failure. With `--keep-going` and at least two distinct scenarios, an ordinary nonzero exit only skips later steps that depend on the failure. Independent checks continue in order, but the batch still exits with status 1. A timeout, interruption or abnormal process exit still stops the whole batch. One `summary.json` records the actual result of each command, the scenarios it served, and a status for each requested scenario. An unrun dependency is not a pass. External/manual work remains incomplete. A batch containing a physical-field scenario can be planned or checked with `doctor`, but cannot be run as a batch; use its dedicated field procedure on the correct machines.
 
 For more than one PR, use an isolated checkout of the intended combined tree. Pin the base and each PR head before combining, check for conflicts, and record the tested tree together with the summary. Use the combined list of touched paths with `scripts/classify-change.mjs --stdin` to help select scenarios (one path per line); the classifier does not execute them. A batch pass describes that combined tree, not any individual PR head, required GitHub checks, a packaged build, or field acceptance.
 
