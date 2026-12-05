@@ -136,7 +136,7 @@ function serializeOutboundMessage(message) {
   return JSON.stringify(message);
 }
 
-function safeSend(socket, message) {
+function safeSend(socket, message, lazyPayload) {
   if (socket.readyState !== WebSocket.OPEN) {
     return false;
   }
@@ -148,7 +148,7 @@ function safeSend(socket, message) {
   }
 
   try {
-    socket.send(serializeOutboundMessage(message));
+    socket.send(lazyPayload === undefined ? serializeOutboundMessage(message) : lazyPayload());
     return true;
   } catch {
     socket.terminate();
@@ -376,6 +376,19 @@ export function createTeamForgeServer(options = {}) {
     logger.info(`WebSocket identified (${state.connectionId}) [${role}].`);
   }
 
+  function sendBroadcast({ connectionIds, message }) {
+    let serialized;
+    // Keep the first serialization inside safeSend, after that recipient's
+    // eligibility checks. Only the immutable string is reused.
+    const lazyPayload = connectionIds.length > 1
+      ? () => (serialized ??= serializeOutboundMessage(message))
+      : undefined;
+    for (const connectionId of connectionIds) {
+      const target = clientsByConnectionId.get(connectionId);
+      if (target) safeSend(target.socket, message, lazyPayload);
+    }
+  }
+
   function executeAuthorityEffects(effects) {
     for (const effect of effects) {
       if (effect.type === AUTHORITY_EFFECTS.SEND) {
@@ -386,12 +399,7 @@ export function createTeamForgeServer(options = {}) {
         continue;
       }
       if (effect.type === AUTHORITY_EFFECTS.BROADCAST) {
-        for (const connectionId of effect.connectionIds) {
-          const target = clientsByConnectionId.get(connectionId);
-          if (target) {
-            safeSend(target.socket, effect.message);
-          }
-        }
+        sendBroadcast(effect);
         continue;
       }
       if (effect.type === AUTHORITY_EFFECTS.CLOSE) {
@@ -458,10 +466,7 @@ export function createTeamForgeServer(options = {}) {
         continue;
       }
       if (effect.type === COORDINATOR_EFFECTS.BROADCAST) {
-        for (const connectionId of effect.connectionIds) {
-          const target = clientsByConnectionId.get(connectionId);
-          if (target) safeSend(target.socket, effect.message);
-        }
+        sendBroadcast(effect);
         continue;
       }
       if (effect.type === COORDINATOR_EFFECTS.CLOSE) {

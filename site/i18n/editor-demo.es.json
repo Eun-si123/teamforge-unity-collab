@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "es",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · Colaborador",
     "Editor A · Cube X": "Editor A · Cube · posición X",
     "Editor B · Cube X": "Editor B · Cube · posición X",
     "Skip to content": "Ir al contenido",
@@ -176,6 +178,10 @@
     }
   },
   "patterns": [
+    {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · posición X {value}"
+    },
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
       "template": "Editor A ↔ Editor B · Cube · posición X {value} · {owner}",
