@@ -112,6 +112,7 @@ internal static class Program
             ("invite replacement fences late Active validation", () => UnityLaunchTests.InviteDuringValidation(Pump)),
             ("close cancels and waits for Unity operation cleanup", () => UnityLaunchTests.CloseDuringValidation(Pump)),
             ("invite replacement fences a late Editor probe", () => UnityLaunchTests.InviteDuringProbe(Pump)),
+            ("failed automatic Editor probe preserves verified receive for manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsVerifiedReceive(Pump)),
             ("cancel after refresh retires only the unused handoff", () => UnityLaunchTests.InviteAfterRefresh(Pump)),
             ("late path preparation cannot open the previous context", () => UnityLaunchTests.InviteDuringPathPreparation(Pump)),
             ("repeated open starts only one Unity pipeline", () => UnityLaunchTests.DuplicateOpen(Pump)),

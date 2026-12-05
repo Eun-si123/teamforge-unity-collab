@@ -120,6 +120,34 @@ internal static class UnityLaunchTests
         Require(f.Status.Text == "new public context", "Stale probe overwrote current UI.");
     }
 
+    public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
+    {
+        foreach (var failure in new Exception[] { new TimeoutException("public slow probe"), new InvalidDataException("public mismatched probe") })
+        {
+            using var f = new Fixture(pump);
+            f.FindEditor = (_, _) => Task.FromException<VerifiedUnityEditor?>(failure);
+            f.Install();
+            f.Wait(f.OpenActive());
+
+            Require(f.Starts == 0 && f.Refreshed is null && File.Exists(f.Project.HandoffPath),
+                "An automatic probe failure must leave the original verified handoff untouched.");
+            Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
+                Get(f.Window, "_pendingAccessCode") is string code && code == PublicCode,
+                "Automatic discovery failure must retain the verified receive just like an absent Editor.");
+            var choose = (Button)f.Window.FindName("ChooseUnityRecoveryButton");
+            Require(choose.Visibility == Visibility.Visible && choose.IsEnabled,
+                "A different executable can be selected without re-receiving.");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: unity_executable_unavailable",
+                "An automatic Editor check failure is not an Active project launch failure.");
+
+            f.Wait((Task)typeof(MainWindow).GetMethod("VerifyChosenUnityEditorAsync", Private)!
+                .Invoke(f.Window, new object[] { f.Editor.ExecutablePath, Version })!);
+            f.Wait(f.OpenActive());
+            Require(f.Starts == 1 && f.TokenSeen && Get(f.Window, "_readyProject") is null,
+                "Only a separately verified Editor can launch; successful launch must still retire the receive.");
+        }
+    }
+
     public static void InviteAfterRefresh(Action pump)
     {
         using var f = new Fixture(pump);
