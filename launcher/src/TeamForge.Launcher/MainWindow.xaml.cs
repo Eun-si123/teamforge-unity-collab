@@ -485,7 +485,7 @@ public partial class MainWindow : Window
             PreviewSummaryText.Text = FormatInvitePreview(preview);
             PreviewBorder.Visibility = Visibility.Visible;
 
-            _stateStore.Save(new LauncherState(1, managedRoot, null));
+            RememberProjectsRootForNextRun(managedRoot);
             var values = new Dictionary<string, object?>
             {
                 ["invite"] = invite,
@@ -719,6 +719,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RememberProjectsRootForNextRun(string managedRoot)
+    {
+        try
+        {
+            _stateStore.Save(new LauncherState(1, managedRoot, null));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // This file stores only preferences. The runtime still independently
+            // validates and writes its required receive state in the state directory.
+            AppendDiagnostic("projects_root_preference_not_saved: The selected folder may not be remembered next time.");
+        }
+    }
+
     private void ChooseDestination_Click(object sender, RoutedEventArgs e)
     {
         if (!CanMutateRecovery) return;
@@ -744,7 +758,7 @@ public partial class MainWindow : Window
                 StableErrorCode = "none",
                 DetailedErrorMessage = string.Empty,
             };
-            _stateStore.Save(new LauncherState(1, DestinationTextBox.Text, null));
+            RememberProjectsRootForNextRun(DestinationTextBox.Text);
             InvalidateReadyProject();
             _existingVerifiedProject = null;
             ClearFailure();

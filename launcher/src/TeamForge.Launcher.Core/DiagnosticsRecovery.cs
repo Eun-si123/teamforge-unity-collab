@@ -126,6 +126,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
                 AddExistingAction(actions, state);
                 break;
+            case "unity_version_probe_timeout":
+                title = "Unity version check timed out";
+                message = $"The Launcher could not verify Unity {state.UnityVersion} in time. Select its exact Unity.exe again to retry.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
             case "unity_editor_missing":
             case "unity_executable_unavailable":
             case "unity_version_mismatch":
