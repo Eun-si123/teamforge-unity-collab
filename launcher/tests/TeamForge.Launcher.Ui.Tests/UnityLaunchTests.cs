@@ -18,6 +18,10 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         f.Wait(f.OpenActive());
         Require(f.Starts == 1, "Healthy Active should start exactly once.");
+        Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
+            && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+            && f.Status.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+            "Process start must not imply that Unity finished loading or joined collaboration.");
         Require(f.TokenSeen && f.LastStartInfo is not null, "Active start must receive the selected working code.");
         Require(!f.LastStartInfo!.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
             "The process-start environment must retire its access-code copy.");
@@ -118,6 +122,53 @@ internal static class UnityLaunchTests
         f.Wait(task);
         Require(f.Starts == 0 && f.Refreshed is null, "Stale Editor probe reached handoff refresh or launch.");
         Require(f.Status.Text == "new public context", "Stale probe overwrote current UI.");
+    }
+
+    public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
+    {
+        foreach (var failure in new Exception[] { new TimeoutException("public slow probe"), new InvalidDataException("public mismatched probe") })
+        {
+            using var f = new Fixture(pump);
+            f.FindEditor = (_, _) => Task.FromException<VerifiedUnityEditor?>(failure);
+            f.Install();
+            f.Wait(f.OpenActive());
+
+            Require(f.Starts == 0 && f.Refreshed is null && File.Exists(f.Project.HandoffPath),
+                "An automatic probe failure must leave the original verified handoff untouched.");
+            Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
+                Get(f.Window, "_pendingAccessCode") is string code && code == PublicCode,
+                "Automatic discovery failure must retain the verified receive just like an absent Editor.");
+            var choose = (Button)f.Window.FindName("ChooseUnityRecoveryButton");
+            Require(choose.Visibility == Visibility.Visible && choose.IsEnabled,
+                "A different executable can be selected without re-receiving.");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: unity_executable_unavailable",
+                "An automatic Editor check failure is not an Active project launch failure.");
+
+            var originalHandoff = File.ReadAllBytes(f.Project.HandoffPath);
+            var verificationAttempts = 0;
+            f.VerifyEditor = (_, _, _) => ++verificationAttempts == 1
+                ? Task.FromException<VerifiedUnityEditor>(new TimeoutException("public manual probe timeout"))
+                : Task.FromResult(f.Editor);
+            f.Install();
+
+            f.Wait(f.VerifyChosenEditor());
+            Require(verificationAttempts == 1 && f.Starts == 0 && f.Refreshed is null &&
+                Get(f.Window, "_explicitlyVerifiedEditor") is null && choose.IsEnabled,
+                "A timed-out manual check must leave another attempt available without opening Unity.");
+            Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
+                Get(f.Window, "_pendingAccessCode") is string retryCode && retryCode == PublicCode &&
+                File.ReadAllBytes(f.Project.HandoffPath).SequenceEqual(originalHandoff),
+                "The manual timeout must preserve the same verified receive and untouched handoff.");
+
+            f.Wait(f.VerifyChosenEditor());
+            Require(verificationAttempts == 2 && ReferenceEquals(Get(f.Window, "_explicitlyVerifiedEditor"), f.Editor) &&
+                f.Starts == 0 && f.Refreshed is null,
+                "Retry must verify the exact Editor before performing any launch preparation.");
+            f.Wait(f.OpenActive());
+            f.Wait(f.OpenActive());
+            Require(f.Starts == 1 && f.TokenSeen && Get(f.Window, "_readyProject") is null,
+                "The verified Editor must open the preserved receive once, then retire it.");
+        }
     }
 
     public static void InviteAfterRefresh(Action pump)
@@ -312,6 +363,10 @@ internal static class UnityLaunchTests
         {
             Require(!f.TokenSeen && !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
                 "Existing Active must not inherit realtime handoff or auth state.");
+            Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
+                && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+                && f.Status.Text.Contains("does not join the failed session", StringComparison.Ordinal),
+                "Offline recovery must report process start and distinguish it from session join.");
         }
     }
 
@@ -341,7 +396,7 @@ internal static class UnityLaunchTests
 
     public static void ExistingRecoveryAfterEditorSelection(Action pump)
     {
-        foreach (var mode in new[] { "success", "failure", "replacement", "ready" })
+        foreach (var mode in new[] { "success", "failure", "timeout", "replacement", "ready" })
         {
             using var f = new Fixture(pump);
             if (mode != "ready")
@@ -366,6 +421,7 @@ internal static class UnityLaunchTests
             Require(!action.IsEnabled, "Existing recovery must be disabled during verification.");
             if (mode == "replacement") f.ChangeContext();
             if (mode == "failure") gate.SetException(new InvalidDataException("public wrong editor fixture"));
+            else if (mode == "timeout") gate.SetException(new TimeoutException("public slow editor fixture"));
             else gate.SetResult(f.Editor);
             f.Wait(task);
             if (mode == "replacement")
@@ -382,9 +438,14 @@ internal static class UnityLaunchTests
                 continue;
             }
             Require(action.Visibility == Visibility.Visible && action.IsEnabled, "Existing recovery action disappeared after editor selection.");
-            if (mode == "failure")
+            if (mode is "failure" or "timeout")
             {
                 Require(failure.Visibility == Visibility.Visible && f.Starts == 0, "Failed editor probe must retain recovery.");
+                var code = ((TextBlock)f.Window.FindName("FailureCodeText")).Text;
+                var choose = (Button)f.Window.FindName("ChooseUnityRecoveryButton");
+                Require(choose.Visibility == Visibility.Visible && choose.IsEnabled, "A failed probe must allow another Editor selection.");
+                Require(code == (mode == "timeout" ? "Code: unity_version_probe_timeout" : "Code: unity_version_mismatch"),
+                    "A probe timeout does not establish a version mismatch.");
                 continue;
             }
             Require(failure.Visibility == Visibility.Collapsed && f.Starts == 0, "Successful editor probe must clear only the failure panel.");

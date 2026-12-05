@@ -64,7 +64,11 @@ public partial class MainWindow
         {
             if (!IsCurrentUnityOperation(operation)) return;
             _explicitlyVerifiedEditor = null;
-            ShowFailure($"That executable is not exactly Unity {requiredUnityVersion}.", "unity_version_mismatch", exception.Message);
+            _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
+            var status = exception is TimeoutException
+                ? (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout")
+                : (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch");
+            ShowFailure(status.Message, status.Code, exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }
@@ -101,7 +105,7 @@ public partial class MainWindow
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
             using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
             ClearPendingAccessCode();
-            StatusText.Text = $"Opened the existing verified project in Unity {existing.UnityVersion} without joining the failed session. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.";
             _diagnosticContext = _diagnosticContext with { Operation = "existing_active_opened", StableErrorCode = "none" };
             AppendDiagnostic("existing_verified_active_open_started");
             ClearFailure();
@@ -130,7 +134,24 @@ public partial class MainWindow
             var sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var editor = selectedEditor ?? await _unityLaunchOperations.FindEditor(sourceProject.UnityVersion, operation.Token);
+            var editor = selectedEditor;
+            if (editor is null)
+            {
+                try
+                {
+                    editor = await _unityLaunchOperations.FindEditor(sourceProject.UnityVersion, operation.Token);
+                }
+                catch (Exception exception) when (exception is TimeoutException or InvalidDataException)
+                {
+                    if (!IsCurrentUnityOperation(operation)) return;
+                    // No launch preparation has begun. Keep the verified receive
+                    // available so choosing another exact Editor does not re-download.
+                    _diagnosticContext = _diagnosticContext with { UnityVersion = sourceProject.UnityVersion };
+                    ShowFailure("The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the received project.",
+                        "unity_executable_unavailable", exception.Message);
+                    return;
+                }
+            }
             if (!IsCurrentUnityOperation(operation)) return;
             if (editor is null)
             {
@@ -151,7 +172,7 @@ public partial class MainWindow
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
-            StatusText.Text = $"Opened the verified Active project in Unity {openedVersion}. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.";
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };
             AppendDiagnostic("unity_open_started");
             ClearFailure();
