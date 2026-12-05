@@ -14,11 +14,12 @@ const event = {action: 'completed', repository: repo, workflow_run: {
 function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false} = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(options.headers.authorization, undefined);
     assert.match(url, /^https:\/\/api\.github\.com\/repos\/Eun-si123\/teamforge-unity-collab\/(pulls\/12|branches\/main)$/u);
     calls.push(url.split('/').slice(-2).join('/'));
     const next = reads.shift();
+    if (next instanceof Error) throw next;
     return next instanceof Response ? next : Response.json(next ??
       (url.endsWith('/main') ? {commit: {sha: baseSha}} : pr));
   };
@@ -28,7 +29,7 @@ function fixture({scanResult = 'pass', reads = [], input = event, scanReject = f
     if (scanReject) throw Error('scanner unavailable');
     return scanResult;
   };
-  return {calls, result: observe(input, {fetchImpl, scan})};
+  return {calls, result: observe(input, {fetchImpl, scan, sleep: async () => {}})};
 }
 
 for (const status of ['pass', 'findings']) test(status + ' requires 2 fixed public reads before and after scan', async () => {
@@ -73,6 +74,41 @@ for (const [name, reads] of Object.entries({
   assert.equal((await result).status, 'not-scanned');
   assert.equal(calls.includes('scan'), true);
 });
+test('single transport or ordinary 503 retry must preserve successful fresh observations', async () => {
+  for (const first of [new TypeError('network failure'), new Response('', {status: 503})]) {
+    const {calls, result} = fixture({reads: [first, pr, {commit:{sha:baseSha}}]});
+    assert.equal((await result).status, 'pass');
+    assert.deepEqual(calls, ['pulls/12', 'pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
+  }
+});
+
+test('transient failure once more is a sanitized no-scan', async () => {
+  const {calls, result} = fixture({reads: [new TypeError('DO NOT REPORT BODY'), new Response('fixture', {status: 502})]});
+  assert.deepEqual(await result, {status:'not-scanned', reason:'github-metadata-unavailable', diagnostic:'pull-request-http-502-after-retry'});
+  assert.deepEqual(calls, ['pulls/12','pulls/12']);
+});
+
+for (const [name, response, diagnostic] of [
+  ['primary rate-limit', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403'],
+  ['secondary retry-after', new Response('',{status:403,headers:{'retry-after':'59'}}),'rate-limited-403'],
+  ['429', new Response('',{status:429}),'rate-limited-429'],
+  ['forbidden', new Response('',{status:403}),'http-403'],
+  ['server retry-after', new Response('',{status:503,headers:{'retry-after':'99'}}),'http-503'],
+  ['redirect', new Response('',{status:302,headers:{location:'https://example.invalid/not-read'}}),'redirect-302'],
+  ['invalid JSON', new Response('PRIVATE-RESPONSE-FIXTURE'),'invalid-json'],
+  ['body max', new Response('',{headers:{'content-length':'999999'}}),'missing-or-oversized-body'],
+]) test(name + ' is never retried, followed or echoed', async () => {
+  const {calls, result} = fixture({reads:[pr,response]});
+  assert.deepEqual(await result,{status:'not-scanned',reason:'github-metadata-unavailable',diagnostic:'base-'+diagnostic});
+  assert.deepEqual(calls,['pulls/12','branches/main']);
+});
+
+test('revalidation metadata failures cannot become a stale positive', async () => {
+  const {calls, result}=fixture({reads:[pr,{commit:{sha:baseSha}},pr,new Response('',{status:429})]});
+  assert.deepEqual(await result,{status:'not-scanned',reason:'github-revalidation-unavailable',diagnostic:'base-rate-limited-429'});
+  assert.deepEqual(calls,['pulls/12','branches/main','scan','pulls/12','branches/main']);
+});
+
 test('scanner failure never reports pass', async () => {
   const {result} = fixture({scanReject:true});
   assert.deepEqual(await result, {status:'not-scanned', reason:'scanner-unavailable-or-incomplete'});

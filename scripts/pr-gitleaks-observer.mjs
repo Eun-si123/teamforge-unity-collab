@@ -19,13 +19,43 @@ const findingsExit = 73;
 const scannerSha256 = '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509';
 const skipped = reason => ({ status: 'not-scanned', reason });
 
-async function publicJson(path, fetchImpl = fetch) {
-  const response = await fetchImpl(apiRoot + path, {
-    redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
-    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache' },
-  });
-  if (!response.ok || Number(response.headers.get('content-length')) > limit || !response.body)
-    throw Error('github-metadata-unavailable');
+class MetadataError extends Error {
+  constructor(diagnostic, retry = false) {
+    super(diagnostic);
+    this.diagnostic = diagnostic;
+    this.retry = retry;
+  }
+}
+
+async function publicJsonOnce(path, fetchImpl) {
+  let response;
+  try {
+    response = await fetchImpl(apiRoot + path, {
+      redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache' },
+    });
+  } catch (error) {
+    throw new MetadataError(error?.name === 'TimeoutError' ? 'timeout' : 'transport', true);
+  }
+
+  if (!response.ok) {
+    const status = response.status;
+    if (status >= 300 && status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new MetadataError('redirect-' + status);
+    }
+    const retryAfter = response.headers.has('retry-after');
+    const quotaBlocked = response.headers.get('x-ratelimit-remaining') === '0';
+    const rateLimited = status === 429 || (status === 403 && (retryAfter || quotaBlocked));
+    await response.body?.cancel().catch(() => {});
+    throw new MetadataError(rateLimited ? 'rate-limited-' + status : 'http-' + status,
+      [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked);
+  }
+
+  if (Number(response.headers.get('content-length')) > limit || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    throw new MetadataError('missing-or-oversized-body');
+  }
   const reader = response.body.getReader();
   const parts = [];
   let size = 0;
@@ -34,16 +64,43 @@ async function publicJson(path, fetchImpl = fetch) {
       const {done, value} = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > limit) throw Error('github-metadata-unavailable');
+      if (size > limit) throw new MetadataError('oversized-body');
       parts.push(value);
     }
+  } catch (error) {
+    if (error instanceof MetadataError) throw error;
+    throw new MetadataError(error?.name === 'TimeoutError' ? 'timeout' : 'body-transport', true);
   } finally {
     await reader.cancel().catch(() => {});
   }
-  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  try {
+    return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  } catch {
+    throw new MetadataError('invalid-json');
+  }
 }
 
-export async function observe(event, {fetchImpl = fetch, scan} = {}) {
+async function publicJson(path, fetchImpl, sleep) {
+  const endpoint = path === 'branches/main' ? 'base' : 'pull-request';
+  try {
+    return await publicJsonOnce(path, fetchImpl);
+  } catch (first) {
+    if (first instanceof MetadataError && first.retry) {
+      await sleep(350);
+      try { return await publicJsonOnce(path, fetchImpl); }
+      catch (last) {
+        if (last instanceof MetadataError)
+          throw new MetadataError(endpoint + '-' + last.diagnostic + '-after-retry');
+      }
+    }
+    throw new MetadataError(endpoint + '-' + (first instanceof MetadataError ? first.diagnostic : 'unknown'));
+  }
+}
+
+const diagnosticFailure = (reason, error) =>
+  error instanceof MetadataError ? {...skipped(reason), diagnostic: error.diagnostic} : skipped(reason);
+
+export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
   const run = event?.workflow_run;
   const headLink = run?.pull_requests;
   const number = headLink?.[0]?.number;
@@ -61,16 +118,14 @@ export async function observe(event, {fetchImpl = fetch, scan} = {}) {
   if (!selectPrAuditTarget(event, linkedExpectation, policy).ok)
     return skipped('not-a-trusted-ci-completion');
   async function confirm() {
-    const [pr, branch] = await Promise.all([
-      publicJson('pulls/' + number, fetchImpl),
-      publicJson('branches/main', fetchImpl),
-    ]);
+    const pr = await publicJson('pulls/' + number, fetchImpl, sleep);
+    const branch = await publicJson('branches/main', fetchImpl, sleep);
     const target = selectPrAuditTarget(event, pr, policy);
     return target.ok && target.baseSha === branch?.commit?.sha ? target : null;
   }
   let target;
   try { target = await confirm(); }
-  catch { return skipped('github-metadata-unavailable'); }
+  catch (error) { return diagnosticFailure('github-metadata-unavailable', error); }
   if (!target) return skipped('head-or-base-not-current');
 
   let status;
@@ -81,7 +136,7 @@ export async function observe(event, {fetchImpl = fetch, scan} = {}) {
 
   try {
     if (!await confirm()) return skipped('head-or-base-moved-during-scan');
-  } catch { return skipped('github-revalidation-unavailable'); }
+  } catch (error) { return diagnosticFailure('github-revalidation-unavailable', error); }
   return { status, number, headSha: target.headSha, baseSha: target.baseSha };
 }
 
@@ -136,7 +191,7 @@ export async function scanRepository(target, binary) {
 }
 
 function report(result) {
-  if (result.status === 'not-scanned') return 'Gitleaks observation: not scanned (' + result.reason + '). No PR status written.\n';
+  if (result.status === 'not-scanned') return 'Gitleaks observation: not scanned (' + result.reason + (result.diagnostic ? '; ' + result.diagnostic : '') + '). No PR status written.\n';
   return 'Gitleaks observation: ' + result.status + '. PR #' + result.number +
     ', head ' + result.headSha + ', base ' + result.baseSha + '. No PR status written.\n';
 }
