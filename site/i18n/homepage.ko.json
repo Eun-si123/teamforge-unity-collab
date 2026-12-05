@@ -5,7 +5,7 @@
   "htmlLang": "ko",
   "path": "ko/",
   "reviewedSources": {
-    "site/index.html": "443128385bf3d361461cf0c087484aadd03b764a",
+    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
@@ -378,6 +378,14 @@
     {
       "source": "data-play-label=\"Play the scene\"",
       "target": "data-play-label=\"장면 재생\""
+    },
+    {
+      "source": ">Drag the Cube or use the position slider.<",
+      "target": ">Cube를 드래그하거나 위치 슬라이더를 사용해 보세요.<"
+    },
+    {
+      "source": "aria-label=\"Cube position\"",
+      "target": "aria-label=\"Cube 위치\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

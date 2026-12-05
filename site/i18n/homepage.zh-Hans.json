@@ -5,7 +5,7 @@
   "htmlLang": "zh-Hans",
   "path": "zh-hans/",
   "reviewedSources": {
-    "site/index.html": "443128385bf3d361461cf0c087484aadd03b764a",
+    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
@@ -371,6 +371,14 @@
     {
       "source": "data-play-label=\"Play the scene\"",
       "target": "data-play-label=\"播放场景\""
+    },
+    {
+      "source": ">Drag the Cube or use the position slider.<",
+      "target": ">拖动 Cube，或使用位置滑块。<"
+    },
+    {
+      "source": "aria-label=\"Cube position\"",
+      "target": "aria-label=\"Cube 位置\""
     }
   ],
   "forbiddenEnglish": [
