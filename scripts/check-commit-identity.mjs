@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 // Read-only GitHub PR metadata audit. Never echo potentially private identity values.
 import assert from 'node:assert/strict';
 
@@ -48,6 +49,88 @@ export function inspectCommit(item, owner, ownerId = null, publicName = null) {
   return [...new Set(problems)];
 }
 
+const shaPattern = /^[0-9a-f]{40}$/u;
+const isCommitSha = value => typeof value === 'string' && shaPattern.test(value) && !/^0{40}$/u.test(value);
+async function readPullRequestEvent(path, expectedNumber, eventName) {
+  if (!['pull_request', 'pull_request_target'].includes(eventName)) return {};
+  try {
+    const payload = JSON.parse(await readFile(path, 'utf8'));
+    const pr = payload?.pull_request;
+    if (payload?.number !== expectedNumber || pr?.number !== expectedNumber) return {};
+    return { baseSha: pr.base?.sha, headSha: pr.head?.sha };
+  } catch {
+    return {};
+  }
+}
+
+async function readPullRequestCommits(read, api, repository, prNumber, expectedBase, expectedHead) {
+  const prPath = api + '/pulls/' + prNumber;
+  const verifySnapshot = (pr) => {
+    if (pr?.number !== prNumber || pr?.state !== 'open') throw new Error('PR is no longer open or does not match the event');
+    if (pr.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) throw new Error('PR repository mismatch');
+    if (pr.base?.sha !== expectedBase || pr.head?.sha !== expectedHead) throw new Error('PR revision changed; audit a fresh event');
+    if (!Number.isSafeInteger(pr.commits) || pr.commits < 1 || pr.commits > 250)
+      throw new Error('PR commit count is missing or exceeds complete-audit limit');
+    return pr.commits;
+  };
+  const count = verifySnapshot(await read(prPath));
+  // The comparison uses immutable commit IDs instead of paging a mutable PR ref.
+  // A diverged comparison is normal when the base advanced since the branch forked.
+  const entries = [];
+  const seen = new Set();
+  for (let page = 1; page <= 3; page++) {
+    const result = await read(api + '/compare/' + expectedBase + '...' + expectedHead + '?per_page=100&page=' + page);
+    if (!['ahead', 'diverged'].includes(result.status) || result.base_commit?.sha !== expectedBase ||
+        result.total_commits !== count || result.ahead_by !== count || !Array.isArray(result.commits) ||
+        result.commits.length !== Math.min(100, count - entries.length))
+      throw new Error('Incomplete or inconsistent PR comparison');
+    for (const item of result.commits) {
+      if (!isCommitSha(item?.sha) || seen.has(item.sha))
+        throw new Error('Missing or duplicate PR comparison commit');
+      seen.add(item.sha);
+      entries.push(item);
+    }
+    if (entries.length === count) break;
+  }
+  if (entries.length !== count || entries.at(-1)?.sha !== expectedHead)
+    throw new Error('Expected head missing from complete PR comparison');
+  if (verifySnapshot(await read(prPath)) !== count)
+    throw new Error('PR commit count changed; audit a fresh event');
+  return entries;
+}
+
+async function snapshotSelfTest() {
+  const api = 'https://example.invalid/repos/owner/test';
+  const repository = 'owner/test';
+  const base = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const commits = Array.from({length: 100}, (_, index) => ({sha: (index + 1).toString(16).padStart(40, '0')}));
+  commits.push({sha: head});
+  const snapshot = {number: 1, state: 'open', base: {sha: base, repo: {full_name: repository}}, head: {sha: head}, commits: commits.length};
+  const comparison = {status: 'diverged', base_commit: {sha: base}, total_commits: commits.length, ahead_by: commits.length};
+  const run = async ({before = snapshot, after = snapshot, pageTwo = [commits.at(-1)], alter = {}} = {}) => {
+    let snapshots = 0;
+    const read = async (url) => {
+      if (url === api + '/pulls/1') return snapshots++ ? after : before;
+      const compare = api + '/compare/' + base + '...' + head + '?per_page=100&page=';
+      if (url === compare + '1') return {...comparison, commits: commits.slice(0,100)};
+      if (url === compare + '2') return {...comparison, ...alter, commits: pageTwo};
+      throw new Error('Unexpected API path');
+    };
+    return readPullRequestCommits(read, api, repository, 1, base, head);
+  };
+  assert.deepEqual(await run(), commits);
+  await assert.rejects(run({before: {...snapshot, state:'closed'}}), /no longer open/);
+  await assert.rejects(run({before: {...snapshot, head: {sha: 'c'.repeat(40)}}}), /revision changed/);
+  await assert.rejects(run({after: {...snapshot, head: {sha: 'c'.repeat(40)}}}), /revision changed/);
+  await assert.rejects(run({after: {...snapshot, commits: 102}}), /count changed/);
+  await assert.rejects(run({pageTwo: [commits[0]]}), /duplicate/);
+  await assert.rejects(run({pageTwo: []}), /inconsistent/);
+  await assert.rejects(run({alter: {total_commits: 102}}), /inconsistent/);
+  await assert.rejects(run({pageTwo: [{sha: 'd'.repeat(40)}]}), /Expected head/);
+  console.log('Commit identity privacy: 9 snapshot cases passed');
+}
+
 function selfTest() {
   const item = (email, user, message='fix: test') => ({
     commit: { author:{email,name:'owner'}, committer:{email,name:'owner'}, message },
@@ -83,6 +166,7 @@ function selfTest() {
 
 if (process.argv.includes('--self-test')) {
   selfTest();
+  await snapshotSelfTest();
 } else {
   // Two modes share the same trusted policy. The push mode runs AFTER publication;
   // it detects merge-generated metadata, but cannot retroactively prevent disclosure.
@@ -92,11 +176,17 @@ if (process.argv.includes('--self-test')) {
   const baseSha = String(process.env.PUSH_BASE_SHA || '');
   const headSha = String(process.env.PUSH_HEAD_SHA || '');
   const token = process.env.GITHUB_TOKEN;
-  const shaPattern = /^[0-9a-f]{40}$/i;
+  // Both existing workflows receive the same platform event file. It
+  // supplies immutable event SHAs without changing job permissions.
+  const {baseSha: prBaseSha, headSha: prHeadSha} = !pushMode && process.env.GITHUB_EVENT_PATH
+    ? await readPullRequestEvent(process.env.GITHUB_EVENT_PATH, prNumber, process.env.GITHUB_EVENT_NAME)
+    : {baseSha: process.env.PR_BASE_SHA, headSha: process.env.PR_HEAD_SHA};
   const validPush = shaPattern.test(baseSha) && shaPattern.test(headSha) &&
     !/^0{40}$/.test(baseSha) && baseSha !== headSha;
+  const validPR = Number.isSafeInteger(prNumber) && prNumber > 0 &&
+    isCommitSha(prBaseSha) && isCommitSha(prHeadSha) && prBaseSha !== prHeadSha;
   if (!/^[-\w.]+\/[-\w.]+$/.test(repository || '') || !token ||
-      (pushMode ? !validPush : !Number.isSafeInteger(prNumber) || prNumber < 1)) {
+      (pushMode ? !validPush : !validPR)) {
     console.error('Commit identity privacy: missing or invalid trusted GitHub context');
     process.exitCode = 2;
   } else {
@@ -108,12 +198,13 @@ if (process.argv.includes('--self-test')) {
         'x-github-api-version':'2022-11-28'
       }});
       if(!response.ok) throw new Error('GitHub API read failed ('+response.status+')');
-      return response.json();
+      try { return await response.json(); }
+      catch { throw new Error('GitHub API returned invalid JSON'); }
     }
     try {
       const profile = await read('https://api.github.com/users/'+encodeURIComponent(repository.split('/')[0]));
       if (!profile || !profile.login || !profile.id) throw new Error('Cannot resolve owner public identity');
-      const entries = [];
+      let entries = [];
       if (pushMode) {
         // GitHub's compare API caps exposed commits; never silently audit a partial set.
         for (let page=1; page<=3; page++) {
@@ -132,16 +223,7 @@ if (process.argv.includes('--self-test')) {
         }
         if (entries.at(-1)?.sha !== headSha) throw new Error('Head commit missing from push audit');
       } else {
-        const pr = await read(base+'/pulls/'+prNumber);
-        if (pr.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) throw new Error('PR repository mismatch');
-        if (pr.commits>250) throw new Error('PR has more commits than the GitHub API permits auditing');
-        for (let page=1; page<=3; page++) {
-          const batch=await read(base+'/pulls/'+prNumber+'/commits?per_page=100&page='+page);
-          if(!Array.isArray(batch)) throw new Error('Invalid GitHub API response');
-          entries.push(...batch);
-          if(batch.length<100) break;
-        }
-        if(entries.length!==pr.commits) throw new Error('Incomplete PR commit identity metadata');
+        entries = await readPullRequestCommits(read, base, repository, prNumber, prBaseSha, prHeadSha);
       }
       let problems=0;
       for (const item of entries) {

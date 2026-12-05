@@ -310,6 +310,19 @@ test("WP6 primary Unity EditMode jobs cannot skip fresh NUnit execution evidence
   assert.equal(unguarded.includes(name), false);
 });
 
+test("candidate identity snapshot tests execute with no credentials persisted", async () => {
+  const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const check = (source) => {
+    const job = source.split(/^  source-contract:\s*$/mu)[1]?.split(/^  server:\s*$/mu)[0];
+    assert(job, "Missing public source contract job");
+    assert.match(job, /fetch-depth: 0\r?\n          persist-credentials: false/u);
+    assert.match(job, /- name: Test candidate commit attribution snapshot binding offline\r?\n        run: node scripts\/check-commit-identity\.mjs --self-test/u);
+  };
+  check(ci);
+  assert.throws(() => check(ci.replace(
+    "run: node scripts/check-commit-identity.mjs --self-test", "run: true")));
+});
+
 test("source-contract CI executes WP6 NUnit XML validator regression fixtures", async () => {
   const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /- name: Test WP6 NUnit evidence parser and fail-closed XML fixtures\r?\n        run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results\.py/u);

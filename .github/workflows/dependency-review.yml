@@ -72,8 +72,13 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
+      # The dependency action compares event refs via GitHub's API.
+      # Only the base's policy code is needed in this job's workspace.
+      - name: Checkout PR base for identity policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
 
       # Runs even on docs-only PRs: this is an existing required status check.
       - name: Verify identity checker regressions
