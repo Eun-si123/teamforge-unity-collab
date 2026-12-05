@@ -135,7 +135,7 @@ Immutable Active Project revisions should remain preferable to destructive in-pl
 
 Do not clear `Library` while there are unconfirmed edits you may still need to recover. TeamForge currently keeps local recovery records for unconfirmed Transform, Hierarchy and Collider edits under `Library/TeamForge`. Unity can regenerate its cache, but that does not recreate those records.
 
-If a cache rebuild is necessary, close Unity first and keep a private backup of the original workspace, including `Library/TeamForge`. Keep it separate from shared Assets and do not apply it to a different Project or Session. This backup is not a supported migration or a substitute for Server persistence of confirmed edits. For the open storage and migration work, see [#656](https://github.com/Eun-si123/teamforge-unity-collab/issues/656).
+If a cache rebuild is necessary, close Unity first and keep a private backup of the original workspace, including the actual `Library/TeamForge` recovery folder. Its location is relative to Unity's working directory, which can differ from the Project folder. If you cannot find it where you expect, do not treat the backup as complete or clear the cache. Keep it separate from shared Assets and do not apply it to a different Project or Session. This backup is not a supported migration or a substitute for Server persistence of confirmed edits. For the open storage and migration work, see [#656](https://github.com/Eun-si123/teamforge-unity-collab/issues/656).
 
 ## Release evidence boundary
 
