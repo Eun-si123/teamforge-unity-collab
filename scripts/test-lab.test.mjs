@@ -97,16 +97,16 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
       writeFileSync(path.join(root, "preload.mjs"), preload);
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
-    prepare?.(root);
+    const checkout = prepare?.(root) ?? root;
     const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...scenarioArgs, ...(keepLogs ? ["--keep-logs"] : [])], {
-      cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
+      cwd: checkout, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
     });
     // A fixture runner can die after creating its evidence directory but
     // before finalizing the summary. Do not hide a harness timeout as ENOENT.
     if (result.error) throw new Error("Test Lab fixture subprocess failed before evidence could be read", {
       cause: result.error,
     });
-    const resultDir = path.join(root, "test-results", "test-lab");
+    const resultDir = path.join(checkout, "test-results", "test-lab");
     const folders = existsSync(resultDir) ? readdirSync(resultDir) : [];
     const summary = folders.length === 1
       ? JSON.parse(readFileSync(path.join(resultDir, folders[0], "summary.json"), "utf8"))
@@ -114,7 +114,7 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     const logs = summary ? summary.steps.filter((step) => step.logFile).map((step) =>
       readFileSync(path.join(resultDir, folders[0], step.logFile), "utf8")) : [];
     const fixtureResult = { ...result, summary, logs };
-    onResult?.(fixtureResult, root);
+    onResult?.(fixtureResult, checkout);
     return fixtureResult;
   } finally {
     removeFixtureRoot(root);
@@ -266,6 +266,24 @@ test("Test Lab records exact Git endpoints without changing batch or single-run 
       assert.equal(run.summary.status, "passed");
     });
   }
+  await t.test("real linked worktree receipts contain IDs, not source paths", () => {
+    const result = executeFixture(sourceReceiptScenarios(), "run", ["base", "aggregate"], {
+      prepare(root) {
+        initializeFixtureGit(root);
+        const linked = path.join(root, "linked worktree");
+        fixtureGit(root, "worktree", "add", "--detach", "-q", linked, "HEAD");
+        return linked;
+      },
+      onResult({ summary, stdout }, checkout) {
+        assert.equal(summary.source.status, "same-clean-checkout");
+        cleanReceipt(summary.source.before, checkout);
+        assert.deepEqual(summary.source.after, summary.source.before);
+        assert.ok(!JSON.stringify(summary.source).includes(checkout));
+        assert.doesNotMatch(stdout, /linked worktree/u);
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+  });
   await t.test("archive nested in a Git checkout", () => {
     const parent = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-parent-"));
     try {
@@ -273,6 +291,12 @@ test("Test Lab records exact Git endpoints without changing batch or single-run 
       const result = executeFixture(sourceReceiptScenarios(), "run", "base", { parent });
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(result.summary.source, { status: "unavailable", before: null, after: null });
+      const redirected = executeFixture(sourceReceiptScenarios(), "run", "base", {
+        parent,
+        prepare(root) { writeFileSync(path.join(root, ".git"), "gitdir: ../.git\n"); },
+      });
+      assert.equal(redirected.status, 0, redirected.stderr);
+      assert.deepEqual(redirected.summary.source, { status: "unavailable", before: null, after: null });
     } finally {
       removeFixtureRoot(parent);
     }

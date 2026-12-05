@@ -462,7 +462,14 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
 
 function observeSource() {
   // An exported source tree may sit inside an unrelated Git checkout.
-  if (!fs.existsSync(path.join(repoRoot, ".git"))) return null;
+  const gitEntry = path.join(repoRoot, ".git");
+  let entry;
+  try {
+    entry = fs.lstatSync(gitEntry);
+  } catch {
+    return null;
+  }
+  if (!entry.isDirectory() && !entry.isFile()) return null;
 
   const env = { ...process.env };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
@@ -476,12 +483,22 @@ function observeSource() {
     return !result.error && result.status === 0 ? result.stdout : null;
   };
 
-  const root = git("rev-parse", "--show-toplevel");
-  if (root === null) return null;
-  try {
-    if (path.relative(fs.realpathSync(root.trimEnd()), fs.realpathSync(repoRoot)) !== "") return null;
-  } catch {
-    return null;
+  // A Git root has an empty prefix; let Git identify it without decoding a
+  // host-specific absolute path (which may use a Windows short-path spelling).
+  if (git("rev-parse", "--is-inside-work-tree", "--show-prefix")?.trimEnd() !== "true") return null;
+  if (entry.isFile()) {
+    // A linked worktree has a back-reference to its own .git file.
+    const linkPath = git("rev-parse", "--git-path", "gitdir")?.trimEnd();
+    if (!linkPath) return null;
+    try {
+      const file = path.resolve(repoRoot, linkPath);
+      const link = fs.lstatSync(file);
+      if (!link.isFile() || link.size > 64 * 1024) return null;
+      const assignedEntry = path.resolve(path.dirname(file), fs.readFileSync(file, "utf8").trimEnd());
+      if (path.relative(fs.realpathSync.native(assignedEntry), fs.realpathSync.native(gitEntry)) !== "") return null;
+    } catch {
+      return null;
+    }
   }
 
   // Resolve HEAD only once, so a concurrent ref move cannot mix commit and tree.
