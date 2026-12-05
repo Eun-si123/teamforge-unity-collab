@@ -1,4 +1,5 @@
 using System;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -183,17 +184,18 @@ namespace EunSung.TeamForge
             }
         }
 
+        // Recognize a standalone code or a transport status, not digits embedded
+        // in an object identifier, address, port, or project path.
+        private static readonly Regex HttpUnauthorizedStatus = new Regex(
+            @"(?:\A\s*401(?:\s+Unauthorized\.?)?\s*\z|\b(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*(?:[:=]\s*)?['""]?401\b|\(401\)\s+Unauthorized\b)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         public static string FriendlyConnectionError(string error)
         {
             var value = error ?? string.Empty;
             if (value.IndexOf("hierarchy_object_deleted", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return "An object was deleted while this Editor still had an older local edit. The server kept the deletion and discarded the stale edit.";
-            }
-            if (value.IndexOf("401", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                value.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return "Authentication failed. Open Advanced and check the local Bearer token.";
             }
             if (value.IndexOf("Project registry requires a Project UUID", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 value.IndexOf("non-empty Project registry requires a Project UUID", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -204,6 +206,11 @@ namespace EunSung.TeamForge
                 value.IndexOf("missing locally", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
+            }
+            if (HttpUnauthorizedStatus.IsMatch(value) ||
+                string.Equals(value.Trim().TrimEnd('.'), "unauthorized", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Authentication failed. Open Advanced and check the local Bearer token.";
             }
             return value;
         }
