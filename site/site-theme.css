@@ -643,7 +643,7 @@ figcaption {
   margin-top:6px
 }
 .doc-content ul,.doc-content ol {
-  padding-left:24px
+  padding-inline-start:24px
 }
 code {
   font-size:.85em
