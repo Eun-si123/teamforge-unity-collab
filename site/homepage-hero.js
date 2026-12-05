@@ -875,14 +875,20 @@
       if (compact === (proof.dataset.cut === 'stacked') || !landscape) return;
       const generation = ++cutGeneration;
       const time = proof.currentTime;
-      const playing = !proof.paused;
+      const wasPlaying = !proof.paused;
+      const wasAutomatic = scriptPlayback;
       proof.dataset.cut = compact ? 'stacked' : 'wide';
       proof.poster = compact ? squarePoster : originalPoster;
       proof.addEventListener('loadedmetadata', () => {
         if (generation !== cutGeneration) return;
         if (time > 0) proof.currentTime = Math.min(time, proof.duration);
-        if (playing && !document.hidden) proof.play().catch(() => {});
-        else updatePlayback();
+        // An explicit play can survive reframing. Automatic play must
+        // re-check current visibility, motion preference and manual pause.
+        if (wasPlaying && !wasAutomatic && !optedOut && !document.hidden) {
+          proof.play().catch(() => {});
+        } else {
+          updatePlayback();
+        }
       }, { once: true });
       // Assign the new source without a second load; source elements stay for
       // browsers without JavaScript and for the initial desktop selection.
