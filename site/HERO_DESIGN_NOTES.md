@@ -1,9 +1,11 @@
 # TeamForge — landing page design notes
 
-Two design revisions are recorded here:
+Design revisions are recorded here, oldest first:
 
 - **2026-11-23** — comic-poster hero, then a progressively simplified two-editor hero after desktop and mobile corrections.
-- **2026-12-05** — the current "editor surface" redesign, which replaces that poster treatment (see the last section).
+- **2026-12-05** — the "editor surface" redesign, which replaced that poster treatment.
+- **2026-12-05 (later)** — the live two-Editor Scene in the first screen, light/dark themes.
+- **2026-12-05 (revision 3)** — the editor vocabulary carried below the fold (the last section; current).
 
 ## Brief and source truth (2026-11-23)
 
@@ -228,3 +230,89 @@ Reviewed against `taste-skill` (`design-taste-frontend`, MIT) in
   hero and its stage inside the first screen at 1440x900 and 1024x900, the two
   windows stacked at 390.
 - Mid-drag and lock frames, light and dark themes, Korean and RTL text flow.
+
+
+## 2026-12-05 (revision 3) — the editor vocabulary below the fold
+
+### What was still wrong
+
+With the live Scene in the hero, the first screen finally looked like the
+product. Everything after it did not: the demo was two 92 px grey boxes with
+mono labels and a flat square, the workflow and capabilities were the same
+ruled table twice, project status was a loose heading, and the page ended on
+a heading and a button floating in an empty band. The owner's request for this
+pass was simply "make the landing page look good", with real sites and the
+design skills as references (Linear, Zed, Tuple and Liveblocks were captured
+and compared; `frontend-design`, `taste-skill` and the Web Interface
+Guidelines in `pickle-skills` were applied).
+
+### What changed (CSS only; no copy, markup, script or translation change)
+
+1. **Demo panes are small Scene views.** Each fallback pane gets the hero's
+   window bar (presence dot, `Editor A`/`Editor B`, the `Cube selected` state on
+   the end side), a dark viewport with a perspective floor grid and horizon
+   light, an `X` readout row, and a round sync mark between the panes. The cube
+   is an inline SVG isometric cube inside Scene-view selection brackets — blue
+   normally, amber on Editor B while Editor A holds the lock — with a contact
+   shadow. The demo runtime (`editor-demo-v2.js`) is untouched: it still moves
+   the element through `--demo-progress`, writes `X`, and keeps its enlarged
+   `::after` drag target; dragging still disables the transition.
+2. **The workflow is one path.** `Host → Join & verify → Collaborate` become
+   numbered stops joined by a line that follows the reading direction
+   (`inset-inline-start`), with the last stop lit in the sync colour.
+3. **Project status is one contained notice** with the same live dot as the
+   hero chip, so the warning reads as a fact about the project.
+4. **The page closes on an editor surface.** The contribute block is a dark
+   panel in both themes (like the hero windows) with the Scene floor grid
+   fading in behind the actions; it sets its own foreground so the light theme
+   cannot turn its primary button dark-on-dark. Mask and glow mirror for RTL.
+5. **Type and links.** Section headings step up from `clamp(25px,2.7vw,34px)`
+   to `clamp(27px,3.1vw,40px)` for a clearer scale under the 52 px headline;
+   text links draw their underline in from the reading start; Korean running
+   text breaks between words (`keep-all`), as the Korean headline already did.
+6. **One scroll-linked moment.** The previous revision's rule was "scrolling
+   moves nothing". The owner explicitly asked for the kind of scroll effect
+   where content "comes closer" as you scroll, so exactly one element now
+   answers scrolling: the recorded Unity capture tilts up from `rotateX(10deg)`
+   and scales from .93 to 1 as it enters. It is a CSS scroll timeline
+   (`animation-timeline:view()`), gated by `@supports` and
+   `prefers-reduced-motion:no-preference`; it animates transform only, so the
+   evidence is never hidden or dimmed, and browsers without view timelines get
+   the still frame. Per-section reveals stay banned.
+
+### Pins
+
+`site/index.html` changes only in the stylesheet query (`studio2` → `studio3`)
+so cached revision-2 CSS cannot survive the deploy. Before the 20 manifests were
+repinned, the new source was checked to be byte-identical to the old one apart
+from that one string, and all 1,760 published anchors were checked to resolve
+the same number of times. No translation changed. `homepage-hero.js` keeps its
+`studio2` query because it did not change.
+
+### Evidence expected for this revision
+
+- `node --test site/*.test.mjs` (77 tests; `homepage-design.test.mjs` replaces
+  the "scrolling never animates" test with the one-moment contract above and
+  adds a below-the-fold vocabulary test), the local Pages build with its
+  verifiers, and `verify_translation_review_pins.py`.
+- Real browser: 1440 light and dark, 390 dark, 1024 Korean dark, 1440 Arabic
+  (RTL); demo moved and locked states; the capture mid-approach and settled;
+  no horizontal overflow at any of those widths.
+
+## 2026-12-05 (revision 4) — take over the hero
+
+This follow-up starts from the published revision-3 draft. The hero retains its
+illustration label and autoplay choreography, with direct Cube movement on the
+stage plus a native range input for keyboards. Moving the object pauses the
+choreography and updates both illustrated X readouts; Play returns control to
+the scene. The collaboration illustration is not actual Unity.
+
+The actual Unity evidence video keeps its landscape original, controls, and
+no-script fallback. At narrow widths it uses a square reframe of the same
+398-frame recording, with both Editors still present. The muted recording loops
+when the reader reaches it; native pause and reduced-motion preference take
+precedence. The cube mark and two collaborator colors are independent of the
+site-wide link and focus colors.
+
+The two new control strings are translated in the existing 20 homepage locale
+manifests. No locale lifecycle, shared navigation, or product scope changed.

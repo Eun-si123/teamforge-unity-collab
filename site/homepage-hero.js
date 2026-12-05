@@ -20,6 +20,9 @@
   const rig = stage.querySelector('[data-hero-rig]');
   const beamCanvas = stage.querySelector('[data-hero-beam]');
   const toggle = stage.querySelector('[data-hero-toggle]');
+  const controls = stage.querySelector('[data-hero-controls]');
+  const position = stage.querySelector('[data-hero-position]');
+  const scriptUrl = document.currentScript?.src;
   const canvases = {
     a: stage.querySelector('[data-hero-canvas="a"]'),
     b: stage.querySelector('[data-hero-canvas="b"]'),
@@ -37,8 +40,8 @@
   const STILL = 14000;
   const LAG = 130;             // illustrative one-way Transform delay, not a measurement
   const TRAVEL = LAG;
-  const HOST = '#9cc0e2';
-  const PEER = '#e0b27c';
+  const HOST = '#79b7ff';
+  const PEER = '#ffb780';
 
   /* ---------------------------------------------------------------- timing */
 
@@ -531,7 +534,7 @@
       drawPing(ctx, faces.centre, ping.p, which === 'a' ? HOST : PEER);
     }
 
-    const cursors = cursorsAt(state.t, { u: cubeCx / w, v: (floorY - size) / h });
+    const cursors = state.manual ? {} : cursorsAt(state.t, { u: cubeCx / w, v: (floorY - size) / h });
     const cursor = cursors[which];
     if (cursor) {
       drawCursor(ctx, [cursor.u * w, cursor.v * h], which === 'a' ? HOST : PEER, which.toUpperCase(), which === 'b' && state.locked && state.t >= BEAT.bTry[0] && state.t < BEAT.bTry[1]);
@@ -629,6 +632,9 @@
   let started = false;
   let last = 0;
   let elapsed = 0;
+  let manual = null;
+  let drag = null;
+  const cubePoints = { a: null, b: null };
 
   function setReadout(key, value, blocked) {
     const node = readouts[key];
@@ -658,10 +664,16 @@
     const bReceiving = t >= BEAT.aDrag[0] && t < BEAT.aDrag[1] + LAG;
     const aTime = aReceiving ? t - LAG : t;
     const bTime = bReceiving ? t - LAG : t;
-    const aX = cubeX(aTime);
-    const bX = cubeX(bTime);
-    const host = paintView(canvases.a, { ...state, yaw: cubeYaw(aTime) }, 'a', aX);
-    const peer = paintView(canvases.b, { ...state, yaw: cubeYaw(bTime) }, 'b', bX);
+    if (manual) Object.assign(state, {
+      manual: true, owner: manual.owner, locked: false, packets: [], pings: [],
+    });
+    const aX = manual?.x ?? cubeX(aTime);
+    const bX = manual?.x ?? cubeX(bTime);
+    const host = paintView(canvases.a, { ...state, yaw: manual ? 0 : cubeYaw(aTime) }, 'a', aX);
+    const peer = paintView(canvases.b, { ...state, yaw: manual ? 0 : cubeYaw(bTime) }, 'b', bX);
+    cubePoints.a = host;
+    cubePoints.b = peer;
+    if (position) position.value = String(Math.round(aX * 10) / 10);
     setReadout('a', aX, false);
     setReadout('b', bX, state.locked);
     setTree(state);
@@ -707,7 +719,57 @@
     if (paused) stop();
     else play();
   }
-  if (toggle) toggle.addEventListener('click', () => setPaused(!paused));
+  function resumeScene() {
+    manual = null;
+    render(elapsed);
+    setPaused(false);
+  }
+  if (toggle) toggle.addEventListener('click', () => paused ? resumeScene() : setPaused(true));
+
+  function moveCube(value, ownerId) {
+    manual = { x: Math.min(2.4, Math.max(0, value)), owner: ownerId };
+    setPaused(true);
+    render(elapsed);
+  }
+
+  if (position && controls) {
+    controls.hidden = false;
+    position.addEventListener('focus', () => setPaused(true));
+    position.addEventListener('input', () => moveCube(position.valueAsNumber, manual?.owner ?? 'a'));
+    // Delegate from the stage so the decorative overlays never take the grab.
+    stage.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary || drag) return;
+      const source = event.target.closest?.('[data-hero-window]');
+      const key = source?.dataset.heroWindow;
+      const point = cubePoints[key];
+      if (!point) return;
+      const bounds = canvases[key].getBoundingClientRect();
+      const u = bounds.width / point.w;
+      const v = bounds.height / point.h;
+      const x = event.clientX - bounds.left - point.cx * u;
+      const y = event.clientY - bounds.top - point.cy * v;
+      const radius = Math.max(event.pointerType === 'touch' ? 24 : 14, objectSize(point.w, point.h) * 1.65);
+      if (!u || !v || Math.abs(x) > radius * u || Math.abs(y) > radius * v) return;
+      const start = Number(readouts[key]?.querySelector('[data-axis="x"]')?.textContent);
+      if (!Number.isFinite(start)) return;
+      drag = { id: event.pointerId, owner: key, origin: event.clientX, start, unit: objectUnit(bounds.width) };
+      stage.setPointerCapture(event.pointerId);
+      stage.dataset.dragging = 'true';
+      moveCube(start, key);
+    });
+    stage.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      moveCube(drag.start + (event.clientX - drag.origin) / drag.unit, drag.owner);
+    });
+    const endDrag = event => {
+      if (drag?.id !== event.pointerId) return;
+      drag = null;
+      delete stage.dataset.dragging;
+    };
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      stage.addEventListener(event, endDrag);
+    }
+  }
 
   /* Pointer parallax: a few tenths of a degree, damped, fine pointers only. */
   if (window.matchMedia('(hover:hover) and (pointer:fine)').matches) {
@@ -735,7 +797,7 @@
     };
     stage.addEventListener('pointermove', (event) => {
       const box = rig.getBoundingClientRect();
-      if (!box.width) return;
+      if (!box.width || drag) return;
       targetX = ((event.clientX - box.left) / box.width - 0.5) * 3.2;
       targetY = -((event.clientY - box.top) / box.height - 0.5) * 2.2;
       push();
@@ -779,6 +841,100 @@
     }
   });
 
+  // The capture is genuine Unity footage. Keep its native controls, use the
+  // same recording reframed for narrow screens, and never autoplay if paused
+  // by the reader or if reduced motion is enabled.
+  const proof = document.querySelector('[data-teamforge-proof-video]');
+  if (proof && scriptUrl) {
+    const sources = [...proof.querySelectorAll('source')];
+    const hasLandscape = sources.some(source => proof.canPlayType(source.type));
+    const originalPoster = proof.poster;
+    const webm = proof.canPlayType('video/webm; codecs="vp9"');
+    const stacked = new URL('assets/teamforge-demo-stacked.' + (webm ? 'webm' : 'mp4'), scriptUrl).href;
+    const squarePoster = new URL('assets/teamforge-demo-stacked-poster.jpg', scriptUrl).href;
+    let inView = false;
+    let optedOut = false;
+    let automaticPause = false;
+    let scriptPlayback = false;
+    let cutGeneration = 0;
+    let pendingCut;
+
+    function updatePlayback() {
+      if (!inView || document.hidden || REDUCED.matches) {
+        if (!proof.paused && scriptPlayback) {
+          automaticPause = true;
+          proof.pause();
+        }
+      } else if (!optedOut && proof.paused) {
+        scriptPlayback = true;
+        proof.play().catch(() => { scriptPlayback = false; }); // Native controls remain usable.
+      }
+    }
+
+    function restoreLandscape() {
+      // A direct src bypasses the native list and its WebM → MP4 fallback.
+      proof.removeAttribute('src');
+      proof.load();
+    }
+
+    function setCut(compact) {
+      const generation = ++cutGeneration;
+      // A superseded load has already cleared currentTime and paused the
+      // media. Keep the last available playback state until a cut is ready.
+      const state = pendingCut ?? {
+        time: proof.currentTime,
+        wasPlaying: !proof.paused,
+        wasAutomatic: scriptPlayback,
+      };
+      pendingCut = state;
+      proof.dataset.cut = compact ? 'stacked' : 'wide';
+      proof.poster = compact ? squarePoster : originalPoster;
+      proof.addEventListener('loadedmetadata', () => {
+        if (generation !== cutGeneration) return;
+        pendingCut = undefined;
+        if (state.time > 0) proof.currentTime = Math.min(state.time, proof.duration);
+        // An explicit play can survive reframing. Automatic play must
+        // re-check current visibility, motion preference and manual pause.
+        if (state.wasPlaying && !state.wasAutomatic && !optedOut && !document.hidden) {
+          proof.play().catch(() => {});
+        } else {
+          updatePlayback();
+        }
+      }, { once: true });
+      if (compact) proof.src = stacked;
+      else restoreLandscape();
+    }
+
+    function selectCut() {
+      const compact = NARROW.matches;
+      if (hasLandscape && compact !== (proof.dataset.cut === 'stacked')) setCut(compact);
+    }
+
+    proof.loop = true;
+    proof.addEventListener('pause', () => {
+      if (!automaticPause && !proof.ended && proof.readyState > 0) {
+        optedOut = true;
+        scriptPlayback = false;
+      }
+      automaticPause = false;
+    });
+    proof.addEventListener('play', () => { optedOut = false; });
+    proof.addEventListener('error', () => {
+      if (proof.dataset.cut !== 'stacked' || !hasLandscape) return;
+      setCut(false);
+    });
+    selectCut();
+    NARROW.addEventListener?.('change', selectCut);
+    REDUCED.addEventListener?.('change', updatePlayback);
+    document.addEventListener('visibilitychange', updatePlayback);
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(([entry]) => {
+        inView = entry.isIntersecting && entry.intersectionRatio >= 0.5;
+        updatePlayback();
+      }, { threshold: 0.5 }).observe(proof);
+    }
+  }
+
   const firstPaint = () => {
     measure();
     elapsed = REDUCED.matches ? STILL : 0;
@@ -794,12 +950,13 @@
   /* Exposed for the design tests and for hand-checking one frame. */
   window.__teamforgeStage = {
     seek(seconds) {
+      manual = null;
       elapsed = Math.max(0, Math.min(LOOP - 1, seconds * 1000));
       setPaused(true);
       render(elapsed);
     },
     play() {
-      setPaused(false);
+      resumeScene();
     },
     started: () => started,
     frames: () => stateAt(elapsed),
