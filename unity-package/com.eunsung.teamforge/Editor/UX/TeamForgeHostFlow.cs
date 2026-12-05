@@ -1631,21 +1631,34 @@ namespace EunSung.TeamForge
             ClearCheckpointPreview();
             try
             {
-                if (_bridge == null) return;
-                if (_bridge.HasExited) { RetireBridge(_bridge); return; }
+                var bridge = _bridge;
+                if (bridge == null) return;
+                if (bridge.HasExited) { RetireBridge(bridge); return; }
                 var request = new Request
                 {
                     requestId = Guid.NewGuid().ToString("N"),
                     operation = "stop",
                     arguments = new Arguments(),
                 };
-                _bridge.StandardInput.WriteLine(JsonUtility.ToJson(request));
-                _bridge.StandardInput.Flush();
-                _bridge.StandardInput.Close();
+                WriteAndCloseEditorShutdownInput(bridge.StandardInput, JsonUtility.ToJson(request));
             }
             catch
             {
-                // Editor teardown is bounded; closing stdin also asks the Node bridge to stop owned children.
+                // Teardown is best effort; neither Stop nor EOF confirms child exit here.
+            }
+        }
+
+        private static void WriteAndCloseEditorShutdownInput(TextWriter input, string message)
+        {
+            try
+            {
+                input.WriteLine(message);
+                input.Flush();
+            }
+            finally
+            {
+                // Request cooperative shutdown via EOF even if writing or flushing failed.
+                input.Close();
             }
         }
     }
