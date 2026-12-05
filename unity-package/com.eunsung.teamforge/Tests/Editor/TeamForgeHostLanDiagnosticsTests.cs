@@ -290,12 +290,23 @@ namespace EunSung.TeamForge.Tests
                     await CompleteWithin(started.Task);
                     if (dispose) session.Dispose(); else session.Cancel();
                     Assert.That(session.IsChecking, Is.False);
-                    Assert.That(session.Result, Is.Null);
+                    var result = session.Result;
+                    if (dispose) Assert.That(result, Is.Null);
+                    else
+                    {
+                        Assert.That(result.Code, Is.EqualTo("cancelled"));
+                        Assert.That(result.Profile, Is.EqualTo(TeamForgeHostLanProfile.Unknown));
+                    }
                     release.Set();
                     await CompleteWithin(finished.Task);
                     Assert.That(session.Poll(), Is.False);
-                    Assert.That(session.Result, Is.Null);
+                    Assert.That(session.Result, Is.SameAs(result));
                     if (dispose) Assert.That(session.BeginCheck(), Is.False);
+                    else
+                    {
+                        session.UpdateTarget(null);
+                        Assert.That(session.Result, Is.Null);
+                    }
                 }
                 finally { release.Set(); session.Dispose(); }
             }

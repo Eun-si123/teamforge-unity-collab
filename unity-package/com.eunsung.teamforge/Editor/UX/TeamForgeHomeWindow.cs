@@ -404,15 +404,10 @@ namespace EunSung.TeamForge
             };
             var hostAddressError = new HelpBox(string.Empty, HelpBoxMessageType.Error);
             hostAddressError.style.display = DisplayStyle.None;
-            hostAddressField.RegisterValueChangedCallback(evt =>
+            RegisterDelayedConfigurationEdit(hostAddressField, () => settings.ServerAddress, value =>
             {
-                if (!CanEditConnectionConfiguration())
-                {
-                    hostAddressField.SetValueWithoutNotify(settings.ServerAddress);
-                    return;
-                }
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.ServerAddress = evt.newValue ?? string.Empty;
+                settings.ServerAddress = value;
                 settings.SaveSettings();
                 if (TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out _, out var addressError))
                 {
@@ -513,15 +508,10 @@ namespace EunSung.TeamForge
                     "Stored only in this Project's UserSettings. Join codes never include this value.",
                     "이 프로젝트의 UserSettings에만 저장됩니다. 초대 코드에는 이 값이 절대 포함되지 않습니다."),
             };
-            token.RegisterValueChangedCallback(evt =>
+            RegisterDelayedConfigurationEdit(token, () => settings.AuthenticationToken, value =>
             {
-                if (!CanEditConnectionConfiguration())
-                {
-                    token.SetValueWithoutNotify(settings.AuthenticationToken);
-                    return;
-                }
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.AuthenticationToken = evt.newValue ?? string.Empty;
+                settings.AuthenticationToken = value;
                 settings.SaveSettings();
                 RefreshDoctorNow();
             });
@@ -1601,6 +1591,26 @@ namespace EunSung.TeamForge
             });
         }
 
+        private static void RegisterDelayedConfigurationEdit(
+            TextField field, Func<string> savedValue, Action<string> commit)
+        {
+            field.RegisterValueChangedCallback(evt =>
+                ApplyDelayedConfigurationEdit(field, savedValue, commit, evt.newValue));
+        }
+
+        internal static void ApplyDelayedConfigurationEdit(
+            TextField field, Func<string> savedValue, Action<string> commit, string pendingValue)
+        {
+            // UI Toolkit may deliver a delayed value after the field's last
+            // enabled refresh, when Host or reconnect already owns the settings.
+            if (!CanEditConnectionConfiguration())
+            {
+                field.SetValueWithoutNotify(savedValue() ?? string.Empty);
+                return;
+            }
+            commit(pendingValue ?? string.Empty);
+        }
+
         private void AddDelayedTextField(
             VisualElement parent,
             string label,
@@ -1609,15 +1619,10 @@ namespace EunSung.TeamForge
             string tooltip)
         {
             var field = new TextField(label) { value = getter(), isDelayed = true, tooltip = tooltip };
-            field.RegisterValueChangedCallback(evt =>
+            RegisterDelayedConfigurationEdit(field, getter, value =>
             {
-                if (!CanEditConnectionConfiguration())
-                {
-                    field.SetValueWithoutNotify(getter() ?? string.Empty);
-                    return;
-                }
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                setter(evt.newValue ?? string.Empty);
+                setter(value);
                 TeamForgeConnectionService.Settings.SaveSettings();
             });
             TrackConfigurationField(field, getter);

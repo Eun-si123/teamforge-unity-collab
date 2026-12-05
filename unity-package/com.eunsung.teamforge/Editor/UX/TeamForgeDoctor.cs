@@ -31,6 +31,7 @@ namespace EunSung.TeamForge
 
     public static class TeamForgeDoctor
     {
+        private const string ProjectPathCheckName = "Project path";
         public static List<TeamForgeDoctorResult> Run()
         {
             var results = new List<TeamForgeDoctorResult>();
@@ -40,7 +41,7 @@ namespace EunSung.TeamForge
             CheckSceneBaseline(results);
             CheckConnectionSettings(results);
             CheckAuthentication(results);
-            CheckProjectPath(results);
+            results.Add(CaptureProjectPath(Application.dataPath));
             var connectionState = TeamForgeConnectionService.State;
             var transferExpected = TeamForgeProjectService.InvitationRequiresSidecarSignatureVerification;
             CheckConnection(results, connectionState, transferExpected);
@@ -58,7 +59,11 @@ namespace EunSung.TeamForge
             builder.AppendLine($"TeamForge: {TeamForgeProjectContract.ProductVersion}");
             foreach (var result in results)
             {
-                builder.AppendLine($"[{result.Level}] {result.Name}: {result.Message}");
+                var message = result.Level == TeamForgeDoctorLevel.Pass &&
+                    string.Equals(result.Name, ProjectPathCheckName, StringComparison.Ordinal)
+                    ? "Verified; full path omitted."
+                    : result.Message;
+                builder.AppendLine($"[{result.Level}] {result.Name}: {message}");
             }
             return builder.ToString();
         }
@@ -245,29 +250,34 @@ namespace EunSung.TeamForge
                     : "No token configured for a non-loopback server."));
         }
 
-        private static void CheckProjectPath(List<TeamForgeDoctorResult> results)
+        internal static TeamForgeDoctorResult CaptureProjectPath(string assetsPath)
         {
             string root;
             try
             {
-                root = Path.GetFullPath(Directory.GetCurrentDirectory());
+                root = Directory.GetParent(assetsPath)?.FullName;
             }
             catch (Exception exception)
             {
-                results.Add(new TeamForgeDoctorResult(
-                    "Project path",
+                return new TeamForgeDoctorResult(
+                    ProjectPathCheckName,
                     TeamForgeDoctorLevel.Fail,
-                    $"Could not resolve Project path ({exception.GetType().Name})."));
-                return;
+                    $"Could not resolve Project path ({exception.GetType().Name}).");
+            }
+
+            if (string.IsNullOrEmpty(root))
+            {
+                return new TeamForgeDoctorResult(
+                    ProjectPathCheckName, TeamForgeDoctorLevel.Fail, "Could not resolve Project path from the Editor Assets folder.");
             }
 
             var level = root.Length >= 120 ? TeamForgeDoctorLevel.Warning : TeamForgeDoctorLevel.Pass;
-            results.Add(new TeamForgeDoctorResult(
-                "Project path",
+            return new TeamForgeDoctorResult(
+                ProjectPathCheckName,
                 level,
                 level == TeamForgeDoctorLevel.Warning
                     ? $"{root.Length} chars · a shorter Windows path is safer for managed copies/PackageCache."
-                    : root));
+                    : root);
         }
 
         private static void CheckConnection(List<TeamForgeDoctorResult> results,
