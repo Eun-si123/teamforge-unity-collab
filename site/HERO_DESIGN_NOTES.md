@@ -298,3 +298,21 @@ the same number of times. No translation changed. `homepage-hero.js` keeps its
 - Real browser: 1440 light and dark, 390 dark, 1024 Korean dark, 1440 Arabic
   (RTL); demo moved and locked states; the capture mid-approach and settled;
   no horizontal overflow at any of those widths.
+
+## 2026-12-05 (revision 4) — take over the hero
+
+This follow-up starts from the published revision-3 draft. The hero retains its
+illustration label and autoplay choreography, with direct Cube movement on the
+stage plus a native range input for keyboards. Moving the object pauses the
+choreography and updates both illustrated X readouts; Play returns control to
+the scene. The collaboration illustration is not actual Unity.
+
+The actual Unity evidence video keeps its landscape original, controls, and
+no-script fallback. At narrow widths it uses a square reframe of the same
+398-frame recording, with both Editors still present. The muted recording loops
+when the reader reaches it; native pause and reduced-motion preference take
+precedence. The cube mark and two collaborator colors are independent of the
+site-wide link and focus colors.
+
+The two new control strings are translated in the existing 20 homepage locale
+manifests. No locale lifecycle, shared navigation, or product scope changed.

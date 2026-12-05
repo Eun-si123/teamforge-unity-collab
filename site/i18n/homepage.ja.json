@@ -5,7 +5,7 @@
   "htmlLang": "ja",
   "path": "ja/",
   "reviewedSources": {
-    "site/index.html": "8e00ac59f67166ff1cdbc13281478cc3da1da9c0",
+    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
@@ -377,6 +377,14 @@
     {
       "source": "data-play-label=\"Play the scene\"",
       "target": "data-play-label=\"シーンを再生\""
+    },
+    {
+      "source": ">Drag the Cube or use the position slider.<",
+      "target": ">Cube をドラッグするか、位置スライダーで動かしてください。<"
+    },
+    {
+      "source": "aria-label=\"Cube position\"",
+      "target": "aria-label=\"Cube の位置\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

@@ -55,6 +55,26 @@ test('the live Scene can be paused, and its control is announced in the page lan
   assert.match(read('site/homepage-hero.js'), /setAttribute\('aria-label'/);
 });
 
+test('the hero offers a keyboard position control outside the decorative canvases', () => {
+  assert.match(src, /<div class="stage-controls" data-hero-controls hidden>/);
+  assert.match(src, /<input[^>]+data-hero-position[^>]+type="range"[^>]+aria-label="Cube position"/);
+  const script = read('site/homepage-hero.js');
+  assert.match(script, /stage\.addEventListener\('pointerdown'/);
+  assert.match(script, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(script, /'pointercancel', 'lostpointercapture'/);
+  assert.match(read('site/homepage.css'), /touch-action:pan-y/);
+});
+
+test('the capture retains native controls and an unmodified no-script landscape source', () => {
+  assert.match(src, /<video data-teamforge-proof-video[^>]+controls[^>]+muted[^>]+playsinline/);
+  assert.match(src, /<source src="assets\/teamforge-demo\.webm"/);
+  assert.match(src, /<source src="assets\/teamforge-demo\.mp4"/);
+  for (const suffix of ['.webm', '.mp4', '-poster.jpg']) {
+    assert.ok(existsSync('site/assets/teamforge-demo-stacked' + suffix));
+  }
+  assert.match(read('site/homepage.css'), /video\[data-cut="stacked"\][^}]+aspect-ratio:1 \/ 1/);
+});
+
 test('the install path is the hero\'s primary action, with demo and docs beside it', () => {
   const actions = src.slice(src.indexOf('<div class="actions">'), src.indexOf('</div>', src.indexOf('<div class="actions">')));
   assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/source\/">Get started<\/a>/);
@@ -64,8 +84,8 @@ test('the install path is the hero\'s primary action, with demo and docs beside 
 });
 
 test('homepage has one canonical stylesheet and one versioned hero script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-studio3"/);
-  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio2"/);
+  assert.match(src, /href="homepage\.css\?v=20261205-studio4"/);
+  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio4"/);
   assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
@@ -145,7 +165,8 @@ test('all published homepage translations have reviewed source and first-class r
 });
 
 test('every new hero string is translated in every published locale', () => {
-  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"'];
+  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"',
+    '>Drag the Cube or use the position slider.<','aria-label="Cube position"'];
   for (const locale of registry.locales.filter(loc => loc.publish !== false)) {
     if (locale.code === registry.defaultLocale) continue;
     const manifest = JSON.parse(read(locale.homepageManifest));
@@ -186,7 +207,7 @@ test('homepage uses a graphite studio surface with one restrained accent', () =>
   assert.doesNotMatch(css, /box-shadow:\s*\d+px\s+\d+px\s+0/);
   // Two collaborator identities, and the Unity gizmo axes, are the only
   // product-meaning colours beyond the accent.
-  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#e0b27c/);
+  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#ffb780/);
 });
 
 test('the homepage follows the reading pages\' light/dark choice instead of forcing one', () => {
@@ -222,7 +243,7 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
 
 test('hero typography is sentence case with a clear scale, not a poster template', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /header\.hero h1 \{[^}]*font:600 clamp\(34px,3\.9vw,52px\)\/1\.03/);
+  assert.match(css, /header\.hero h1 \{[^}]*font:650 clamp\(34px,4\.05vw,56px\)\/1\.04/);
   assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
   assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
   assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(27px,3\.1vw,40px\)/);
@@ -232,10 +253,11 @@ test('hero typography is sentence case with a clear scale, not a poster template
   assert.match(css, /\.site-home \.hero \.lead \{[^}]*font:400 16px\/1\.66/);
   // Korean headlines must break at word boundaries even though the shared
   // heading rule allows anywhere-breaks for long Latin words.
-  assert.match(css, /header\.hero h1:lang\(ko\) \{word-break:keep-all\}/);
+  assert.match(css, /:is\(header\.hero h1, main h2\):lang\(ko\) \{word-break:keep-all/);
   assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
   assert.doesNotMatch(css, /--tfc-head/);
-  assert.doesNotMatch(css, /clip-path/);
+  assert.doesNotMatch(css.match(/header\.hero h1 \{[^}]*\}/)[0], /clip-path/);
+  assert.match(css, /\.brand::before \{[^}]*clip-path:polygon/);
 });
 
 test('the recorded capture gets the full column and the demo card is plain', () => {
@@ -248,8 +270,8 @@ test('the recorded capture gets the full column and the demo card is plain', () 
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-studio3/);
-  assert.match(src, /homepage-hero\.js\?v=20261205-studio2/);
+  assert.match(src, /homepage\.css\?v=20261205-studio4/);
+  assert.match(src, /homepage-hero\.js\?v=20261205-studio4/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
       locale.code !== registry.defaultLocale)
