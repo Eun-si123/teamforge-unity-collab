@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using UnityEngine;
 using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
@@ -40,7 +41,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), scenePath));
+            var fullPath = ResolveProjectScenePath(scenePath);
             if (!File.Exists(fullPath))
             {
                 error = "The active Scene file is missing on disk.";
@@ -106,7 +107,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), expectedPath));
+            var fullPath = ResolveProjectScenePath(expectedPath);
             if (!File.Exists(fullPath))
             {
                 error =
@@ -225,7 +226,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), expectedPath));
+            var fullPath = ResolveProjectScenePath(expectedPath);
             if (!File.Exists(fullPath))
             {
                 error = $"The cloned Project is missing the host Scene baseline file ({expectedPath}).";
@@ -341,6 +342,13 @@ namespace EunSung.TeamForge
         private static string ToHex(byte[] bytes)
         {
             return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        internal static string ResolveProjectScenePath(string scenePath)
+        {
+            // AssetDatabase resolves scene paths against the open Unity project, not the process directory.
+            var projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            return Path.GetFullPath(Path.Combine(projectRoot, scenePath));
         }
 
         private static string NormalizeAssetPath(string path)

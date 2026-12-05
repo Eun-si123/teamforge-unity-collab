@@ -355,17 +355,25 @@ internal static class BridgeClientTests
             Writes++;
             if (!blockFlush)
             {
-                Entered.TrySetResult();
-                await Task.Delay(System.Threading.Timeout.Infinite, token);
+                await InterruptOnCancellationAsync(token);
             }
         }
         public override async Task FlushAsync(CancellationToken token)
         {
             if (blockFlush)
             {
-                Entered.TrySetResult();
-                await Task.Delay(System.Threading.Timeout.Infinite, token);
+                await InterruptOnCancellationAsync(token);
             }
+        }
+
+        private async Task InterruptOnCancellationAsync(CancellationToken token)
+        {
+            // Exercise inline write/flush cancellation, which may finish before
+            // the request's own cancellation registration is invoked.
+            var interrupted = new TaskCompletionSource();
+            using var registration = token.Register(() => interrupted.TrySetCanceled(token));
+            Entered.TrySetResult();
+            await interrupted.Task;
         }
     }
 

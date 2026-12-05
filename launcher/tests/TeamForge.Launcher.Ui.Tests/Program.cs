@@ -94,6 +94,7 @@ internal static class Program
             ("late runtime verification cannot start a child after close", () => ShutdownTests.CloseDuringVerification(Pump)),
             ("close during startup health is handled without becoming ready", () => ShutdownTests.CloseDuringHealth(Pump)),
             ("healthy startup still reaches the ready UI", () => ShutdownTests.HealthyStartup(Pump)),
+            ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
             ("healthy preview publishes once and suppresses duplicate input", () => PreviewTests.Healthy(Pump)),
             ("current inspection validation publishes its recovery project", () => PreviewTests.CurrentValidation(Pump)),

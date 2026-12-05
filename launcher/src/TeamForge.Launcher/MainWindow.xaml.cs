@@ -136,7 +136,13 @@ public partial class MainWindow : Window
             return;
         }
         if (_closing) return;
-        var runtimeVersion = ReadString(health, "productVersion") ?? "unknown";
+        if (!RuntimeHealthContract.IsReady(health, "0.5.1"))
+        {
+            SetFailure("TeamForge's bundled runtime did not report ready.", "runtime_protocol_error",
+                "The bundled Guest bridge health reply did not match the Launcher contract.");
+            return;
+        }
+        var runtimeVersion = health.GetProperty("productVersion").GetString()!;
         _diagnosticContext = _diagnosticContext with
         {
             PackagedRuntimeVersion = runtimeVersion,
