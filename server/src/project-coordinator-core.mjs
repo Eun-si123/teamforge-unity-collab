@@ -143,7 +143,8 @@ export class ProjectCoordinatorCore {
 
   // Realtime write admission for a connection that announced itself as a
   // Project peer. An Editor told project_sync_required because its announced
-  // signed Baseline is older than (or differs from) the published one must not
+  // signed Baseline is not the current published one (including a newer
+  // version retained after rollback) must not
   // keep committing realtime edits against it (#652). Connections that never
   // announced a peer (legacy standalone realtime) are unaffected.
   realtimeWriteBlockReason(connection) {
@@ -151,7 +152,7 @@ export class ProjectCoordinatorCore {
     const baseline = this.projects.get(connection.projectId)?.baseline;
     if (!peer || !baseline) return "";
     const reason = projectSyncReason(peer, baseline);
-    return reason === "baseline_outdated" || reason === "manifest_mismatch" ? reason : "";
+    return ["baseline_outdated", "baseline_not_published", "manifest_mismatch"].includes(reason) ? reason : "";
   }
 
   dispatch(command) {

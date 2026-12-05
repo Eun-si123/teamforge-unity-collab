@@ -2,6 +2,12 @@ using System.Text;
 using System.Text.Json;
 using TeamForge.Launcher.Core;
 
+if (args is ["--host-recovery-fixture", var recoveryMode])
+{
+    Environment.ExitCode = await HostRecoveryTests.RunChildAsync(recoveryMode);
+    return;
+}
+
 if (args is ["--bridge-fixture", var bridgeMode])
 {
     Environment.ExitCode = await BridgeClientTests.RunChildAsync(bridgeMode);
@@ -59,6 +65,15 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("Unity version probe bounds stdout and stderr bytes while the child is alive", VersionProbeTests.OutputBudgetAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
+    ("M5 Host recovery rejects changed scope, invalid roster and forged permission", HostRecoveryTests.ReviewAsync),
+    ("M5 Host recovery owned process handles EOF, nonzero result and cancellation", HostRecoveryTests.ProcessAsync),
+    ("M5 Host recovery runtime pins and argument boundaries", HostRecoveryTests.RuntimeAsync),
+    ("M5 enrollment copies only exact public fields and validates Project/key binding", TestParticipantEnrollmentAsync),
+    ("M5 transition inspection accepts only scoped non-authoritative requests and observations", TestTransitionInspectionAsync),
+    ("M5 recovery selection review binds Host scope, exact observation and fenced result", TestRecoverySelectionReviewAsync),
+    ("M5 signed receipt review rejects mismatched scope and private output", TestReconciliationReceiptReviewAsync),
+    ("M5 retained version review rejects forged scope and permissions", TestRetainedVersionReviewAsync),
+    ("M5 separate recovery copy binds exact review and local output location", TestRecoveryCopyReviewAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
@@ -1355,6 +1370,361 @@ static void Throws<TException>(Action action) where TException : Exception
     throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
 }
 
+static Task TestParticipantEnrollmentAsync()
+{
+    var project = Guid.NewGuid().ToString("D");
+    var der = Convert.FromHexString("302A300506032B6570032100" + new string('1', 64));
+    var keyId = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(der));
+    var envelope = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["projectUuid"] = project, ["ownerKeyId"] = new string('a', 64),
+        ["participantId"] = keyId, ["keyId"] = keyId, ["publicKey"] = Convert.ToBase64String(der),
+        ["hostApprovalRequired"] = true,
+    };
+    var valid = JsonSerializer.SerializeToElement(envelope);
+    using var copied = JsonDocument.Parse(ParticipantEnrollment.ValidateAndSerialize(valid, project));
+    Equal(keyId, copied.RootElement.GetProperty("keyId").GetString());
+    True(!copied.RootElement.TryGetProperty("privateKey", out _));
+    foreach (var pair in new Dictionary<string, object?>
+    {
+        ["privateKey"] = "do-not-copy", ["hostApprovalRequired"] = false, ["schemaVersion"] = "1",
+        ["projectUuid"] = Guid.NewGuid().ToString("D"), ["participantId"] = "other",
+        ["keyId"] = new string('b', 64), ["ownerKeyId"] = keyId, ["publicKey"] = "not-a-key"
+    })
+    {
+        var invalid = new Dictionary<string, object?>(envelope) { [pair.Key] = pair.Value };
+        Throws<InvalidDataException>(() => ParticipantEnrollment.ValidateAndSerialize(JsonSerializer.SerializeToElement(invalid), project));
+    }
+    var recovery = RecoveryUx.Resolve("host_transition_recovery_required", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true, ActivePath = "previous",
+    });
+    True(recovery.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
+    return Task.CompletedTask;
+}
+
+static Task TestTransitionInspectionAsync()
+{
+    var requestFields = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["projectId"] = "shared-project",
+        ["projectUuid"] = Guid.NewGuid().ToString("D"), ["transitionId"] = Guid.NewGuid().ToString("D"),
+        ["previousDescriptorHash"] = new string('a', 64), ["candidateDescriptorHash"] = new string('b', 64),
+    };
+    var request = TransitionInspectionRequest.Parse(JsonSerializer.Serialize(requestFields));
+    Equal("shared-project", request.ProjectId);
+    Equal("local-projects", request.BridgeFields("local-projects", "local-state")["managedRoot"]);
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["managedRoot"] = "/unexpected", ["accessCode"] = "secret",
+        ["schemaVersion"] = "1", ["projectId"] = "bad\nproject",
+        ["projectUuid"] = Guid.NewGuid().ToString("D").ToUpperInvariant(),
+        ["transitionId"] = "invalid", ["previousDescriptorHash"] = new string('b', 64),
+    })
+    {
+        var invalid = new Dictionary<string, object?>(requestFields) { [change.Key] = change.Value };
+        Throws<InvalidDataException>(() => TransitionInspectionRequest.Parse(JsonSerializer.Serialize(invalid)));
+    }
+    var raw = JsonSerializer.Serialize(requestFields);
+    Throws<InvalidDataException>(() => TransitionInspectionRequest.Parse(raw[..^1] + ",\"projectId\":\"duplicate\"}"));
+    Throws<InvalidDataException>(() => TransitionInspectionRequest.Parse(new string('x', 4097)));
+    var report = new Dictionary<string, object?>(requestFields)
+    {
+        ["status"] = "guest_saved_manifest_differs", ["editorResumePermitted"] = false,
+        ["automaticActivationPermitted"] = false, ["automaticRollbackPermitted"] = false,
+        ["unsavedEditorStateVerified"] = false, ["activeSide"] = "previous",
+        ["activeDescriptorHash"] = request.PreviousDescriptorHash, ["activeBaselineRevision"] = 1,
+        ["trustState"] = "match",
+    };
+    TransitionInspectionPresentation Present(Dictionary<string, object?> fields) =>
+        TransitionInspectionPresentation.FromResponse(JsonSerializer.SerializeToElement(fields), request);
+    var dirty = Present(report);
+    True(dirty.Summary.Contains("Preserve local work", StringComparison.Ordinal));
+    True(dirty.Summary.Contains("Unsaved Unity edits were not verified", StringComparison.Ordinal));
+    using var copied = JsonDocument.Parse(dirty.PublicReport);
+    True(!copied.RootElement.GetProperty("editorResumePermitted").GetBoolean());
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["editorResumePermitted"] = true, ["automaticActivationPermitted"] = true,
+        ["automaticRollbackPermitted"] = true, ["unsavedEditorStateVerified"] = true,
+        ["transitionId"] = Guid.NewGuid().ToString("D"), ["activeSide"] = "candidate",
+        ["activeBaselineRevision"] = 0, ["activeDescriptorHash"] = new string('c', 64),
+        ["trustState"] = "mismatch", ["localPath"] = "must-not-copy", ["status"] = "unknown",
+    })
+    {
+        var invalid = new Dictionary<string, object?>(report) { [change.Key] = change.Value };
+        Throws<InvalidDataException>(() => Present(invalid));
+    }
+    report["status"] = "guest_trust_review_required";
+    foreach (var trust in new[] { "missing", "invalid", "mismatch", "owner_conflict" })
+    {
+        report["trustState"] = trust;
+        True(Present(report).Summary.Contains("Local trust", StringComparison.Ordinal));
+    }
+    var absent = new Dictionary<string, object?>(requestFields)
+    {
+        ["status"] = "guest_project_missing", ["editorResumePermitted"] = false,
+        ["automaticActivationPermitted"] = false, ["automaticRollbackPermitted"] = false,
+        ["unsavedEditorStateVerified"] = false,
+    };
+    True(Present(absent).Summary.Contains("not in the selected", StringComparison.Ordinal));
+    return Task.CompletedTask;
+}
+
+static Task TestRecoveryCopyReviewAsync()
+{
+    var request = new TransitionInspectionRequest("project", Guid.NewGuid().ToString("D"),
+        Guid.NewGuid().ToString("D"), new string('a', 64), new string('b', 64));
+    var fields = new Dictionary<string, object?>
+    {
+        ["transitionId"] = request.TransitionId, ["projectUuid"] = request.ProjectUuid,
+        ["targetSide"] = "previous", ["targetDescriptorHash"] = request.PreviousDescriptorHash,
+        ["observedActiveDescriptorHash"] = request.CandidateDescriptorHash, ["targetRevision"] = 1,
+        ["totalFiles"] = 12, ["totalBytes"] = 3456,
+        ["originalSavedState"] = "guest_saved_manifest_differs", ["originalPreserved"] = true,
+        ["unsavedEditorStateVerified"] = false, ["copiesSignedBaselineOnly"] = true, ["editorResumePermitted"] = false,
+    };
+    RecoveryCopyReview Review(Dictionary<string, object?> review) => RecoveryCopyReview.FromResponse(
+        JsonSerializer.SerializeToElement(new { status = "guest_recovery_copy_review", review }), request, "previous");
+    var valid = Review(fields);
+    True(valid.Summary.Contains("not local or unsaved edits", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["targetSide"] = "candidate", ["targetDescriptorHash"] = request.CandidateDescriptorHash,
+        ["observedActiveDescriptorHash"] = new string('c',64), ["transitionId"] = "other",
+        ["totalFiles"] = -1, ["totalBytes"] = long.MaxValue, ["targetRevision"] = 0,
+        ["originalPreserved"] = false, ["unsavedEditorStateVerified"] = true,
+        ["editorResumePermitted"] = true, ["copiesSignedBaselineOnly"] = false,
+        ["originalSavedState"] = "unknown", ["privatePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Review(new Dictionary<string, object?>(fields) { [change.Key] = change.Value }));
+    var parent = Path.Combine(Path.GetTempPath(), "tf-copy-review-" + Guid.NewGuid().ToString("N"));
+    var root = Path.Combine(parent, "teamforge-recovery-test");
+    Directory.CreateDirectory(root);
+    try
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["status"] = "guest_recovery_copy_created", ["recoveryRoot"] = root,
+            ["review"] = fields, ["originalPreserved"] = true, ["editorResumePermitted"] = false,
+        };
+        string Describe(Dictionary<string, object?> values) => valid.DescribeResult(JsonSerializer.SerializeToElement(values), parent);
+        True(Describe(result).Contains("copy created", StringComparison.Ordinal));
+        result["status"] = "guest_recovery_copy_incomplete";
+        True(Describe(result).Contains("incomplete", StringComparison.Ordinal));
+        foreach (var change in new Dictionary<string, object?>
+        {
+            ["recoveryRoot"] = parent, ["editorResumePermitted"] = true, ["originalPreserved"] = false,
+            ["review"] = new Dictionary<string, object?>(fields) { ["targetRevision"] = 2 },
+            ["activePath"] = "unexpected",
+        })
+            Throws<InvalidDataException>(() => Describe(new Dictionary<string, object?>(result) { [change.Key] = change.Value }));
+        True(Describe(new() { ["status"] = "guest_recovery_copy_review_changed", ["editorResumePermitted"] = false })
+            .Contains("No copy was created", StringComparison.Ordinal));
+    }
+    finally { Directory.Delete(parent, recursive: true); }
+    return Task.CompletedTask;
+}
+
+static Task TestRetainedVersionReviewAsync()
+{
+    var request = new TransitionInspectionRequest("project", Guid.NewGuid().ToString("D"),
+        Guid.NewGuid().ToString("D"), new string('a', 64), new string('b', 64));
+    var review = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_transition_rebind",
+        ["projectId"] = request.ProjectId, ["projectUuid"] = request.ProjectUuid,
+        ["transitionId"] = request.TransitionId, ["previousDescriptorHash"] = request.PreviousDescriptorHash,
+        ["candidateDescriptorHash"] = request.CandidateDescriptorHash,
+        ["targetSide"] = "previous", ["fromDescriptorHash"] = request.CandidateDescriptorHash,
+        ["targetDescriptorHash"] = request.PreviousDescriptorHash, ["targetRevision"] = 1,
+        ["retainedSavedTreesMatch"] = true, ["editorResumePermitted"] = false,
+    };
+    var response = new Dictionary<string, object?>
+    {
+        ["status"] = "guest_transition_rebind_review", ["transitionId"] = request.TransitionId,
+        ["targetDescriptorHash"] = request.PreviousDescriptorHash, ["review"] = review,
+        ["editorResumePermitted"] = false, ["automaticActivationPermitted"] = false,
+        ["automaticRollbackPermitted"] = false, ["unsavedEditorStateVerified"] = false,
+    };
+    RetainedVersionReview Parse(Dictionary<string, object?> fields) =>
+        RetainedVersionReview.FromResponse(JsonSerializer.SerializeToElement(fields), request, "previous");
+    True(Parse(response).Summary.Contains("No version was switched", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["status"] = "guest_transition_rebound", ["transitionId"] = "other",
+        ["targetDescriptorHash"] = request.CandidateDescriptorHash,
+        ["editorResumePermitted"] = true, ["automaticActivationPermitted"] = true,
+        ["automaticRollbackPermitted"] = true, ["unsavedEditorStateVerified"] = true,
+        ["activePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(response) { [change.Key] = change.Value }));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 2, ["kind"] = "other", ["projectId"] = "other", ["projectUuid"] = "other",
+        ["transitionId"] = "other", ["previousDescriptorHash"] = request.CandidateDescriptorHash,
+        ["candidateDescriptorHash"] = request.PreviousDescriptorHash,
+        ["targetSide"] = "candidate", ["fromDescriptorHash"] = new string('c', 64),
+        ["targetDescriptorHash"] = request.CandidateDescriptorHash, ["targetRevision"] = 0,
+        ["retainedSavedTreesMatch"] = false, ["editorResumePermitted"] = true, ["privatePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(response) { ["review"] = new Dictionary<string, object?>(review) { [change.Key] = change.Value } }));
+    foreach (var key in response.Keys)
+    {
+        var missing = new Dictionary<string, object?>(response);
+        missing.Remove(key);
+        Throws<InvalidDataException>(() => Parse(missing));
+    }
+    return Task.CompletedTask;
+}
+
+static Task TestReconciliationReceiptReviewAsync()
+{
+    var uuid = Guid.NewGuid().ToString("D");
+    var transition = Guid.NewGuid().ToString("D");
+    var round = Guid.NewGuid().ToString("D");
+    var key = new string('c', 64);
+    var previous = new string('a', 64);
+    var candidate = new string('b', 64);
+    var signature = Convert.ToBase64String(new byte[64]);
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+    var body = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-v1",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition,
+        ["previousDescriptorHash"] = previous, ["candidateDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = candidate, ["targetBaselineRevision"] = 2,
+        ["sqliteStage"] = "sqlite_committed", ["journalHash"] = new string('d', 64),
+        ["hostPointerHash"] = new string('e', 64), ["ownerKeyId"] = new string('1', 64),
+        ["publisherKeyId"] = new string('2', 64), ["roundId"] = round, ["nonce"] = new string('3', 64),
+        ["issuedAtUnixMs"] = expiry - 180000, ["expiresAtUnixMs"] = expiry,
+        ["participants"] = new[] { new { participantId = key, keyId = key, publicKey = "test-public-key" } },
+    };
+    string Challenge(Dictionary<string, object?> fields) =>
+        JsonSerializer.Serialize(new { body = fields, ownerPublicKey = "test-owner-key", signature });
+    var request = ReconciliationReceiptRequest.Parse(Challenge(body));
+    Throws<InvalidDataException>(() => ReconciliationReceiptRequest.Parse(Challenge(new(body) { ["localPath"] = "secret" })));
+    Throws<InvalidDataException>(() => ReconciliationReceiptRequest.Parse(Challenge(new(body) { ["participants"] =
+        new[] { new { participantId = key, keyId = key, publicKey = "test", privateKey = "secret" } } })));
+    var review = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_reconciliation_receipt_review",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition, ["roundId"] = round,
+        ["roundHash"] = new string('4', 64), ["participantId"] = key, ["keyId"] = key,
+        ["ownerKeyId"] = body["ownerKeyId"], ["publisherKeyId"] = body["publisherKeyId"],
+        ["targetDescriptorHash"] = candidate, ["targetBaselineRevision"] = 2,
+        ["sqliteStage"] = "sqlite_committed", ["expiresAtUnixMs"] = expiry,
+        ["savedManifestMatches"] = true, ["unsavedEditorStateVerified"] = false, ["editorResumePermitted"] = false,
+    };
+    ReconciliationReceiptReview Review(Dictionary<string, object?> fields) =>
+        ReconciliationReceiptReview.FromResponse(JsonSerializer.SerializeToElement(new
+            { status = "guest_transition_receipt_review", review = fields, editorResumePermitted = false }), request);
+    var parsed = Review(review);
+    True(parsed.Summary.Contains("does not switch versions", StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["roundId"] = "other", ["roundHash"] = "bad", ["participantId"] = "other", ["keyId"] = new string('5',64),
+        ["targetDescriptorHash"] = previous, ["targetBaselineRevision"] = 1, ["sqliteStage"] = "sqlite_rolled_back",
+        ["expiresAtUnixMs"] = expiry + 1, ["savedManifestMatches"] = false,
+        ["unsavedEditorStateVerified"] = true, ["editorResumePermitted"] = true, ["privateKey"] = "secret",
+    })
+        Throws<InvalidDataException>(() => Review(new(review) { [change.Key] = change.Value }));
+    var receipt = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-receipt-v1",
+        ["roundHash"] = review["roundHash"], ["participantId"] = key, ["keyId"] = key,
+        ["activeDescriptorHash"] = candidate, ["activeBaselineRevision"] = 2,
+        ["savedManifestMatches"] = true, ["signature"] = signature,
+    };
+    string Receipt(Dictionary<string, object?> fields) => parsed.ValidateAndSerializeReceipt(
+        JsonSerializer.SerializeToElement(new { status = "guest_transition_receipt_signed", receipt = fields, editorResumePermitted = false }));
+    True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(receipt), JsonSerializer.Deserialize<JsonElement>(Receipt(receipt))));
+    foreach (var change in new Dictionary<string, object?>
+    {
+        ["roundHash"] = new string('5',64), ["participantId"] = "other", ["keyId"] = new string('5',64),
+        ["activeDescriptorHash"] = previous, ["activeBaselineRevision"] = 1, ["savedManifestMatches"] = false,
+        ["signature"] = "bad", ["privateKey"] = "secret", ["activePath"] = "secret",
+    })
+        Throws<InvalidDataException>(() => Receipt(new(receipt) { [change.Key] = change.Value }));
+    return Task.CompletedTask;
+}
+
+static Task TestRecoverySelectionReviewAsync()
+{
+    var uuid = Guid.NewGuid().ToString("D");
+    var transition = Guid.NewGuid().ToString("D");
+    var round = Guid.NewGuid().ToString("D");
+    var previous = new string('a',64);
+    var candidate = new string('b',64);
+    var participant = new string('c',64);
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+    var body = new Dictionary<string, object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "teamforge-guest-reconciliation-v1",
+        ["projectId"] = "project", ["projectUuid"] = uuid, ["transitionId"] = transition,
+        ["previousDescriptorHash"] = previous, ["candidateDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = previous, ["targetBaselineRevision"] = 1,
+        ["sqliteStage"] = "sqlite_rolled_back", ["journalHash"] = new string('d',64),
+        ["hostPointerHash"] = new string('e',64), ["ownerKeyId"] = new string('1',64),
+        ["publisherKeyId"] = new string('2',64), ["roundId"] = round, ["nonce"] = new string('3',64),
+        ["issuedAtUnixMs"] = expiry-180000, ["expiresAtUnixMs"] = expiry,
+        ["participants"] = new[] { new { participantId = participant, keyId = participant, publicKey = "test-key" } },
+    };
+    var request = ReconciliationReceiptRequest.Parse(JsonSerializer.Serialize(new
+        { body, ownerPublicKey = "test-owner", signature = Convert.ToBase64String(new byte[64]) }));
+    var review = new Dictionary<string,object?>
+    {
+        ["schemaVersion"] = 1, ["kind"] = "guest_transition_rebind", ["projectId"] = "project",
+        ["projectUuid"] = uuid, ["transitionId"] = transition, ["previousDescriptorHash"] = previous,
+        ["candidateDescriptorHash"] = candidate, ["targetSide"] = "previous", ["fromDescriptorHash"] = candidate,
+        ["targetDescriptorHash"] = previous, ["targetRevision"] = 1, ["retainedSavedTreesMatch"] = true,
+        ["editorResumePermitted"] = false, ["selectionObservationHash"] = new string('4',64),
+        ["roundId"] = round, ["participantId"] = participant, ["expiresAtUnixMs"] = expiry,
+        ["challengeHash"] = new string('5',64), ["requiresCurrentHostDecisionAttestation"] = true,
+        ["requiresAllWritersStoppedAttestation"] = true,
+    };
+    var envelope = new Dictionary<string,object?>
+    {
+        ["status"] = "guest_transition_selection_review", ["transitionId"] = transition,
+        ["targetDescriptorHash"] = previous, ["editorResumePermitted"] = false,
+        ["automaticActivationPermitted"] = false, ["automaticRollbackPermitted"] = false,
+        ["unsavedEditorStateVerified"] = false,
+    };
+    RecoverySelectionReview Parse(Dictionary<string,object?> fields) => RecoverySelectionReview.FromResponse(
+        JsonSerializer.SerializeToElement(new Dictionary<string,object?>(envelope){["review"] = fields}), request);
+    var parsed = Parse(review);
+    True(parsed.Summary.Contains("revoked",StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string,object?>
+    {
+        ["roundId"] = "other", ["targetSide"] = "candidate", ["targetDescriptorHash"] = candidate,
+        ["fromDescriptorHash"] = new string('6',64), ["targetRevision"] = 2, ["participantId"] = new string('7',64),
+        ["expiresAtUnixMs"] = expiry+1, ["selectionObservationHash"] = "bad", ["challengeHash"] = "bad",
+        ["requiresCurrentHostDecisionAttestation"] = false, ["requiresAllWritersStoppedAttestation"] = false,
+        ["editorResumePermitted"] = true, ["retainedSavedTreesMatch"] = false, ["activePath"] = "unexpected",
+    })
+        Throws<InvalidDataException>(() => Parse(new(review){[change.Key] = change.Value}));
+    var result = new Dictionary<string,object?>(envelope)
+    {
+        ["status"] = "guest_transition_rebound", ["pointerChanged"] = true,
+        ["replayed"] = false, ["selectedBaselineRevision"] = 1,
+    };
+    string Result(Dictionary<string,object?> fields) => parsed.ValidateResult(JsonSerializer.SerializeToElement(fields));
+    True(Result(result).Contains("Keep Unity closed",StringComparison.Ordinal));
+    foreach (var change in new Dictionary<string,object?>
+    {
+        ["targetDescriptorHash"] = candidate, ["transitionId"] = "other", ["editorResumePermitted"] = true,
+        ["automaticActivationPermitted"] = true, ["automaticRollbackPermitted"] = true,
+        ["unsavedEditorStateVerified"] = true, ["pointerChanged"] = false, ["replayed"] = true,
+        ["selectedBaselineRevision"] = 2, ["activePath"] = "unexpected", ["status"] = "guest_ready",
+    })
+        Throws<InvalidDataException>(() => Result(new(result){[change.Key] = change.Value}));
+    True(Result(new(envelope){["status"] = "guest_transition_selection_review_changed"}).Contains("Review again",StringComparison.Ordinal));
+    var already = Parse(new(review){["fromDescriptorHash"] = previous});
+    True(already.ValidateResult(JsonSerializer.SerializeToElement(new Dictionary<string,object?>(envelope)
+        {["status"] = "guest_transition_already_selected", ["pointerChanged"] = false})).Contains("Keep Unity closed",StringComparison.Ordinal));
+    return Task.CompletedTask;
+}
+
 sealed class RuntimeFixture : IAsyncDisposable
 {
     private RuntimeFixture(string baseDirectory, string runtimeRoot, string bridgePath, RuntimeTrustPins pins)
@@ -1370,7 +1740,7 @@ sealed class RuntimeFixture : IAsyncDisposable
     public string BridgePath { get; }
     public RuntimeTrustPins Pins { get; }
 
-    public static async Task<RuntimeFixture> CreateAsync()
+    public static async Task<RuntimeFixture> CreateAsync(bool includeHostRecovery = false)
     {
         var baseDirectory = Path.Combine(Path.GetTempPath(), "teamforge-launcher-runtime-tests", Guid.NewGuid().ToString("N"));
         var runtimeRoot = Path.Combine(baseDirectory, "Runtime");
@@ -1384,18 +1754,25 @@ sealed class RuntimeFixture : IAsyncDisposable
         await File.WriteAllTextAsync(loader, "export {};\n");
         var nodeHash = await PathSafety.Sha256FileAsync(node);
         var bridgeHash = await PathSafety.Sha256FileAsync(bridge);
+        var files = new List<object>
+        {
+            new { path = "platforms/win-x64/node.exe", size = new FileInfo(node).Length, sha256 = nodeHash },
+            new { path = "backend/project-peer/src/guest-orchestrator-cli.mjs", size = new FileInfo(bridge).Length, sha256 = bridgeHash },
+        };
+        if (includeHostRecovery)
+        {
+            var worker = Path.Combine(runtimeRoot, "backend", "server", "src", "host-recovery-cli.mjs");
+            Directory.CreateDirectory(Path.GetDirectoryName(worker)!);
+            await File.WriteAllTextAsync(worker, "export {};\n");
+            files.Add(new { path = "backend/server/src/host-recovery-cli.mjs", size = new FileInfo(worker).Length,
+                sha256 = await PathSafety.Sha256FileAsync(worker) });
+        }
         var manifest = new
         {
-            schemaVersion = 1,
-            productVersion = "0.5.1",
-            backendContractVersion = 1,
+            schemaVersion = 1, productVersion = "0.5.1", backendContractVersion = 1,
             guestBridgeRelativePath = "backend/project-peer/src/guest-orchestrator-cli.mjs",
             platforms = new[] { new { id = "win-x64", os = "win32", architecture = "x64", executable = "platforms/win-x64/node.exe", sha256 = nodeHash } },
-            files = new object[]
-            {
-                new { path = "platforms/win-x64/node.exe", size = new FileInfo(node).Length, sha256 = nodeHash },
-                new { path = "backend/project-peer/src/guest-orchestrator-cli.mjs", size = new FileInfo(bridge).Length, sha256 = bridgeHash },
-            },
+            files,
         };
         var manifestPath = Path.Combine(runtimeRoot, "runtime-manifest.json");
         await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifest));

@@ -13,6 +13,7 @@ import { calculateManifestHash, validateManifest } from "../src/manifest.mjs";
 import { LEGACY_TRANSFER_DEFAULTS } from "../src/policy-profile.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { writePublicationMetadata } from "../src/publication-metadata.mjs";
+import { HOST_RECOVERY_FENCE_NAME } from "../src/published-pointer-lock.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 async function draftFixture(t) {
@@ -139,6 +140,23 @@ test("retry rebuilds a torn draft and retains the earlier bytes without approvin
     assert.equal(await readFile(path.join(path.dirname(destination), entry), "utf8"), torn);
   }
   assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+});
+
+test("a pending Host transition preserves torn draft metadata until recovery finishes", async (t) => {
+  const f = await draftFixture(t);
+  const fence = path.join(f.engine.metadataRoot(f.draft.project.projectUuid), HOST_RECOVERY_FENCE_NAME);
+  const interrupted = '{"unfinished":';
+  await writeFile(f.manifestPath, interrupted);
+  await writeFile(fence, interrupted, { flag: "wx" });
+
+  await assert.rejects(f.prepare(), { code: "host_transition_recovery_required" });
+  assert.equal(await readFile(f.manifestPath, "utf8"), interrupted);
+  assert.equal(await readFile(fence, "utf8"), interrupted);
+  assert.equal(await f.engine.publishedBaseline(f.draft.project.projectUuid), null);
+
+  await rm(fence);
+  assert.equal((await f.prepare()).manifest.manifestHash, f.draft.manifest.manifestHash);
+  assert.deepEqual(JSON.parse(await readFile(f.manifestPath, "utf8")), f.draft.manifest);
 });
 
 test("unverified draft evidence without an Owner key prevents creating a replacement Owner (#660)", async (t) => {
@@ -274,4 +292,21 @@ test("concurrent same-hash metadata writers install the same immutable bytes (#6
     assert.deepEqual(await readdir(path.dirname(destination)), [path.basename(destination)]);
   }
   assert.equal((await f.prepare()).descriptor.descriptorHash, f.draft.descriptor.descriptorHash);
+});
+
+test("descriptor-specific saved metadata budget is preserved alongside the shared transfer limit", async t=>{
+  const root=await temporaryRoot();t.after(()=>cleanup(root));
+  const target=path.join(root,"descriptor.json");
+  const maximumBytes=256*1024;
+  const empty=Buffer.byteLength(JSON.stringify({label:""},null,2)+"\n");
+  const exact={label:"x".repeat(maximumBytes-empty)};
+  await writePublicationMetadata(target,exact,{maximumBytes});
+  const before=await readFile(target,"utf8");
+  assert.equal(Buffer.byteLength(before),maximumBytes);
+  await assert.rejects(writePublicationMetadata(target,{label:exact.label+"x"},{maximumBytes}),
+    {code:"stored_metadata_size_limit"});
+  assert.equal(await readFile(target,"utf8"),before);
+  await writeFile(target,before+" ");
+  await assert.rejects(writePublicationMetadata(target,exact,{maximumBytes}),{code:"stored_metadata_size_limit"});
+  assert.equal(await readFile(target,"utf8"),before+" ");
 });

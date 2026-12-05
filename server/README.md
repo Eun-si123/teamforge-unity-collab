@@ -658,3 +658,45 @@ the Session. See
 for the remaining authority, identity and reconciliation prerequisites, and
 [Unity's GlobalObjectId reference](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/GlobalObjectId.html)
 for the native identity format.
+
+### Local Host recovery operator (M5 integration candidate)
+
+When a durable signed transition remains unresolved, normal Coordinator
+startup refuses to listen. Save and close Unity and stop all other project
+writers. Do not remove recovery markers or recreate the database. The
+Host recovery operator uses the normal Host-managed folder and its existing
+`.teamforge/sessions.sqlite`, never a newly initialized database.
+
+From a verified source checkout:
+```powershell
+node server/src/host-recovery-cli.mjs inspect "<absolute Host managed folder>"
+node server/src/host-recovery-cli.mjs inspect "<absolute Host managed folder>" --guest-request "<transition UUID>"
+node server/src/host-recovery-cli.mjs reconcile "<absolute Host managed folder>" "<transition UUID>" --all-writers-stopped
+```
+
+For a future verified Windows package containing this worker, use its
+bundled Node and the same operator arguments (replace the placeholders):
+```powershell
+$runtime = "<absolute path to TeamForge Runtime~>"
+$managed = "<absolute Host managed folder>"
+& "$runtime/platforms/win-x64/node.exe" "$runtime/backend/server/src/host-recovery-cli.mjs" inspect $managed
+```
+
+The first command is read-only; the second exports the exact public Guest
+inspection request. Reconciliation issues a fresh public Host challenge,
+then waits for an explicitly confirmed complete receipt bundle on standard
+input. Share only the challenge and receipts, not private keys or the DB.
+The Guest can review/select the retained version and issue a signed receipt
+using the recovery commands in Guest Launcher. Host confirms the exact
+round and complete roster; it must also attest that competing writers are
+stopped. Those attestations are not independent process-state proof. Empty
+input declines. An expired round requires a new challenge and receipts.
+A failed or interrupted finalization requires inspecting the durable
+journal/archive and recovery marker before retrying.
+
+See [the operator walkthrough](../docs/work-state/M5_OFFLINE_RECONCILIATION_OPERATORS_2026-12-02.md)
+for the confirmation JSON contract. The Host operator is a local CLI, not
+automatic repair or a graphical Host workflow. No output permits automatic
+Editor resume. Obtain a fresh verified invite after recovery and reconnect
+normally. This source feature is not a claim about previously released
+packages or physical two-Editor acceptance.

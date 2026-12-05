@@ -143,6 +143,26 @@ Recovery must not bypass:
 - staging and immutable activation;
 - final Unity handoff validation.
 
+### Prepare a retained M5 candidate offline
+
+Use the verified Runtime's bundled Node and `backend/project-peer/src/guest-transition-candidate-cli.mjs`.
+In a source checkout, the same entry point is `project-peer/src/guest-transition-candidate-cli.mjs`.
+The Host uses the approved previous Descriptor hash and the exact next signed candidate's
+Descriptor and Manifest hashes. The bundle folder must be a new folder outside the managed
+Project root. Pass absolute paths.
+
+```text
+node project-peer/src/guest-transition-candidate-cli.mjs export <host-managed-root> <new-bundle-folder> <project-id> <project-uuid> <previous-descriptor-hash> <candidate-descriptor-hash> <candidate-manifest-hash>
+node project-peer/src/guest-transition-candidate-cli.mjs stage <guest-managed-root> <launcher-state-root> <bundle-folder> <previous-descriptor-hash> <candidate-descriptor-hash>
+```
+
+Copy the bundle folder to the Guest and confirm the two Descriptor hashes with the Host.
+Staging uses the Guest's existing Publisher pin and reuses verified cached chunks. It retains
+the candidate for later signed transition review and preserves the current selection, trust,
+and saved work. Use a new folder after an interrupted export. Retry with the same bundle and
+hashes after interrupted staging. The offline content audit supports up to 256 MiB, 32,768 files,
+and 65,536 chunks.
+
 ## Coordinator lifecycle
 
 Overlapping `CoordinatorClient.connect()` calls share one handshake. A reconnect

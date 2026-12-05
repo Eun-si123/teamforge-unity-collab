@@ -4,6 +4,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  mkdtemp,
   open,
   readFile,
   readdir,
@@ -21,8 +22,12 @@ import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
+import { writeJsonAtomic as writePersistentJsonAtomic, syncMetadataDirectory } from "./persistent-metadata.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
 import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
+import { auditRetainedSavedProject, fitsOfflineCandidateBudget } from "./signed-candidate-content-audit.mjs";
+import { assertPublicationMetadataFits, writePublicationMetadata } from "./publication-metadata.mjs";
+import { STORED_DESCRIPTOR_MAX_BYTES } from "./stored-metadata-reader.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -332,6 +337,13 @@ export class ManagedProjectStore {
       }
       throw error;
     }
+    return this.validateRetainedActive(pointer);
+  }
+
+  // Validate an already materialized content-bound directory without changing
+  // current.json. Offline transition recovery shares the normal Active checks.
+  // A successful read is not authority to activate or resume an Editor.
+  async validateRetainedActive(pointer) {
     if (!pointer || typeof pointer !== "object" || Array.isArray(pointer) ||
         JSON.stringify(Object.keys(pointer).sort()) !== JSON.stringify([...CURRENT_POINTER_KEYS].sort()) ||
         pointer.schemaVersion !== 1 || pointer.projectUuid !== this.projectUuid ||
@@ -525,6 +537,80 @@ export class ManagedProjectStore {
     }
   }
 
+  // Install a content-bound retained directory without publishing or writing
+  // current.json. Existing directories are read-only exact retries here.
+  async retainOfflineCandidate({ descriptor, manifest, expectedCurrent, verifyBeforeRetain, signal }) {
+    if (!expectedCurrent || typeof verifyBeforeRetain !== "function") {
+      fail("offline_candidate_conflict", "An exact previous Active and established Guest trust are required.");
+    }
+    validateDescriptor(descriptor, { expectedProjectUuid: this.projectUuid,
+      expectedManifestHash: manifest.manifestHash, trustedOwnerKeyId: expectedCurrent.descriptor.ownerKeyId });
+    validateManifest(manifest, { expectedProjectUuid: this.projectUuid, expectedManifestHash: descriptor.manifestHash });
+    if (descriptor.baselineRevision !== expectedCurrent.baselineRevision + 1 ||
+        manifest.baselineRevision !== descriptor.baselineRevision) {
+      fail("offline_candidate_conflict", "The candidate must be the exact next Baseline.");
+    }
+    assertPublicationMetadataFits({ manifest, descriptor });
+    if (!fitsOfflineCandidateBudget(manifest)) {
+      fail("offline_candidate_resource_limit", "The candidate exceeds the offline recovery audit budget.");
+    }
+    const activeName = `${descriptor.baselineRevision}-${descriptor.manifestHash.slice(0, 12)}`;
+    const activePath = path.join(this.activeRoot, activeName);
+    const verifySelection = async () => {
+      throwIfDownloadCancelled(signal);
+      await verifyBeforeRetain();
+      assertReviewedCurrent(expectedCurrent, await this.current());
+      throwIfDownloadCancelled(signal);
+    };
+    await assertNoRedirectedDirectorySegments(this.metadataRoot);
+    return withProcessBoundLock(this.activationLockPath, async () => {
+      await verifySelection();
+      await assertNoRedirectedDirectorySegments(this.activeRoot);
+      if (await exists(activePath)) {
+        const retained = await this.validateRetainedActive({
+          schemaVersion: 1, projectUuid: this.projectUuid, baselineRevision: descriptor.baselineRevision,
+          descriptorHash: descriptor.descriptorHash, manifestHash: descriptor.manifestHash,
+          publisherKeyId: descriptor.publisherKeyId, activeRelativePath: `active/${activeName}`,
+          activatedAtUnixMs: 1,
+        });
+        if (await auditRetainedSavedProject(retained, { signal }) !== "verified") {
+          fail("offline_candidate_conflict", "A retained candidate has different saved files. Preserve it for review.");
+        }
+        await verifySelection();
+        await syncMetadataDirectory(this.activeRoot);
+        return { alreadyRetained: true };
+      }
+
+      await assertNoRedirectedDirectorySegments(this.stagingRoot);
+      await mkdir(this.stagingRoot, { recursive: true });
+      await assertNoRedirectedDirectorySegments(this.stagingRoot);
+      const temporary = await mkdtemp(path.join(this.stagingRoot, "candidate-"));
+      const stagedProject = path.join(temporary, "project");
+      let failed = false;
+      try {
+        await this.#materialize(stagedProject, manifest, signal);
+        await this.#verifyUnityProject(stagedProject, descriptor, manifest);
+        await assertTeamForgePackageCompatible(stagedProject);
+        await writeUnityProjectDescriptor({ projectRoot: stagedProject, baselineDescriptor: descriptor, expectedDigest: null });
+        await writePublicationMetadata(path.join(this.metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
+        await writePublicationMetadata(path.join(this.metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`),
+          descriptor, { maximumBytes: STORED_DESCRIPTOR_MAX_BYTES });
+        await verifySelection();
+        await assertNoRedirectedDirectorySegments(this.activeRoot);
+        if (await exists(activePath)) refuseOrphanActive();
+        throwIfDownloadCancelled(signal);
+        await rename(stagedProject, activePath);
+        await syncMetadataDirectory(this.activeRoot);
+        return { alreadyRetained: false };
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        await rm(temporary, { recursive: true, force: true }).catch(error => { if (!failed) throw error; });
+      }
+    }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
+  }
+
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined,
     onActivationCommitStart = undefined, onActivationProgress = undefined, requireLaunchableProject = false }) {
@@ -581,6 +667,7 @@ export class ManagedProjectStore {
       manifestHash: descriptor.manifestHash,
       sourcePeers,
     });
+    let activationCommitStarted = false;
     let committedActivation;
     try {
       const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal, onActivationProgress);
@@ -666,7 +753,7 @@ export class ManagedProjectStore {
             const previous = lockedCurrent === null ? null : Object.fromEntries(
               CURRENT_POINTER_KEYS.map((key) => [key, lockedCurrent[key]]),
             );
-            await writeJsonAtomic(intentPath, {
+            await writePersistentJsonAtomic(intentPath, {
               schemaVersion: 1,
               downloadId,
               rootIdentity,
@@ -675,7 +762,7 @@ export class ManagedProjectStore {
               manifestHash: descriptor.manifestHash,
               baselineRevision: descriptor.baselineRevision,
               ...(restoredAssetFolders ? { restoredAssetFolders: true } : {}),
-            }, { flush: true });
+            });
           }
           if (await exists(activePath)) refuseOrphanActive();
         }
@@ -694,8 +781,11 @@ export class ManagedProjectStore {
         throwIfDownloadCancelled(signal);
         verifyActivationPublication?.();
         onActivationCommitStart?.();
+        activationCommitStarted = true;
         if (!orphan) await rename(stagedProjectPath, activePath);
-        await writeJsonAtomic(this.currentPath, pointer);
+        // The Active directory entry must be durable before we expose its pointer.
+        await syncMetadataDirectory(this.activeRoot);
+        await writePersistentJsonAtomic(this.currentPath, pointer);
         const warnings = [];
         committedActivation = { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
         await rm(intentPath, { force: true }).catch(() => warnings.push("activation_intent_cleanup_failed"));
@@ -713,11 +803,18 @@ export class ManagedProjectStore {
         (committedActivation.warnings ??= []).push("activation_lock_cleanup_failed");
         return committedActivation;
       }
-      await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Rejected, {
-        downloadId,
-        code: error.code ?? "activation_failed",
-        message: error.message,
-      }).catch(() => {});
+      // The new Active directory and/or current.json may already exist, even
+      // when an OS flush fails after the rename. Never call this a rolled-back
+      // Rejected download: retain Activating + explicit recoveryRequired until
+      // the caller verifies the actual approved pointer and Active bytes.
+      const recoveryRequired = activationCommitStarted || error.code === "metadata_durability_unconfirmed";
+      await this.#writeStatus(stagingPath,
+        recoveryRequired ? DOWNLOAD_STATES.Activating : DOWNLOAD_STATES.Rejected, {
+          downloadId,
+          code: error.code ?? "activation_failed",
+          message: error.message,
+          ...(recoveryRequired ? {recoveryRequired:true} : {}),
+        }).catch(() => {});
       if (error instanceof TeamForgePeerError) {
         error.details = { ...(error.details ?? {}), stagingPath };
       }

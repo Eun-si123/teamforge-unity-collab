@@ -1,19 +1,28 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { ComponentCollaboration, componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
+import {executeOfflineTransitionPlan,finishOfflineCandidateSelection,cancelOfflineUncommittedTransition} from "../src/project-transition-offline-execute.mjs";
+import {readPublishedBaseline} from "../../project-peer/src/stored-publication.mjs";
 import { DurableSessionRuntime } from "../src/durable-session-runtime.mjs";
+import { ProjectTransitionQuiescence } from "../src/project-transition-quiescence.mjs";
+import { planSignedCheckpointTransition } from "../src/project-transition-checkpoint-plan.mjs";
 import { hierarchyOperationFingerprint } from "../src/hierarchy-model.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
+import {signPausedGuestChallenge} from "../../project-peer/src/paused-guest-challenge.mjs";
+import { generateIdentity, signText } from "../../project-peer/src/identity.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
+import { CoordinatorClient } from "../../project-peer/src/coordinator-client.mjs";
+import { assertNoPendingHostRecovery, HOST_RECOVERY_FENCE_NAME, withPublishedPointerLock } from "../../project-peer/src/published-pointer-lock.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
 const sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -202,14 +211,18 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   }
   await startServer();
   const clients = [];
+  const offlineStores=[];
   t.after(async () => {
+    for(const store of offlineStores) store.close();
     await Promise.all(clients.map(client => client.close()));
     await server.stop();
     await cleanup(root);
   });
   const f = {
     get server() { return server; },
+    get address() { return address; },
     publication, store, databasePath,
+    ownOfflineStore(store){offlineStores.push(store);return store;},
     async restart() {
       await Promise.all(clients.map(client => client.close()));
       await server.stop();
@@ -225,17 +238,21 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
       await Promise.all(clients.map(client => client.close()));
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
-        presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery } = {}) {
+        presence = true, transform = true, property = true, projectTransfer = true,
+        sessionId = "m3-wire-session", expected = "hello_ack",
+        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery,
+        editPause = false, guestProof = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
       client.ack = await client.request(envelope("hello", {
         projectId, sessionId, userId, userName: userId, userColor: "#AABBCC",
         supportsPresence: presence, supportsTransformSync: transform, supportsHierarchySync: hierarchy,
-        supportsProjectTransfer: true, supportsComponentPropertySync: property,
+        supportsProjectTransfer: projectTransfer, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
+        ...(editPause ? { supportsProjectEditPause: true } : {}),
+        ...(guestProof ? { supportsGuestTransitionProof: true } : {}),
         ...(renameRecovery !== undefined ? { supportsHierarchyRenameRecovery: renameRecovery } : {}),
         ...(reparentRecovery !== undefined ? { supportsHierarchyReparentRecovery: reparentRecovery } : {}),
         ...(siblingRecovery !== undefined ? { supportsHierarchySiblingRecovery: siblingRecovery } : {}),
@@ -388,6 +405,65 @@ async function create(f,client,snapshot,overrides={}) {
   assert.equal(applied.changedObjects.find(row=>row.objectId===message.objectId)?.primitiveTemplate,message.primitiveTemplate);
   return {message,applied,topology,collider:catalog[0]};
 }
+
+test("M3 native middle-root create, atomic Delete and new-ID Undo compensation shift only exact signed siblings",async t=>{
+  const {f,a,initial}=await setup(t);
+  const reader=await f.connect("native-middle-root-reader");
+  const original=await reader.next(message=>message.type==="hierarchy_snapshot");
+  const roots=original.objects.filter(row=>!row.parentObjectId)
+    .sort((left,right)=>left.siblingIndex-right.siblingIndex);
+  assert.ok(roots.length>=2,"The baseline must prove actual sibling shifts, not an empty Scene.");
+  for(let index=0;index<roots.length;index++) assert.equal(roots[index].siblingIndex,index);
+
+  // Unity's ordinary GameObject creation or Undo may insert at index zero.
+  // The existing signed M3 create already supports that; the Editor is now
+  // required to verify the same exact shifted roots on its receipt.
+  const cube=await create(f,a,initial,{siblingIndex:0,name:"Restored native Cube"});
+  const created=cube.applied.changedObjects.find(row=>row.objectId===cube.message.objectId);
+  assert.equal(created.siblingIndex,0);
+  assert.equal(created.hierarchyRevision,cube.applied.serverRevision);
+  assert.equal(created.createdRevision,cube.applied.serverRevision);
+  assert.equal(cube.applied.changedObjects.length,roots.length+1);
+  for(const old of roots){
+    const shifted=cube.applied.changedObjects.find(row=>row.objectId===old.objectId);
+    assert.ok(shifted,`Old root ${old.objectId} must be included exactly once.`);
+    assert.equal(shifted.siblingIndex,old.siblingIndex+1);
+    assert.equal(shifted.hierarchyRevision,cube.applied.serverRevision);
+    assert.equal(shifted.createdRevision,old.createdRevision);
+    assert.equal(shifted.name,old.name);
+    assert.equal(shifted.parentObjectId,old.parentObjectId);
+    assert.deepEqual(shifted.localPosition,old.localPosition);
+    assert.deepEqual(shifted.localRotation,old.localRotation);
+    assert.deepEqual(shifted.localScale,old.localScale);
+  }
+  assert.equal(cube.topology.components.length,initial.components.length+1);
+  assert.ok(cube.topology.components.some(row=>row.componentId===cube.collider.componentId));
+
+  await f.lock(a,cube.message.objectId);
+  const erased=await a.request(deletion(a,cube.topology,cube.message.objectId));
+  assert.equal(erased.type,"hierarchy_applied",JSON.stringify(erased));
+  assert.deepEqual(erased.deletedObjectIds,[cube.message.objectId]);
+  const removed=await topologyAfter(a,erased);
+  assert.equal(removed.components.length,initial.components.length);
+  assert.ok(removed.tombstones.some(row=>row.componentId===cube.collider.componentId));
+  for(const old of roots){
+    const restored=erased.changedObjects.find(row=>row.objectId===old.objectId);
+    assert.ok(restored);
+    assert.equal(restored.siblingIndex,old.siblingIndex);
+    assert.equal(restored.createdRevision,old.createdRevision);
+  }
+
+  // A local Unity Undo after remote commit is a NEW authorized M3 create,
+  // never a reuse of the retired ID or the previous Collider identity.
+  const compensated=await create(f,a,removed,{siblingIndex:0,name:"Undo restored Cube as new shared primitive"});
+  assert.notEqual(compensated.message.objectId,cube.message.objectId);
+  assert.notEqual(compensated.collider.componentId,cube.collider.componentId);
+  assert.ok(compensated.topology.tombstones.some(row=>row.componentId===cube.collider.componentId));
+  const after=await f.snapshot(a,compensated.topology);
+  assert.equal(after.serverRevision,compensated.topology.serverRevision);
+  assert.equal(after.components.length,initial.components.length+1);
+  assert.ok(!after.components.some(row=>row.componentId===cube.collider.componentId));
+});
 
 test("M3 real WebSocket creates Cube and Sphere, moves/renames/edits exact Collider, late joins and atomically deletes without resurrection",async t=>{
   const {f,a,initial}=await setup(t);
@@ -640,6 +716,194 @@ test("M3 retired primitive owner IDs remain unavailable after bounded Hierarchy 
   assert.ok(!after.components.some(row=>row.objectId===cube.message.objectId));
 });
 
+test("M5 signed candidate server preflight is read-only, registered-member scoped and retains M4 state", async t => {
+  const { f, a, initial } = await setup(t, { empty: true, durable: true });
+  const cube = await create(f, a, initial);
+  await f.lock(a, cube.message.objectId);
+  let current = await f.snapshot(a, cube.topology);
+  const edit = f.set(current, cube.collider.componentId, "m_Center", { x: 2, y: 3, z: 4 });
+  assert.equal((await a.request(edit)).type, "component_property_applied");
+  current = await f.snapshot(a, current);
+  const original = { epoch:current.epoch, revision:current.serverRevision,
+    source:current.source, components:current.components, properties:current.properties };
+
+  // A second M4 Session is persisted without a Collider ledger. The old
+  // preflight incorrectly watched only Collider Sessions, missing all
+  // Transform/Hierarchy edits in this separately retained Session.
+  const otherM4Session = await f.connect("m4-saved-hierarchy-only", {sessionId:"m4-extra-session"});
+  const extraRevision = await f.bootstrap(otherM4Session);
+  assert.ok(Number.isSafeInteger(extraRevision));
+
+  const sourceRoot = f.publication.projectRoot;
+  const metadata = path.join(path.dirname(f.databasePath), "managed", projectUuid, "metadata");
+  const stage = async (file, content) => {
+    await mkdir(path.dirname(path.join(sourceRoot, file)), { recursive:true });
+    await writeFile(path.join(sourceRoot, file), content);
+    const { manifest } = await buildManifest({ projectRoot:sourceRoot, projectUuid,
+      baselineRevision:2, chunkSize:65536, store:f.store });
+    const descriptor = createDescriptor({ projectId, projectUuid, baselineRevision:2,
+      manifestHash:manifest.manifestHash, unityVersion:"6000.3.21f1",
+      ownerIdentity:f.publication.owner });
+    await writeFile(path.join(metadata, "manifests", manifest.manifestHash + ".json"), JSON.stringify(manifest));
+    await writeFile(path.join(metadata, "descriptors", descriptor.descriptorHash + ".json"), JSON.stringify(descriptor));
+    const { descriptorSchemaVersion:_schema, projectId:_project, ...wire } = descriptor;
+    return envelope("project_baseline_transition_preview", { userId:a.userId, ...wire });
+  };
+
+  const denied = await a.request(envelope("project_baseline_transition_preview", {
+    userId: a.userId, projectUuid, baselineRevision:2,
+  }));
+  assert.equal(denied.type, "error");
+  assert.equal(denied.code, "project_transition_invalid");
+
+  const ownerProposal = await stage("Assets/Imported/Character.fbx", "synthetic-asset-bytes");
+  const unknown = await a.request(ownerProposal);
+  assert.equal(unknown.type, "project_baseline_transition_preview", JSON.stringify(unknown));
+  assert.equal(unknown.currentBaselineRevision, 1);
+  assert.equal(unknown.candidateBaselineRevision, 2);
+  assert.equal(unknown.status, "source_reconciliation_required", "Missing Unity .meta is not a safe preflight.");
+  assert.equal(unknown.blockerCount, 1);
+  assert.equal(unknown.retainedComponentSessions, 1);
+  assert.equal(unknown.retainedRealtimeSessions, 2,
+    "Preflight must also cover the independent Hierarchy-only M4 Session.");
+  assert.equal(unknown.retainedDurableCheckpoints, 2);
+  assert.equal(unknown.commitPermitted, false);
+  assert.equal(unknown.durableCheckpointRequired, true);
+  assert.equal(unknown.peerRefreshRequired, true);
+  assert.equal(unknown.candidateStoredChunksVerified, true,
+    "Fully reconstructed signed candidate chunks and file hashes are now checked.");
+  assert.equal(unknown.candidateContentAuditStatus,"verified");
+  assert.ok(unknown.candidateVerifiedFileCount > 0);
+  assert.ok(unknown.candidateVerifiedChunkCount > 0);
+  assert.ok(unknown.candidateVerifiedByteCount > 0);
+  assert.equal(unknown.candidateMetadataAuditStatus, "verified");
+  assert.ok(unknown.auditedMetadataFiles >= 1);
+
+  const safeProposal = await stage("Assets/Imported/Character.fbx.meta",
+    "fileFormatVersion: 2\nguid: 12345678901234567890123456789012\n");
+  const sourcePreview = await a.request(safeProposal);
+  assert.equal(sourcePreview.type, "project_baseline_transition_preview", JSON.stringify(sourcePreview));
+  assert.equal(sourcePreview.status, "source_inputs_unchanged");
+  assert.equal(sourcePreview.blockerCount, 0);
+  assert.equal(sourcePreview.candidateMetadataAuditStatus, "verified");
+  assert.equal(sourcePreview.candidateContentAuditStatus,"verified");
+  assert.equal(sourcePreview.candidateStoredChunksVerified,true);
+  assert.equal(sourcePreview.duplicateGuidCount, 0);
+  assert.equal(sourcePreview.invalidGuidCount, 0);
+  assert.equal(sourcePreview.commitPermitted, false,
+    "Source preflight is NOT authorization for an M4 checkpoint transition.");
+
+  // Copy-pasted Unity .meta bytes on another imported file carry the exact
+  // same GUID. The server must not classify this as source-inputs unchanged.
+  await stage("Assets/Imported/Clone.fbx", "synthetic-cloned-asset-bytes");
+  const cloneWithDuplicateMeta = await stage("Assets/Imported/Clone.fbx.meta",
+    "fileFormatVersion: 2\nguid: 12345678901234567890123456789012\n");
+  const collision = await a.request(cloneWithDuplicateMeta);
+  assert.equal(collision.type, "project_baseline_transition_preview", JSON.stringify(collision));
+  assert.equal(collision.status, "source_reconciliation_required");
+  assert.equal(collision.identicalMetaCount, 2,
+    "Both newly introduced .meta paths share identical signed bytes.");
+  assert.ok(collision.blockerCount >= collision.identicalMetaCount);
+  assert.equal(collision.duplicateGuidCount, 2);
+  assert.equal(collision.invalidGuidCount, 0);
+  assert.equal(collision.commitPermitted, false);
+
+  const modifiedMetaSameGuid = await stage("Assets/Imported/Clone.fbx.meta",
+    "fileFormatVersion: 2\nlabels: []\nguid: 12345678901234567890123456789012\n");
+  const sameGuid = await a.request(modifiedMetaSameGuid);
+  assert.equal(sameGuid.type,"project_baseline_transition_preview",JSON.stringify(sameGuid));
+  assert.equal(sameGuid.status,"source_reconciliation_required");
+  assert.equal(sameGuid.identicalMetaCount,0,
+    "Different .meta bytes cannot be flagged by hash-only collision detection.");
+  assert.equal(sameGuid.duplicateGuidCount,2,
+    "Verified staged .meta content must still detect the duplicate GUID.");
+  assert.equal(sameGuid.commitPermitted,false);
+
+  const invalidMeta = await stage("Assets/Imported/Clone.fbx.meta",
+    "fileFormatVersion: 2\nguid: 00000000000000000000000000000000\n");
+  const invalid = await a.request(invalidMeta);
+  assert.equal(invalid.type,"project_baseline_transition_preview",JSON.stringify(invalid));
+  assert.equal(invalid.invalidGuidCount,1);
+  assert.equal(invalid.status,"source_reconciliation_required");
+
+  // Project Peer clients must be able to use the exact existing Coordinator
+  // transport without interpreting a preview as a successful Publish.
+  const coordinatorClient = new CoordinatorClient({
+    serverAddress:`http://127.0.0.1:${f.address.port}`,
+    realtimePath:f.address.wsPath.slice(1),
+    userId:"project-preflight-observer", userName:"Signed Project preflight",
+    projectId, sessionId:"m3-wire-session", timeoutMilliseconds:3000,
+  });
+  try {
+    const joined = await coordinatorClient.connect();
+    assert.equal(joined.baseline.baselineRevision, 1);
+    const exactPreview = await coordinatorClient.previewBaselineTransition(safeProposal);
+    assert.equal(exactPreview.status, "source_inputs_unchanged");
+    assert.equal(exactPreview.retainedRealtimeSessions, 2);
+    assert.equal(exactPreview.retainedDurableCheckpoints, 2);
+    assert.equal(exactPreview.candidateStoredChunksVerified,true);
+    assert.equal(exactPreview.commitPermitted, false);
+    assert.equal(coordinatorClient.snapshot.baseline.baselineRevision, 1,
+      "A read-only preview is never a new published Baseline.");
+  } finally { coordinatorClient.close(); }
+
+  const changedScene = await stage(scenePath, "synthetic changes to previously published Scene bytes");
+  const sceneReview = await a.request(changedScene);
+  assert.equal(sceneReview.type, "project_baseline_transition_preview", JSON.stringify(sceneReview));
+  assert.equal(sceneReview.status, "source_reconciliation_required");
+  assert.ok(sceneReview.sceneSourceChangeCount > 0);
+  assert.equal(sceneReview.commitPermitted, false);
+
+  const other = await f.connect("not-the-publisher");
+  const otherPreview = await other.request({ ...safeProposal, requestId:`other-${++sequence}`, userId:other.userId });
+  assert.equal(otherPreview.type, "project_baseline_transition_preview");
+  assert.equal(otherPreview.commitPermitted, false,
+    "A signed public descriptor can be replayed for read-only previews; it is never proof of Owner possession.");
+  const unregistered = await f.connect("not-a-project-member", {
+    projectTransfer:false, recovery:false, expected:"error",
+  });
+  assert.equal(unregistered.ack.code, "invalid_hello",
+    "A peer without durable Project Transfer cannot join the M4 Coordinator to inspect signed candidates.");
+  const badSignature = await a.request({ ...safeProposal, requestId:`forged-${++sequence}`,
+    descriptorHash:"f".repeat(64) });
+  assert.equal(badSignature.type, "error");
+  assert.equal(badSignature.code, "project_transition_invalid");
+  const damagedAssetBody = "broken-fbx-body-not-metadata";
+  const corruptedAssetCandidate = await stage("Assets/Imported/BrokenAsset.fbx",damagedAssetBody);
+  await writeFile(f.store.pathForHash(sha(Buffer.from(damagedAssetBody))),"corrupt staged non-metadata bytes");
+  const corruptedAssetResponse = await a.request(corruptedAssetCandidate);
+  assert.equal(corruptedAssetResponse.type,"error");
+  assert.equal(corruptedAssetResponse.code,"project_transition_source_unavailable",
+    "A signed but corrupted FBX body cannot be reported as fully chunk-verified.");
+
+  const damagedContent = "fileFormatVersion: 2\nguid: abcdefabcdefabcdefabcdefabcdefab\n";
+  const corruptedCandidate = await stage("Assets/Imported/Broken.fbx.meta", damagedContent);
+  await writeFile(f.store.pathForHash(sha(Buffer.from(damagedContent))),"corrupt stored content");
+  const corruptedResponse = await a.request(corruptedCandidate);
+  assert.equal(corruptedResponse.type,"error");
+  assert.equal(corruptedResponse.code,"project_transition_source_unavailable",
+    "Missing or corrupt staged .meta chunks fail instead of reporting verified GUIDs.");
+  const attemptedCommit = await a.request({ ...safeProposal,
+    type:"project_baseline_publish", requestId:`publish-${++sequence}` });
+  assert.equal(attemptedCommit.type, "error");
+  assert.equal(attemptedCommit.code, "durable_checkpoint_required");
+
+  const after = await f.snapshot(a, current);
+  assert.equal(after.serverRevision, original.revision);
+  assert.equal(after.epoch, original.epoch);
+  assert.deepEqual(after.source, original.source);
+  assert.deepEqual(after.components, original.components);
+  assert.deepEqual(after.properties, original.properties);
+  await f.restart();
+  const restored = await f.connect("editor-a");
+  const recovered = await f.join(restored, original.revision, { components:[], properties:[] });
+  assert.equal(recovered.type, "component_snapshot", JSON.stringify(recovered));
+  assert.equal(recovered.serverRevision, original.revision);
+  assert.deepEqual(recovered.components, original.components);
+  assert.deepEqual(recovered.properties, original.properties);
+  assert.deepEqual(recovered.source, original.source);
+});
+
 test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage, a new epoch and no old leases", async t => {
   const f = await fixture(t, { empty: true, durable: true });
   const oldEditor = await f.connect("legacy-editor", { recovery: false, expected: "error" });
@@ -660,6 +924,9 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   }));
   assertRefused(unsignedSeed, /durable_source_required/);
   assert.equal(await f.bootstrap(a), 0, "The first signed Hierarchy seed remains revision zero.");
+  // A separate retained Session without any Collider ledger must be rotated
+  // in the SAME startup SQLite transaction as the actively edited Session.
+  assert.equal(await f.bootstrap(otherSession), 0);
   const publishedBaseline = a.frames.find(frame => frame.type === "project_baseline_changed").baseline;
   assert.equal(publishedBaseline.publishedByUserId, a.userId);
   assert.equal(publishedBaseline.publishedByConnectionId, a.ack.connectionId);
@@ -690,11 +957,40 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   current = await f.snapshot(a, current);
   assert.equal(current.serverRevision, 3);
   assert.equal(f.server.activeLockCount, 1);
+
+  // M5 cannot replace this signed Scene source without a durable transition.
+  // A well-formed next-version Owner-signed descriptor still must NOT mutate
+  // the runtime revision, active Collider edits or the persisted checkpoint.
+  const { manifest: candidate } = await buildManifest({
+    projectRoot: f.publication.projectRoot, projectUuid, baselineRevision: 2,
+    chunkSize: 65536, store: f.publication.store,
+  });
+  const nextDescriptor = createDescriptor({
+    projectId, projectUuid, baselineRevision: 2, manifestHash: candidate.manifestHash,
+    unityVersion: "6000.3.21f1", ownerIdentity: f.publication.owner,
+  });
+  const { descriptorSchemaVersion: _version, projectId: _projectId, ...nextFields } = nextDescriptor;
+  const rejectedUpdate = await a.request(envelope("project_baseline_publish", {
+    userId: a.userId, ...nextFields,
+  }));
+  assert.equal(rejectedUpdate.type, "error", JSON.stringify(rejectedUpdate));
+  assert.equal(rejectedUpdate.code, "durable_checkpoint_required");
+  const afterRejectedUpdate = await f.snapshot(a, current);
+  assert.equal(afterRejectedUpdate.serverRevision, current.serverRevision);
+  assert.equal(afterRejectedUpdate.epoch, current.epoch);
+  assert.deepEqual(afterRejectedUpdate.source, current.source);
+  assert.deepEqual(afterRejectedUpdate.components, current.components);
+  assert.deepEqual(afterRejectedUpdate.properties, current.properties);
   await f.stop();
 
   const stored = openDurableSessionStore({ filePath: f.databasePath });
   const scope = { projectId, sessionId: "m3-wire-session", projectUuid };
   try {
+    const otherScope = {projectId,sessionId:"m4-distinct-session",projectUuid};
+    const otherSaved = stored.load(otherScope);
+    assert.equal(otherSaved.revision, 0);
+    assert.equal(otherSaved.epoch, otherSession.ack.authorityEpoch);
+    assert.equal(otherSaved.checkpoint.components, null);
     const record = stored.load(scope);
     assert.equal(record.revision, current.serverRevision);
     assert.equal(record.epoch, a.ack.authorityEpoch);
@@ -721,6 +1017,12 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   assert.equal(b.ack.durableSessionRecoveryEnabled, true);
   assert.equal(b.ack.durableSessionId, a.ack.durableSessionId);
   assert.notEqual(b.ack.authorityEpoch, a.ack.authorityEpoch);
+  const otherRecovered = await f.connect(otherSession.userId,{sessionId:"m4-distinct-session"});
+  assert.equal(otherRecovered.ack.durableSessionId,otherSession.ack.durableSessionId);
+  assert.notEqual(otherRecovered.ack.authorityEpoch,otherSession.ack.authorityEpoch);
+  assert.notEqual(otherRecovered.ack.authorityEpoch,b.ack.authorityEpoch);
+  const otherHierarchy = await otherRecovered.next(value=>value.type==="hierarchy_snapshot");
+  assert.equal(otherHierarchy.serverRevision,0);
   const restoredRegistry = await b.next(value => value.type === "project_registry_snapshot");
   assert.deepEqual(restoredRegistry.baseline, publishedBaseline,
     "The Editor requires the complete original publication record, including its historic attribution.");
@@ -1279,6 +1581,660 @@ test("M4 actual Coordinator SIGKILL retains a peer-confirmed Collider commit bef
   assert.equal(after.snapshotHash, snapshot.snapshotHash);
 });
 
+test("M4->M5 internal offline freeze rejects occupied signed Editors and prevents newly connected Editors until released",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("quiescence-editor");
+  await f.bootstrap(editor);
+  const before=await f.join(editor,0);
+  const created=await create(f,editor,before);
+  const priorRevision=created.topology.serverRevision;
+  const priorCollider=created.collider.componentId;
+  assert.deepEqual(f.server.tryBeginOfflineProjectFreeze(projectId),
+    {error:"project_transition_not_quiescent"},
+    "A still-connected Editor never counts as quiesced without its explicit ACK.");
+  await editor.close();
+  // Client-close delivery precedes the server's own cleanup callback on
+  // some loopback schedules. No operator may claim quiescence until the
+  // authoritative server actually observes the departed member.
+  for(let attempts=0; attempts<100 &&
+      (f.server.presenceMemberCount!==0 || f.server.connectionCount!==0);attempts++)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(f.server.presenceMemberCount,0);
+  assert.equal(f.server.connectionCount,0);
+  const unrelated=await openClient(`ws://127.0.0.1:${f.address.port}${f.address.wsPath}`);
+  t.after(()=>unrelated.close());
+  const unrelatedAck=await unrelated.request(envelope("hello",{
+    projectId:"second-independent-project",sessionId:"unrelated-session",userId:"observer-2",
+    userName:"unrelated-observer",userColor:"#AABBCC",
+    supportsPresence:true,supportsTransformSync:false,supportsHierarchySync:false,
+    supportsProjectTransfer:false,supportsComponentPropertySync:false,
+    supportsComponentStructureSync:false,supportsPrimitiveTemplateSync:false,
+  }));
+  assert.equal(unrelatedAck.type,"hello_ack",JSON.stringify(unrelatedAck));
+  assert.equal(f.server.connectionCount,1);
+  const frozen=f.server.tryBeginOfflineProjectFreeze(projectId);
+  assert.ok(frozen.ticket,JSON.stringify(frozen));
+  const duplicate=f.server.tryBeginOfflineProjectFreeze(projectId);
+  assert.deepEqual(duplicate,{error:"project_transition_already_frozen"});
+  assert.equal((await unrelated.request(envelope("ping",{clientTimestampUnixMs:Date.now()}))).type,"pong",
+    "Pausing one signed Project must not stop other Projects' heartbeats.");
+  const refused=await f.connect("late-unity-editor",{expected:"error"});
+  assert.equal(refused.ack.code,"project_transition_paused");
+  assert.equal(f.server.presenceMemberCount,1,
+    "Only the unrelated Project's previously accepted Presence member may remain.");
+  assert.equal(f.server.projectPeerCount,0);
+  // A replayable signed next Baseline is not sufficient. Only its current
+  // Publisher's key can satisfy a fresh transition-bound challenge.
+  const futureManifest=(await buildManifest({
+    projectRoot:f.publication.projectRoot,projectUuid,baselineRevision:2,
+    chunkSize:65536,store:f.publication.store})).manifest;
+  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:futureManifest.manifestHash,unityVersion:"6000.3.21f1",
+    ownerIdentity:f.publication.owner});
+  const challenge=f.server.issueOfflinePublisherChallenge(frozen.ticket,candidate);
+  assert.ok(challenge.challengeId && challenge.payload);
+  const receipt=f.server.verifyOfflinePublisherChallenge(frozen.ticket,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  assert.equal(receipt.verified,true,JSON.stringify(receipt));
+  assert.equal(f.server.isOfflinePublisherReceiptCurrent(frozen.ticket,receipt,candidate.descriptorHash),true);
+  assert.equal(f.server.isOfflinePublisherReceiptCurrent(frozen.ticket,{...receipt},candidate.descriptorHash),false);
+  assert.equal(f.server.isOfflinePublisherReceiptCurrent(frozen.ticket,receipt,f.publication.descriptor.descriptorHash),false);
+  assert.equal(f.server.releaseOfflineProjectFreeze({...frozen.ticket}),false);
+  assert.equal(f.server.releaseOfflineProjectFreeze(frozen.ticket),true);
+  assert.equal(f.server.isOfflinePublisherReceiptCurrent(frozen.ticket,receipt,candidate.descriptorHash),false,
+    "Releasing the internal freeze retires the one-use Publisher authority receipt.");
+  assert.equal(f.server.releaseOfflineProjectFreeze(frozen.ticket),false);
+  const active=await f.connect("late-unity-editor");
+  assert.equal(active.ack.type,"hello_ack");
+  // The freeze changed no saved M4 revision, signed source, or process epoch.
+  const registry=await active.next(value=>value.type==="project_registry_snapshot");
+  assert.equal(registry.type,"project_registry_snapshot");
+  assert.equal(f.server.projectRegistryCount,1);
+  assert.equal(active.ack.durableSessionId,editor.ack.durableSessionId,
+    "Releasing the freeze cannot re-seed or re-identify the retained Session lineage.");
+  const restored=await f.join(active,priorRevision,{components:[],properties:[]});
+  assert.equal(restored.type,"component_snapshot",JSON.stringify(restored));
+  assert.equal(restored.serverRevision,priorRevision);
+  assert.ok(restored.components.some(row=>row.componentId===priorCollider),
+    "A previously accepted native Cube and Collider must survive the complete freeze cycle.");
+  await f.lock(active,created.message.objectId);
+  const edited=await active.request(f.set(restored,priorCollider,"m_Center",{x:11,y:12,z:13}));
+  assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+  assert.equal(edited.serverRevision,priorRevision+1,
+    "After unfreezing, a new valid native edit must advance from the preserved revision.");
+});
+
+
+test("M4->M5 real two-Editor pause ACKs do not grant a commit, block native edits and allow safe cancel/reconnect",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("pause-editor-a",{editPause:true});
+  await f.bootstrap(a);
+  const b=await f.connect("pause-editor-b",{editPause:true});
+  await f.join(a,0);
+  await f.join(b,0);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  assert.equal(opened.expectedCount,2);
+  assert.equal(opened.commitPermitted,false);
+  const r1=await a.next(message=>message.type==="project_edit_pause_request");
+  const r2=await b.next(message=>message.type==="project_edit_pause_request");
+  assert.equal(r1.pauseId,r2.pauseId);
+  assert.equal(r1.descriptorHash,f.publication.descriptor.descriptorHash);
+  assert.equal(r1.serverRevision,r2.serverRevision);
+  const late=await f.connect("pause-late-editor",{editPause:true,expected:"error"});
+  assert.equal(late.ack.code,"project_transition_paused");
+  assert.equal(f.server.inspectOnlineProjectPause(projectId,opened.pauseId).expectedCount,2);
+  const blocked=await a.request(envelope("hierarchy_seed",{
+    userId:a.userId,sceneId,baseRevision:r1.serverRevision,
+    authorityEpoch:a.ack.authorityEpoch,objects:[],
+  }));
+  assertRefused(blocked,/project_transition_paused/);
+  const ack=(request,client,changes={})=>envelope("project_edit_pause_ack",{
+    pauseId:request.pauseId,status:"ready",serverRevision:request.serverRevision,
+    authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId,
+    ...changes,
+  });
+  const first=await a.request(ack(r1,a));
+  assert.equal(first.type,"project_edit_pause_acknowledged",JSON.stringify(first));
+  assert.equal(first.allEditorsReportedReady,false);
+  assert.equal(first.commitPermitted,false);
+  assert.deepEqual(f.server.inspectOnlineProjectPause(projectId,opened.pauseId),{
+    ready:false,confirmedCount:1,expectedCount:2,commitPermitted:false});
+  const second=await b.request(ack(r2,b));
+  assert.equal(second.type,"project_edit_pause_acknowledged");
+  assert.equal(second.allEditorsReportedReady,true);
+  assert.equal(second.commitPermitted,false);
+  assert.deepEqual(f.server.inspectOnlineProjectPause(projectId,opened.pauseId),{
+    ready:true,confirmedCount:2,expectedCount:2,commitPermitted:false});
+  assert.equal(f.server.tryBeginOfflineProjectFreeze(projectId).error,"project_transition_already_frozen");
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),false);
+  assert.equal((await a.next(message=>message.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+  assert.equal((await b.next(message=>message.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+  const current=await f.join(a,0);
+  const cube=await create(f,a,current);
+  assert.equal(cube.topology.serverRevision,1);
+});
+
+test("M4->M5 real Editor busy ACK and disconnect abort a pending online pause rather than treating partial acknowledgements as safe",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("pause-busy-a",{editPause:true});
+  await f.bootstrap(a);
+  const b=await f.connect("pause-busy-b",{editPause:true});
+  const first=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(first.pauseId,JSON.stringify(first));
+  const r1=await a.next(value=>value.type==="project_edit_pause_request");
+  const r2=await b.next(value=>value.type==="project_edit_pause_request");
+  const busy=await b.request(envelope("project_edit_pause_ack",{
+    pauseId:r2.pauseId,status:"busy",serverRevision:r2.serverRevision,
+    authorityEpoch:r2.authorityEpoch,durableSessionId:r2.durableSessionId,
+  }));
+  assert.equal(busy.type,"error",JSON.stringify(busy));
+  assert.equal(busy.code,"project_transition_editor_busy");
+  assert.equal(f.server.inspectOnlineProjectPause(projectId,first.pauseId),null);
+  assert.equal((await a.next(value=>value.type==="project_edit_pause_cancelled")).pauseId,first.pauseId);
+  assert.equal((await b.next(value=>value.type==="project_edit_pause_cancelled")).pauseId,first.pauseId);
+  const second=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(second.pauseId,JSON.stringify(second));
+  const nextA=await a.next(value=>value.type==="project_edit_pause_request" && value.pauseId===second.pauseId);
+  await b.next(value=>value.type==="project_edit_pause_request" && value.pauseId===second.pauseId);
+  await b.close();
+  for(let i=0;i<50 && f.server.inspectOnlineProjectPause(projectId,second.pauseId);i++)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(f.server.inspectOnlineProjectPause(projectId,second.pauseId),null);
+  assert.equal((await a.next(value=>value.type==="project_edit_pause_cancelled" &&
+    value.pauseId===second.pauseId)).pauseId,second.pauseId);
+  const stale=await a.request(envelope("project_edit_pause_ack",{
+    pauseId:nextA.pauseId,status:"ready",serverRevision:nextA.serverRevision,
+    authorityEpoch:nextA.authorityEpoch,durableSessionId:nextA.durableSessionId,
+  }));
+  assert.equal(stale.code,"project_transition_pause_stale");
+});
+
+
+test("M4->M5 refuses initiating an online pause if any connected Editor did not explicitly negotiate the pause contract",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const legacy=await f.connect("legacy-unpaused-editor");
+  await f.bootstrap(legacy);
+  const modern=await f.connect("modern-editor",{editPause:true});
+  const attempt=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.equal(attempt.error,"project_transition_editor_capability_required");
+  assert.equal(f.server.presenceMemberCount,2);
+  assert.equal(f.server.inspectOnlineProjectPause(projectId,"nonexistent"),null);
+  const echo=await modern.request(envelope("project_edit_pause_ack",{
+    pauseId:"no-request",status:"ready",serverRevision:0,
+    authorityEpoch:modern.ack.authorityEpoch,durableSessionId:modern.ack.durableSessionId,
+  }));
+  assert.equal(echo.code,"project_transition_pause_stale");
+  const unsigned=await legacy.request(envelope("project_edit_pause_ack",{
+    pauseId:"no-request",status:"ready",serverRevision:0,
+    authorityEpoch:legacy.ack.authorityEpoch,durableSessionId:legacy.ack.durableSessionId,
+  }));
+  assert.equal(unsigned.code,"project_transition_pause_invalid_ack");
+  assert.equal(f.server.projectRegistryCount,1);
+});
+
+
+test("M4->M5 online pause binds Editor ACK to its OWN independent durable Session, not another Editor's receipt",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("online-session-a",{editPause:true,sessionId:"session-a"});
+  assert.equal(await f.bootstrap(a),0);
+  const b=await f.connect("online-session-b",{editPause:true,sessionId:"session-b"});
+  assert.equal(await f.bootstrap(b),0);
+  assert.notEqual(a.ack.durableSessionId,b.ack.durableSessionId);
+  assert.notEqual(a.ack.authorityEpoch,b.ack.authorityEpoch);
+  const paused=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(paused.pauseId,JSON.stringify(paused));
+  assert.equal(paused.expectedCount,2);
+  const r1=await a.next(value=>value.type==="project_edit_pause_request");
+  const r2=await b.next(value=>value.type==="project_edit_pause_request");
+  assert.notEqual(r1.durableSessionId,r2.durableSessionId);
+  assert.notEqual(r1.authorityEpoch,r2.authorityEpoch);
+  const spoofed=await a.request(envelope("project_edit_pause_ack",{
+    pauseId:r1.pauseId,status:"ready",serverRevision:r1.serverRevision,
+    // This is a valid credential for B's current Session but not the
+    // authenticated A connection's actual Session generation.
+    authorityEpoch:r2.authorityEpoch,durableSessionId:r2.durableSessionId,
+  }));
+  assert.equal(spoofed.type,"error",JSON.stringify(spoofed));
+  assert.equal(spoofed.code,"project_transition_editor_stale");
+  assert.equal(f.server.inspectOnlineProjectPause(projectId,paused.pauseId),null);
+  assert.equal((await a.next(value=>value.type==="project_edit_pause_cancelled")).pauseId,paused.pauseId);
+  assert.equal((await b.next(value=>value.type==="project_edit_pause_cancelled")).pauseId,paused.pauseId);
+  assert.equal(f.server.projectRegistryCount,1);
+});
+
+test("M4->M5 paused source gate requires ALL real Editor ACKs, verifies saved asset and GUID chunks, never commits",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("source-a",{editPause:true});
+  await f.bootstrap(a);
+  const b=await f.connect("source-b",{editPause:true});
+  const sourceRoot=f.publication.projectRoot;
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  async function stage(relative,bytes) {
+    await mkdir(path.dirname(path.join(sourceRoot,relative)),{recursive:true});
+    await writeFile(path.join(sourceRoot,relative),bytes);
+    const {manifest}=await buildManifest({projectRoot:sourceRoot,projectUuid,
+      baselineRevision:2,chunkSize:65536,store:f.store});
+    const descriptor=createDescriptor({projectId,projectUuid,baselineRevision:2,
+      manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
+      ownerIdentity:f.publication.owner});
+    await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
+    await writeFile(path.join(metadata,"descriptors",descriptor.descriptorHash+".json"),JSON.stringify(descriptor));
+    return descriptor;
+  }
+  let candidate=await stage("Assets/Imported/Character.fbx","binary-fbx-body");
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const reqA=await a.next(value=>value.type==="project_edit_pause_request");
+  const reqB=await b.next(value=>value.type==="project_edit_pause_request");
+  const ack=request=>envelope("project_edit_pause_ack",{
+    pauseId:request.pauseId,status:"ready",serverRevision:request.serverRevision,
+    authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId});
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate)).error,
+    "project_transition_all_editors_required");
+  const one=await a.request(ack(reqA));
+  assert.equal(one.allEditorsReportedReady,false);
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate)).error,
+    "project_transition_all_editors_required");
+  const two=await b.request(ack(reqB));
+  assert.equal(two.allEditorsReportedReady,true);
+  const invalid=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,
+    {...candidate,descriptorHash:"f".repeat(64)});
+  assert.equal(invalid.error,"project_transition_candidate_invalid");
+  const missing=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(missing.status,"source_reconciliation_required",JSON.stringify(missing));
+  assert.equal(missing.oldSignedContentStatus,"verified");
+  assert.equal(missing.candidateSignedContentStatus,"verified");
+  assert.equal(missing.metadataAuditStatus,"verified");
+  assert.ok(missing.blockerCount>0,"An imported FBX without its .meta is not source-safe.");
+  assert.equal(missing.commitPermitted,false);
+
+  candidate=await stage("Assets/Imported/Character.fbx.meta",
+    "fileFormatVersion: 2\nguid: 98765432109876543210987654321098\n");
+  const clean=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(clean.status,"verified_source_only",JSON.stringify(clean));
+  assert.equal(clean.blockerCount,0);
+  assert.equal(clean.candidateSignedContentStatus,"verified");
+  assert.equal(clean.metadataAuditStatus,"verified");
+  assert.ok(clean.candidateVerifiedFiles>=3);
+  assert.ok(clean.candidateVerifiedChunks>=3);
+  assert.equal(clean.commitPermitted,false);
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate)).error,
+    "project_transition_all_editors_required");
+  assert.equal((await a.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+  assert.equal((await b.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+  assert.equal(f.server.projectRegistryCount,1);
+});
+
+test("M4->M5 paused audit rejects corrupt signed staged asset bytes and an expired/cancelled Editor pause",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("audit-corruption",{editPause:true});
+  await f.bootstrap(a);
+  const root=f.publication.projectRoot;
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  await mkdir(path.join(root,"Assets","Imported"),{recursive:true});
+  const bytes=Buffer.from("trusted-body-to-corrupt-after-hash");
+  await writeFile(path.join(root,"Assets/Imported/Character.fbx"),bytes);
+  await writeFile(path.join(root,"Assets/Imported/Character.fbx.meta"),
+    "fileFormatVersion: 2\nguid: 98765432109876543210987654321098\n");
+  const {manifest}=await buildManifest({projectRoot:root,projectUuid,
+    baselineRevision:2,chunkSize:65536,store:f.store});
+  const descriptor=createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
+    ownerIdentity:f.publication.owner});
+  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
+  await writeFile(path.join(metadata,"descriptors",descriptor.descriptorHash+".json"),JSON.stringify(descriptor));
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const request=await a.next(value=>value.type==="project_edit_pause_request");
+  const ack=await a.request(envelope("project_edit_pause_ack",{
+    pauseId:request.pauseId,status:"ready",serverRevision:request.serverRevision,
+    authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const good=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,descriptor);
+  assert.equal(good.status,"verified_source_only",JSON.stringify(good));
+  await writeFile(f.store.pathForHash(sha(bytes)),"corrupted-chunk-content");
+  const damaged=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,descriptor);
+  assert.equal(damaged.error,"project_transition_source_unavailable",JSON.stringify(damaged));
+  assert.equal(damaged.commitPermitted,false);
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,descriptor)).error,
+    "project_transition_all_editors_required");
+});
+
+test("M4->M5 cancelling the exact online pause while source scan is in flight invalidates its final report",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("cancel-during-source-audit",{editPause:true});
+  await f.bootstrap(a);
+  const sourceRoot=f.publication.projectRoot;
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  await mkdir(path.join(sourceRoot,"Assets/Imported"),{recursive:true});
+  await writeFile(path.join(sourceRoot,"Assets/Imported/Safe.prefab"),"%YAML 1.1\n--- !u!1 &1\nGameObject:\n");
+  await writeFile(path.join(sourceRoot,"Assets/Imported/Safe.prefab.meta"),
+    "fileFormatVersion: 2\nguid: 98765432109876543210987654321098\n");
+  const {manifest}=await buildManifest({projectRoot:sourceRoot,projectUuid,
+    baselineRevision:2,chunkSize:65536,store:f.store});
+  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
+    ownerIdentity:f.publication.owner});
+  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
+  await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId);
+  const request=await a.next(value=>value.type==="project_edit_pause_request");
+  const ack=await a.request(envelope("project_edit_pause_ack",{
+    pauseId:request.pauseId,status:"ready",serverRevision:request.serverRevision,
+    authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const pending=f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  const result=await pending;
+  assert.equal(result.error,"project_transition_source_stale",JSON.stringify(result));
+  assert.equal(result.commitPermitted,false);
+  assert.equal((await a.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+});
+
+async function stageOnlineTransitionCandidate(f) {
+  const root=f.publication.projectRoot;
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
+  await writeFile(path.join(root,"Assets/Imported/NewMesh.fbx"),"new imported mesh content");
+  await writeFile(path.join(root,"Assets/Imported/NewMesh.fbx.meta"),
+    "fileFormatVersion: 2\nguid: 4580688490814676b5435b822e1bd4f0\n");
+  const {manifest}=await buildManifest({projectRoot:root,projectUuid,
+    baselineRevision:2,chunkSize:65536,store:f.store});
+  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
+    ownerIdentity:f.publication.owner});
+  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
+  await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  return candidate;
+}
+
+async function prepareOnlineHostReview(t) {
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("host-boundary-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const metadata=path.join(path.dirname(f.databasePath),"managed",projectUuid,"metadata");
+  const audit=()=>f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  const issue=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  const verify=challenge=>f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  return {f,metadata,audit,issue,verify};
+}
+
+test("M4->M5 Host recovery marker blocks an initial online source audit",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted";
+  await writeFile(fence,bytes,{flag:"wx"});
+  const blocked=await review.audit();
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Host recovery starting during the Publisher audit revokes that proof",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  const gate=holdSignedSceneRead(t,review.f);
+  const fence=path.join(review.metadata,HOST_RECOVERY_FENCE_NAME);
+  const bytes="{interrupted during audit";
+  const pending=review.verify(challenge);
+  try {
+    await gate.wait();
+    // The Host can acquire its real publication lock during the long chunk scan.
+    await withPublishedPointerLock(review.metadata,()=>writeFile(fence,bytes,{flag:"wx"}));
+  } finally {gate.release();}
+  const blocked=await pending;
+  assert.equal(blocked.error,"host_transition_recovery_required",JSON.stringify(blocked));
+  assert.equal(blocked.commitPermitted,false);
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal(await readFile(fence,"utf8"),bytes);
+});
+
+test("M4->M5 Publisher recheck and SQLite comparison use the same Host publication lock",async t=>{
+  const review=await prepareOnlineHostReview(t);
+  const lockPath=path.join(review.metadata,"published.lock");
+  const pointerPath=path.join(review.metadata,"published.json");
+  const pointer=await readFile(pointerPath);
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const challenge=review.issue();
+  assert.ok(challenge.challengeId);
+  await withPublishedPointerLock(review.metadata,async ()=>{
+    const owner=await readFile(lockPath);
+    const blocked=await review.verify(challenge);
+    assert.equal(blocked.error,"published_pointer_busy",JSON.stringify(blocked));
+    assert.equal(blocked.commitPermitted,false);
+    assert.deepEqual(await readFile(lockPath),owner);
+  });
+  assert.equal(review.issue().error,"project_transition_source_attestation_required");
+  assert.equal((await review.audit()).status,"verified_source_only");
+  const inspect=DurableSessionRuntime.prototype.inspectTransitionCheckpoints;
+  const guarded=t.mock.method(DurableSessionRuntime.prototype,"inspectTransitionCheckpoints",function (...args) {
+    assert.equal(existsSync(lockPath),true,"The Host lock must still protect the SQLite comparison.");
+    return inspect.apply(this,args);
+  });
+  const renewed=review.issue();
+  assert.ok(renewed.challengeId && renewed.challengeId!==challenge.challengeId);
+  const prepared=await review.verify(renewed);
+  assert.equal(prepared.verified,true,JSON.stringify(prepared));
+  assert.equal(prepared.commitPermitted,false);
+  assert.equal(guarded.mock.callCount(),1);
+  assert.equal(existsSync(lockPath),false);
+  assert.deepEqual(await readFile(pointerPath),pointer);
+});
+
+test("M4->M5 online Publisher proof verifies every retained checkpoint after restart without committing",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const sessionA={sessionId:"online-sign-session-a",editPause:true};
+  const sessionB={sessionId:"online-sign-session-b",editPause:true};
+  const beforeA=await f.connect("online-sign-a",sessionA);
+  await f.bootstrap(beforeA);
+  assertSnapshot(await f.join(beforeA),{count:0});
+  await f.lock(beforeA);
+  const savedEdit=await beforeA.request(envelope("transform_update",{
+    userId:beforeA.userId,sceneId,objectId:gid(10),operationId:"online-sign-saved-transform",
+    baseRevision:0,authorityEpoch:beforeA.ack.authorityEpoch,
+    localPosition:{x:2,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1},
+  }));
+  assert.equal(savedEdit.type,"transform_applied",JSON.stringify(savedEdit));
+  const beforeB=await f.connect("online-sign-b",sessionB);
+  await f.bootstrap(beforeB);
+  const offline=await f.connect("retained-offline",{sessionId:"retained-offline-session"});
+  await f.bootstrap(offline);
+  await f.restart();
+  const a=await f.connect("online-sign-a",sessionA);
+  const b=await f.connect("online-sign-b",sessionB);
+  assert.notEqual(a.ack.authorityEpoch,beforeA.ack.authorityEpoch);
+  assert.notEqual(b.ack.authorityEpoch,beforeB.ack.authorityEpoch);
+  const candidate=await stageOnlineTransitionCandidate(f);
+
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId,JSON.stringify(opened));
+  const r1=await a.next(v=>v.type==="project_edit_pause_request");
+  const r2=await b.next(v=>v.type==="project_edit_pause_request");
+  assert.equal(r1.serverRevision,savedEdit.serverRevision);
+  assert.equal(r2.serverRevision,0);
+  const noSource=()=>f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  assert.equal(noSource().error,"project_transition_source_attestation_required");
+  const ack=r=>envelope("project_edit_pause_ack",{
+    pauseId:r.pauseId,status:"ready",serverRevision:r.serverRevision,
+    authorityEpoch:r.authorityEpoch,durableSessionId:r.durableSessionId});
+  assert.equal((await a.request(ack(r1))).allEditorsReportedReady,false);
+  assert.equal(noSource().error,"project_transition_source_attestation_required");
+  assert.equal((await b.request(ack(r2))).allEditorsReportedReady,true);
+  assert.equal(noSource().error,"project_transition_source_attestation_required",
+    "ACKs alone can never issue a Publisher challenge before file verification.");
+  const sources=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(sources.status,"verified_source_only",JSON.stringify(sources));
+  const forged=f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,
+    {...candidate,descriptorHash:"f".repeat(64)});
+  assert.equal(forged.error,"project_transition_candidate_mismatch");
+  const issued=noSource();
+  assert.ok(issued.challengeId && issued.payload,JSON.stringify(issued));
+  assert.equal(issued.commitPermitted,false);
+  assert.equal(issued.payload.includes(candidate.descriptorHash),true);
+  assert.equal(issued.payload.includes(f.publication.descriptor.descriptorHash),true);
+  assert.equal(noSource().error,"project_transition_challenge_pending");
+  const wrong=await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    issued.challengeId,signText(generateIdentity("unauthorized outsider"),issued.payload));
+  assert.equal(wrong.error,"project_transition_publisher_proof_invalid");
+  assert.equal(wrong.commitPermitted,false);
+  assert.equal((await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    issued.challengeId,signText(f.publication.owner,issued.payload))).error,
+    "project_transition_challenge_missing",
+    "A failed proof consumes the challenge even when the real Publisher signs later.");
+  const fresh=noSource();
+  assert.ok(fresh.challengeId && fresh.challengeId!==issued.challengeId);
+  assert.notEqual(fresh.payload,issued.payload);
+  assert.ok(fresh.expiresAtUnixMs<=opened.expiresAtUnixMs);
+  const result=await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    fresh.challengeId,signText(f.publication.owner,fresh.payload));
+  assert.equal(result.verified,true,JSON.stringify(result));
+  assert.equal(result.sourceVerified,true);
+  assert.deepEqual(result.checkpointPreflight,{status:"verified",sessionCount:3});
+  assert.equal(result.commitPermitted,false);
+  assert.ok(result.expiresAtUnixMs<=opened.expiresAtUnixMs);
+  assert.equal((await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    fresh.challengeId,signText(f.publication.owner,fresh.payload))).error,
+    "project_transition_challenge_missing","A signature and nonce must not be replayable.");
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  assert.equal(noSource().error,"project_transition_source_attestation_required");
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate)).commitPermitted,false);
+  assert.equal(f.server.projectRegistryCount,1,
+    "The verified online Publisher did not overwrite the current M4 Baseline.");
+});
+
+test("M4->M5 online Publisher preparation rejects changed SQLite bytes at the same Session revision",async t=>{
+  let runtime;
+  const approvedFor=DurableSessionRuntime.prototype.approvedFor;
+  t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function (...args) {
+    runtime=this;
+    return approvedFor.apply(this,args);
+  });
+  const f=await fixture(t,{empty:true,durable:true});
+  const editor=await f.connect("checkpoint-editor",{editPause:true});
+  await f.bootstrap(editor);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  const pause=await editor.next(frame=>frame.type==="project_edit_pause_request");
+  const ack=await editor.request(envelope("project_edit_pause_ack",{
+    pauseId:pause.pauseId,status:"ready",serverRevision:pause.serverRevision,
+    authorityEpoch:pause.authorityEpoch,durableSessionId:pause.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  const audited=await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate);
+  assert.equal(audited.status,"verified_source_only");
+  const challenge=f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  assert.ok(challenge.challengeId);
+
+  // Change only the fixture's actual SQLite checkpoint. The retained runtime
+  // cursor, signed baseline, epoch and revision all still match the pause.
+  const [before]=runtime.store.loadAll();
+  const changed=structuredClone(before.checkpoint);
+  changed.realtime.hierarchy.objects[0].name="different saved value";
+  const saved=runtime.store.commit({scope:before.scope,epoch:before.epoch,
+    baseRevision:before.revision,revision:before.revision,checkpoint:changed});
+  assert.notEqual(saved.checksum,before.checksum);
+
+  const result=await f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  assert.equal(result.error,"project_transition_plan_checkpoint_conflict",JSON.stringify(result));
+  assert.equal(result.commitPermitted,false);
+  assert.equal(f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate).error,
+    "project_transition_source_attestation_required");
+  assert.equal(runtime.store.load(before.scope).checksum,saved.checksum);
+  assert.deepEqual(runtime.store.listProjectTransitionJournals(),[]);
+});
+
+test("M4->M5 cancelled online Publisher preparation revokes pending signature and stale audit results",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("online-uncertain",{editPause:true});
+  await f.bootstrap(a);
+  const candidate=await stageOnlineTransitionCandidate(f);
+  const opened=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(opened.pauseId);
+  const request=await a.next(v=>v.type==="project_edit_pause_request");
+  const ack=await a.request(envelope("project_edit_pause_ack",{
+    pauseId:request.pauseId,status:"ready",serverRevision:request.serverRevision,
+    authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId}));
+  assert.equal(ack.allEditorsReportedReady,true);
+  assert.equal((await f.server.inspectPausedProjectSources(projectId,opened.pauseId,candidate)).status,"verified_source_only");
+  const challenge=f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate);
+  assert.ok(challenge.challengeId);
+  const raced=f.server.verifyOnlinePublisherChallenge(projectId,opened.pauseId,candidate,
+    challenge.challengeId,signText(f.publication.owner,challenge.payload));
+  assert.equal(f.server.cancelOnlineProjectPause(projectId,opened.pauseId),true);
+  const rejected=await raced;
+  assert.equal(rejected.error,"project_transition_source_or_publisher_stale",JSON.stringify(rejected));
+  assert.equal(rejected.commitPermitted,false);
+  assert.equal(f.server.issueOnlinePublisherChallenge(projectId,opened.pauseId,candidate).error,
+    "project_transition_source_attestation_required");
+  assert.equal((await a.next(v=>v.type==="project_edit_pause_cancelled")).pauseId,opened.pauseId);
+});
+
+
+test("M4 real Coordinator checkpoints can produce a complete read-only signed M5 plan after safe shutdown",async t=>{
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("live-planner-a",{sessionId:"live-session-a"});
+  await f.bootstrap(a);
+  const b=await f.connect("live-planner-b",{sessionId:"live-session-b"});
+  await f.bootstrap(b);
+  const root=f.publication.projectRoot;
+  await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
+  await writeFile(path.join(root,"Assets/Imported/NewModel.fbx"),"new binary model");
+  await writeFile(path.join(root,"Assets/Imported/NewModel.fbx.meta"),
+    "fileFormatVersion: 2\nguid: 45b1688490814676b5435b822e1bd4f0\n");
+  const {manifest}=await buildManifest({projectRoot:root,projectUuid,
+    baselineRevision:2,chunkSize:65536,store:f.store});
+  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:manifest.manifestHash,unityVersion:"6000.3.21f1",
+    ownerIdentity:f.publication.owner});
+  // SQLite's live Coordinator owns the exclusive writer. A separate readonly
+  // connection is only valid after the server has cleanly stopped.
+  await f.stop();
+  const observer=openDurableSessionStore({filePath:f.databasePath,readOnly:true});
+  try {
+    const original=observer.loadAll().filter(row=>row.scope.projectId===projectId);
+    assert.equal(original.length,2,"Both actually committed independent M4 Sessions need migration.");
+    assert.ok(original.every(row=>row.checkpoint.version===1));
+    assert.ok(original.every(row=>row.checkpoint.project.projectId===undefined),
+      "The actual Coordinator's M4 stored descriptor is scoped outside of its signed payload.");
+    const plan=planSignedCheckpointTransition({store:observer,projectId,
+      previousDescriptor:f.publication.descriptor,candidateDescriptor:candidate,
+      publication:{publishedByUserId:a.userId,publishedByConnectionId:a.ack.connectionId,
+        publishedAtUnixMs:Date.now()}});
+    assert.equal(plan.status,"read_only_intent",JSON.stringify(plan));
+    assert.equal(plan.sessionCount,2);
+    assert.equal(plan.commitPermitted,false);
+    assert.deepEqual(observer.loadAll().filter(row=>row.scope.projectId===projectId),original);
+    assert.deepEqual(observer.listProjectTransitionJournals(),[]);
+    for(const migration of plan.migrationInput.sessions) {
+      const originalRow=original.find(row=>row.scope.sessionId===migration.scope.sessionId);
+      assert.ok(originalRow);
+      assert.equal(migration.expectedChecksum,originalRow.checksum);
+      assert.deepEqual(migration.checkpoint.realtime,originalRow.checkpoint.realtime);
+      assert.equal(migration.checkpoint.lineageId,originalRow.checkpoint.lineageId);
+      assert.equal(migration.checkpoint.project.descriptorHash,candidate.descriptorHash);
+    }
+    assert.equal(plan.migrationInput.projectId,projectId);
+    assert.equal(plan.migrationInput.candidateDescriptorHash,candidate.descriptorHash);
+  } finally { observer.close(); }
+});
+
 test("M4 a full durable Session store refuses only the new Session and keeps unrelated live editing (#670)", { timeout: 120_000 }, async t => {
   const f = await fixture(t, { empty: true, durable: true });
   const a = await f.connect();
@@ -1545,6 +2501,446 @@ for (const durable of [false, true]) {
   });
 }
 
+async function pausedRosterFixture(t,{secondProof=true}={}){
+  const f=await fixture(t,{empty:true,durable:true});
+  const a=await f.connect("roster-a",{editPause:true,guestProof:true});
+  await f.bootstrap(a);
+  const b=await f.connect("roster-b",{editPause:true,guestProof:secondProof});
+  assert.equal(a.ack.guestTransitionProofEnabled,true);
+  const pause=f.server.tryBeginOnlineProjectPause(projectId);
+  assert.ok(pause.pauseId,JSON.stringify(pause));
+  const requests=await Promise.all([a,b].map(c=>c.next(v=>v.type==="project_edit_pause_request")));
+  const identities=[generateIdentity("A"),generateIdentity("B")];
+  const enrollments=[a,b].map((c,i)=>({connectionId:c.ack.connectionId,participantId:"participant-"+i,
+    keyId:identities[i].keyId,publicKey:identities[i].publicKey}));
+  const ack=(c,request)=>c.request(envelope("project_edit_pause_ack",{pauseId:request.pauseId,status:"ready",
+    serverRevision:request.serverRevision,authorityEpoch:request.authorityEpoch,durableSessionId:request.durableSessionId}));
+  const issue=(roster=enrollments)=>f.server.issuePausedGuestRosterChallenges(projectId,pause.pauseId,roster);
+  const capture=()=>f.server.inspectPausedGuestRoster(projectId,pause.pauseId);
+  const challenges=()=>Promise.all([a,b].map(c=>c.next(v=>v.type==="project_guest_transition_challenge")));
+  const localContext=(c)=>({...requests[c===a?0:1],projectId,connectionId:c.ack.connectionId,
+    sessionId:"m3-wire-session",participantId:enrollments[c===a?0:1].participantId});
+  const prove=(c,challenge,identity)=>c.request(envelope("project_guest_transition_proof",
+    {pauseId:challenge.pauseId,challengeId:challenge.challengeId,signature:signText(identity,challenge.payload)}));
+  const proveChecked=(c,challenge,identity)=>c.request(envelope("project_guest_transition_proof",
+    signPausedGuestChallenge({challenge,context:localContext(c),identity})));
+  return {f,a,b,pause,requests,identities,enrollments,ack,issue,capture,challenges,prove,proveChecked,localContext};
+}
+
+test("M5 real socket roster requires every paused Editor and distinct provisioned key; capture is not commit permission",async t=>{
+  const r=await pausedRosterFixture(t);
+  assert.equal(r.issue().error,"guest_roster_pause_or_capability_required");
+  await r.ack(r.a,r.requests[0]);
+  assert.equal(r.issue().error,"guest_roster_pause_or_capability_required");
+  await r.ack(r.b,r.requests[1]);
+  assert.equal(r.issue(r.enrollments.slice(0,1)).error,"guest_roster_invalid_enrollment");
+  assert.equal(r.issue([r.enrollments[0],{...r.enrollments[1],keyId:r.enrollments[0].keyId,
+    publicKey:r.enrollments[0].publicKey}]).error,"guest_roster_invalid_enrollment");
+  assert.equal(r.issue([r.enrollments[0],{...r.enrollments[1],connectionId:r.enrollments[0].connectionId}]).error,"guest_roster_invalid_enrollment");
+  assert.equal(r.issue([r.enrollments[0],{...r.enrollments[1],keyId:r.f.publication.owner.keyId,
+    publicKey:r.f.publication.owner.publicKey}]).error,"guest_roster_invalid_enrollment");
+  assert.deepEqual(r.issue(),{expectedCount:2,commitPermitted:false});
+  const [ca,cb]=await r.challenges();
+  assert.notEqual(ca.challengeId,cb.challengeId);
+  assert.notEqual(ca.payload,cb.payload);
+  assert.equal(r.issue().error,"guest_roster_round_exists");
+  assert.throws(()=>signPausedGuestChallenge({challenge:cb,context:r.localContext(r.a),identity:r.identities[0]}),
+    {code:"guest_roster_challenge_invalid"});
+  assert.throws(()=>signPausedGuestChallenge({challenge:{...ca,payload:"arbitrary text"},context:r.localContext(r.a),identity:r.identities[0]}),
+    {code:"guest_roster_challenge_invalid"});
+  assert.equal((await r.proveChecked(r.a,ca,r.identities[0])).confirmedCount,1);
+  const pending=r.capture();
+  assert.equal(pending.status,"guest_roster_pending");
+  assert.equal(pending.guestParticipants,undefined);
+  assert.equal((await r.prove(r.a,ca,r.identities[0])).code,"guest_roster_proof_stale");
+  assert.equal((await r.proveChecked(r.b,cb,r.identities[1])).confirmedCount,2);
+  const result=r.capture();
+  assert.equal(result.status,"paused_guest_roster_verified");
+  assert.deepEqual(result.guestParticipants,r.enrollments.map(({connectionId,...rest})=>rest));
+  assert.equal(result.offlineParticipantsVerified,false);
+  assert.equal(result.commitPermitted,false);
+  assert.equal(result.editorResumePermitted,false);
+  result.guestParticipants.pop();
+  assert.equal(r.capture().guestParticipants.length,2);
+  const blocked=await r.a.request(envelope("hierarchy_seed",{userId:r.a.userId,
+    sceneId,baseRevision:0,authorityEpoch:r.a.ack.authorityEpoch,objects:[]}));
+  assertRefused(blocked,/project_transition_paused/);
+  assert.equal(r.f.server.cancelOnlineProjectPause(projectId,r.pause.pauseId),true);
+  assert.equal(r.capture().error,"guest_roster_proof_stale");
+  assert.equal((await r.prove(r.b,cb,r.identities[1])).code,"guest_roster_proof_stale");
+});
+
+test("M5 socket proof cannot impersonate a different paused connection or reuse its challenge",async t=>{
+  const r=await pausedRosterFixture(t);
+  await r.ack(r.a,r.requests[0]);await r.ack(r.b,r.requests[1]);
+  assert.equal(r.issue().expectedCount,2);
+  const [ca,cb]=await r.challenges();
+  const wrong=await r.prove(r.a,cb,r.identities[1]);
+  assert.equal(wrong.code,"guest_roster_proof_invalid");
+  assert.equal(r.capture().error,"guest_roster_proof_stale");
+  assert.equal((await r.prove(r.b,cb,r.identities[1])).code,"guest_roster_proof_stale");
+  assert.equal(r.issue().expectedCount,2);
+  const [freshA,freshB]=await r.challenges();
+  assert.notEqual(freshA.challengeId,ca.challengeId);
+  assert.equal((await r.prove(r.a,ca,r.identities[0])).code,"guest_roster_proof_invalid");
+  assert.equal((await r.prove(r.b,freshB,r.identities[1])).code,"guest_roster_proof_stale");
+});
+
+test("M5 roster proof refuses unsupported Editors and disconnect invalidates the entire captured roster",async t=>{
+  await t.test("legacy pause-only Editor",async t=>{
+    const r=await pausedRosterFixture(t,{secondProof:false});
+    await r.ack(r.a,r.requests[0]);await r.ack(r.b,r.requests[1]);
+    assert.equal(r.issue().error,"guest_roster_pause_or_capability_required");
+    assert.equal(r.capture().error,"guest_roster_proof_stale");
+  });
+  await t.test("disconnect after confirmation",async t=>{
+    const r=await pausedRosterFixture(t);
+    await r.ack(r.a,r.requests[0]);await r.ack(r.b,r.requests[1]);
+    assert.equal(r.issue().expectedCount,2);
+    const [ca,cb]=await r.challenges();
+    await r.prove(r.a,ca,r.identities[0]);await r.prove(r.b,cb,r.identities[1]);
+    assert.equal(r.capture().status,"paused_guest_roster_verified");
+    await r.b.close();
+    await r.a.next(v=>v.type==="project_edit_pause_cancelled");
+    assert.equal(r.capture().error,"guest_roster_proof_stale");
+    assert.equal((await r.prove(r.a,ca,r.identities[0])).code,"guest_roster_proof_stale");
+  });
+});
+
+async function readyPausedRosterPlanFixture(t){
+  const r=await pausedRosterFixture(t);
+  const root=r.f.publication.projectRoot;
+  const metadata=path.join(path.dirname(r.f.databasePath),"managed",projectUuid,"metadata");
+  await mkdir(path.join(root,"Assets/Imported"),{recursive:true});
+  await writeFile(path.join(root,"Assets/Imported/Roster.mat"),"new material bytes");
+  await writeFile(path.join(root,"Assets/Imported/Roster.mat.meta"),
+    "fileFormatVersion: 2\nguid: 45b1688490814676b5435b822e1bd4f0\n");
+  const {manifest}=await buildManifest({projectRoot:root,projectUuid,baselineRevision:2,chunkSize:65536,store:r.f.store});
+  const candidate=createDescriptor({projectId,projectUuid,baselineRevision:2,manifestHash:manifest.manifestHash,
+    unityVersion:"6000.3.21f1",ownerIdentity:r.f.publication.owner});
+  await writeFile(path.join(metadata,"manifests",manifest.manifestHash+".json"),JSON.stringify(manifest));
+  await writeFile(path.join(metadata,"descriptors",candidate.descriptorHash+".json"),JSON.stringify(candidate));
+  const publication={publishedByUserId:r.a.userId,publishedByConnectionId:r.a.ack.connectionId,publishedAtUnixMs:Date.now()};
+  const plan=(pub=publication)=>r.f.server.preparePausedGuestTransitionPlan(projectId,r.pause.pauseId,candidate,pub);
+  await r.ack(r.a,r.requests[0]);await r.ack(r.b,r.requests[1]);
+  assert.equal((await plan()).error,"guest_roster_all_participants_required");
+  assert.equal(r.issue().expectedCount,2);
+  const [ca,cb]=await r.challenges();
+  await r.proveChecked(r.a,ca,r.identities[0]);await r.proveChecked(r.b,cb,r.identities[1]);
+  assert.equal((await plan()).error,"project_transition_source_or_publisher_stale");
+  assert.equal((await r.f.server.inspectPausedProjectSources(projectId,r.pause.pauseId,candidate)).status,"verified_source_only");
+  const proof=r.f.server.issueOnlinePublisherChallenge(projectId,r.pause.pauseId,candidate);
+  assert.ok(proof.challengeId);
+  const verified=await r.f.server.verifyOnlinePublisherChallenge(projectId,r.pause.pauseId,candidate,
+    proof.challengeId,signText(r.f.publication.owner,proof.payload));
+  assert.equal(verified.verified,true);
+  assert.equal((await plan({...publication,publishedByUserId:"unrelated"})).error,"project_transition_plan_publication_invalid");
+  return {r,candidate,plan};
+}
+
+async function liveRosterPlanFixture(t){
+  const {r,candidate,plan}=await readyPausedRosterPlanFixture(t);
+  const result=await plan();
+  assert.equal(result.status,"read_only_intent",JSON.stringify(result));
+  assert.equal(result.commitPermitted,false);
+  assert.equal(result.connectedRosterVerified,true);
+  assert.equal(result.offlineParticipantsVerified,false);
+  assert.deepEqual(result.migrationInput.guestParticipants,r.enrollments.map(({connectionId,...rest})=>rest));
+  assert.equal(result.migrationInput.candidateDescriptorHash,candidate.descriptorHash);
+  assert.ok(result.migrationInput.sessions.length>0);
+  assert.equal(r.f.server.cancelOnlineProjectPause(projectId,r.pause.pauseId),true);
+  assert.equal((await plan()).error,"guest_roster_all_participants_required");
+  await r.f.stop();
+  const observer=openDurableSessionStore({filePath:r.f.databasePath,readOnly:true});
+  try{
+    assert.deepEqual(observer.listProjectTransitionJournals(),[]);
+    const records=observer.loadAll().filter(x=>x.scope.projectId===projectId);
+    assert.equal(records.length,result.migrationInput.sessions.length);
+    for(const row of records){
+      const intended=result.migrationInput.sessions.find(x=>x.scope.sessionId===row.scope.sessionId);
+      assert.equal(row.checksum,intended.expectedChecksum);
+      assert.equal(row.checkpoint.project.descriptorHash,r.f.publication.descriptor.descriptorHash);
+      assert.deepEqual(row.checkpoint.realtime,intended.checkpoint.realtime);
+    }
+  }finally{observer.close();}
+  return {r,result,candidate,managedRoot:path.join(path.dirname(r.f.databasePath),"managed")};
+}
+
+test("M5 live paused roster and Publisher proof feed the real SQLite migration planner without writing",async t=>{
+  await liveRosterPlanFixture(t);
+});
+
+for(const changeAfterPreflight of [false,true]){
+  const timing=changeAfterPreflight?"after the locked preflight":"after Publisher verification";
+  test(`M5 paused Guest plan rejects a same-revision SQLite change ${timing}`,async t=>{
+    let runtime;
+    const approvedFor=DurableSessionRuntime.prototype.approvedFor;
+    t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function (...args){
+      runtime=this;
+      return approvedFor.apply(this,args);
+    });
+    const {r,plan}=await readyPausedRosterPlanFixture(t);
+    const [before]=runtime.store.loadAll(projectId);
+    const changed=structuredClone(before.checkpoint);
+    changed.realtime.hierarchy.objects[0].name="different saved value";
+    let changedChecksum;
+    const changeCheckpoint=()=>{
+      const saved=runtime.store.commit({scope:before.scope,epoch:before.epoch,
+        baseRevision:before.revision,revision:before.revision,checkpoint:changed});
+      changedChecksum=saved.checksum;
+      assert.notEqual(changedChecksum,before.checksum);
+    };
+    if(changeAfterPreflight){
+      const inspect=runtime.inspectTransitionCheckpoints;
+      t.mock.method(runtime,"inspectTransitionCheckpoints",function (...args){
+        const report=inspect.apply(this,args);
+        assert.equal(report.status,"verified");
+        changeCheckpoint();
+        return report;
+      });
+    }else{
+      changeCheckpoint();
+    }
+
+    assert.deepEqual(await plan(),{error:"project_transition_plan_checkpoint_conflict",commitPermitted:false});
+    assert.equal(runtime.store.load(before.scope).checksum,changedChecksum);
+    assert.deepEqual(runtime.store.listProjectTransitionJournals(),[]);
+    assert.equal(r.capture().status,"paused_guest_roster_verified");
+  });
+}
+
+test("M5 actual stopped Coordinator executes verified roster plan, preserves checkpoints, and stays fenced until Guest reconciliation",async t=>{
+  const {r,result,candidate,managedRoot}=await liveRosterPlanFixture(t);
+  const store=openDurableSessionStore({filePath:r.f.databasePath});
+  r.f.ownOfflineStore(store);
+  const before=store.loadAll();
+  const pointer=await readPublishedBaseline({managedRoot,projectUuid});
+  const opts={store,managedRoot,plan:result,ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner};
+  const declined=await executeOfflineTransitionPlan({...opts,approve:async()=>false});
+  assert.equal(declined.status,"offline_transition_declined");
+  assert.deepEqual(store.loadAll(),before);
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+  await assert.rejects(executeOfflineTransitionPlan({...opts,publisherIdentity:generateIdentity(),approve:async()=>assert.fail("wrong key")}));
+  const changed=structuredClone(result);changed.migrationInput.sessions[0].checkpoint.realtime.revision++;
+  await assert.rejects(executeOfflineTransitionPlan({...opts,plan:changed,approve:async()=>assert.fail("tampered plan")}));
+  const selected=await executeOfflineTransitionPlan({...opts,approve:async summary=>{
+    assert.deepEqual(summary.participantIds,result.migrationInput.guestParticipants.map(p=>p.participantId));
+    assert.equal(summary.requiresStoppedWritersAndCompleteRosterAttestation,true);return true;
+  }});
+  assert.equal(selected.status,"offline_host_sqlite_candidate_selected");
+  assert.equal(selected.editorResumePermitted,false);
+  assert.equal(selected.hostPointerChanged,true);
+  const metadata=path.join(managedRoot,projectUuid,"metadata");
+  await assert.rejects(assertNoPendingHostRecovery(metadata),{code:"host_transition_recovery_required"});
+  const journal=store.listProjectTransitionJournals()[0];
+  assert.equal(journal.transitionId,selected.transitionId);
+  assert.deepEqual(JSON.parse(await readFile(path.join(metadata,HOST_RECOVERY_FENCE_NAME),"utf8")),journal.hostForwardFence);
+  assert.deepEqual(journal.guestRoster.participants,result.migrationInput.guestParticipants);
+  for(const row of before){
+    const saved=store.readProjectTransitionBackup({projectId,sessionId:row.scope.sessionId});
+    assert.deepEqual(saved.checkpoint,row.checkpoint);
+    assert.deepEqual(store.load(row.scope).checkpoint.realtime,row.checkpoint.realtime);
+    assert.equal(store.load(row.scope).checkpoint.project.descriptorHash,candidate.descriptorHash);
+  }
+  assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,candidate.descriptorHash);
+  const retry=await finishOfflineCandidateSelection({...opts,request:journal,approve:async()=>true});
+  assert.equal(retry.hostPointerChanged,false);
+  assert.deepEqual(store.listProjectTransitionJournals(),[journal]);
+  await assert.rejects(executeOfflineTransitionPlan({...opts,approve:async()=>true}));
+});
+
+test("M5 interruption after actual SQLite commit leaves exact pending journal and forward selection is retryable",async t=>{
+  const {r,result,candidate,managedRoot}=await liveRosterPlanFixture(t);
+  const store=openDurableSessionStore({filePath:r.f.databasePath});
+  r.f.ownOfflineStore(store);
+  const previous=await readPublishedBaseline({managedRoot,projectUuid});
+  const original=store.transitionProjectCheckpoints.bind(store);
+  const interrupted={...store,transitionProjectCheckpoints(input){
+    original(input);
+    throw new Error("injected interruption after actual SQLite commit");
+  }};
+  const opts={managedRoot,plan:result,ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner,approve:async()=>true};
+  await assert.rejects(executeOfflineTransitionPlan({...opts,store:interrupted}),/injected interruption/);
+  assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),previous);
+  const journal=store.listProjectTransitionJournals()[0];
+  const saved=store.loadAll();
+  store.close();
+  const reopened=openDurableSessionStore({filePath:r.f.databasePath});
+  r.f.ownOfflineStore(reopened);
+  assert.deepEqual(reopened.listProjectTransitionJournals(),[journal]);
+  await assert.rejects(finishOfflineCandidateSelection({...opts,store:reopened,request:{...journal,transitionId:"00000000-0000-4000-8000-000000000000"}}));
+  const recovered=await finishOfflineCandidateSelection({...opts,store:reopened,request:journal});
+  assert.equal(recovered.hostPointerChanged,true);
+  assert.equal(recovered.editorResumePermitted,false);
+  assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,candidate.descriptorHash);
+  assert.deepEqual(reopened.loadAll(),saved);
+  assert.deepEqual(reopened.listProjectTransitionJournals(),[journal]);
+});
+
+test("M5 paused roster cannot be resurrected by clock rollback after expiry",async t=>{
+  const r=await pausedRosterFixture(t);
+  await r.ack(r.a,r.requests[0]);await r.ack(r.b,r.requests[1]);
+  assert.equal(r.issue().expectedCount,2);
+  const [ca,cb]=await r.challenges();
+  await r.proveChecked(r.a,ca,r.identities[0]);
+  const clock=t.mock.method(Date,"now",()=>r.pause.expiresAtUnixMs+1);
+  try{assert.equal(r.capture().error,"guest_roster_proof_stale");}
+  finally{clock.mock.restore();}
+  assert.equal(r.capture().error,"guest_roster_proof_stale");
+  assert.equal((await r.prove(r.b,cb,r.identities[1])).code,"guest_roster_proof_stale");
+});
+
+test("M5 real SIGKILL around Host pointer rename after SQLite commit preserves pending journal and supports exact retry",async t=>{
+  if(process.platform!=="linux") return t.skip("Linux SIGKILL; native Windows validation separate");
+  for(const phase of ["before_rename","after_rename"]) await t.test(phase,async t=>{
+    const {r,result,candidate,managedRoot}=await liveRosterPlanFixture(t);
+    const pointerPath=path.join(managedRoot,projectUuid,"metadata","published.json");
+    const before=await readPublishedBaseline({managedRoot,projectUuid});
+    const ownerIdentity=r.f.publication.owner;
+    const source=`
+      import fs from "node:fs";
+      import {syncBuiltinESMExports} from "node:module";
+      const input=JSON.parse(fs.readFileSync(0,"utf8"));
+      const rename=fs.promises.rename;
+      fs.promises.rename=async (...args)=>{
+        if(args[1]!==input.pointerPath) return rename(...args);
+        if(input.phase==="after_rename") await rename(...args);
+        fs.writeSync(1,"forward-boundary:"+input.phase);
+        process.kill(process.pid,"SIGKILL");
+      };
+      syncBuiltinESMExports();
+      const {openDurableSessionStore}=await import(${JSON.stringify(new URL("../src/durable-session-store.mjs",import.meta.url).href)});
+      const {executeOfflineTransitionPlan}=await import(${JSON.stringify(new URL("../src/project-transition-offline-execute.mjs",import.meta.url).href)});
+      const store=openDurableSessionStore({filePath:input.filePath});
+      await executeOfflineTransitionPlan({store,managedRoot:input.managedRoot,plan:input.plan,
+        ownerIdentity:input.ownerIdentity,publisherIdentity:input.ownerIdentity,approve:async()=>true});
+      process.exit(3);
+    `;
+    // Test-only ephemeral keys via stdin, not process arguments or output.
+    const killed=spawnSync(process.execPath,["--input-type=module","-e",source],{encoding:"utf8",timeout:15000,
+      input:JSON.stringify({filePath:r.f.databasePath,managedRoot,plan:result,ownerIdentity,pointerPath,phase})});
+    assert.equal(killed.signal,"SIGKILL",killed.stderr);
+    assert.equal(killed.stdout,"forward-boundary:"+phase);
+    const store=openDurableSessionStore({filePath:r.f.databasePath});
+    r.f.ownOfflineStore(store);
+    const journal=store.listProjectTransitionJournals()[0],selected=store.loadAll();
+    assert.equal(journal.stage,"sqlite_committed");
+    await assert.rejects(assertNoPendingHostRecovery(path.dirname(pointerPath)),{code:"host_transition_recovery_required"});
+    assert.deepEqual(JSON.parse(await readFile(path.join(path.dirname(pointerPath),HOST_RECOVERY_FENCE_NAME),"utf8")),journal.hostForwardFence);
+    assert.deepEqual(journal.guestRoster.participants,result.migrationInput.guestParticipants);
+    assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,
+      phase==="before_rename"?before.descriptorHash:candidate.descriptorHash);
+    const recovery=await finishOfflineCandidateSelection({store,managedRoot,request:journal,ownerIdentity,
+      publisherIdentity:ownerIdentity,approve:async()=>true});
+    assert.equal(recovery.hostPointerChanged,phase==="before_rename");
+    assert.equal(recovery.editorResumePermitted,false);
+    assert.deepEqual(store.loadAll(),selected);
+    assert.deepEqual(store.listProjectTransitionJournals(),[journal]);
+    assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,candidate.descriptorHash);
+  });
+});
+
+test("M5 offline execution refuses stale approval-time Host pointer and SQLite changes before writing",async t=>{
+  const {r,result,managedRoot}=await liveRosterPlanFixture(t);
+  const store=openDurableSessionStore({filePath:r.f.databasePath});
+  r.f.ownOfflineStore(store);
+  const original=store.loadAll(),pointer=await readPublishedBaseline({managedRoot,projectUuid});
+  const pointerPath=path.join(managedRoot,projectUuid,"metadata","published.json");
+  const opts={store,managedRoot,plan:result,ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner};
+  await assert.rejects(executeOfflineTransitionPlan({...opts,approve:async()=>{
+    await writeFile(pointerPath,JSON.stringify({...pointer,approvedAtUnixMs:pointer.approvedAtUnixMs+1}));return true;
+  }}));
+  assert.deepEqual(store.loadAll(),original);
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  await writeFile(pointerPath,JSON.stringify(pointer));
+  const controller=new AbortController();
+  await assert.rejects(executeOfflineTransitionPlan({...opts,signal:controller.signal,approve:async()=>{
+    controller.abort();return true;
+  }}));
+  assert.deepEqual(store.loadAll(),original);
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  store.rotateRecoveredEpochs({sessions:original.map(row=>({scope:row.scope,previousEpoch:row.epoch,
+    nextEpoch:randomUUID(),revision:row.revision,expectedChecksum:row.checksum}))});
+  const rotated=store.loadAll();
+  await assert.rejects(executeOfflineTransitionPlan({...opts,approve:async()=>assert.fail("stale cursor must refuse")}));
+  assert.deepEqual(store.loadAll(),rotated);
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+});
+
+test("M5 precommit Host fence survives failed SQLite write and allows only exact approved cancellation or retry",async t=>{
+  const {r,result,managedRoot}=await liveRosterPlanFixture(t);
+  const store=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+  const before=store.loadAll(),pointer=await readPublishedBaseline({managedRoot,projectUuid});
+  const metadata=path.join(managedRoot,projectUuid,"metadata"),marker=path.join(metadata,HOST_RECOVERY_FENCE_NAME);
+  const opts={store,managedRoot,plan:result,ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner,approve:async()=>true};
+  const interrupted={...store,transitionProjectCheckpoints(){throw new Error("interrupted before SQLite commit");}};
+  await assert.rejects(executeOfflineTransitionPlan({...opts,store:interrupted}),/interrupted before/);
+  assert.deepEqual(store.loadAll(),before);
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+  await assert.rejects(assertNoPendingHostRecovery(metadata),{code:"host_transition_recovery_required"});
+  const fence=JSON.parse(await readFile(marker,"utf8"));
+  assert.equal(fence.kind,"host_baseline_forward");
+  const wrong=structuredClone(result);wrong.migrationInput.sessions[0].nextEpoch=randomUUID();
+  await assert.rejects(cancelOfflineUncommittedTransition({...opts,plan:wrong}));
+  assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),fence);
+  assert.equal((await cancelOfflineUncommittedTransition({...opts,approve:async()=>false})).status,"offline_transition_declined");
+  assert.equal((await cancelOfflineUncommittedTransition(opts)).status,"offline_uncommitted_transition_cancelled");
+  await assertNoPendingHostRecovery(metadata);
+  assert.deepEqual(store.loadAll(),before);
+  await assert.rejects(executeOfflineTransitionPlan({...opts,store:interrupted}),/interrupted before/);
+  const second=JSON.parse(await readFile(marker,"utf8"));
+  const selected=await executeOfflineTransitionPlan(opts);
+  assert.equal(selected.transitionId,second.transitionId);
+  assert.deepEqual(store.listProjectTransitionJournals()[0].hostForwardFence,second);
+  await assert.rejects(cancelOfflineUncommittedTransition(opts));
+  await assert.rejects(assertNoPendingHostRecovery(metadata),{code:"host_transition_recovery_required"});
+});
+
+test("M5 precommit crash leaves durable Host marker and stopped Coordinator cannot restore until cancellation",async t=>{
+  if(process.platform!=="linux") return t.skip("Linux SIGKILL fixture; native Windows separate");
+  const {r,result,managedRoot}=await liveRosterPlanFixture(t);
+  const marker=path.join(managedRoot,projectUuid,"metadata",HOST_RECOVERY_FENCE_NAME);
+  const source=`
+    import {writeSync} from "node:fs";
+    import fs from "node:fs";
+    const input=JSON.parse(fs.readFileSync(0,"utf8"));
+    const {openDurableSessionStore}=await import(${JSON.stringify(new URL("../src/durable-session-store.mjs",import.meta.url).href)});
+    const {executeOfflineTransitionPlan}=await import(${JSON.stringify(new URL("../src/project-transition-offline-execute.mjs",import.meta.url).href)});
+    const store=openDurableSessionStore({filePath:input.filePath});
+    const interrupted={...store,transitionProjectCheckpoints(){
+      writeSync(1,"before-repin");process.kill(process.pid,"SIGKILL");
+    }};
+    await executeOfflineTransitionPlan({store:interrupted,managedRoot:input.managedRoot,plan:input.plan,
+      ownerIdentity:input.ownerIdentity,publisherIdentity:input.ownerIdentity,approve:async()=>true});
+    process.exit(3);
+  `;
+  const killed=spawnSync(process.execPath,["--input-type=module","-e",source],{encoding:"utf8",timeout:15000,
+    input:JSON.stringify({filePath:r.f.databasePath,managedRoot,plan:result,ownerIdentity:r.f.publication.owner})});
+  assert.equal(killed.signal,"SIGKILL",killed.stderr);assert.equal(killed.stdout,"before-repin");
+  const fence=JSON.parse(await readFile(marker,"utf8"));
+  assert.equal(fence.kind,"host_baseline_forward");
+  // Existing Host publication/seed gate and actual Coordinator restore both
+  // reject the precommit marker, even without a pending SQLite journal.
+  await assert.rejects(assertNoPendingHostRecovery(path.dirname(marker)),{code:"host_transition_recovery_required"});
+  await assert.rejects(r.f.restart(),/Host Baseline transition recovery is unresolved/);
+  await r.f.stop();
+  const store=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+  assert.deepEqual(store.listProjectTransitionJournals(),[]);
+  const before=store.loadAll();
+  await assert.rejects(cancelOfflineUncommittedTransition({store,managedRoot,request:{...fence,transitionId:randomUUID()},
+    ownerIdentity:r.f.publication.owner,approve:async()=>true}));
+  const cancelled=await cancelOfflineUncommittedTransition({store,managedRoot,request:fence,
+    ownerIdentity:r.f.publication.owner,approve:async summary=>{assert.equal(summary.cancelUncommitted,true);return true;}});
+  assert.equal(cancelled.status,"offline_uncommitted_transition_cancelled");
+  assert.deepEqual(store.loadAll(),before);
+  await assertNoPendingHostRecovery(path.dirname(marker));
+  store.close();
+  await r.f.restart();
+});
+
 function holdSignedSceneRead(t, f) {
   const entered = Promise.withResolvers();
   const resume = Promise.withResolvers();
@@ -1743,6 +3139,193 @@ for (const cached of [false, true]) {
     } finally {
       gate.release();
       await Promise.allSettled([join, moved, released]);
+    }
+  });
+}
+
+test("M5 online pause remains fenced throughout cached signed Scene admission",async t=>{
+  const f=await fixture(t,{durable:true});
+  const editor=await f.connect("ordered-pause-editor",{editPause:true});
+  const revision=await f.bootstrap(editor);
+  const scene=f.publication.manifest.files.find(file=>file.path===scenePath);
+  const read=ChunkStore.prototype.read;
+  let enter,unblock,intercepted=false;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const resume=new Promise(resolve=>{unblock=resolve;});
+  t.mock.method(ChunkStore.prototype,"read",async function(hash,size){
+    if(!intercepted && this.root===f.store.root && hash===scene.chunks[0].hash){
+      intercepted=true;
+      enter();
+      await resume;
+    }
+    return read.call(this,hash,size);
+  });
+  const join=f.join(editor,revision);
+  let timer;
+  try {
+    await Promise.race([entered,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error("Signed Scene admission did not reach gate")),3000);
+    })]);
+    assert.deepEqual(f.server.tryBeginOnlineProjectPause(projectId),
+      {error:"project_transition_not_quiescent"});
+    assert.equal(editor.frames.some(frame=>frame.type==="project_edit_pause_request"),false);
+    unblock();
+    assertSnapshot(await join,{count:2});
+    // A subsequent socket turn establishes that the admission promise and
+    // its release callback have settled, not just that the snapshot was sent.
+    assert.equal((await editor.request(envelope("ping",{clientTimestampUnixMs:Date.now()}))).type,"pong");
+    const paused=f.server.tryBeginOnlineProjectPause(projectId);
+    assert.ok(paused.pauseId,JSON.stringify(paused));
+    const request=await editor.next(frame=>frame.type==="project_edit_pause_request");
+    assert.equal(request.pauseId,paused.pauseId);
+    assert.equal(f.server.cancelOnlineProjectPause(projectId,paused.pauseId),true);
+  } finally {
+    clearTimeout(timer);
+    unblock();
+    await Promise.allSettled([join]);
+  }
+});
+
+test("M5 cannot freeze in the gap between signed Scene admission and its queued lock request",async t=>{
+  const f=await fixture(t,{durable:true});
+  const editor=await f.connect("queued-lock-pause-editor",{editPause:true});
+  const revision=await f.bootstrap(editor);
+  const scene=f.publication.manifest.files.find(file=>file.path===scenePath);
+  const read=ChunkStore.prototype.read;
+  let enter,unblock,intercepted=false,interleaved;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const resume=new Promise(resolve=>{unblock=resolve;});
+  t.mock.method(ChunkStore.prototype,"read",async function(hash,size){
+    if(!intercepted && this.root===f.store.root && hash===scene.chunks[0].hash){
+      intercepted=true;
+      enter();
+      await resume;
+    }
+    return read.call(this,hash,size);
+  });
+  const begin=ProjectTransitionQuiescence.prototype.beginSourceAdmission;
+  let admissionNumber=0;
+  t.mock.method(ProjectTransitionQuiescence.prototype,"beginSourceAdmission",function(id){
+    const release=begin.call(this,id);
+    if(!release) return release;
+    const number=++admissionNumber;
+    return ()=>{
+      const result=release();
+      // Deterministically schedule the trusted pause caller at the precise
+      // promise boundary after the signed join releases its admission but
+      // before the next queued lock operation executes.
+      if(number===1) interleaved=f.server.tryBeginOnlineProjectPause(projectId);
+      return result;
+    };
+  });
+  const join=f.join(editor,revision);
+  let timer,locked;
+  try {
+    await Promise.race([entered,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error("Signed Scene admission did not reach gate")),3000);
+    })]);
+    locked=f.lock(editor);
+    assert.equal((await editor.request(envelope("ping",{clientTimestampUnixMs:Date.now()}))).type,"pong");
+    unblock();
+    assertSnapshot(await join,{count:2});
+    const lock=await locked;
+    assert.equal(lock.type,"lock_granted");
+    assert.deepEqual(interleaved,{error:"project_transition_not_quiescent"},
+      "A queued lock is pending work even after its predecessor released.");
+    await f.release(editor);
+    await editor.request(envelope("ping",{clientTimestampUnixMs:Date.now()}));
+    const paused=f.server.tryBeginOnlineProjectPause(projectId);
+    assert.ok(paused.pauseId,JSON.stringify(paused));
+    assert.equal(f.server.cancelOnlineProjectPause(projectId,paused.pauseId),true);
+  } finally {
+    clearTimeout(timer);
+    unblock();
+    await Promise.allSettled([join,locked]);
+    if(interleaved?.pauseId) f.server.cancelOnlineProjectPause(projectId,interleaved.pauseId);
+  }
+});
+
+for(const mode of ["cancel-precommit","finish-pointer"]){
+  test("M5 actual local recovery worker "+mode+" after interrupted forward update",{timeout:30000},async t=>{
+    const {r,result,managedRoot,candidate}=await liveRosterPlanFixture(t);
+    const metadata=path.join(managedRoot,projectUuid,"metadata");
+    const marker=path.join(metadata,HOST_RECOVERY_FENCE_NAME);
+    await mkdir(path.join(metadata,"private"),{recursive:true});
+    await writeFile(path.join(metadata,"private","owner-key.json"),JSON.stringify(r.f.publication.owner),{mode:0o600});
+    const store=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+    const before=store.loadAll(),pointer=await readPublishedBaseline({managedRoot,projectUuid});
+    const original=store.transitionProjectCheckpoints.bind(store);
+    const interrupted={...store,transitionProjectCheckpoints(input){
+      if(mode==="finish-pointer")original(input);
+      throw Error("test interruption");
+    }};
+    await assert.rejects(executeOfflineTransitionPlan({store:interrupted,managedRoot,plan:result,
+      ownerIdentity:r.f.publication.owner,publisherIdentity:r.f.publication.owner,approve:async()=>true}),/test interruption/);
+    const fence=JSON.parse(await readFile(marker,"utf8"));
+    const pending=store.listProjectTransitionJournals();
+    const retained=store.loadAll();
+    store.close();
+    const cli=new URL("../src/forward-transition-recovery-cli.mjs",import.meta.url);
+    const base=[(await import("node:url")).fileURLToPath(cli),r.f.databasePath,managedRoot,projectUuid];
+    const inspect=()=>spawnSync(process.execPath,base,{encoding:"utf8",timeout:10000});
+    const observed=inspect();
+    assert.equal(observed.status,0,observed.stderr);
+    const report=JSON.parse(observed.stdout);
+    assert.equal(report.state,mode==="finish-pointer"?"committed_pointer_pending":"precommit_fence");
+    assert.equal(report.transitionId,fence.transitionId);
+    const ordinary=spawnSync(process.execPath,[(await import("node:url")).fileURLToPath(
+      new URL("../src/inspect-transition-recovery-cli.mjs",import.meta.url)),r.f.databasePath,managedRoot],{encoding:"utf8",timeout:10000});
+    assert.equal(ordinary.status,0,ordinary.stderr);
+    const ordinaryReport=JSON.parse(ordinary.stdout);
+    assert.equal(ordinaryReport.pendingTransitionCount,mode==="finish-pointer"?1:0);
+    assert.deepEqual(ordinaryReport.forwardRecoveryReports,[Object.fromEntries(Object.entries(report).filter(([k])=>k!=="status"))]);
+    assert.equal(report.editorResumePermitted,false);
+    assert.equal(observed.stdout.includes(managedRoot),false);
+    assert.equal(observed.stdout.includes(r.f.publication.owner.privateKey),false);
+    assert.equal(spawnSync(process.execPath,[...base,mode,randomUUID(),"--all-writers-stopped"],{encoding:"utf8",timeout:10000}).status,1);
+    async function attempt(approve){
+      const child=spawn(process.execPath,[...base,mode,fence.transitionId,"--all-writers-stopped"],{stdio:["pipe","pipe","pipe"]});
+      let stdout="",stderr="",review;
+      child.stderr.on("data",b=>stderr+=b);
+      const done=once(child,"close");
+      t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await done;});
+      const started=new Promise((resolve,reject)=>{
+        child.stdout.on("data",b=>{
+          stdout+=b;
+          if(!review&&stdout.includes("\n")){
+            try{review=JSON.parse(stdout.split("\n")[0]).review;
+              assert.equal(review.observationHash,report.observationHash);
+              child.stdin.end(approve(review));resolve();}
+            catch(e){reject(e);}
+          }
+        });
+        done.then(([code])=>reject(Error("No review: "+code+" "+stderr)),reject);
+      });
+      await started;
+      const [code]=await done;
+      assert.equal(stdout.includes(managedRoot),false);
+      assert.equal(stderr.includes(managedRoot),false);
+      return {code,frames:stdout.trim().split("\n").map(JSON.parse)};
+    }
+    assert.equal((await attempt(()=>undefined)).frames.at(-1).status,"offline_transition_declined");
+    const confirmation=review=>({review,allWritersStoppedAttested:true,completeRosterAttested:true});
+    assert.equal((await attempt(review=>JSON.stringify(confirmation({...review,observationHash:"0".repeat(64)})))).code,1);
+    assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),fence);
+    assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
+    const complete=await attempt(review=>JSON.stringify(confirmation(review)));
+    assert.equal(complete.code,0);
+    assert.equal(complete.frames.at(-1).editorResumePermitted,false);
+    const recovered=r.f.ownOfflineStore(openDurableSessionStore({filePath:r.f.databasePath}));
+    assert.deepEqual(recovered.loadAll(),mode==="finish-pointer"?retained:before);
+    assert.deepEqual(recovered.listProjectTransitionJournals(),pending);
+    if(mode==="finish-pointer"){
+      assert.equal(complete.frames.at(-1).status,"offline_host_sqlite_candidate_selected");
+      assert.equal((await readPublishedBaseline({managedRoot,projectUuid})).descriptorHash,candidate.descriptorHash);
+      assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),fence);
+    }else{
+      assert.equal(complete.frames.at(-1).status,"offline_uncommitted_transition_cancelled");
+      await assert.rejects(readFile(marker),{code:"ENOENT"});
+      assert.deepEqual(await readPublishedBaseline({managedRoot,projectUuid}),pointer);
     }
   });
 }

@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import path from "node:path";
+import {isDeepStrictEqual} from "node:util";
+import {previewOfflineGuestRebind} from "./guest-transition-rebind.mjs";
+import {createGuestTransitionRecoveryCopy} from "./guest-transition-recovery-copy.mjs";
 import { fileURLToPath } from "node:url";
+import {inspectGuestTransition} from "./guest-transition-inspection.mjs";
+import {prepareGuestParticipantIdentity,reviewOrSignLocalGuestReceipt,selectLocalGuestRecoveryVersion} from "./guest-participant-identity.mjs";
 import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
@@ -8,6 +13,15 @@ import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator
 const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
+  prepare_transition_identity: ["id","type","managedRoot","stateRoot","projectUuid","baselineRevision","manifestHash"],
+  preview_transition_selection: ["id","type","managedRoot","stateRoot","challenge"],
+  select_transition_version: ["id","type","managedRoot","stateRoot","challenge","review","currentHostDecisionAttested","allWritersStoppedAttested"],
+  preview_transition_receipt: ["id","type","managedRoot","stateRoot","challenge"],
+  sign_transition_receipt: ["id","type","managedRoot","stateRoot","challenge","review"],
+  inspect_transition: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash"],
+  preview_transition_rebind: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","targetSide"],
+  preview_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide"],
+  create_recovery_copy: ["id","type","managedRoot","stateRoot","projectId","projectUuid","transitionId","previousDescriptorHash","candidateDescriptorHash","recoveryParent","targetSide","review"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
   start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "stateRoot", "type"],
   trust: ["approved", "challengeId", "id", "type"],
@@ -113,6 +127,9 @@ export async function runGuestBridge({
 } = {}) {
   const operations = new Set();
   let activeStartId = "";
+  let localOperationBusy=false;
+  let copyCancellation=null;
+  let receiptCancellation=null;
   let closing = false;
   let closeResolve;
   const closed = new Promise((resolve) => { closeResolve = resolve; });
@@ -144,7 +161,7 @@ export async function runGuestBridge({
   const command = (frame) => {
     if (frame.type === "start") {
       const id = frame.id;
-      if (activeStartId) {
+      if (activeStartId || localOperationBusy) {
         // The orchestrator rejects overlapping receives, but changing this ID
         // before that rejection would misattribute or drop the first run's events.
         terminalError(id, new TeamForgePeerError(
@@ -182,6 +199,134 @@ export async function runGuestBridge({
               runtimeStrategy: "bundled-verified-only",
             };
             break;
+          case "prepare_transition_identity":
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              result=await prepareGuestParticipantIdentity({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                projectUuid:frame.projectUuid,baselineRevision:frame.baselineRevision,manifestHash:frame.manifestHash,forbiddenRoots});
+            }catch(error){
+              // Do not return filesystem paths or key-parser details.
+              fail(error?.code==="guest_participant_identity_busy"?error.code:"guest_participant_identity_unavailable",
+                "Could not prepare the local participant identity. Existing keys were preserved.");
+            }finally{localOperationBusy=false;}
+            break;
+          case "preview_transition_selection":
+          case "select_transition_version": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            receiptCancellation=new AbortController();
+            try{
+              const preview=frame.type==="preview_transition_selection";
+              if(!preview&&(frame.currentHostDecisionAttested!==true||frame.allWritersStoppedAttested!==true))
+                fail("guest_transition_selection_review_required","Explicit offline recovery confirmation is required.");
+              let review;
+              const selected=await selectLocalGuestRecoveryVersion({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                challenge:frame.challenge,forbiddenRoots,signal:receiptCancellation.signal,
+                approve:async summary=>{
+                  review=summary;
+                  return !preview&&isDeepStrictEqual(summary,frame.review);
+                }});
+              if(preview&&selected.status==="guest_transition_rebind_declined"&&review)
+                result={...selected,status:"guest_transition_selection_review",review};
+              else if(!preview&&selected.status==="guest_transition_rebind_declined")
+                result={...selected,status:"guest_transition_selection_review_changed"};
+              else if(!preview&&["guest_transition_rebound","guest_transition_already_selected"].includes(selected.status))
+                result=selected;
+              else fail("guest_transition_selection_review_required","The exact offline review is unavailable.");
+            }catch{
+              fail("guest_transition_selection_unavailable",
+                "Selection could not complete or be confirmed. Preserve both versions, keep writers stopped and inspect recovery with your Host.");
+            }finally{receiptCancellation=null;localOperationBusy=false;}
+            break;
+          }
+          case "preview_transition_receipt":
+          case "sign_transition_receipt": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            receiptCancellation=new AbortController();
+            try{
+              const sign=frame.type==="sign_transition_receipt";
+              const data=await reviewOrSignLocalGuestReceipt({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                challenge:frame.challenge,review:frame.review,sign,forbiddenRoots,signal:receiptCancellation.signal});
+              result=sign?{status:"guest_transition_receipt_signed",receipt:data,editorResumePermitted:false}
+                :{status:"guest_transition_receipt_review",review:data,editorResumePermitted:false};
+            }catch{
+              fail("guest_transition_receipt_unavailable",
+                "Could not verify the signed Host round and selected saved version with the enrolled local key. No Project change was attempted.");
+            }finally{receiptCancellation=null;localOperationBusy=false;}
+            break;
+          }
+          case "inspect_transition":
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              result=await inspectGuestTransition({managedRoot:frame.managedRoot,stateRoot:frame.stateRoot,
+                projectId:frame.projectId,projectUuid:frame.projectUuid,transitionId:frame.transitionId,
+                previousDescriptorHash:frame.previousDescriptorHash,candidateDescriptorHash:frame.candidateDescriptorHash,
+                forbiddenRoots});
+            }catch{
+              fail("guest_transition_inspection_unavailable",
+                "Could not inspect the saved Project transition. No repair was attempted.");
+            }finally{localOperationBusy=false;}
+            break;
+          case "preview_transition_rebind": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              const {managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                previousDescriptorHash,candidateDescriptorHash,targetSide}=frame;
+              result=await previewOfflineGuestRebind({
+                request:{managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                  previousDescriptorHash,candidateDescriptorHash},targetSide,forbiddenRoots,
+              });
+            }catch(error){
+              if(error?.code==="guest_transition_saved_work_review_required")
+                fail(error.code,"Saved files differ. Preserve local work and use separate-copy review.");
+              fail("guest_transition_rebind_review_unavailable",
+                "Could not verify both retained Project versions. No selection or repair was attempted.");
+            }finally{localOperationBusy=false;}
+            break;
+          }
+          case "preview_recovery_copy":
+          case "create_recovery_copy": {
+            if(activeStartId||localOperationBusy||orchestrator.active)
+              fail("guest_operation_busy","Finish the current Guest operation first.");
+            localOperationBusy=true;
+            try{
+              const {managedRoot,stateRoot,projectId,projectUuid,transitionId,
+                previousDescriptorHash,candidateDescriptorHash,recoveryParent,targetSide}=frame;
+              let review;
+              const preview=frame.type==="preview_recovery_copy";
+              copyCancellation=new AbortController();
+              const copy=await createGuestTransitionRecoveryCopy({
+                request:{managedRoot,stateRoot,projectId,projectUuid,transitionId,previousDescriptorHash,candidateDescriptorHash},
+                recoveryParent,targetSide,forbiddenRoots,signal:copyCancellation.signal,
+                approve:async summary=>{
+                  review=summary;
+                  // Never create a directory for preview, or if a new review
+                  // disagrees with what the local user explicitly approved.
+                  return !preview && isDeepStrictEqual(summary,frame.review);
+                },
+              });
+              if(preview && copy.status==="guest_recovery_declined" && review)
+                result={status:"guest_recovery_copy_review",review};
+              else if(!preview && copy.status==="guest_recovery_declined")
+                result={status:"guest_recovery_copy_review_changed",editorResumePermitted:false};
+              else if(!preview && ["guest_recovery_copy_created","guest_recovery_copy_incomplete"].includes(copy.status))
+                result={status:copy.status,recoveryRoot:copy.recoveryRoot,review,
+                  originalPreserved:true,editorResumePermitted:false};
+              else fail("guest_recovery_review_required","The recovery copy could not be verified.");
+            }catch{
+              fail("guest_recovery_review_required","Could not verify the separate recovery copy. Keep all existing files and review the selected folder.");
+            }finally{copyCancellation=null;localOperationBusy=false;}
+            break;
+          }
           case "inspect":
             result = await orchestrator.inspect({
               invite: frame.invite,
@@ -199,6 +344,8 @@ export async function runGuestBridge({
           case "resume": result = orchestrator.resume(); break;
           case "cancel": result = orchestrator.cancel(); break;
           case "shutdown":
+            copyCancellation?.abort();
+            receiptCancellation?.abort();
             result = orchestrator.cancel();
             closing = true;
             break;

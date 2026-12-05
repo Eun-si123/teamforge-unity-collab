@@ -13,10 +13,11 @@
 // owner may still hold only the file lock. Platforms without a crash-released
 // mutex keep the previous file-only behaviour.
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fail } from "./errors.mjs";
+import { readStoredMetadataJson } from "./stored-metadata-reader.mjs";
 
 const OWNER_RECORD = Object.freeze({ schemaVersion: 2, kind: "teamforge-process-bound-lock" });
 const OWNER_RECORD_KEYS = Object.freeze(["acquiredAtUnixMs", "kind", "pid", "schemaVersion"]);
@@ -92,16 +93,15 @@ async function createLockFile(lockPath, mutexHeld) {
 async function holdsOwnerRecord(lockPath) {
   let value;
   try {
-    const bytes = await readFile(lockPath);
-    if (bytes.length > MAX_OWNER_RECORD_BYTES) return false;
-    value = JSON.parse(bytes.toString("utf8"));
+    value = await readStoredMetadataJson(lockPath, MAX_OWNER_RECORD_BYTES);
   } catch {
     return false;
   }
   return Boolean(value) && typeof value === "object" && !Array.isArray(value) &&
     JSON.stringify(Object.keys(value).sort()) === JSON.stringify(OWNER_RECORD_KEYS) &&
     value.schemaVersion === OWNER_RECORD.schemaVersion && value.kind === OWNER_RECORD.kind &&
-    Number.isSafeInteger(value.pid) && Number.isSafeInteger(value.acquiredAtUnixMs);
+    Number.isSafeInteger(value.pid) && value.pid > 0 &&
+    Number.isSafeInteger(value.acquiredAtUnixMs) && value.acquiredAtUnixMs > 0;
 }
 
 export async function withProcessBoundLock(lockPath, work, { busyCode, busyMessage }) {
@@ -109,13 +109,18 @@ export async function withProcessBoundLock(lockPath, work, { busyCode, busyMessa
   await mkdir(path.dirname(lockPath), { recursive: true });
   const name = await osMutexName(lockPath);
   let mutex = null;
+  const needsMutex = process.platform === "linux" || process.platform === "win32";
+  if (needsMutex && !name)
+    fail(busyCode, "Cannot prove exclusive process-bound lock ownership. No changes were made.");
   if (name) {
     try {
       mutex = await bindMutex(name);
     } catch (error) {
       if (error.code === "EADDRINUSE") fail(busyCode, busyMessage);
-      // No crash-released mutex here: keep the previous file-only behaviour.
-      mutex = null;
+      // Never fall back to file-only ownership on a mutex-capable OS.
+      // Otherwise another process could acquire the OS mutex and reclaim
+      // a live owner's file while it is in the critical section.
+      fail(busyCode, "Cannot establish the process-bound lock. No changes were made.");
     }
   }
   try {

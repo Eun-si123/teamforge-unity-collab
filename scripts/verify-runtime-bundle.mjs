@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { lstat, readFile, readdir, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -183,6 +184,29 @@ if (process.platform === "win32" && process.arch === "x64") {
   assert.equal(result.state, "idle", JSON.stringify(result.failures));
   assert.equal(result.runtimeStrategy.kind, "bundled_package");
   assert.equal(result.runtimeStrategy.npmCli, null);
+
+  // Verify the actual shipped Host recovery worker, not a source checkout
+  // substitute. An absent database must fail closed and create nothing.
+  const recoveryRelative = "backend/server/src/host-recovery-cli.mjs";
+  assert(expectedPaths.has(recoveryRelative), "Packaged Host recovery worker is missing.");
+  const recovery = path.join(runtimeRoot, ...recoveryRelative.split("/"));
+  const probeRoot = await mkdtemp(path.join(os.tmpdir(), "teamforge recovery verification "));
+  try {
+    const absent = path.join(probeRoot, "not-created");
+    const inspected = await run(node, [recovery, "inspect", absent], { cwd: path.join(runtimeRoot, "backend") });
+    assert.equal(inspected.code, 1);
+    assert.equal(inspected.stdout, "");
+    assert(inspected.stderr.includes("Existing managed Host recovery database unavailable"));
+    assert(!inspected.stderr.includes(probeRoot), "Recovery worker leaked the probe path.");
+    assert.deepEqual(await readdir(probeRoot), [], "Recovery inspection created an unexpected file.");
+    const invalid = await run(node, [recovery, "reconcile", absent, "invalid-transition"], {
+      cwd: path.join(runtimeRoot, "backend"),
+    });
+    assert.equal(invalid.code, 2, "Reconciliation must require explicit stopped-writer attestation.");
+    assert.deepEqual(await readdir(probeRoot), [], "Invalid reconciliation created an unexpected file.");
+  } finally {
+    await rm(probeRoot, { recursive: true, force: true });
+  }
 } else {
   console.log("Runtime execution NOT RUN: this candidate bundles win-x64 only.");
 }

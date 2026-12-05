@@ -27,6 +27,9 @@
             </StackPanel>
 
             <StackPanel Grid.Row="1" Margin="0,24,0,0">
+                <Button x:Name="HostRecoveryButton" Content="Host project recovery…" HorizontalAlignment="Left"
+                        Margin="0,0,0,12" Click="HostRecovery_Click" IsEnabled="False"
+                        ToolTip="Offline Host recovery using the verified bundled runtime. Save and close Unity first."/>
                 <TextBlock Text="Host invite" FontWeight="SemiBold" />
                 <TextBox x:Name="InviteTextBox" Margin="0,7,0,8" Height="118" AcceptsReturn="True"
                          TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="65536" TextChanged="Invite_Changed" />
@@ -53,6 +56,21 @@
                 </DockPanel>
                 <TextBlock Margin="0,5,0,0" Foreground="#666" TextWrapping="Wrap"
                            Text="TeamForge protects existing files and activates the project only after every signed file is verified." />
+                <Button x:Name="InspectTransitionButton" Content="Inspect saved project recovery…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="InspectTransition_Click" IsEnabled="False"
+                        ToolTip="Check saved files against the Host's exact transition request without receiving or changing a project." />
+                <Button x:Name="ReviewRetainedVersionsButton" Content="Review retained project versions…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="ReviewRetainedVersions_Click" IsEnabled="False"
+                        ToolTip="Verify both retained signed project versions without switching either one." />
+                <Button x:Name="SelectRecoveryVersionButton" Content="Select retained recovery version…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="SelectRecoveryVersion_Click" IsEnabled="False"
+                        ToolTip="Review a current signed Host decision before selecting a retained version. Does not open Unity." />
+                <Button x:Name="ReviewReconciliationReceiptButton" Content="Review signed recovery receipt…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="ReviewReconciliationReceipt_Click" IsEnabled="False"
+                        ToolTip="Verify the Host's signed round, then explicitly sign and copy a public receipt without switching versions." />
+                <Button x:Name="CreateRecoveryCopyButton" Content="Create separate recovery copy…" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Click="CreateRecoveryCopy_Click" IsEnabled="False"
+                        ToolTip="Create a new copy of a verified cached signed baseline, leaving the original untouched." />
             </StackPanel>
 
             <StackPanel Grid.Row="4" Margin="0,24,0,0">
@@ -91,6 +109,10 @@
                     <TextBlock Text="Project ready" FontWeight="SemiBold" />
                     <TextBlock x:Name="ReadySummaryText" Margin="0,5,0,10" TextWrapping="Wrap" />
                     <Button x:Name="OpenUnityButton" Content="Open exact Unity version" HorizontalAlignment="Left" Click="OpenUnity_Click" />
+                    <Button x:Name="CopyParticipantEnrollmentButton" Content="Copy participant enrollment (preview)" HorizontalAlignment="Left"
+                            Margin="0,8,0,0" Click="CopyParticipantEnrollment_Click" />
+                    <TextBlock Text="Share the public enrollment with your Host for approval. Private key stays on this PC. Project transition integration is still a preview."
+                               Foreground="#666" TextWrapping="Wrap" Margin="0,4,0,0" />
                 </StackPanel>
             </Border>
 

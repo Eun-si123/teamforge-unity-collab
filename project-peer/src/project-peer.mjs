@@ -2,15 +2,11 @@ import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { constants as fsConstants } from "node:fs";
 import {
-  link,
   lstat,
   mkdir,
   open,
   readFile,
   readdir,
-  rename,
-  rm,
-  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
@@ -50,8 +46,11 @@ import {
 } from "./unity-project-descriptor.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
 import { requireSha256 } from "./hash.mjs";
-import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { withProjectIdentityLock } from "./project-identity-lock.mjs";
+import { withProcessBoundLock } from "./process-bound-lock.mjs";
+import { writeJsonAtomic, writeJsonExclusive } from "./persistent-metadata.mjs";
+import { STORED_DESCRIPTOR_MAX_BYTES } from "./stored-metadata-reader.mjs";
+import { assertNoPendingHostRecovery, withPublishedPointerLock } from "./published-pointer-lock.mjs";
 import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
 import {
   LEGACY_CONNECTION_DEFAULTS,
@@ -112,18 +111,6 @@ async function startAdvertisedTransferServer(server, { advertisedEndpoint, adver
   } catch (error) {
     // A bind is owned even when preparing the advertised endpoint fails.
     await server.stop();
-    throw error;
-  }
-}
-
-async function writeJsonAtomic(destination, value) {
-  await mkdir(path.dirname(destination), { recursive: true });
-  const temporary = `${destination}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600, flush: true });
-    await rename(temporary, destination);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
 }
@@ -224,9 +211,10 @@ export class ProjectPeerEngine {
   }
 
   #withPublishedLock(projectUuid, work) {
-    const lockPath = path.join(this.metadataRoot(projectUuid), "published.lock");
-    return withProcessBoundLock(lockPath, work, {
-      busyCode: "published_pointer_busy", busyMessage: "Another approved Baseline pointer update is in progress.",
+    const metadataRoot = this.metadataRoot(projectUuid);
+    return withPublishedPointerLock(metadataRoot, async () => {
+      await assertNoPendingHostRecovery(metadataRoot);
+      return work();
     });
   }
 
@@ -344,15 +332,9 @@ export class ProjectPeerEngine {
       createdAtUnixMs: Date.now(),
     };
     const destination = path.join(this.metadataRoot(identity), "project.json");
-    await mkdir(path.dirname(destination), { recursive: true });
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify(metadata, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-      // Publish complete bytes without replacing an established identity.
-      await link(temporary, destination);
-    } finally {
-      await rm(temporary, { force: true });
-    }
+    // A crash while writing Project identity must leave only an ignored
+    // temporary, never a partially visible project.json.
+    await writeJsonExclusive(destination, metadata);
     return metadata;
   }
 
@@ -493,6 +475,7 @@ export class ProjectPeerEngine {
     if (!source?.project || source.project.projectId !== projectId) {
       fail("invalid_publish_source", "Resolved source Project is required before Publish validation.");
     }
+    await assertNoPendingHostRecovery(this.metadataRoot(source.project.projectUuid));
     const local = source.sourceDescriptorState?.descriptor ?? null;
     if (!coordinatorBaseline) {
       const published = await this.publishedBaseline(source.project.projectUuid);
@@ -584,6 +567,7 @@ export class ProjectPeerEngine {
     if (!coordinatorBaseline || coordinatorBaseline.projectUuid !== source?.project?.projectUuid) {
       fail("descriptor_repair_unavailable", "Coordinator has no matching approved Baseline to repair from.");
     }
+    await assertNoPendingHostRecovery(this.metadataRoot(source.project.projectUuid));
     let approved;
     try {
       approved = await this.loadPublication({
@@ -772,7 +756,8 @@ export class ProjectPeerEngine {
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     });
     await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft });
-    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor,
+      { repairDraft, maximumBytes: STORED_DESCRIPTOR_MAX_BYTES });
     return {
       project,
       ownerIdentity,
@@ -807,6 +792,7 @@ export class ProjectPeerEngine {
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
   }) {
     const { project, manifest, descriptor, store } = publication;
+    await assertNoPendingHostRecovery(this.metadataRoot(project.projectUuid));
     assertPublicationMetadataFits({ manifest, descriptor });
     const effectiveSessionId = sessionId ?? coordinatorOptions?.sessionId;
     const transferServer = new DirectTransferServer({
@@ -839,6 +825,7 @@ export class ProjectPeerEngine {
         if (!stopped && !connecting) scheduleReconnect();
       });
       try {
+        await assertNoPendingHostRecovery(this.metadataRoot(project.projectUuid));
         await client.connect();
         const isCurrent = () => !stopped && coordinator === client;
         const verified = new SeedAvailability(chunks, store);
@@ -1001,6 +988,7 @@ export class ProjectPeerEngine {
     const effectiveSessionId = sessionId ?? coordinator?.sessionId;
     const projectUuid = baseline.projectUuid ?? snapshot.projectUuid;
     const project = await this.ensureProject({ projectId, projectUuid });
+    await assertNoPendingHostRecovery(this.metadataRoot(project.projectUuid));
     const invite = await this.storedInvite(project.projectUuid);
     if (invite && invite.ownerKeyId !== baseline.ownerKeyId) {
       fail("untrusted_owner", "Coordinator baseline conflicts with the signed invite Owner key.");
@@ -1114,7 +1102,8 @@ export class ProjectPeerEngine {
       }
     }
     await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
-    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
+    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor,
+      { maximumBytes: STORED_DESCRIPTOR_MAX_BYTES });
     await this.#markPublished({ project, descriptor, manifest, store }, { allowForwardJump: true });
 
     const transferToken = createTransferToken();

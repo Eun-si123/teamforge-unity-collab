@@ -5,6 +5,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { SIGNED_PUBLICATION_METADATA_LIMIT_BYTES } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
+import { syncMetadataDirectory } from "./persistent-metadata.mjs";
+import { STORED_MANIFEST_MAX_BYTES } from "./stored-metadata-reader.mjs";
 
 const MAXIMUM_METADATA_READ_BYTES = 16 * 1024 * 1024;
 const READ_FLAGS = constants.O_RDONLY | (process.platform === "win32" ? 0
@@ -38,6 +41,8 @@ function sameContentsIdentity(before, after) {
 }
 
 export async function readPublicationMetadata(destination, maximumBytes = 65_536) {
+  const directory = path.dirname(destination);
+  await assertNoRedirectedDirectorySegments(directory);
   const before = await lstat(destination, { bigint: true });
   if (!before.isFile() || before.size > BigInt(maximumBytes)) {
     fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.");
@@ -59,6 +64,7 @@ export async function readPublicationMetadata(destination, maximumBytes = 65_536
         !sameContentsIdentity(before, await lstat(destination, { bigint: true }))) {
       fail("metadata_changed", "Publication metadata changed during verification. Retry the operation.");
     }
+    await assertNoRedirectedDirectorySegments(directory);
   } finally {
     await handle.close();
   }
@@ -70,9 +76,21 @@ export async function readPublicationMetadata(destination, maximumBytes = 65_536
   }
 }
 
-export async function writePublicationMetadata(destination, value, { repairDraft } = {}) {
+async function syncInstalledMetadata(directory) {
+  try { await syncMetadataDirectory(directory); }
+  catch {
+    fail("metadata_durability_unconfirmed", "Publication metadata is visible but its directory durability could not be confirmed.");
+  }
+}
+
+export async function writePublicationMetadata(destination, value, { repairDraft, maximumBytes = STORED_MANIFEST_MAX_BYTES } = {}) {
   const serialized = serializePublicationMetadata(value);
   assertPublicationMetadataBytes(Buffer.byteLength(serialized));
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > STORED_MANIFEST_MAX_BYTES ||
+      Buffer.byteLength(serialized) > maximumBytes) {
+    fail("stored_metadata_size_limit", "Signed publication metadata exceeds its supported read budget.");
+  }
+  const directory = path.dirname(destination);
   const readExisting = async () => {
     const existing = await readPublicationMetadata(destination, MAXIMUM_METADATA_READ_BYTES);
     if (!existing.malformed) {
@@ -80,6 +98,8 @@ export async function writePublicationMetadata(destination, value, { repairDraft
         fail("metadata_hash_collision", "Existing content-addressed metadata differs from the signed publication.");
       }
       assertPublicationMetadataBytes(Number(existing.information.size));
+      if (existing.information.size > BigInt(maximumBytes))
+        fail("stored_metadata_size_limit", "Existing signed metadata exceeds its supported read budget.");
     }
     return existing;
   };
@@ -87,10 +107,11 @@ export async function writePublicationMetadata(destination, value, { repairDraft
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (existing && !existing.malformed) return;
+  if (existing && !existing.malformed) return syncInstalledMetadata(directory);
   if (existing && !repairDraft) fail("metadata_hash_collision", "Existing publication metadata is incomplete and requires repair.");
 
-  await mkdir(path.dirname(destination), { recursive: true });
+  await mkdir(directory, { recursive: true });
+  await assertNoRedirectedDirectorySegments(directory);
   const temporary = `${destination}.${randomUUID()}.tmp`;
   let failed = false;
   try {
@@ -99,29 +120,29 @@ export async function writePublicationMetadata(destination, value, { repairDraft
     await writeFile(temporary, serialized, { flag: "wx", mode: 0o600, flush: true });
     try {
       await link(temporary, destination);
-      return;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
+      if ((await readExisting()).malformed) {
+        if (!repairDraft) fail("metadata_hash_collision", "Existing publication metadata is incomplete and requires repair.");
+        await repairDraft(async () => {
+          const { malformed, information, bytes } = await readExisting();
+          if (!malformed) return;
+          if (information.ino <= 0n || information.nlink !== 1n) {
+            fail("metadata_hash_collision", "Interrupted draft metadata has an unverifiable file identity.");
+          }
+          const interrupted = `${destination}.${randomUUID()}.interrupted`;
+          // Finish the independent backup before replacing the torn draft.
+          await writeFile(interrupted, bytes, { flag: "wx", mode: 0o600, flush: true });
+          await syncMetadataDirectory(directory);
+          const latest = await lstat(destination, { bigint: true });
+          if (!sameContentsIdentity(information, latest) || information.ctimeNs !== latest.ctimeNs || latest.nlink !== 1n) {
+            fail("metadata_changed", "Interrupted draft changed during preservation. Retry the operation.");
+          }
+          await rename(temporary, destination);
+        });
+      }
     }
-    if (!(await readExisting()).malformed) return;
-    if (!repairDraft) fail("metadata_hash_collision", "Existing publication metadata is incomplete and requires repair.");
-
-    await repairDraft(async () => {
-      const { malformed, information, bytes } = await readExisting();
-      if (!malformed) return;
-      if (information.ino <= 0n || information.nlink !== 1n) {
-        fail("metadata_hash_collision", "Interrupted draft metadata has an unverifiable file identity.");
-      }
-      const interrupted = `${destination}.${randomUUID()}.interrupted`;
-      // Save an independent copy before replacing the draft. A kill before
-      // the rename leaves the original file eligible for another repair.
-      await writeFile(interrupted, bytes, { flag: "wx", mode: 0o600, flush: true });
-      const latest = await lstat(destination, { bigint: true });
-      if (!sameContentsIdentity(information, latest) || information.ctimeNs !== latest.ctimeNs || latest.nlink !== 1n) {
-        fail("metadata_changed", "Interrupted draft changed during preservation. Retry the operation.");
-      }
-      await rename(temporary, destination);
-    });
+    await syncInstalledMetadata(directory);
   } catch (error) {
     failed = true;
     throw error;

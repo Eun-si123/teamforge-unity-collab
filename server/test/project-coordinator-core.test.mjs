@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { test } from "node:test";
 import {
   baselineCanonicalPayload,
@@ -81,7 +81,7 @@ function announce(value, owner, connectionId, requestId = "announce") {
     availableChunkCount: 2,
     totalChunkCount: 2,
     endpoint: "http://127.0.0.1:5091/teamforge-transfer/v1",
-    transferToken: "0123456789abcdef0123456789abcdef",
+    transferToken: randomBytes(16).toString("hex"),
     ownerProofSignature: "",
   };
   message.ownerProofSignature = sign(
