@@ -4,7 +4,7 @@
 
 - For owner-requested AI work, credit public `Eun-si123 <267835237+Eun-si123@users.noreply.github.com>` as author **and** a freely named `... Agent` through `Co-authored-by: Name Agent <ai-assisted@users.noreply.github.com>`. Only the final `Agent` word is fixed. Independent human contributors retain their own identities.
 - Never leak private names, emails, phone numbers, or secrets. Give at most three non-sensitive formatting warnings; correct any actual privacy exposure **before** publishing, regardless of warning count. Set repository-local identity and verify the published author, committer, and trailers. Do not rewrite protected/shared history.
-- Full identity, warnings, connector limitations, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
+- Commit identity, PR provenance, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
 **Cross-agent and external contributor identity:** Never impersonate the owner. Independently linked contributors choose their own public identity (no-reply recommended); unlinked agents, owner-attributed commits and co-author trailers require no-reply. Fix flagged commits on your unmerged branch, never shared `main`. See `docs/AGENT_COMMIT_IDENTITY.md`; Commit identity privacy and Dependency Review enforce attribution.
 
 ## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
