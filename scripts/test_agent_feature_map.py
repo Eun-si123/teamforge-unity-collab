@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_feature_map import MAP, git_diff, summarize, validate
+from agent_regression_evidence import select_report
 
 
 class FeatureMapTests(unittest.TestCase):
@@ -59,6 +60,29 @@ class FeatureMapTests(unittest.TestCase):
                          [source_changes[1][2]])
         self.assertEqual(by_id["signed-publication-recovery"]["review"],
                          "regression-test-change-present")
+
+    def test_signed_baseline_changes_select_coordinator_regression_without_claiming_pass(self):
+        coordinator = "server/src/project-coordinator-core.mjs"
+        gateway = "server/src/teamforge-server.mjs"
+        regression = "server/test/project-coordinator.test.mjs"
+        features = validate(self.real)
+        for source in (coordinator, gateway):
+            with self.subTest(source=source):
+                report = summarize(features, [source])
+                self.assertEqual(report["unmappedSourceFiles"], [])
+                route = next(item for item in report["affectedFeatures"]
+                             if item["feature"] == "signed-baseline-admission")
+                self.assertEqual(route["changedSource"], [source])
+                self.assertEqual(route["existingRegressionTests"], [regression])
+                self.assertEqual(route["automatedEvidence"], "not-run")
+                self.assertEqual(route["fieldStatus"], "not-run")
+                selection = select_report(features, [source])
+                self.assertEqual(selection["regressions"].count(regression), 1)
+                self.assertEqual(selection["execution"], "not-run")
+                self.assertEqual(selection["fieldEvidence"], "not-run")
+                if source == gateway:
+                    self.assertIn("server/test/realtime-transport-recovery.test.mjs",
+                                  selection["regressions"])
 
     def test_guest_activation_routes_include_current_pointer_and_interrupted_recovery(self):
         source_files = [

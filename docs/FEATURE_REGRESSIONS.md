@@ -2,9 +2,12 @@
 
 All contributors use the same repository-owned product tests.
 The map at [scripts/feature-contracts.json](../scripts/feature-contracts.json)
-covers three high-risk areas and their actual regression tests; it is not
-exhaustive. AGENTS.md and CODEMAP.md retain project instruction and source
-navigation ownership.
+lists the current high-risk areas and their existing regression tests,
+including session authority, reconnect, signed Baseline admission, receive
+budgets, direct transfer, durable receipts, signed publication recovery,
+Host source capture and Guest activation. It is not exhaustive; the map
+is the inventory, and AGENTS.md and CODEMAP.md retain project instruction
+and source navigation ownership.
 
 TeamForge does not run comparative AI-agent experiments. Keep model,
 prompt, harness, productivity and cost benchmarks out of product CI;
