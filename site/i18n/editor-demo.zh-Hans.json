@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "zh-Hans",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · 对等端",
     "Editor A · Cube X": "Editor A · Cube · 位置 X",
     "Editor B · Cube X": "Editor B · Cube · 位置 X",
     "A small Scene editor, built to explain the real workflow.": "一个小型场景编辑器，用于解释真实的工作流。",
@@ -176,6 +178,10 @@
     }
   },
   "patterns": [
+    {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · 位置 X {value}"
+    },
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
       "template": "Editor A ↔ Editor B · Cube · 位置 X {value} · {owner}",
