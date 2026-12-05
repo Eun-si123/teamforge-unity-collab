@@ -654,7 +654,7 @@ test("WP4 pause aborts transfer and restart reuses only the completed verified C
   }
 });
 
-test("parallel swarm distributes new work and dynamically deprioritizes a failed/slow peer without cancelling valid work", async () => {
+test("parallel swarm distributes new work and dynamically deprioritizes a failed/slow peer without cancelling valid work", { timeout: 12_000 }, async () => {
   const root = await temporaryRoot();
   try {
     const fixture = await publicationFixture(root, {
@@ -664,13 +664,22 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
     });
     const bytes = await bytesByHash(fixture);
     const calls = { slow: 0, fast: 0 };
-    let firstSlow = true;
+    const releaseSlow = Promise.withResolvers();
+    const verifiedSources = new Map();
+    let slowHash;
+    let overlapVerified = false;
     const slow = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         calls.slow += 1;
-        await new Promise((resolve) => setTimeout(resolve, 35));
-        if (firstSlow) {
-          firstSlow = false;
+        if (!slowHash) {
+          slowHash = hash;
+          // Require verified work from the healthy peer before this request fails.
+          const guard = setTimeout(() => releaseSlow.resolve(false), 5_000);
+          try {
+            overlapVerified = await releaseSlow.promise;
+          } finally {
+            clearTimeout(guard);
+          }
           const error = new Error("simulated timeout");
           error.code = "peer_timeout";
           throw error;
@@ -681,18 +690,29 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
     const fast = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         calls.fast += 1;
-        await new Promise((resolve) => setTimeout(resolve, 2));
         return bytes.get(hash);
       },
     });
     const destination = new ChunkStore(path.join(root, "destination"));
-    const downloader = new SwarmDownloader({ store: destination, maxConcurrency: 3, retryRounds: 0 });
+    const downloader = new SwarmDownloader({
+      store: destination, maxConcurrency: 3, retryRounds: 0,
+      onPartialSeed: ({ hash, sourceSeed }) => {
+        verifiedSources.set(hash, sourceSeed);
+        if (slowHash && hash !== slowHash && sourceSeed === "fast") releaseSlow.resolve(true);
+      },
+    });
     const result = await downloader.download({
       manifest: fixture.manifest,
       seeds: [{ id: "slow", client: slow }, { id: "fast", client: fast }],
       sessionId: "editors",
     });
     assert.equal(result.completedChunks, uniqueManifestChunks(fixture.manifest).length);
+    assert.equal(overlapVerified, true, "Healthy work must commit while the first slow request is in flight.");
+    assert(result.failures.some(entry => entry.peerId === "slow"
+        && entry.chunkHashPrefix === slowHash.slice(0, 12)
+        && entry.errorKind === "peer_timeout" && entry.switchedPeer),
+      "The original slow request must record a timeout and a source switch.");
+    assert.equal(verifiedSources.get(slowHash), "fast", "The healthy peer must supply the failed chunk.");
     assert(calls.slow > 0 && calls.fast > 0, "Both seeds should receive initial work.");
     assert(calls.fast > calls.slow, "Failed/slow seed should be deprioritized for later chunks.");
     assert(result.peers.find((peer) => peer.id === "slow").failures >= 1);
