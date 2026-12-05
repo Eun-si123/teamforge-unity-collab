@@ -668,6 +668,7 @@ if (command === "validate") {
     }
     const report = inspectEnvironment({
       repoRoot, scenario: selection.scenarioId, steps: selection.steps, requirements,
+      selections: batch ? selection.scenarioIds.map(id => ({ id, requirements: selectedRequirements(config, [id]) })) : undefined,
       unityRoots: unityRoots.length ? unityRoots : undefined, editor,
     });
     if (batch) report.scenarios = selection.scenarioIds;
@@ -675,6 +676,10 @@ if (command === "validate") {
     else {
       const label = batch ? selection.scenarioIds.join(", ") : selection.scenarioId;
       console.log(`Test Lab preflight: ${report.status.toUpperCase()} (${label}; tests NOT RUN)`);
+      for (const { id, status, blockedChecks, unverifiedChecks, externalOrManualNotRun } of report.scenarioReadiness ?? []) {
+        const detail = [...blockedChecks, ...unverifiedChecks, ...(externalOrManualNotRun ? [`${externalOrManualNotRun} external/manual lane(s)`] : [])];
+        console.log(`[${status.toUpperCase()}] ${id}${detail.length ? `: ${detail.join(", ")}` : ""}`);
+      }
       for (const check of report.checks) console.log(`[${check.status}] ${check.id}: ${check.detail}`);
       for (const candidate of report.unity.editors) console.log(`[discovered; version unverified] Unity ${candidate.versionHint ?? "unknown"}: ${candidate.path}`);
       for (const issue of report.unity.issues) console.log(`[discovery warning] ${issue.code}: ${issue.message}`);
