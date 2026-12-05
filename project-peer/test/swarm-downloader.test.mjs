@@ -2004,7 +2004,7 @@ test("rarest-first deduplicates repeated peer labels and rejects unsupported mod
 
 // Admission control is deliberately bounded and per-download. A temporary
 // source failure reduces future job admission, not the integrity criteria.
-test("adaptive concurrency grows on verified chunks, backs off on failure and completes safely", async () => {
+test("adaptive concurrency grows on verified chunks, backs off on failure and completes safely", { timeout: 12_000 }, async () => {
   const root = await temporaryRoot();
   try {
     const fixture = await publicationFixture(root, {
@@ -2013,17 +2013,31 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
       ])),
     });
     const bytes = await bytesByHash(fixture);
-    let active = 0, peakObserved = 0, callCount = 0, injectedFailures = 0;
+    let active = 0, peakObserved = 0, callCount = 0;
+    let firstGrowthObserved = false;
+    let failedHash;
+    const releaseThird = Promise.withResolvers();
     const store = new ChunkStore(path.join(root, "adaptive"));
     const client = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         active += 1;
         peakObserved = Math.max(active, peakObserved);
-        callCount += 1;
+        const requestNumber = ++callCount;
         try {
-          await new Promise(resolve => setTimeout(resolve, 4));
-          if (callCount >= 12 && injectedFailures === 0) {
-            injectedFailures += 1;
+          if (requestNumber === 3) {
+            // The first two verified jobs let adaptive admission grow from one.
+            // Keep this request open until a sibling is actually admitted.
+            const guard = setTimeout(() => releaseThird.resolve(false), 5_000);
+            try {
+              firstGrowthObserved = await releaseThird.promise;
+            } finally {
+              clearTimeout(guard);
+            }
+          } else if (requestNumber === 4) {
+            releaseThird.resolve(active >= 2);
+          }
+          if (requestNumber === 12) {
+            failedHash = hash;
             throw new TeamForgePeerError("peer_http_error", "transient saturated peer", { retryable: true });
           }
           return bytes.get(hash);
@@ -2041,6 +2055,7 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
     });
     const result = await download();
     assert.equal(result.completedChunks, result.totalChunks);
+    assert.equal(firstGrowthObserved, true, "A fourth request must start while the third is still outstanding.");
     assert.equal(result.concurrencyControl.mode, "adaptive");
     assert.equal(result.concurrencyControl.startingLimit, 1);
     assert.equal(result.concurrencyControl.ceiling, 4);
@@ -2048,8 +2063,10 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
     assert(result.concurrencyControl.peakLimit <= 4);
     assert(result.concurrencyControl.reductions >= 1);
     assert(peakObserved >= 2 && peakObserved <= 4);
-    assert.equal(injectedFailures, 1);
-    assert(result.failures.some(failure => failure.operation === "chunk"));
+    assert.ok(failedHash, "The twelfth admitted request must exercise the retryable failure.");
+    assert(result.failures.some(failure => failure.operation === "chunk"
+      && failure.errorKind === "peer_http_error"
+      && failure.chunkHashPrefix === failedHash.slice(0, 12)));
     for (const chunk of uniqueManifestChunks(fixture.manifest)) {
       assert(await store.has(chunk.hash, chunk.size, true));
     }
