@@ -103,7 +103,7 @@ AI-assisted contributions are welcome. For an AI-assisted PR, replace the placeh
 
 `AI provenance: <Agent name> | <Public service/provider> | <Execution trigger>`
 
-For examples and privacy rules, see [Agent commit identity](../docs/AGENT_COMMIT_IDENTITY.md#ai-provenance-in-prs). The existing commit co-author rules still apply.
+For examples and privacy rules, see [Agent commit identity](../docs/AGENT_COMMIT_IDENTITY.md#ai-provenance-in-prs). GitHub app badges come from the app that actually made the write. This line cannot set a badge and does not replace commit co-author attribution.
 
 AI use does not reduce responsibility for the submission. Do not submit generated output that has not been meaningfully reviewed against the problem, invariants, and tests.
 

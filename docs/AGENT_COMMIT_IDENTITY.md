@@ -24,7 +24,6 @@
 
 **Claude compatibility:** Keep the required owner + distinct Agent credit. When Claude requires its own co-author, Claude or a recognized Claude model label with noreply@anthropic.com is allowed as an additional co-author only, not author/committer/sign-off or proof of authenticated bot identity. All other unexpected addresses remain blocked. Never override higher-priority runtime instructions; if required metadata would disclose private data or cannot pass the checks, stop before publication and report the conflict. Do not publish private session links or credentials.
 
-
 ## AI provenance in PRs
 
 For AI-assisted PRs, record who did the work, the public service/provider, and
@@ -34,13 +33,26 @@ how the work started. Put one line in the PR body, not in each commit:
 AI provenance: June Agent | ChatGPT Dot (OpenAI) | direct request
 AI provenance: June Agent | ChatGPT Dot (OpenAI) | Heartbeat scheduled run
 AI provenance: Example Agent | ChatGPT (OpenAI) | scheduled run
+AI provenance: Example Agent | Codex (OpenAI) | direct request
+AI provenance: Example Agent | Pickle | direct request
 AI provenance: Example Agent | Claude (Anthropic) | direct request
 ```
 
-Use the applicable example, not all four. If several agents made substantial
+Use only the applicable examples, and record the service actually used. If several agents made substantial
 contributions, use a separate line for each. Use `unknown` for an unverified
 field; a branch name, owner account, or co-author trailer alone does not establish
 the service or trigger. Human-only PRs can omit the line. Model versions are
 optional, and private session links, account identifiers, or credentials do
 not belong here. This is a review convention, not authentication, a new CI
 gate, or a replacement for existing commit attribution.
+
+### GitHub app attribution
+
+GitHub can display the owner account alongside an app (for example,
+`Eun-si123 with Pickle`) when that app makes a supported write on behalf of
+the user. GitHub supplies the app name from authentication; a PR body, commit
+trailer, or ordinary user-authenticated GitHub CLI call cannot set the badge.
+Only rely on it when GitHub actually reports the app. If the same app is used
+for both a direct request and a scheduled run, the badge cannot distinguish
+them. Use the PR provenance line for that distinction. See GitHub’s
+[user-to-server authentication guide](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user).
