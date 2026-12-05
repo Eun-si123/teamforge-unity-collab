@@ -29,6 +29,11 @@
           "description": "Anforderungen an Plattform, Unity und Netzwerk sowie noch nicht gemessene Grenzen."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Windows-Vorschau ausprobieren (englische Anleitung)",
+          "description": "Das Windows-x64-Kandidatenpaket finden und überprüfen. Kein Build aus dem Quellcode nötig."
+        },
+        {
           "href": "security/",
           "label": "Was muss ich über Vertrauen wissen?",
           "description": "Sicherheitsgrenzen und das Melden einer Schwachstelle."

@@ -29,6 +29,11 @@
           "description": "Yêu cầu nền tảng, Unity và mạng; giới hạn chưa đo."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Thử bản xem trước cho Windows (hướng dẫn tiếng Anh)",
+          "description": "Tìm và xác minh gói ứng viên cho Windows x64. Không cần biên dịch từ mã nguồn."
+        },
+        {
           "href": "security/",
           "label": "Cần biết gì về sự tin cậy?",
           "description": "Ranh giới bảo mật và báo cáo lỗ hổng."

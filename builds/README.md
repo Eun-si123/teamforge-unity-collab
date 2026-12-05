@@ -19,7 +19,7 @@ TeamForge distinguishes **product/source-line identity** from **byte-level artif
 
 ## Current published candidate
 
-The latest immutable Windows x64 test pre-release is **r11**, published 2026-11-21 (UTC).
+The latest SHA-256-pinned Windows x64 test pre-release is **r11**, published 2026-11-21 (UTC).
 
 - Product version: 0.5.1
 - Release identity: 0.5.1-wp5.1-path-resilience
@@ -29,7 +29,7 @@ The latest immutable Windows x64 test pre-release is **r11**, published 2026-11-
 - SHA-256: 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989
 - Readiness: **FIELD BLOCKED**. Exact Windows ZIP validation passed, but newly packaged M1–M4 features have not passed two-physical-Editor Windows acceptance.
 
-The [r11 Release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11) passed [Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591) on its immutable published ZIP, with hash/manifest verification, fresh Windows extraction under a Korean/space path and packaged Runtime/Launcher tests. This proves the artifact checks that ran, **not** physical two-PC editing, power/network interruption, or real-user onboarding.
+The [r11 Release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11) passed [Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591) on the exact ZIP identified above, with hash/manifest verification, fresh Windows extraction under a Korean/space path and packaged Runtime/Launcher tests. GitHub does not lock this pre-release as immutable. Verify the downloaded ZIP against the recorded SHA-256 before treating it as the artifact that passed those checks. This proves the artifact checks that ran, **not** physical two-PC editing, power/network interruption, or real-user onboarding.
 
 **Historical r10** remains immutable at [r10 Release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r10), source/tag 693d3a9d647f9a511012f1ebba3209834531656e, original SHA-256 01afb269bd6235470bd75d1dda6a6c0119d0e21acea87087fe1115d0cd002f89. Its [Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102) passed for r10 bytes. Earlier r9 and r10 two-PC user reports are historical; exact installed ZIP hashes and the full field-failure matrix were not independently confirmed.
 
@@ -41,7 +41,7 @@ Changes on current `main` do not retroactively change immutable released ZIP byt
 
 ## Earlier candidates and superseded builds
 
-The r8 candidate (`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r8-win-x64.zip`) is superseded by r9 but remains immutable.\n\nOlder published candidates remain useful for historical reproducibility and regression investigation, but they are not the latest packaged candidate once r8 exists.
+The r8 candidate (`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r8-win-x64.zip`) was superseded by r9 and is retained for reference. Older published candidates remain useful for historical reproducibility and regression investigation; use the **Current published candidate** section above to identify the current download.
 
 Known WP5.1 older/superseded artifact classes include:
 
