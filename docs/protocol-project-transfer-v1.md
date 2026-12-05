@@ -65,6 +65,8 @@ Hello Event 순서는 실제 Protocol v1 Router와 동일하다: `hello_ack → 
 
 `project_baseline_publish`는 자동 변경 감지가 아니라 사용자의 명시적 Publish 작업만 보낸다. 처음 Baseline은 Revision 1이고, 이후에는 Server가 가진 현재 Revision의 정확한 다음 값만 허용한다. 같은 Revision+Manifest 재전송은 멱등이고 다른 Hash는 충돌이다.
 
+서명된 Baseline의 Revision 형식 검증은 1부터 9,007,199,254,740,991(JS 최대 안전 정수)까지 허용한다. 형식과 서명이 유효해도 현재 저장된 Revision 순서를 건너뛸 수는 없다. Launcher가 이미 검증된 Active Project의 인계 정보를 확인하는 단계와 Unity Editor 버전을 일치시키는 단계 역시 별개다.
+
 서명 Canonical Payload는 UTF-8 LF로 결합한다.
 
 ```text
