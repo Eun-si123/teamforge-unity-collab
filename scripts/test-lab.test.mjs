@@ -722,6 +722,63 @@ test("Test Lab batch fail-fast receipt attributes failure only to scenarios shar
   assert.deepEqual(result.logs.map((log) => log.trim()), ["expected failure"]);
 });
 
+test("Test Lab keep-going runs independent steps but propagates failed prerequisites across shared steps", () => {
+  const mark = file => `require('node:fs').writeFileSync('${file}', '')`;
+  const scenarios = {
+    broken: batchScenario("broken", [batchCommand("break", "process.exit(7)")]),
+    common: batchScenario("common", [batchCommand("shared", mark("shared"))]),
+    dependent: batchScenario("dependent", [batchCommand("next", mark("next"))], {
+      includes: ["broken", "common"],
+    }),
+    indirect: batchScenario("indirect", [batchCommand("next", mark("indirect"))], {
+      includes: ["common"],
+    }),
+    independent: batchScenario("independent", [batchCommand("check", mark("independent"))]),
+  };
+  const result = executeFixture(scenarios, "run", ["dependent", "indirect", "independent", "--keep-going"], {
+    onResult: (_, root) => {
+      for (const file of ["shared", "next", "indirect"]) assert.equal(existsSync(path.join(root, file)), false);
+      assert.equal(existsSync(path.join(root, "independent")), true);
+    },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.status, "failed");
+  assert.equal(result.summary.policy.continueIndependentAfterFailure, true);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "dependent", status: "failed" },
+    { id: "indirect", status: "not-run" },
+    { id: "independent", status: "passed" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(step => step.status), [
+    "failed", "not-run", "not-run", "not-run", "passed",
+  ]);
+  assert.match(result.summary.steps[1].reason, /required predecessor/i);
+});
+
+test("Test Lab keep-going still stops every lane after timeout", () => {
+  const scenarios = {
+    slow: batchScenario("slow", [{ ...batchCommand("slow", "setInterval(() => {}, 1000)"), timeoutMs: 100 }]),
+    independent: batchScenario("independent", [
+      batchCommand("check", "require('node:fs').writeFileSync('started', '')"),
+    ]),
+  };
+  const result = executeFixture(scenarios, "run", ["slow", "independent", "--keep-going"], {
+    onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.steps[0].timedOut, true);
+  assert.equal(result.summary.steps[1].status, "not-run");
+});
+
+test("Test Lab keep-going requires two distinct scenario names", () => {
+  const scenarios = {
+    basic: batchScenario("basic", [batchCommand("check", "require('node:fs').writeFileSync('started', '')")]),
+  };
+  const result = executeFixture(scenarios, "run", ["basic", "basic", "--keep-going"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /two distinct/i);
+});
+
 test("Test Lab batch keeps external and manual evidence incomplete; doctor never runs steps", () => {
   const scenarios = {
     local: batchScenario("local", [batchCommand("check")]),
