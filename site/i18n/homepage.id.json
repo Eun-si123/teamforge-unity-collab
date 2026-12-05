@@ -5,7 +5,7 @@
   "htmlLang": "id",
   "path": "id/",
   "reviewedSources": {
-    "site/index.html": "443128385bf3d361461cf0c087484aadd03b764a",
+    "site/index.html": "8e00ac59f67166ff1cdbc13281478cc3da1da9c0",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
