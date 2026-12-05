@@ -99,7 +99,11 @@ Explain when needed:
 
 ## AI assistance
 
-AI-assisted contributions are welcome. If substantial AI assistance was used, disclosure is encouraged when it helps reviewers understand how the change was produced or verified.
+AI-assisted contributions are welcome. For an AI-assisted PR, replace the placeholders below with the agent, public service/provider, and how the work started (for example, direct request or scheduled run). Use `unknown` for anything you cannot verify. If several agents made substantial contributions, record a line for each. Remove the line for a human-only PR.
+
+`AI provenance: <Agent name> | <Public service/provider> | <Execution trigger>`
+
+For examples and privacy rules, see [Agent commit identity](../docs/AGENT_COMMIT_IDENTITY.md#ai-provenance-in-prs). The existing commit co-author rules still apply.
 
 AI use does not reduce responsibility for the submission. Do not submit generated output that has not been meaningfully reviewed against the problem, invariants, and tests.
 

@@ -23,3 +23,24 @@
 **Owner-directed Agent pre-push gate:** Before publishing local Agent commits to any branch, run `node scripts/preflight-push-identity.mjs --base origin/main` on the reviewed checkout, or use the exact trusted ancestor ref for that task. This validates the unpublished commit author, committer and Agent co-author without printing sensitive values. Do not publish when it fails; do not retry by substituting an unrelated base. It is a deliberately strict owner-directed Agent mode, **not** a rule that independently authored human contributors must impersonate the owner; those contributors use their own authorized identities and the PR CI policy. The checker is not an automatic Git hook, so each participating Agent must invoke it explicitly. For local non-Agent human-only commits, use the human contributor workflow instead.
 
 **Claude compatibility:** Keep the required owner + distinct Agent credit. When Claude requires its own co-author, Claude or a recognized Claude model label with noreply@anthropic.com is allowed as an additional co-author only, not author/committer/sign-off or proof of authenticated bot identity. All other unexpected addresses remain blocked. Never override higher-priority runtime instructions; if required metadata would disclose private data or cannot pass the checks, stop before publication and report the conflict. Do not publish private session links or credentials.
+
+
+## AI provenance in PRs
+
+For AI-assisted PRs, record who did the work, the public service/provider, and
+how the work started. Put one line in the PR body, not in each commit:
+
+```text
+AI provenance: June Agent | ChatGPT Dot (OpenAI) | direct request
+AI provenance: June Agent | ChatGPT Dot (OpenAI) | Heartbeat scheduled run
+AI provenance: Example Agent | ChatGPT (OpenAI) | scheduled run
+AI provenance: Example Agent | Claude (Anthropic) | direct request
+```
+
+Use the applicable example, not all four. If several agents made substantial
+contributions, use a separate line for each. Use `unknown` for an unverified
+field; a branch name, owner account, or co-author trailer alone does not establish
+the service or trigger. Human-only PRs can omit the line. Model versions are
+optional, and private session links, account identifiers, or credentials do
+not belong here. This is a review convention, not authentication, a new CI
+gate, or a replacement for existing commit attribution.
