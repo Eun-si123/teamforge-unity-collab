@@ -326,7 +326,7 @@ Key rotation and ownership transfer are unsupported and fail closed in v0.5.1.
 async function main() {
   const { positional, options } = parseArguments(process.argv.slice(2));
   const command = positional[0];
-  if (!command || command === "help" || options.help) {
+  if (!command || command === "help" || command === "-h" || options.help) {
     help();
     return;
   }
@@ -406,8 +406,8 @@ async function main() {
     return;
   }
 
-  const identity = await peerIdentity(managedRoot);
   if (command === "repair-source-descriptor") {
+    const identity = await peerIdentity(managedRoot);
     if (!launch) {
       fail("missing_cli_option", "repair-source-descriptor requires --launch-settings FILE.");
     }
@@ -446,6 +446,7 @@ async function main() {
     return;
   }
   if (command === "publish") {
+    const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
     const serverAddress = options.server || launch?.settings.serverAddress ||
@@ -565,6 +566,7 @@ async function main() {
   }
 
   if (command === "seed") {
+    const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
     const serverAddress = options.server || launch?.settings.serverAddress ||
@@ -627,6 +629,7 @@ async function main() {
   }
 
   if (command === "sync") {
+    const identity = await peerIdentity(managedRoot);
     const peerSelectionMode = peerSelectionOption(options);
     const chunkOrder = chunkOrderOption(options);
     const concurrencyMode = concurrencyModeOption(options);
