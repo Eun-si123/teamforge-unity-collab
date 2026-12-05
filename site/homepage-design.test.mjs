@@ -388,14 +388,15 @@ test('document diagrams stay out of the tab order, keep the source, and announce
   assert.ok(details.children.includes(page.pres[0].pre));
 });
 
-test('reviewed diagram controls and source fallback follow the document language', async t => {
+test('localized diagram controls and source fallback follow the document language', async t => {
   const english = ['Show diagram', 'Diagram source', 'Diagram 1 of 1', diagramErrorLabel];
   const cases = [
     ['ko', ['다이어그램 보기', '다이어그램 원문', '다이어그램 1 / 1',
       '다이어그램을 불러오지 못했습니다. 아래 원문을 확인하세요.']],
     ['zh-Hans', ['查看图表', '图表源代码', '图表 1/1', '无法加载图表。请查看下方源代码。']],
-    ['zh-Hant', english],
-    ['ar', english],
+    ['zh-Hant', ['顯示圖表', '圖表原始碼', '第 1 張圖表，共 1 張', '無法載入圖表。仍可查看下方的原始碼。']],
+    ['ar', ['عرض المخطط', 'شفرة المخطط', 'المخطط 1 من 1', 'تعذّر تحميل المخطط. لا تزال الشفرة متاحة أدناه.']],
+    ['zz', english],
   ];
   for (const [lang, [show, source, region, error]] of cases) {
     await t.test(lang, async () => {
@@ -422,6 +423,26 @@ test('reviewed diagram controls and source fallback follow the document language
       assert.equal(button.hidden, true);
       assert.equal(page.pres[0].code.textContent, diagram);
     });
+  }
+});
+
+test('all published languages localize diagram controls, errors and both region counters', async () => {
+  for (const locale of registry.locales.filter(item => item.publish !== false && item.code !== 'en')) {
+    const page = await loadDiagramPage({lang: locale.htmlLang, sources: ['flowchart LR', 'flowchart LR'],
+      mermaid: {initialize(){}, async render(){throw Error('fixture unavailable');}}});
+    assert.notEqual(page.buttons[0].textContent, 'Show diagram', locale.code);
+    assert.notEqual(page.details[0].children[0].textContent, 'Diagram source', locale.code);
+    const names = page.results.map(item => item.attributes['aria-label']);
+    assert.notEqual(names[0], 'Diagram 1 of 2', locale.code);
+    assert.notEqual(names[0], names[1], locale.code);
+    assert.match(names[0], /1.*2|2.*1/, locale.code);
+    assert.match(names[1], /2.*2/, locale.code);
+    assert.doesNotMatch(names.join(' '), /\{(?:n|total)\}/, locale.code);
+    page.buttons[0].click(); await tick();
+    assert.ok(page.status.textContent, locale.code);
+    assert.notEqual(page.status.textContent, diagramErrorLabel, locale.code);
+    assert.equal(page.details[0].open,true,locale.code);
+    assert.equal(page.pres[0].code.textContent,'flowchart LR',locale.code);
   }
 });
 
