@@ -3,6 +3,7 @@
   const desktop = matchMedia('(min-width: 961px)');
   const menus = [...document.querySelectorAll('.site-menu')];
   const toc = document.querySelector('.doc-toc');
+  const localeMenus = [...document.querySelectorAll('.locale-menu')];
   const syncDisclosure = panel => {
     if (!desktop.matches && panel.open && panel.contains(document.activeElement)) {
       panel.querySelector('summary')?.focus();
@@ -22,6 +23,12 @@
     event.preventDefault();
     panel.querySelector('summary')?.focus();
     panel.open = false;
+  });
+  document.addEventListener('focusin', event => {
+    // Tab may leave the language picker; close it without sending focus back.
+    for (const menu of localeMenus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
   });
   document.addEventListener('click', event => {
     menus.forEach(menu => {
