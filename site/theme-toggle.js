@@ -4,9 +4,9 @@
   const STORAGE_KEY = 'teamforge-theme';
   const THEMES = new Set(['light', 'dark']);
   const root = document.documentElement;
-  // The homepage has a fixed dark editor surface; retain the user's
-  // reading-page preference without painting its native chrome light.
-  const fixedHome = document.querySelector('meta[name="theme-color"][data-teamforge-home-chrome]') !== null;
+  // The homepage keeps its own surface tokens but follows the same light/dark
+  // preference as the reading pages; only the browser chrome colour differs.
+  const homeSurface = document.querySelector('meta[name="theme-color"][data-teamforge-home-chrome]') !== null;
   const media = window.matchMedia?.('(prefers-color-scheme: light)');
 
   const english = { light: 'Light', dark: 'Dark', toLight: 'Switch to light theme', toDark: 'Switch to dark theme' };
@@ -33,7 +33,8 @@
       meta.name = 'theme-color';
       document.head.appendChild(meta);
     }
-    meta.content = fixedHome ? '#232629' : theme === 'light' ? '#f6f8ef' : '#090d0a';
+    const chrome = theme === 'light' ? '#f1f3f5' : '#232629';
+    meta.content = homeSurface ? chrome : theme === 'light' ? '#f6f8ef' : '#090d0a';
   };
 
   const updateControl = () => {
@@ -50,7 +51,7 @@
   const applyTheme = (theme, persist = false) => {
     const next = THEMES.has(theme) ? theme : systemTheme();
     root.dataset.theme = next;
-    root.style.colorScheme = fixedHome ? 'dark' : next;
+    root.style.colorScheme = next;
     updateMetaColor(next);
     if (persist) {
       try { localStorage.setItem(STORAGE_KEY, next); } catch {}

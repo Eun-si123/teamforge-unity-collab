@@ -1,23 +1,27 @@
-/* TeamForge homepage — "editor surface" visual layer (2026-12-05).
+/* TeamForge homepage — "studio" visual layer (2026-12-05, revision 2).
  *
  * Homepage only. Shared documentation, the interactive demo runtime and the
  * generated reading pages keep their own CSS.
  *
- * Direction: the page borrows the grammar of the product it describes — a
- * Unity Editor workspace. Neutral graphite surfaces instead of near-black, one
- * hairline system instead of offset poster shadows, sentence-case labels
- * instead of tracked all-caps, tabular numerals, and a single steel-blue accent
- * for links and focus. No gradients, no glow, no invented UI.
+ * Direction: the page is built from the product's own vocabulary — a Unity
+ * Editor workspace with a live shared Scene — and lit like a studio, not a
+ * document. Two graphite surfaces (the page, and the editor windows that float
+ * above it in perspective), one hairline system, one steel-blue accent for
+ * links, focus, selection and sync, and a single warm accent for the second
+ * collaborator. The hero carries a real, timed collaboration loop drawn on
+ * canvas; everything else stays quiet so that loop is the loudest thing here.
  *
  * Layout order of this file:
- *   1. tokens            6. capabilities
- *   2. base / nav        7. workflow steps
- *   3. hero              8. status band + contribute
- *   4. section rhythm    9. footer
- *   5. demo + capture   10. responsive + motion
+ *   1. tokens            7. capabilities
+ *   2. base / nav        8. workflow steps
+ *   3. hero              9. status band + contribute
+ *   4. hero stage       10. footer
+ *   5. section rhythm   11. responsive
+ *   6. demo + capture   12. motion
  */
 /* Match the fixed homepage canvas in no-script mode as well. */
 :root:has(> body.site-home) {color-scheme:dark;background:#232629}
+:root:has(> body.site-home)[data-theme="light"] {color-scheme:light;background:#f1f3f5}
 .site-home {
   /* Scoped tokens: locale-picker and demo chrome inherit the homepage surface
      even when the device prefers light mode for documentation pages. */
@@ -38,10 +42,30 @@
   --live:#8cc48f;
   --radius:10px;
   --radius-sm:6px;
-  --ease:cubic-bezier(.4,0,.2,1);
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --ease-enter:cubic-bezier(.22,1,.36,1);
   background:var(--bg);
   color:var(--text);
   overflow-x:clip;
+  transition:background-color .25s var(--ease),color .25s var(--ease);
+}
+/* The light surface follows the reading pages' theme toggle instead of
+   forcing a dark page on a reader who chose light. */
+[data-theme="light"] .site-home {
+  --bg:#f1f3f5;
+  --bg-deep:#e7ebee;
+  --panel:#fafbfc;
+  --panel-2:#eceff2;
+  --panel-3:#e1e6ea;
+  --text:#171b1f;
+  --body:#3b444d;
+  --muted:#5a646d;
+  --quiet:#59636e;
+  --line:#d5dbe0;
+  --line-2:#bfc7ce;
+  --accent:#1f5f96;
+  --accent-soft:#164a76;
+  --live:#2f7a44;
 }
 .site-home ::selection {background:#3d5a75;color:#fff}
 .site-home :is(a,button,summary):focus-visible {outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
@@ -92,9 +116,9 @@
   font-size:13px;
   transition:background .15s var(--ease),color .15s var(--ease);
 }
-.site-home .site-menu-links a:hover {background:var(--panel-2);color:#fff;text-decoration:none}
+.site-home .site-menu-links a:hover {background:var(--panel-2);color:var(--text);text-decoration:none}
 .site-home .nav-links > a[lang] {padding:7px 10px;border-radius:var(--radius-sm);color:var(--body);font-size:13px}
-.site-home .nav-links > a[lang]:hover {background:var(--panel-2);color:#fff}
+.site-home .nav-links > a[lang]:hover {background:var(--panel-2);color:var(--text)}
 .site-home .github-link {
   padding:7px 12px;
   border:1px solid var(--line-2);
@@ -103,16 +127,30 @@
   font-size:13px;
   transition:background .15s var(--ease),border-color .15s var(--ease);
 }
-.site-home .github-link:hover {background:var(--panel-2);border-color:#5c656d;color:#fff}
-.site-home .theme-toggle {display:none}
+.site-home .github-link:hover {background:var(--panel-2);border-color:var(--muted);color:var(--text)}
+.site-home .theme-toggle {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:32px;
+  min-width:44px;
+  padding:0 10px;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius-sm);
+  background:transparent;
+  color:var(--body);
+  font:520 12.5px/1 var(--sans);
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+.site-home .theme-toggle:hover {background:var(--panel-2);color:var(--text)}
 .site-home .locale-menu summary {color:var(--body);font-size:13px}
-.site-home .locale-menu summary:hover {color:#fff}
+.site-home .locale-menu summary:hover {color:var(--text)}
 .site-home .site-menu-links {background:var(--bg)}
 
 /* ---------- 3. hero ---------- */
 .site-home header.hero.wrap {
   display:block;
-  padding-block:clamp(56px,8vw,92px) clamp(48px,7vw,76px);
+  padding-block:clamp(48px,6.4vw,78px) clamp(46px,6vw,72px);
   min-height:0;
   border:0;
 }
@@ -121,7 +159,7 @@
   align-items:center;
   gap:8px;
   padding:5px 12px 5px 10px;
-  margin-bottom:clamp(28px,4vw,44px);
+  margin-bottom:clamp(24px,3.4vw,38px);
   border:1px solid var(--line-2);
   border-radius:999px;
   background:var(--panel-2);
@@ -130,7 +168,7 @@
   text-decoration:none;
   transition:border-color .15s var(--ease),background .15s var(--ease),color .15s var(--ease);
 }
-.site-home .preview-label:hover {border-color:#5f686f;background:var(--panel-3);color:#fff}
+.site-home .preview-label:hover {border-color:var(--muted);background:var(--panel-3);color:var(--text)}
 .site-home .preview-label::before {content:none}
 .site-home .preview-dot {
   width:6px;
@@ -141,68 +179,76 @@
 }
 .site-home .hero-grid {
   display:grid;
-  grid-template-columns:minmax(0,1.14fr) minmax(0,.86fr);
-  gap:clamp(28px,5vw,64px);
+  grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);
+  gap:clamp(24px,4vw,56px);
   align-items:start;
   width:100%;
 }
+.site-home .hero-head {min-width:0}
+.site-home .hero-copy {
+  min-width:0;
+  padding-inline-start:clamp(22px,3vw,36px);
+  border-inline-start:1px solid var(--line);
+}
 .site-home header.hero h1 {
   margin:0;
-  max-width:19ch;
+  max-width:20ch;
   color:var(--text);
-  font:600 clamp(37px,4.4vw,57px)/1.06 var(--sans);
-  letter-spacing:-.028em;
+  font:600 clamp(34px,3.9vw,52px)/1.03 var(--sans);
+  letter-spacing:-.03em;
   text-transform:none;
   text-wrap:balance;
   overflow-wrap:anywhere;
   word-break:normal;
 }
 /* The build pipeline rewrites this headline node for search intent and pins
- * the span's class name; it is a plain-text hook here, not a gradient. */
-/* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
-.site-home header.hero h1:lang(ko) {word-break:keep-all}
+ * the span's class name; it is the headline's colour hook, not decoration. */
 .site-home header.hero h1 .gradient {
-  background:none;
-  -webkit-text-fill-color:currentColor;
-  -webkit-text-stroke:0;
-  color:inherit;
+  background:linear-gradient(180deg,#f4f7fa 12%,#b9c6d3 92%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  -webkit-text-fill-color:transparent;
   display:inline;
 }
-.site-home .hero-copy {
-  margin:0;
-  padding:6px 0 0 clamp(24px,3vw,36px);
-  border:0;
-  border-inline-start:1px solid var(--line);
-  max-width:none;
+[data-theme="light"] .site-home header.hero h1 .gradient {
+  background:linear-gradient(180deg,#12171c 10%,#3f4b57 92%);
+  -webkit-background-clip:text;
+  background-clip:text;
 }
+/* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
+.site-home header.hero h1:lang(ko) {word-break:keep-all}
 .site-home .hero .lead {
-  margin:0 0 26px;
-  max-width:46ch;
-  font:400 16.5px/1.68 var(--sans);
+  margin:0 0 28px;
+  max-width:44ch;
+  font:400 16px/1.66 var(--sans);
   color:var(--body);
 }
 .site-home .hero .lead strong {color:var(--text);font-weight:620}
-.site-home .actions {display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.site-home .actions {display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
 .site-home .btn {
-  min-height:40px;
-  padding:0 15px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:42px;
+  padding:0 16px;
   border:1px solid var(--line-2);
-  border-radius:var(--radius-sm);
+  border-radius:8px;
   background:var(--panel-2);
   color:var(--text);
-  font:560 13.5px/1 var(--sans);
-  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+  font:550 13.5px/1 var(--sans);
+  text-decoration:none;
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease),transform .12s var(--ease),box-shadow .15s var(--ease);
 }
-.site-home .btn:hover {background:var(--panel-3);border-color:#5c656d;color:#fff}
-.site-home .btn:active {transform:none}
+.site-home .btn:hover {background:var(--panel-3);border-color:var(--muted);color:var(--text);transform:translateY(-1px)}
+.site-home .btn:active {transform:translateY(1px) scale(.985)}
 .site-home .btn.primary {
   border-color:var(--text);
   background:var(--text);
   color:var(--bg-deep);
-  font-weight:600;
-  box-shadow:none;
+  font-weight:620;
+  box-shadow:0 1px 0 rgba(255,255,255,.18) inset,0 10px 24px -14px rgba(0,0,0,.9);
 }
-.site-home .btn.primary:hover {background:#fff;border-color:#fff;color:var(--bg-deep);filter:none}
+.site-home .btn.primary:hover {background:var(--text);border-color:var(--text);color:var(--bg-deep);filter:brightness(1.08)}
 .site-home .text-link {
   display:inline-block;
   padding:0;
@@ -213,6 +259,7 @@
   text-underline-offset:4px;
 }
 .site-home .text-link:hover {color:var(--accent-soft);text-decoration:underline}
+.site-home .text-link:active {transform:scale(.99)}
 .site-home .hero-note {
   margin:26px 0 0;
   color:var(--quiet);
@@ -221,7 +268,199 @@
   text-transform:none;
 }
 
-/* ---------- 4. section rhythm ---------- */
+/* ---------- 4. hero stage ---------- */
+.site-home .hero-stage {margin:clamp(34px,4vw,54px) 0 0;min-width:0;display:flex;flex-direction:column;gap:10px}
+.site-home .stage-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding-inline:2px;
+}
+.site-home .stage-label {
+  color:var(--quiet);
+  font:500 11.5px/1.4 var(--sans);
+  letter-spacing:.01em;
+}
+.site-home .stage-toggle {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:28px;
+  height:28px;
+  padding:0;
+  border:1px solid var(--line-2);
+  border-radius:50%;
+  background:transparent;
+  color:var(--muted);
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+.site-home .stage-toggle:hover {background:var(--panel-2);border-color:var(--muted);color:var(--text)}
+.site-home .stage-toggle svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.site-home .stage-toggle .stage-icon-play {display:none;fill:currentColor;stroke:none}
+.site-home .stage-toggle[aria-pressed="true"] .stage-icon-pause {display:none}
+.site-home .stage-toggle[aria-pressed="true"] .stage-icon-play {display:inline}
+
+/* The rig floats: two Editor windows either side of one sync rail, both turned
+   into the same perspective, so the pair reads as one workspace. */
+.site-home .stage-rig {
+  position:relative;
+  transform:perspective(1250px) rotateX(var(--stage-rx,0deg)) rotateY(var(--stage-ry,0deg));
+  transform-style:preserve-3d;
+}
+.site-home .stage-halo {
+  position:absolute;
+  inset:-30% 0 -24%;
+  z-index:0;
+  background:
+    radial-gradient(closest-side ellipse at 50% 50%,rgba(126,176,226,.22),rgba(126,176,226,.06) 58%,transparent 78%);
+  pointer-events:none;
+  opacity:1;
+}
+.site-home .stage-windows {
+  position:relative;
+  z-index:1;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 46px minmax(0,1fr);
+  align-items:stretch;
+}
+.site-home .stage-window {
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  overflow:hidden;
+  border:1px solid #3d464e;
+  border-radius:11px;
+  background:#181c20;
+  box-shadow:
+    0 1px 0 rgba(255,255,255,.10) inset,
+    0 0 0 1px rgba(0,0,0,.35),
+    0 2px 4px rgba(0,0,0,.4),
+    0 30px 60px -26px rgba(0,0,0,.9),
+    0 0 60px -18px rgba(126,176,226,.22);
+}
+.site-home .stage-window-host {transform:rotateY(8.5deg) rotateX(1.8deg);transform-origin:100% 50%}
+.site-home .stage-window-peer {
+  transform:rotateY(-8.5deg) rotateX(1.8deg);
+  transform-origin:0 50%;
+  border-color:#48525b;
+  box-shadow:
+    0 1px 0 rgba(255,255,255,.07) inset,
+    0 2px 6px rgba(0,0,0,.5),
+    0 38px 68px -26px rgba(0,0,0,.9);
+}
+.site-home .stage-rail {position:relative;align-self:center;height:70%;display:flex;align-items:center;justify-content:center}
+.site-home .stage-rail span {
+  width:1px;
+  height:100%;
+  background:linear-gradient(180deg,rgba(156,192,226,0),rgba(156,192,226,.28),rgba(156,192,226,0));
+}
+.site-home .window-bar {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  height:29px;
+  padding-inline:10px;
+  border-bottom:1px solid #343d45;
+  background:linear-gradient(180deg,#2b3238,#242a2f);
+  color:#c8d0d7;
+  font:520 11.5px/1 var(--sans);
+}
+.site-home .window-presence {
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#9cc0e2;
+  box-shadow:0 0 0 3px rgba(156,192,226,.18);
+}
+.site-home .stage-window-peer .window-presence {background:#e0b27c;box-shadow:0 0 0 3px rgba(224,178,124,.18)}
+.site-home .window-name {letter-spacing:-.005em}
+.site-home .window-grip {margin-inline-start:auto;width:16px;height:2px;border-radius:2px;background:#4b555e;box-shadow:0 -4px 0 #4b555e}
+.site-home .window-body {display:grid;grid-template-columns:92px minmax(0,1fr)}
+.site-home .window-tree {
+  padding:9px 0 10px;
+  border-inline-end:1px solid #2f373e;
+  background:#1c2125;
+  min-width:0;
+}
+.site-home .tree-title {
+  display:block;
+  padding:0 10px 7px;
+  color:#8d969e;
+  font:520 10.5px/1 var(--sans);
+  letter-spacing:.02em;
+}
+.site-home .tree-list {margin:0;padding:0;list-style:none}
+.site-home .tree-list li {
+  position:relative;
+  padding:4px 8px 4px 14px;
+  color:#aeb7bf;
+  font:500 11.5px/1.35 var(--sans);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  transition:background .15s var(--ease),color .15s var(--ease);
+}
+.site-home .tree-list .tree-scene {color:#d7dee4;padding-inline-start:8px}
+.site-home .tree-list .tree-scene::before {
+  content:"";
+  position:absolute;
+  inset-inline-start:14px;
+  top:50%;
+  width:4px;
+  height:4px;
+  margin-top:-2px;
+  border-radius:1px;
+  background:#6d7881;
+}
+.site-home .tree-item[data-selected="true"] {background:rgba(156,192,226,.16);color:#f2f6fa}
+.site-home .tree-item[data-selected="true"]::before {
+  content:"";
+  position:absolute;
+  inset-inline-start:0;
+  top:2px;
+  bottom:2px;
+  width:2px;
+  border-radius:2px;
+  background:#9cc0e2;
+}
+.site-home .tree-lock {display:none;margin-inline-start:6px;vertical-align:-1px;width:8px;height:8px;border:1.4px solid #e0b27c;border-radius:2px;position:relative}
+.site-home .tree-lock::before {
+  content:"";
+  position:absolute;
+  inset-inline-start:1px;
+  top:-4px;
+  width:4px;
+  height:4px;
+  border:1.4px solid #e0b27c;
+  border-bottom:0;
+  border-radius:3px 3px 0 0;
+}
+.site-home .tree-item[data-locked="true"] .tree-lock {display:inline-block}
+.site-home .window-view {position:relative;min-width:0;flex:1;background:#12161a}
+.site-home .stage-window-host .window-view {aspect-ratio:2.1/1;flex:none}
+.site-home .window-canvas {position:absolute;inset:0;display:block;width:100%;height:100%}
+.site-home .window-readout {
+  position:absolute;
+  inset-inline:0;
+  bottom:0;
+  display:flex;
+  gap:14px;
+  padding:14px 10px 7px;
+  background:linear-gradient(180deg,rgba(10,13,16,0),rgba(9,12,15,.88));
+  color:#8f99a2;
+  font:500 11px/1 var(--sans);
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.01em;
+  pointer-events:none;
+}
+.site-home .window-readout b {color:#dfe5ea;font-weight:600;transition:color .2s var(--ease)}
+.site-home .window-readout[data-tick="true"] b[data-axis="x"] {color:#9cc0e2}
+.site-home .stage-window-peer .window-readout[data-blocked="true"] b[data-axis="x"] {color:#e0b27c}
+.site-home .stage-beam {position:absolute;inset:0;z-index:3;width:100%;height:100%;pointer-events:none}
+
+/* ---------- 5. section rhythm ---------- */
 .site-home main > section {
   padding-block:clamp(56px,6.5vw,84px);
   border:0;
@@ -265,7 +504,7 @@
 }
 .site-home .section-head .section-intro {margin-bottom:0;max-width:46ch}
 
-/* ---------- 5. demo + capture ---------- */
+/* ---------- 6. demo + capture ---------- */
 .site-home .collab-lab {
   border:1px solid var(--line-2);
   border-radius:var(--radius);
@@ -273,13 +512,14 @@
   box-shadow:none;
   overflow:hidden;
 }
-.site-home .demo-fallback {background:#1e2226;color:var(--text)}
-.site-home .demo-fallback p {color:var(--muted)}
-.site-home .demo-fallback .btn {background:#2b3035;border-color:#4d555c;color:var(--text)}
+.site-home .demo-fallback {background:#1e2226;color:#e8ebee}
+.site-home .demo-fallback p {color:#9aa2aa}
+.site-home .demo-fallback .btn {background:#2b3035;border-color:#4d555c;color:#e8ebee}
 .site-home .demo-fallback .btn:hover {background:#353b41}
-.site-home .demo-fallback .btn.primary {background:var(--text);border-color:var(--text);color:var(--bg-deep)}
+.site-home .demo-fallback .btn.primary {background:#e8ebee;border-color:#e8ebee;color:#1b1e21}
 .site-home .fallback-scene {background:#232a2f}
-.site-home .fallback-pair code {color:var(--accent)}
+.site-home .fallback-pair code {color:#9cc0e2}
+.site-home #demo .collab-lab .small {color:#9aa2aa}
 .site-home .collab-lab.v4 {
   --bg:#181c1f;--panel:#22272b;--surface:#2b3136;
   --text:#e8ebee;--muted:#b7bfc7;--quiet:#9aa2aa;
@@ -311,7 +551,7 @@
   border-radius:var(--radius);
   overflow:hidden;
   background:#171a1d;
-  box-shadow:none;
+  box-shadow:0 24px 50px -34px rgba(0,0,0,.8);
 }
 .site-home .proof-frame video {display:block;width:100%;height:auto;border:0}
 .site-home #proof figure {margin:0}
@@ -326,7 +566,7 @@
 .site-home #proof figcaption a {color:var(--accent);font-weight:520;text-decoration:none}
 .site-home #proof figcaption a:hover {text-decoration:underline}
 
-/* ---------- 6. capabilities ---------- */
+/* ---------- 7. capabilities ---------- */
 .site-home .scope-layout {
   display:grid;
   grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
@@ -365,7 +605,7 @@
   font:400 13.5px/1.65 var(--sans);
 }
 
-/* ---------- 7. workflow ---------- */
+/* ---------- 8. workflow ---------- */
 .site-home .workflow-steps {
   list-style:none;
   margin:0;
@@ -400,9 +640,8 @@
   font:400 13.5px/1.65 var(--sans);
 }
 
-/* ---------- 8. status band + contribute ---------- */
-.site-home .preview-summary {padding-block:clamp(40px,5vw,58px);
-}
+/* ---------- 9. status band + contribute ---------- */
+.site-home .preview-summary {padding-block:clamp(40px,5vw,58px)}
 .site-home .preview-summary > .wrap {
   display:grid;
   grid-template-columns:minmax(0,1fr) minmax(0,1fr);
@@ -420,7 +659,7 @@
 .site-home .contribution .actions {flex-direction:row;align-items:center}
 .site-home .contribution p {max-width:44ch;font-size:15px;line-height:1.7;color:var(--body)}
 
-/* ---------- 9. footer ---------- */
+/* ---------- 10. footer ---------- */
 .site-home .site-footer {
   padding:clamp(40px,5vw,56px) 0 48px;
   background:var(--bg-deep);
@@ -433,24 +672,19 @@
 .site-home .footer-top p {color:var(--quiet);font-size:12.5px}
 .site-home .footer-links {gap:10px 20px}
 .site-home .footer-links a {color:var(--muted);font-size:13px;text-decoration:none;transition:color .15s var(--ease)}
-.site-home .footer-links a:hover {text-decoration:underline;text-underline-offset:3px}
-.site-home .footer-links a:hover {color:var(--text)}
+.site-home .footer-links a:hover {color:var(--text);text-decoration:underline;text-underline-offset:3px}
 .site-home .site-footer .machine-resources {margin-top:26px;padding-top:22px;border-top:1px solid var(--line);border-color:var(--line);font-size:13px;color:var(--quiet)}
 .site-home .site-footer .machine-resources summary {font-size:13px;color:var(--body)}
 .site-home .site-footer .machine-resources .footer-links {margin-top:14px}
 .site-home .site-footer .machine-resources .btn {font-size:12.5px;min-height:34px;padding:0 12px}
 .site-home .translation-notice {font-size:12.5px;line-height:1.6;color:var(--quiet);max-width:70ch;margin-block:20px 0}
 
-/* ---------- 10. responsive ---------- */
+/* ---------- 11. responsive ---------- */
 @media (max-width:1000px) {
-  .site-home .hero-grid {grid-template-columns:1fr;gap:28px;align-items:start}
-  .site-home header.hero h1 {max-width:none;font-size:clamp(34px,5.4vw,46px)}
-  .site-home .hero-copy {
-    border-inline-start:0;
-    padding-inline-start:0;
-    padding-bottom:0;
-    max-width:640px;
-  }
+  .site-home .hero-grid {grid-template-columns:1fr;gap:22px;align-items:start}
+  .site-home .hero-copy {border-inline-start:0;padding-inline-start:0}
+  .site-home header.hero h1 {max-width:24ch;font-size:clamp(33px,5.2vw,44px)}
+  .site-home .hero .lead {max-width:56ch}
   .site-home .section-head,
   .site-home .proof-layout,
   .site-home .scope-layout,
@@ -466,29 +700,59 @@
   .site-home .proof-layout .section-title .section-intro,
   .site-home .proof-layout .section-title .text-link {grid-column:1;grid-row:auto}
   .site-home .proof-layout .section-title .section-intro {margin:0 0 14px}
+  .site-home .stage-windows {grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr)}
 }
 @media (max-width:760px) {
   .site-home .wrap {width:calc(100% - 36px)}
   .site-home .nav-inner {min-height:58px}
   .site-home .brand {font-size:16px}
   .site-home .brand-sub {display:none}
-  .site-home header.hero.wrap {padding-block:44px 40px}
-  .site-home .preview-label {margin-bottom:26px;font-size:12px}
-  .site-home header.hero h1 {font-size:clamp(31px,8.6vw,38px);line-height:1.1;letter-spacing:-.024em}
-  .site-home .hero .lead {font-size:15.5px;line-height:1.66}
-  .site-home .actions {gap:12px 16px}
-  .site-home .btn {min-height:42px;padding:0 14px}
-  .site-home .hero-note {margin-top:22px;font-size:12px}
+  .site-home .github-link {display:none}
+  .site-home header.hero.wrap {padding-block:36px 40px}
+  .site-home .preview-label {margin-bottom:22px;font-size:12px}
+  .site-home header.hero h1 {font-size:clamp(30px,8.4vw,37px);line-height:1.08;letter-spacing:-.026em;margin-bottom:18px}
+  .site-home .hero .lead {font-size:15px;line-height:1.64;margin-bottom:22px}
+  .site-home .actions {gap:10px 14px}
+  .site-home .btn {min-height:44px;padding:0 14px}
+  .site-home .hero-note {margin-top:20px;font-size:12px}
   .site-home main > section {padding-block:44px}
   .site-home h2 {font-size:clamp(23px,6.4vw,28px)}
   .site-home .capabilities > div {grid-template-columns:1fr;gap:2px}
   .site-home .capabilities dt {gap:10px}
   .site-home .proof-layout {gap:20px}
   .site-home #proof figcaption {font-size:12px}
+  /* Two windows stacked, still one perspective: the peer window sits forward
+     and to the right, never cropped. */
+  .site-home .stage-window-host {transform:none;transform-origin:50% 50%}
+  .site-home .stage-window-peer {transform:none;transform-origin:50% 50%}
+  .site-home .stage-windows {grid-template-columns:minmax(0,1fr);gap:16px}
+  .site-home .stage-rail {display:none}
+  .site-home .stage-beam {display:none}
+  .site-home .stage-window-host .window-view {aspect-ratio:1.9/1}
+  .site-home .stage-window-peer .window-view {aspect-ratio:1.9/1;flex:none}
+  .site-home .window-body {grid-template-columns:76px minmax(0,1fr)}
+  .site-home .tree-list li {font-size:11px;padding-inline:12px 6px}
+  .site-home .tree-title {padding-inline:8px;font-size:10px}
 }
 @media (max-width:420px) {
-  .site-home header.hero h1 {font-size:30px}
   .site-home .contribution .actions {flex-direction:column;align-items:flex-start}
+  .site-home .window-body {grid-template-columns:68px minmax(0,1fr)}
+  .site-home .tree-list li {padding-inline:10px 6px}
+}
+
+/* ---------- 12. motion ---------- */
+/* Hero entrance, once per visit: the words arrive, then the stage settles.
+ * Nothing else on the page moves on scroll. */
+@keyframes hero-rise {from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:none}}
+@keyframes hero-fade {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
+@keyframes stage-settle {from {opacity:.4;transform:scale(.985)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:no-preference) {
+  .site-home .preview-label {animation:hero-fade .5s var(--ease-enter) both}
+  .site-home header.hero h1 {animation:hero-rise .7s var(--ease-enter) .06s both}
+  .site-home .hero .lead {animation:hero-fade .52s var(--ease-enter) .26s both}
+  .site-home .hero .actions {animation:hero-fade .52s var(--ease-enter) .34s both}
+  .site-home .hero-note {animation:hero-fade .52s var(--ease-enter) .42s both}
+  .site-home .hero-stage {animation:stage-settle .9s var(--ease-enter) both}
 }
 @media (prefers-reduced-motion:reduce) {
   .site-home *,.site-home *::before,.site-home *::after {
@@ -496,8 +760,5 @@
     transition:none!important;
     scroll-behavior:auto!important
   }
-  .site-home .tfc-reveal {opacity:1}
+  .site-home .stage-toggle {display:none}
 }
-/* Section reveal: opacity only. No translate, no per-element choreography. */
-.site-home .tfc-reveal {opacity:0;transition:opacity .3s var(--ease)}
-.site-home .tfc-reveal.tfc-visible {opacity:1}
