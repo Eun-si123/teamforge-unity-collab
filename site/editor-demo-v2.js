@@ -52,8 +52,16 @@
     cube.setAttribute('aria-orientation', 'horizontal');
     cube.setAttribute('aria-describedby', hint.id);
     cube.addEventListener('keydown', event => {
-      const next = {ArrowLeft: position - 0.25, ArrowRight: position + 0.25, Home: 0, End: 4}[event.key];
-      if (next === undefined) return;
+      // Keep document shortcuts (such as Ctrl+Home) outside the slider.
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': case 'ArrowDown': next = position - 0.25; break;
+        case 'ArrowRight': case 'ArrowUp': next = position + 0.25; break;
+        case 'Home': next = 0; break;
+        case 'End': next = 4; break;
+        default: return;
+      }
       event.preventDefault();
       endDrag();
       move(editor, next);
@@ -99,20 +107,31 @@
   });
   const start = document.getElementById('loadDemo');
   start.addEventListener('click', async () => {
+    if (start.disabled) return;
+    const restoreLaunchFocus = document.activeElement === start;
     endDrag();
     start.disabled = true;
     start.setAttribute('aria-busy', 'true');
+    let sheet;
     try {
       const locale = await import(new URL('editor-demo-localize.js', assetBase));
       if (locale.ready) await locale.ready;
-      const sheet = document.createElement('link');
+      sheet = document.createElement('link');
       sheet.rel = 'stylesheet'; sheet.href = new URL('editor-demo-v4.css', assetBase);
       sheet.dataset.teamforgeEditorV4 = 'true';
-      document.head.append(sheet);
-      await import(new URL('editor-demo-v4.js', assetBase));
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('3D stylesheet timed out')), 10000);
+        sheet.addEventListener('load', () => { clearTimeout(timer); resolve(); }, {once: true});
+        sheet.addEventListener('error', () => { clearTimeout(timer); reject(new Error('3D stylesheet unavailable')); }, {once: true});
+        document.head.append(sheet);
+      });
+      const enhancement = await import(new URL('editor-demo-v4.js', assetBase));
+      if (!await enhancement.startEditorDemo({restoreLaunchFocus})) throw new Error('3D initialization unavailable');
     } catch {
+      sheet?.remove();
       start.disabled = false;
       status.textContent = translate('The 3D illustration is unavailable. The lightweight controls and real capture still work.');
+      if (restoreLaunchFocus && document.activeElement === document.body) start.focus({preventScroll:true});
     } finally { start.removeAttribute('aria-busy'); }
   });
 })();

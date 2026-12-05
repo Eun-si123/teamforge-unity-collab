@@ -2,7 +2,7 @@
 
 [English](STATUS.md) | **한국어** | [简体中文](STATUS.zh-Hans.md)
 
-_게시 후보 정보 갱신: 2026-11-08 (UTC). 최신 후보는 r10입니다. 과거 r9 및 2026-11-04 r10 사용자 보고 실기기 결과가 있지만, 양쪽 PC의 r10 ZIP 해시와 남은 복구·오류 Field 검증은 독립 확인되지 않았습니다. 전체 Readiness는 FIELD BLOCKED입니다._
+_게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]
 > **Early Public Preview — 중요한 Unity Project의 유일한 사본이나 유일한 복구 수단으로 TeamForge를 사용하지 마세요.**
@@ -17,7 +17,29 @@ _게시 후보 정보 갱신: 2026-11-08 (UTC). 최신 후보는 r10입니다. �
 
 ## 현재 상태 한눈에 보기
 
+**소스·배포판 갱신(2026-11-21 KST):** M1 Collider 속성 공동 편집·M2 제한된 Collider 추가/삭제·M3 기본 오브젝트 생성·선택형 M4 영속 Session 복구가 현재 main에 병합되어 **새 r11 Windows 테스트 ZIP에 포함**됐습니다. 이전 Windows PC 2대 r9/r10 현장 테스트 PASS 보고는 유효하지만 r11 신규 기능의 물리 Editor 2대 테스트가 끝났다는 뜻은 아닙니다. 전체 출시 준비 상태는 여전히 **FIELD BLOCKED**입니다.
+
+### main 소스 진척과 미병합 작업
+
+**2026-11-26 소스 체크포인트(새 배포판 아님):** Transform Lock 재획득 오류 [#643](https://github.com/Eun-si123/teamforge-unity-collab/pull/643) 및 현장 증거 검증 강화 [#617](https://github.com/Eun-si123/teamforge-unity-collab/pull/617), [#618](https://github.com/Eun-si123/teamforge-unity-collab/pull/618)이 병합됐습니다. M1–M5 통합 [#620](https://github.com/Eun-si123/teamforge-unity-collab/pull/620)은 미병합 Draft입니다. 기본 Inspector/Hierarchy 확장, Asset Import 감지, SQLite 일괄 전환 기반은 실행 중인 M4→M5 Project 전환 또는 임의 Prefab 실시간 동기화 완성을 의미하지 않습니다. 정확한 검증은 PR을 참조하세요. r11 및 FIELD BLOCKED 상태는 변경되지 않았습니다.
+
+**2026-11-22 소스 체크포인트(새 배포판 아님):** 공개 `main`의 [`35215b5`](https://github.com/Eun-si123/teamforge-unity-collab/commit/35215b5c7b6d0673864c3dc534fd14504c4813e1)까지 [#578](https://github.com/Eun-si123/teamforge-unity-collab/pull/578)(Guest 업데이트 검토 및 Active/Publisher 신뢰 일관성), [#611](https://github.com/Eun-si123/teamforge-unity-collab/pull/611)(에이전트별 작업 점유), [#610](https://github.com/Eun-si123/teamforge-unity-collab/pull/610)(전송 응답 취소), [#613](https://github.com/Eun-si123/teamforge-unity-collab/pull/613)(외부 Unity 에셋 폴더 누락), [#608](https://github.com/Eun-si123/teamforge-unity-collab/pull/608)(프로세스 실행 인수), [#612](https://github.com/Eun-si123/teamforge-unity-collab/pull/612)(Swarm 숫자 제한) 수정이 병합됐습니다. Unity 기본 동작 확장 [#607](https://github.com/Eun-si123/teamforge-unity-collab/pull/607)은 아직 **Draft**입니다. 외부 Prefab 실시간 생성([#600](https://github.com/Eun-si123/teamforge-unity-collab/pull/600))과 Windows Editor 물리 PC 2대에서의 신규 기능 검증은 미완료입니다. 이것은 **소스 병합** 결과이며 기존 r11 Windows ZIP 내용은 바뀌지 않았습니다. 출시 준비 상태는 계속 **FIELD BLOCKED**입니다. 아래 2026-11-21 문단은 과거 기록입니다.
+
+**소스 기준이며 배포 인증 아님:** 공개 저장소 `main`의 [`0da2a77603f1`](https://github.com/Eun-si123/teamforge-unity-collab/commit/0da2a77603f120ca1876b330b9a048844640db0a)에는 M1 Collider 속성 공동 편집([#533](https://github.com/Eun-si123/teamforge-unity-collab/pull/533)), M2 허용 목록의 Collider 추가·삭제([#559](https://github.com/Eun-si123/teamforge-unity-collab/pull/559), 후속 [#565](https://github.com/Eun-si123/teamforge-unity-collab/pull/565)), M3 기본 Cube/Sphere 공유 생성([#569](https://github.com/Eun-si123/teamforge-unity-collab/pull/569)), 선택형 M4 SQLite 기반 확정 Session 복구([#572](https://github.com/Eun-si123/teamforge-unity-collab/pull/572))가 병합됐습니다. 아래에 설명된 CI와 실제 Unity Editor **1개 + Node Peer** 검증이 존재하지만, 새 배포 ZIP 또는 물리 Windows Editor 2대의 신규 기능 검증은 **아닙니다**.
+
+M4 이후 `main`에 추가로 병합된 안정성·보안 작업은 Runtime 파일 해시 스트리밍([#570](https://github.com/Eun-si123/teamforge-unity-collab/pull/570)), 빈/가짜 Field 증거 파일 거부([#573](https://github.com/Eun-si123/teamforge-unity-collab/pull/573)), Pages 생성 결과의 비밀정보 차단([#575](https://github.com/Eun-si123/teamforge-unity-collab/pull/575)), NUnit XML 주석·CDATA를 이용한 테스트 결과 위조 거부([#577](https://github.com/Eun-si123/teamforge-unity-collab/pull/577)), 잘못된 Guest 머신 식별정보 거부([#579](https://github.com/Eun-si123/teamforge-unity-collab/pull/579)), 잘못된 UTF-8 SSH 제어 프레임 거부([#585](https://github.com/Eun-si123/teamforge-unity-collab/pull/585))입니다. 확인한 `main` SHA `0da2a77603f1`의 CI는 성공했지만, 이는 **소스·체크 검증이지 배포/실기기 인증은 아닙니다**.
+
+**2026-11-21 후속 병합 완료:** [#574](https://github.com/Eun-si123/teamforge-unity-collab/pull/574)(미확정 Transform 변경 검토·재제출), [#580](https://github.com/Eun-si123/teamforge-unity-collab/pull/580)(Hierarchy 이름), [#583](https://github.com/Eun-si123/teamforge-unity-collab/pull/583)(같은 Scene 내 부모 변경), [#584](https://github.com/Eun-si123/teamforge-unity-collab/pull/584)(형제 순서) 복구와 M5의 **읽기 전용 Host 저장 변경 미리보기** [#586](https://github.com/Eun-si123/teamforge-unity-collab/pull/586)이 [`50b9b38cb170`](https://github.com/Eun-si123/teamforge-unity-collab/commit/50b9b38cb170d6d868aae10d1e24bff66baa195d)까지 `main`에 병합됐습니다. 각 PR은 최신 `main` 기준 필수 Server·Peer·Launcher·Dependency CI가 통과했고 이전 기능 소스의 실제 Unity Editor+Node 검증 기록이 있습니다. 그러나 병합 시점에 **일부 추가 Unity 버전 매트릭스 검사는 대기 중**이었으며, 새 Windows ZIP 및 물리 Editor 2대 검증을 완료했다는 뜻은 아닙니다.
+
+**2026-11-21 이후 소스 추가 병합:** [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601)에서 일반 Unity 메뉴로 생성한 **정확한 기본 Cube/Sphere**를 별도 TeamForge 생성 메뉴 없이 기존 서명된 M3 Scene/Collider 권한 경로에 연결했습니다(`main` 병합 `401d714`; 필수 CI 통과, Unity 6000.3.21f1·6000.3.28f1·실험 6000.6.8f1 E2E 원 소스 검증 통과). 외부 마켓 Prefab을 기본 Cube로 오인해 복제하지 않고 로컬 작업을 보존합니다. [#602](https://github.com/Eun-si123/teamforge-unity-collab/pull/602)에서는 초기 Project에 들어 있는 외부 에셋을 모사한 Prefab·FBX·Material·Texture·Script와 `.meta` GUID가 Project Peer 서명 송수신 후 Guest Active에서 바이트 단위로 보존되는 자동 테스트를 병합했습니다(`53df750`; Project Peer 통합 9/9 PASS). **초기 Project 배포의 파일 전송과 실시간 Prefab 생성·참가 후 Import는 서로 다른 기능**입니다. 후자는 [#600](https://github.com/Eun-si123/teamforge-unity-collab/issues/600) 미완료 작업이며 새 ZIP/물리 Editor 2대는 미검증입니다. [병합된 코드의 Unity 재검증](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44908009678)에서는 LTS 6000.3.21f1·6000.3.28f1 E2E가 성공했고 실험적 6000.6.8f1 Realtime 작업은 **Unity Personal 라이선스 좌석 할당 실패로 NOT RUN**이므로 신규 코드 테스트 실패 또는 PASS로 오인하지 않습니다. 출시는 여전히 **FIELD BLOCKED**입니다.
+
+**2026-11-21 보류 결정(이후 해소된 과거 기록):** [#578](https://github.com/Eun-si123/teamforge-unity-collab/pull/578)은 당시 Publisher 신뢰 기록 시점·활성화 이후 취소·최신 게시본 일관성 검토로 병합을 보류했으나, **2026-11-22에 이후 병합**됐습니다. 소스 병합이 현장·배포 검증 완료를 뜻하지는 않습니다. 기본 오브젝트 삭제 복구 Draft [#587](https://github.com/Eun-si123/teamforge-unity-collab/pull/587), 외부 에셋/Prefab 실시간 배치, M5 물리 PC 2대의 최종 검증은 여전히 미완료입니다.
+
+**출시 전 남은 검증:** r11 Windows ZIP의 빌드·게시·정확한 Windows Release 검증은 통과했습니다. 다음에는 두 Windows Editor에 동일한 r11 ZIP을 적용해 M1 반복 Collider 편집·충돌·조건부 Undo, M2 Component ID·저장/재오픈, M3 오브젝트 생성, 선택형 M4 Coordinator 재시작 후 SQLite 복구를 실제로 확인해야 합니다. 각 PC ZIP 해시·네트워크 단절/복귀·기존 Active 보존·다중 사용자 조건을 검증하기 전에는 **FIELD BLOCKED**를 유지합니다.
+
 ### M1 소스 통합: Collider 속성 공동 편집
+
+**소스 검증 현황 갱신: 2026-11-18 (KST).** M1 PR #533은 main에 병합됐습니다. [해당 소스의 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/43329700733)는 실제 Editor 1개와 Node Peer에서 Collider 속성 편집·조건부 Undo·재접속을 통과했습니다. 이 소스 CI는 물리 Editor 2대 또는 배포 검증이 아닙니다. 이후 r11 정확한 ZIP 자동 검증은 별도로 통과했습니다. 출시 준비는 계속 **FIELD BLOCKED**입니다.
 
 기존 WP6 PR을 재사용해 **서명된 Scene admission → Server Authority → WebSocket
 → Unity Collider 관찰·적용** 경로를 연결했습니다. 명시적 소스 opt-in이며 r10 ZIP에
@@ -29,28 +51,32 @@ Collider Collaboration 창에서 참가·상태·자신의 조건부 Undo/Redo�
 
 | 단계 | 실제 상태 |
 | --- | --- |
-| 구현 | 소스 경로 구현, 최종 통합 리뷰/PR 체크 필요 |
+| 구현 | **PR #533으로 main 병합 완료**. 명시적 소스 opt-in이며 게시된 r10에는 포함되지 않음 |
 | 자동 검증 | 실제 Node WebSocket 성공·거절·중복·late join·재접속 및 signed source 검증 통과; 최종 SHA별 결과는 PR/checkpoint 기록 |
-| Unity 통합 검증 | **로컬 NOT RUN** — 이 Linux 환경에 Unity 실행기가 없습니다. CI에 실제 Unity 1개+Node peer E2E와 exact NUnit/evidence gate를 추가했으며 결과 대기는 PASS가 아닙니다 |
-| 패키지·현장 검증 | **M1 NOT RUN** — 새 배포/승격 없음, 기존 r10 증거 보존 |
+| Unity 통합 검증 | **PR #533의 정확한 소스 CI PASS** — 6000.3.21f1, 6000.3.28f1, 실험적 6000.6.8f1에서 실제 Editor 1개+Node Peer 실행. Linux 로컬 Unity 및 Windows 물리 Editor 2대 검증은 **NOT RUN** |
+| 패키지·현장 검증 | r11 포함·정확한 ZIP 자동 검증 PASS; M1 물리 Editor 2대 검증 **NOT RUN** |
 
 현재는 Session당 Scene 하나, 최대 128개 메모리 보존 Session, 512 Collider/1536 속성,
 유한한 ±100/0–100 범위를 제한합니다. 미지원 속성은 로컬 전용이고 Component 추가·삭제,
 Prefab 및 Collider 소유 오브젝트/조상 삭제는 M2가 필요해 활성 M1 경로에서 거절됩니다.
-해당 Scene 편집자는 호환 capability 협상·참가가 필요합니다. 모든 peer의 연결 종료 후에도
-메모리 ledger는 남지만 **서버 재시작 시에는 소실**되며 durable 복구는 M4입니다.
-로컬 미확정 값 보존은 서버 영속성 검증이 아닙니다. 두 Unity Editor·3인 late join·
+해당 Scene 편집자는 호환 capability 협상·참가가 필요합니다. 모든 peer가 연결을 종료해도 기존 M1 ledger는 메모리에 남지만,
+M4를 별도로 설정하지 않으면 **서버 재시작 시 상태가 소실**됩니다. 현재 병합된 M4 #572의 선택형 영속 모드는 확정된 Session 상태를 SQLite에 저장하지만, 로컬 미확정 값 복구함만으로 영속성이 성립하는 것은 아닙니다. 두 Unity Editor·3인 late join·
 save/reopen·8 Editor/1시간 soak·Windows exact artifact는 별도 미검증 항목입니다.
 
-실행 설정은 [server README](../server/README.md), 다음 사용자 목표 M2 Component
-추가·삭제와 M3 실제 Primitive는 [승인 로드맵](ROADMAP.ko.md)을 따릅니다.
+설정은 [server README](../server/README.md), 후속 계획은 [승인 로드맵](ROADMAP.ko.md)을 참고하세요. M2·M3·M4는 소스에 통합되어 r11에 포함됐고 정확한 ZIP 자동 검증을 통과했지만 물리 Editor 2대 검증은 별도입니다.
+
+### M2 소스 통합 — Collider Component 추가·삭제
+
+2026-11-18 [M2 PR #559](https://github.com/Eun-si123/teamforge-unity-collab/pull/559)가 **`main`에 병합**됐습니다(커밋 `1e1054096278182a26f8849a0f847bfb8a2df330`). 늦게 접속하는 Editor 버그 수정 [#565](https://github.com/Eun-si123/teamforge-unity-collab/pull/565)도 포함합니다. 명시적으로 활성화한 구조 동기화에서는 권한 있는 Editor가 BoxCollider/SphereCollider를 정확한 공유 ID로 추가·삭제할 수 있습니다. 동일 타입 복수 Component, 저장·재오픈, 재접속과 조건부 Undo/Redo를 제한된 범위에서 다룹니다. 서버의 `TEAMFORGE_COMPONENT_STRUCTURE_SYNC=1` 설정, M1 속성 동기화, 서명된 Project 관리 루트, 호환 Editor 참가가 필요하며 **기본값은 비활성화**입니다. 임의 Component·Inspector·Prefab 전체 협업이 구현된 것은 아닙니다.
+
+합쳐진 M2 PR 커밋에서 **CI 검사 36개가 성공**했고 3개 Unity 버전의 실제 Editor 1개+Node Peer E2E를 통과했습니다. M2는 r11에 포함되며 정확한 ZIP 자동 검증을 통과했습니다. 실제 Windows 물리 Editor 2대의 동시 협업, 장시간 부하 및 설치 ZIP 검증은 **NOT RUN**입니다. 이전 r10 ZIP에는 M1/M2가 포함되지 않았고 출시 준비는 계속 **FIELD BLOCKED**입니다.
 
 - Product line: **`0.5.1`**
 - Source lineage: **`0.5.1-wp5.1-path-resilience`**
-- 최신 Published Packaged Candidate: **v0.5.1-prealpha-wp5.1-r10**
-- r10 Source/tag commit: **693d3a9d647f9a511012f1ebba3209834531656e**
-- r10 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r10-win-x64.zip**
-- r10 Artifact SHA-256: **01afb269bd6235470bd75d1dda6a6c0119d0e21acea87087fe1115d0cd002f89**
+- 최신 Published Packaged Candidate: **v0.5.1-prealpha-wp5.1-r11**
+- r11 Source/tag commit: **5868efe02975aa94b2acd79f5dec39a7b830aa26**
+- r11 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip**
+- r11 Artifact SHA-256: **28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989**
 - Packaged target: **Windows x64**
 - Release readiness: **FIELD BLOCKED**
 - Unity line: **`6000.3`**, 기록된 Candidate test Editor: **`6000.3.21f1`**
@@ -60,9 +86,11 @@ save/reopen·8 Editor/1시간 soak·Windows exact artifact는 별도 미검증 �
 
 ### Source와 Packaged Candidate의 차이
 
-[최신 r10 사전 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r10)은 **2026-11-03 (UTC)**, 소스 커밋 **693d3a9d647f9a511012f1ebba3209834531656e**을 기준으로 게시됐습니다. 위 SHA-256은 GitHub Release에 기록된 값이며, 게시된 r10 ZIP은 [r10 Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102)를 통과했습니다. [r9 검증 #39147057920](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/39147057920)은 과거 r9 기록입니다. 자동 패키지 검증은 양쪽 물리 PC에 설치된 ZIP의 동일성과 현장 검증을 보증하지 않습니다.
+[최신 r11 Windows 테스트 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11)은 2026-11-21 (UTC), 소스 커밋 5868efe02975aa94b2acd79f5dec39a7b830aa26에서 게시됐습니다. 정확한 ZIP SHA-256은 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989이며 [r11 Windows Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591)를 통과했습니다. M1–M4 일부 신규 기능과 복구·Host 읽기 전용 미리보기 기능을 포함하지만 **물리 Windows Editor 2대의 해당 신규 기능 검증은 아직 NOT RUN**입니다.
 
-2026-10-20 사용자 보고 실기기 결과: Host와 Guest의 Test Lab 기본 연결 PASS, 양방향 Cube Transform PASS, 같은 Scene의 오브젝트 생성·이름변경·삭제 PASS, 기본 Lock 충돌 PASS, Guest Unity를 종료한 동안 Host가 바꾼 이름·위치가 재접속 후 일치함을 PASS로 확인했습니다. 상세 기록은 [#301](https://github.com/Eun-si123/teamforge-unity-collab/issues/301), [#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302), [#67](https://github.com/Eun-si123/teamforge-unity-collab/issues/67)에 있습니다. 새 오브젝트의 MeshRenderer·MeshFilter·Collider 등 일반 Component 복제는 여전히 미지원이며 [#303](https://github.com/Eun-si123/teamforge-unity-collab/issues/303)에서 추적합니다.
+[역사적 r10 사전 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r10)은 **2026-11-03 (UTC)**, 소스 커밋 **693d3a9d647f9a511012f1ebba3209834531656e**을 기준으로 게시됐습니다. r10 ZIP의 SHA-256은 해당 과거 GitHub Release에 기록되어 있으며, 게시된 r10 ZIP은 [r10 Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102)를 통과했습니다. [r9 검증 #39147057920](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/39147057920)은 과거 r9 기록입니다. 자동 패키지 검증은 양쪽 물리 PC에 설치된 ZIP의 동일성과 현장 검증을 보증하지 않습니다.
+
+2026-10-20 사용자 보고 실기기 결과: Host와 Guest의 Test Lab 기본 연결 PASS, 양방향 Cube Transform PASS, 같은 Scene의 오브젝트 생성·이름변경·삭제 PASS, 기본 Lock 충돌 PASS, Guest Unity를 종료한 동안 Host가 바꾼 이름·위치가 재접속 후 일치함을 PASS로 확인했습니다. 상세 기록은 [#301](https://github.com/Eun-si123/teamforge-unity-collab/issues/301), [#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302), [#67](https://github.com/Eun-si123/teamforge-unity-collab/issues/67)에 있습니다. 임의 새 오브젝트의 MeshRenderer·MeshFilter·Collider 복제는 여전히 미지원(선택형 M3 기본 Cube/Sphere는 예외)이며 [#303](https://github.com/Eun-si123/teamforge-unity-collab/issues/303)에서 추적합니다.
 
 [2026-11-04 r10 두 PC 현장 보고](PHYSICAL_FIELD_EVIDENCE_2026-11-04_R10.md)에 따르면 Host Ready·서명된 Publisher 신뢰·Guest 전송 및 활성화·Unity 6000.3.21f1 실시간 접속·기본 Presence/Transform/Lock/Hierarchy·Host 재시작 복구·이어받기·늦은 접속·잘못된 코드 거부·긴 경로에서의 접속이 사용자 보고상 PASS였습니다. 하지만 Host·Guest 각각의 설치 ZIP 해시와 전체 단계별 로그는 독립 확인되지 않아 양쪽 PC의 정확한 r10 파일 검증으로 간주하지 않습니다. 헤드리스 Guest의 원격 관리가 끊길 수 있어 실제 Wi-Fi/NIC 단절 검사는 **미실행**([#457](https://github.com/Eun-si123/teamforge-unity-collab/issues/457))이었고, r10 Launcher 중복 실행 결함이 관찰됐습니다. 이후 병합된 [PR #456](https://github.com/Eun-si123/teamforge-unity-collab/pull/456)의 수정은 r10 ZIP에 소급 포함되지 않습니다.
 
@@ -86,6 +114,22 @@ r7에는 r5보다 최신이던 제한된 Behavior와 Field에서 발견된 재�
 
 Linux/macOS Project identity stale-lock recovery는 Windows 전용 구현 범위 밖에 남아 있습니다.
 
+### M3 소스 통합 — 기본 Cube·Sphere 공유 생성
+
+2026-11-19 [M3 PR #569](https://github.com/Eun-si123/teamforge-unity-collab/pull/569)가 main에 병합됐습니다(커밋 3fa4232e445d65f449b686687f74307225059d70). 저장한 일반 Scene에서 Collider 공동 편집에 참가한 Editor는 GameObject → TeamForge → Create Shared Cube / Create Shared Sphere로 기본 Mesh·Renderer와 정확한 Box/SphereCollider ID가 있는 오브젝트를 함께 생성할 수 있습니다. Lock 소유자는 이동·Collider 수정·Delete Selected Shared Primitive 삭제를 사용할 수 있습니다. 서버는 Hierarchy와 Collider 구조를 동일한 Revision/Epoch에서 확정하고, 재시도·늦은 접속·Scene 저장과 재열기·재접속을 제한적으로 지원합니다.
+
+이 기능은 **기본 비활성화**이며 TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC=1, 기존 M1/M2 설정, 서명된 관리 Project 소스와 호환 Editor의 기능 협상이 필요합니다. 일반 Mesh·Asset·Prefab 복제가 아니고 Built-in Render Pipeline의 기본 Cube/Sphere 및 저장한 비-Prefab Scene에만 해당합니다.
+
+[정확한 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44423032945)와 [일반 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44423033586)에서 PR 검사 **40개 성공**을 확인했습니다. 실제 Unity Editor 1개와 Node Peer를 이용해 6000.3.21f1·6000.3.28f1·실험 6000.6.8f1을 검증했습니다. M3는 r11에 포함되며 정확한 ZIP 자동 검증을 통과했습니다. Windows 물리 Editor 2대 동시 사용·8명 장시간 테스트·설치 ZIP 검증은 **NOT RUN**입니다. 기존 r10 ZIP에는 M3가 포함되지 않으며 전체 출시는 계속 **FIELD BLOCKED**입니다.
+
+### M4 소스 통합 — Coordinator 재시작 후 영속 Session 복구
+
+2026-11-20 [M4 PR #572](https://github.com/Eun-si123/teamforge-unity-collab/pull/572)가 **`main`에 병합**됐습니다(커밋 `f3b33413ecaa7f06c87e99734694d336a8acf4c6`). r10에는 포함되지 않았으나 r11에 포함된 **선택형 기능**입니다. `TEAMFORGE_DURABLE_SESSION_DB`(로컬 SQLite 절대 경로)와 `TEAMFORGE_COMPONENT_PROJECT_ROOT`(승인된 서명 Project 저장소)를 설정하면 확정된 Hierarchy·Transform·Collider 상태와 명령 결과를 승인 응답 전에 저장합니다. Coordinator 재시작 뒤 동일한 서명 Session을 복구할 때 **새 Authority Epoch**를 사용하며 이전 연결·Presence·Lock은 복구하지 않습니다. 저장 실패·손상 DB·검증되지 않은 원본은 거부합니다. [운영 설정](../server/README.md#m4-coordinator-restart-recovery).
+
+**자동 검증:** 해당 PR의 최신 Head에서 **CI 검사 36개 성공**, SQLite/재시작·프로세스 손실 경계와 Unity 6000.3.21f1·6000.3.28f1·실험 6000.6.8f1에서 실제 Unity Editor 1개+Node Peer E2E 통과를 확인했습니다. 이 결과가 신규 Windows 배포 파일이나 두 물리 Editor·장시간 운용 검증을 대신하지는 않습니다.
+
+**이미 수행한 현장 테스트와의 차이:** [r9·r10 Windows PC 2대 테스트](PHYSICAL_FIELD_EVIDENCE_2026-11-04_R10.md)에서는 기본 협업·재접속·Host 종료/재시작이 **사용자 보고상 PASS**였습니다. 다만 이때는 M4의 신규 **SQLite 영속 Session 복구**를 시험한 것이 아니어서 M4 전용 물리 2대 검증은 **NOT RUN**입니다. 미확정 Transform 변경 검토·재제출 기능은 [#574](https://github.com/Eun-si123/teamforge-unity-collab/pull/574)로 소스 병합됐지만, **물리 Editor 2대의 해당 신규 기능 현장 검증은 NOT RUN**입니다. 배포 준비 상태는 계속 **FIELD BLOCKED**입니다.
+
 ## 기능 상태
 
 | 영역 | 현재 Source 상태 | 현재 Evidence 경계 |
@@ -99,9 +143,10 @@ Linux/macOS Project identity stale-lock recovery는 Windows 전용 구현 범위
 | Direct P2P Project transfer | 🟡 구현 / 안정화 중 | Exact r5 `5091` Stop/Start + 실제 Transfer PASS; r7가 Firewall onboarding/unavailable-port fallback과 r6 Field에서 발견한 Guest retry fix를 포함; 실제 두 PC LAN lifecycle Evidence는 Pending |
 | Diagnostics / recovery UX | 🟡 구현 / 안정화 중 | r7에 이후 Diagnostics/recovery 개선과 Privacy-safe support-bundle path 포함; 더 넓은 Field usability 검증은 유용 |
 | Windows path resilience / Execution Alias | 🟡 구현 / 안정화 중 | Exact r5 실제 Long/Deep-path handoff PASS; Exact r7 Windows path/junction automation PASS; 악성/무관 Alias 거부는 Fail-closed coverage 유지 |
-| Component / Inspector synchronization | 🟡 M1 소스 opt-in | 제한된 Collider 속성 경로 구현; Unity·패키지·현장 검증 대기. 일반 Component Add/Remove와 임의 `SerializedProperty` sync는 계획 단계 |
-| Prefab / 일반 Asset collaboration | ⏳ 계획 | 현재 지원 Workflow가 아님 |
-| Persistent Server/Session restart recovery | ⏳ 계획 | Authority/Session state는 현재 Memory-resident |
+| Collider 및 기본 Primitive 공동 작업 | 🟡 M1/M2/M3 선택형 소스 main 병합 | Collider 속성·Box/SphereCollider 추가/삭제·기본 Cube/Sphere 공유 생성/삭제 구현. Editor 1개/Node CI 통과; r11 정확한 ZIP 자동 검증 PASS; 물리 Editor 2대·현장 검증 NOT RUN. 일반 Inspector/Prefab/Asset 동기화는 미구현 |
+| Prefab / 일반 Asset collaboration | 🟡 초기 Project 파일 전송만 검증 | #602에서 Prefab/FBX/Material/Texture/Script 및 `.meta` GUID의 서명된 초기 Project 송수신·바이트 보존 검증 PASS. **라이브 Prefab 생성/참가 후 에셋 배포·변경은 #600 미완료** |
+| Coordinator/Session 재시작 영속 복구 | 🟡 M4 선택형 소스 병합 (#572) | 확정 상태 SQLite 저장 및 새 Epoch 복구는 소스 CI 통과. r11 정확한 ZIP 자동 검증 PASS; M4 물리 Windows Editor 2대·장시간 테스트 NOT RUN; 미설정 모드는 메모리 상태 유지 |
+| M5 Project checkpoint / refresh | 🟡 부분 구현 | Host 저장 변경 미리보기·서명된 Guest 갱신 검토 병합(#586, #578); 통합 #620은 Draft, 실행 중 M4→M5 전환과 실환경 검증 미완료 |
 | Automatic Internet NAT traversal / relay | 🔬 연구 / 미래 | WebRTC, ICE, STUN, TURN, Relay, Discovery, 자동 NAT traversal 없음 |
 
 ## Exact r5 실제 Field closure 기록
@@ -179,17 +224,17 @@ Exact r5 ZIP/SHA pair를 Windows 물리 PC 두 대에서 사용해 위 표의 Sa
 
 ## 남은 Release-readiness gate
 
-TeamForge를 일반 설치 가능한 Alpha로 올리기 전에는 **위 r10 Release의 정확한 ZIP/SHA-256**으로 새로운 Windows 실물 테스트를 진행해야 합니다. r7~r9는 역사적 증거이며, 이전 배포판 테스트만으로 r10을 검증한 것이 아닙니다.
+TeamForge를 일반 설치 가능한 Alpha로 올리기 전에는 **최신 r11 Release의 정확한 ZIP/SHA-256**으로 신규 M1–M4 기능과 기존 협업의 Windows 실물 검증을 진행해야 합니다. r5~r10의 이전 테스트는 역사적 증거이며, r11의 실기기 검증으로 취급하지 않습니다.
 
-1. r10 Tag·소스 커밋·ZIP 이름·SHA-256과 **Host·Guest 각각의 설치 ZIP 해시**, Unity 버전 및 PC 역할을 기록합니다. r10 ZIP을 재압축하거나 기존 자산을 덮어쓰지 않습니다.
-2. **두 Windows PC 모두 Exact r10**을 사용해 새 Host → 서명된 Invite → Guest 수신 → 검증된 Active Project → Unity 실행 → Realtime 연결을 확인합니다. Host Stop/Start 후 새 Guest 전송도 테스트합니다.
+1. r11 Tag·소스 커밋·ZIP 이름·SHA-256과 **Host·Guest 각각의 설치 ZIP 해시**, Unity 버전 및 PC 역할을 기록합니다. 이미 게시한 불변 ZIP을 재압축하거나 게시 자산을 덮어쓰지 않습니다.
+2. **두 Windows PC 모두 Exact r11**을 사용해 새 Host → 서명된 Invite → Guest 수신 → 검증된 Active Project → Unity 실행 → Realtime 연결을 확인합니다. Host Stop/Start 후 새 Guest 전송도 테스트합니다.
 3. Host가 Ready일 때 Direct Seed가 사라지는 상황을 안전하게 재현해 오래된 Ready가 취소되는지, Guest에 사실에 맞는 복구 안내가 나오는지 확인합니다.
 4. 긴/깊은 경로에 있는 기존 Verified Active Project를 재실행해 검증된 짧은 경로를 사용하고 예전 Unity PackageCache DirectoryNotFoundException이 없는지 확인합니다. 개별 Project UUID 폴더를 Managed root로 선택하면 중첩 폴더를 만들지 않고 거부해야 합니다.
 5. 일반 권한 Windows Host에서 Fresh UAC/Firewall onboarding과 Private + LocalSubnet 규칙 범위를 확인합니다. Public profile을 자동 개방하면 안 됩니다.
 6. 선호 Seed 포트를 점유해 대체 포트 선택과 실제 연결을 검증하고 Stop/Start 이후 다시 전송합니다. 비정상 Process loss 뒤 Project identity 복구도 확인하되 모호하거나 충돌하는 Identity는 Fail-closed여야 합니다.
 7. 실제 두 Editor에서 Presence/Transform/Hierarchy/Lock feedback을 확인합니다. r8 ZIP에는 이후 병합된 PR #217의 경고 Repaint 개선은 들어 있지 않으며 #79 UX 후속은 계속 유효합니다.
-8. 간헐 Windows Node 22 Identity 이슈 #182를 감시하고, r5~r9 역사적 Evidence와 새 r10 관찰 결과를 혼동하지 않습니다. 원격 관리 연결을 끊지 않는 안전한 네트워크 장애 시험(#457) 전에는 Guest Wi-Fi/NIC 단절을 PASS로 취급하지 않습니다.
-9. Install/Update/Uninstall 문서와 외부 테스터 검토를 계속 보완합니다. Server 재시작은 현재 Disconnect/Fail-closed/New-session recovery이지 영구 Session Persistence가 아닙니다.
+8. Windows Node 22 Identity 이슈 #182를 계속 감시하며 r5~r10의 역사적 현장 증거와 신규 r11 결과를 혼동하지 않습니다. 원격 관리가 끊기지 않는 안전한 네트워크 장애 시험(#457) 전에는 Guest Wi-Fi/NIC 단절을 PASS로 취급하지 않습니다.
+9. r11의 M1 Collider 동시 편집·Undo, M2 Component ID·저장/재오픈, M3 기본 오브젝트 생성, 선택형 M4의 실제 Coordinator 재시작 후 SQLite 복구를 별도로 시험합니다. 과거 r10 Host 재시작 PASS는 M4 전용 검증이 아닙니다. 설치·업데이트·제거 UX는 #590에서 별도 검토합니다.
 
 Packaged/Source 검증 성공만으로 위 현장 테스트를 PASS로 바꾸지 않습니다.
 

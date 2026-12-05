@@ -16,6 +16,13 @@ class DocumentRendering(unittest.TestCase):
     def test_inline_html_remains_escaped(self):
         result = render_markdown('<script>alert(1)</script>', 'docs/example.md')
         self.assertNotIn('<script>', result)
+    def test_mermaid_source_stays_inert_but_readable_without_javascript(self):
+        result = render_markdown('```mermaid\nflowchart LR\n    HU["Host"] --> S["Server"]\n```', 'docs/HOW_IT_WORKS.md')
+        self.assertIn('<pre><code class="language-mermaid">', result)
+        self.assertIn('flowchart LR', result)
+        self.assertIn('Host', result)
+        self.assertNotIn('<svg', result)
+        self.assertNotIn('<script', result)
 
 class LocalizedDocumentNavigation(unittest.TestCase):
     def test_explicit_english_link_leaves_active_locale(self):
@@ -31,6 +38,22 @@ class LocalizedDocumentNavigation(unittest.TestCase):
                 self.assertNotIn(f'<a href="{BASE_URL}{code}/status/">English</a>', result)
 
 class SharedReadingDesign(unittest.TestCase):
+    def test_contents_precedes_article_in_generated_keyboard_order(self):
+        from pathlib import Path
+        from build_homepage_locales import load_registry, locale_by_code
+        from render_doc_pages import build_page, PAGES
+        registry = load_registry(Path(__file__).resolve().parent.parent)
+        page = next(page for page in PAGES if page['slug'] == 'status')
+        for code in ('en', 'ar'):
+            with self.subTest(locale=code):
+                rendered = build_page(
+                    page, '# Status\n\n## First topic\n\n[Link](STATUS.md)',
+                    {}, registry, locale_by_code(registry, code))
+                self.assertLess(rendered.index('class="doc-toc"'),
+                                rendered.index('class="doc-content"'))
+                self.assertIn('<a href="#first-topic">First topic</a>', rendered)
+                self.assertIn('id="first-topic"', rendered)
+
     def test_all_document_routes_use_native_brand_layout(self):
         from pathlib import Path
         from build_homepage_locales import load_registry, locale_by_code
@@ -50,6 +73,7 @@ class SharedReadingDesign(unittest.TestCase):
                     self.assertIn('class="doc-header"', markup)
                     self.assertIn('site-theme.css', markup)
                     self.assertIn('theme-toggle.js', markup)
+                    self.assertIn('doc-diagrams.js', markup)
 
     def test_base_styles_are_shared_but_homepage_visuals_are_scoped(self):
         from pathlib import Path

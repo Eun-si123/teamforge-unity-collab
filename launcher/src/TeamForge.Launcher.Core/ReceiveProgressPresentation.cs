@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace TeamForge.Launcher.Core;
@@ -11,13 +13,27 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
     public static ReceiveProgressPresentation FromMessage(JsonElement message)
     {
         var phase = (ReadString(message, "state") ?? ReadString(message, "stage"))?.ToLowerInvariant();
+        if (phase == "materializing")
+        {
+            const string preparingFiles = "Writing and verifying Project files…";
+            if (ReadFileCount(message, "completedFiles", out var completedFiles) &&
+                ReadFileCount(message, "totalFiles", out var totalFiles) &&
+                totalFiles > 0 && completedFiles >= 0 && completedFiles <= totalFiles)
+            {
+                return new ReceiveProgressPresentation(phase,
+                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.",
+                    (double)completedFiles / totalFiles * 100);
+            }
+            return new ReceiveProgressPresentation(phase, preparingFiles, null);
+        }
+
         var (state, explanation) = phase switch
         {
             "discovering" => ("discovering", "Finding the Host's project data…"),
             "downloading" => ("downloading", "Receiving project data…"),
             "verifying" => ("verifying", "Project data received. Verifying files before opening Unity…"),
             "awaitingtrust" => ("awaiting_trust", "Waiting for Publisher approval…"),
-            "activating" => ("activating", "Preparing the verified Project…"),
+            "activating" => ("activating", "Activating the verified Project…"),
             "directtransferunavailable" => ("unavailable", "The Host cannot provide the remaining data. Retry to reuse verified progress."),
             "rejected" => ("rejected", "Project verification stopped. Review the error before retrying."),
             _ => ("receiving", (string?)null),
@@ -41,8 +57,39 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             if (percent is not null) percent = Math.Clamp(percent.Value, 0, 100);
         }
 
-        var text = ReadString(message, "message") ?? explanation ?? ReadString(message, "stage") ?? "Receiving project data…";
+        var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";
         return new ReceiveProgressPresentation(state, text, percent);
+    }
+
+    // Bridge status is display-only and may contain remote-origin text. Prevent
+    // control-character spoofing and unbounded WPF text allocation.
+    private static string? SafeStatusText(string? value)
+    {
+        if (value is null) return null;
+        const int maximumLength = 240; // UTF-16 code units, without splitting a scalar.
+        var clean = new StringBuilder(Math.Min(value.Length, maximumLength));
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty && clean.Length < maximumLength)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done)
+            {
+                remaining = remaining[1..];
+                continue;
+            }
+
+            // Supplementary format controls were previously discarded along with
+            // all surrogate pairs. Keep dropping those invisible controls.
+            if (!Rune.IsControl(rune) &&
+                (rune.IsBmp || Rune.GetUnicodeCategory(rune) != UnicodeCategory.Format))
+            {
+                if (consumed > maximumLength - clean.Length) break;
+                clean.Append(remaining[..consumed]);
+            }
+            remaining = remaining[consumed..];
+        }
+
+        var text = clean.ToString().Trim();
+        return text.Length == 0 ? null : text;
     }
 
     private static string? ReadString(JsonElement message, string name)
@@ -51,6 +98,13 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             property.ValueKind != JsonValueKind.String) return null;
         var value = property.GetString();
         return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static bool ReadFileCount(JsonElement message, string name, out int count)
+    {
+        count = 0;
+        return message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var property) &&
+            property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out count);
     }
 
     private static double? ReadFiniteNumber(JsonElement message, string name)

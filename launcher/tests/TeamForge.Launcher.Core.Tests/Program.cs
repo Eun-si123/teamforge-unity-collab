@@ -8,28 +8,43 @@ if (args is ["--bridge-fixture", var bridgeMode])
     return;
 }
 
+if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
+{
+    Environment.ExitCode = await VersionProbeTests.RunChildAsync(probeMode, probeRoot);
+    return;
+}
+
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),
     ("bridge oversized response rejects current and future requests", BridgeClientTests.OversizedAsync),
+    ("bridge caps multibyte stdout before a newline arrives", BridgeClientTests.UnterminatedUnicodeAsync),
+    ("bridge rejects malformed UTF-8 within a correlated response", BridgeClientTests.InvalidUtf8Async),
+    ("bridge accepts the exact UTF-8 response budget with CRLF", BridgeClientTests.ExactResponseBudgetAsync),
+    ("bridge drains private stderr bursts and reports one notice", BridgeClientTests.StderrBurstAsync),
     ("bridge stdout EOF rejects requests while child remains alive", BridgeClientTests.EofAsync),
     ("bridge exited child rejects subsequent requests", BridgeClientTests.ExitedAsync),
     ("bridge terminal failure releases queued writers", BridgeClientTests.QueuedWriterAsync),
     ("bridge caller cancellation preserves healthy reuse", BridgeClientTests.CallerCancellationAsync),
     ("bridge shutdown retires pending and queued requests", BridgeClientTests.ShutdownPendingAsync),
+    ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
+    ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
     ("path containment boundary", TestPathContainmentAsync),
     ("destination rejects Launcher subtrees", TestDestinationPolicyAsync),
     ("destination rejects UNC and device roots", TestDestinationAliasPolicyAsync),
     ("trust contract shows publisher mismatch", TestTrustContractAsync),
+    ("project update review bounds signed revision metadata and safely presents changed files", TestProjectUpdateReviewAsync),
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
     ("handoff escape rejected", TestHandoffEscapeRejectedAsync),
@@ -40,6 +55,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("refresh cleanup fails closed when source cannot retire", TestRefreshRetirementFailureAsync),
     ("Unity ArgumentList and environment", TestUnityStartInfoAsync),
     ("Unity version capability mismatch rejected", TestUnityCapabilityMismatchAsync),
+    ("Unity version probe bounds process and output deadline", VersionProbeTests.DeadlineAsync),
+    ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
+    ("Unity version probe bounds stdout and stderr bytes while the child is alive", VersionProbeTests.OutputBudgetAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
@@ -58,18 +76,45 @@ var tests = new (string Name, Func<Task> Run)[]
     ("execution alias root rejects ownership field type mismatches", ExecutionAliasMarkerTests.WrongTypesAsync),
     ("execution alias root preserves semantic ownership rejection", ExecutionAliasMarkerTests.SemanticFailuresAsync),
     ("execution alias root distinguishes new and unrelated directories", ExecutionAliasMarkerTests.NewAndUnrelatedRootAsync),
+    ("execution alias root publication preserves failures and concurrent identity", ExecutionAliasMarkerTests.RootPublicationFailureAndCompetitionAsync),
     ("execution alias owner preserves valid records", ExecutionAliasMarkerTests.ValidOwnerRecordAsync),
     ("execution alias owner rejects malformed JSON", ExecutionAliasMarkerTests.MalformedOwnerJsonAsync),
     ("execution alias owner rejects missing or empty required fields", ExecutionAliasMarkerTests.InvalidOwnerFieldsAsync),
     ("execution alias owner rejects field type mismatches", ExecutionAliasMarkerTests.WrongOwnerTypesAsync),
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
+    ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
+// Platform-specific tests must never report a successful execution
+// when the native operation was not run.
+var windowsOnly = new HashSet<Func<Task>>
+{
+    // Native Windows path and FileShare semantics, not portable fake signals.
+    TestKnownFoldersAsync,
+    TestDestinationPolicyAsync,
+    TestRefreshRetirementFailureAsync,
+    TestWp5PathBudgetAsync,
+    TestPathCapabilityAsync,
+    TestRiskyExistingActiveLaunchPreparationAsync,
+    TestExecutionAliasLifecycleAsync,
+    TestExecutionAliasStagingFailureAsync,
+    TestExecutionAliasAttackAsync,
+    TestRiskyActiveLaunchPreparationAsync,
+};
 var failures = new List<string>();
+var skipped = 0;
+var executed = 0;
 foreach (var test in tests)
 {
+    if (!OperatingSystem.IsWindows() && windowsOnly.Contains(test.Run))
+    {
+        skipped++;
+        Console.WriteLine($"SKIP {test.Name}: Windows required");
+        continue;
+    }
+    executed++;
     try
     {
         await test.Run();
@@ -82,8 +127,9 @@ foreach (var test in tests)
     }
 }
 
-Console.WriteLine($"RESULT {tests.Length - failures.Count}/{tests.Length} passed");
-if (failures.Count != 0)
+Console.WriteLine($"RESULT {executed - failures.Count}/{executed} passed");
+Console.WriteLine($"EVIDENCE registered={tests.Length} executed={executed} skipped={skipped} failed={failures.Count}");
+if (failures.Count != 0 || executed == 0)
 {
     Environment.ExitCode = 1;
 }
@@ -95,6 +141,32 @@ static Task TestKnownFoldersAsync()
     Equal(@"C:\Profiles\Guest\AppData\Local\TeamForge\Launcher", paths.StateDirectory);
     var missingDocuments = LauncherPaths.FromKnownFolders(string.Empty, @"C:\State");
     Equal(string.Empty, missingDocuments.DefaultProjectsRoot);
+    return Task.CompletedTask;
+}
+
+static Task TestMissingDocumentsDefaultsAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), "tf-known-folders-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var profile = Path.Combine(root, "Guest");
+        var localAppData = Path.Combine(profile, "AppData", "Local");
+        var paths = LauncherPaths.FromKnownFolders(string.Empty, localAppData, profile);
+        Equal(Path.Combine(profile, "TF"), paths.DefaultProjectsRoot);
+        Equal(Path.Combine(localAppData, "TeamForge", "Launcher", "state.json"), paths.StateFile);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData).DefaultProjectsRoot);
+        Equal(string.Empty, LauncherPaths.FromKnownFolders(string.Empty, localAppData, "relative profile").DefaultProjectsRoot);
+        True(!Directory.Exists(root));
+
+        var documents = Path.Combine(profile, "Documents");
+        var retained = Path.Combine(documents, "TeamForge Projects");
+        Directory.CreateDirectory(retained);
+        Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
     return Task.CompletedTask;
 }
 
@@ -154,6 +226,22 @@ static Task TestPathContainmentAsync()
     True(PathSafety.IsContainedBy(Path.Combine(parent, "child"), parent));
     False(PathSafety.IsContainedBy(parent, parent));
     False(PathSafety.IsContainedBy(parent + "-evil", parent));
+    True(PathSafety.IsContainedBy(Path.Combine(parent, "child"), parent + Path.DirectorySeparatorChar));
+    var root = Path.GetPathRoot(parent)!;
+    True(PathSafety.IsContainedBy(parent, root));
+    False(PathSafety.IsContainedBy(root, root));
+    Throws<InvalidDataException>(() => PathSafety.NormalizeAbsolute(root, "Managed root"));
+    if (OperatingSystem.IsWindows())
+    {
+        True(PathSafety.IsContainedBy(@"C:\Assets\Scene.unity", @"C:\"));
+        True(PathSafety.IsContainedBy(@"C:\Assets\Scene.unity", "C:/"));
+        False(PathSafety.IsContainedBy(@"D:\Assets", @"C:\"));
+        True(PathSafety.IsContainedBy(@"\\server\share\Assets", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share-other\Assets", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share\", @"\\server\share\"));
+        False(PathSafety.IsContainedBy(@"\\server\share\", @"\\server\share"));
+        False(PathSafety.IsContainedBy(@"\\server\share", @"\\server\share\"));
+    }
     return Task.CompletedTask;
 }
 
@@ -192,6 +280,60 @@ static Task TestDestinationAliasPolicyAsync()
     var application = Path.Combine(Path.GetTempPath(), "TeamForge Launcher");
     Throws<InvalidDataException>(() => DestinationPolicy.ValidateManagedRoot(@"\\server\share\TeamForge Projects", application, _ => DriveType.Fixed));
     Throws<InvalidDataException>(() => DestinationPolicy.ValidateManagedRoot(@"\\?\C:\TeamForge Projects", application, _ => DriveType.Fixed));
+    return Task.CompletedTask;
+}
+
+static Task TestProjectUpdateReviewAsync()
+{
+    const string secret = "public-synthetic-review-code";
+    var data = new Dictionary<string, object?>
+    {
+        ["challengeId"] = "135e4567-e89b-42d3-a456-426614174000",
+        ["currentRevision"] = 3,
+        ["proposedRevision"] = 7,
+        ["currentManifestHash"] = new string('a', 64),
+        ["proposedManifestHash"] = new string('b', 64),
+        ["addedCount"] = 2,
+        ["modifiedCount"] = 2,
+        ["removedCount"] = 1,
+        ["changes"] = new[]
+        {
+            new { kind = "added", path = "Assets/협업 👩‍💻.unity.meta" },
+            new { kind = "added", path = $"Assets/{secret}.mat" },
+            new { kind = "modified", path = "Assets/" + new string('a', 480) + ".asset" },
+            new { kind = "modified", path = "Assets/misleading\u202Eunity.txt" },
+            new { kind = "removed", path = "/private/path.asset" },
+        },
+    };
+    var review = ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(data), secret);
+    Equal(3L, review.CurrentRevision);
+    Equal(7L, review.ProposedRevision);
+    Equal(5L, review.TotalChanges);
+    Equal(new ProjectUpdateDisplayChange("Added", "Assets/협업 👩‍💻.unity.meta"), review.Changes[0]);
+    Equal("Assets/[redacted].mat", review.Changes[1].Path);
+    Equal(240, review.Changes[2].Path.Length);
+    True(review.Changes[2].Path.EndsWith('…'));
+    Equal("Path hidden", review.Changes[3].Path);
+    Equal("Path hidden", review.Changes[4].Path);
+
+    foreach (var (key, value) in new (string, object)[]
+    {
+        ("challengeId", "not-a-challenge"), ("proposedRevision", 3), ("currentRevision", "3"),
+        ("proposedManifestHash", new string('a', 64)), ("removedCount", 0), ("addedCount", -1),
+        ("changes", Enumerable.Repeat(new { kind = "added", path = "Assets/file.asset" }, 13).ToArray()),
+    })
+    {
+        var invalid = new Dictionary<string, object?>(data) { [key] = value };
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(invalid)));
+    }
+
+    var previous = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = @"C:\TF\active" };
+    foreach (var code in new[] { "project_update_declined", "project_update_stale" })
+    {
+        var recovery = RecoveryUx.Resolve(code, previous);
+        True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+        True(recovery.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    }
     return Task.CompletedTask;
 }
 
@@ -444,6 +586,37 @@ static async Task TestHandoffTamperRejectedAsync()
     var handoff = fixture.Result.RootElement.GetProperty("handoffPath").GetString()!;
     await File.AppendAllTextAsync(handoff, "tamper");
     await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement));
+
+    foreach (var invalidJson in new[] { "{", "{\"fixture-sensitive\":", "{\"schemaVersion\":1,}" })
+    {
+        await File.WriteAllTextAsync(handoff, invalidJson);
+        var hash = await PathSafety.Sha256FileAsync(handoff);
+        using var matchingResult = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            activePath = fixture.ActivePath,
+            unityVersion = "6000.0.65f1",
+            handoffPath = handoff,
+            handoffSha256 = hash,
+        }));
+        try
+        {
+            await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, matchingResult.RootElement);
+            throw new Exception("Malformed matching-hash handoff was accepted.");
+        }
+        catch (InvalidDataException exception)
+        {
+            Equal("The guest handoff contains invalid JSON.", exception.Message);
+        }
+
+        var malformed = new VerifiedActiveProject(fixture.ManagedRoot, fixture.ActivePath,
+            "6000.0.65f1", handoff, hash, fixture.StateRoot);
+        await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(malformed));
+        True(File.Exists(handoff));
+        Equal(0, Directory.GetFiles(Path.GetDirectoryName(handoff)!, "unity-launch-*.json").Length);
+    }
+    await File.WriteAllTextAsync(handoff, fixture.OriginalHandoffJson);
+    var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(fixture.ActivePath, verified.ActivePath);
 }
 
 static async Task TestStaleHandoffRefreshAsync()
@@ -604,11 +777,39 @@ static Task TestReceiveProgressAsync()
     Equal<double?>(0, Read("""{"percent":-10}""").Percent);
     Equal("explicit feedback", Read("""{"state":"Verifying","message":"explicit feedback"}""").StatusText);
     Equal("legacy stage", Read("""{"stage":"legacy stage"}""").StatusText);
+    var unsafeStatus = Read(JsonSerializer.Serialize(new { state = "Downloading", message = "ok\r\nFAKE ERROR\t" + new string('x', 1000) }));
+    True(unsafeStatus.StatusText.StartsWith("okFAKE ERROR", StringComparison.Ordinal));
+    Equal(240, unsafeStatus.StatusText.Length);
+    True(!unsafeStatus.StatusText.Any(char.IsControl));
+    Equal("Receiving project data…", Read(JsonSerializer.Serialize(new { message = "\n\r" })).StatusText);
+
+    string DisplayStatus(string value) => Read(JsonSerializer.Serialize(new { state = "Downloading", message = value })).StatusText;
+    Equal("프로젝트 🚀 𠀀 준비", DisplayStatus("프로젝트 🚀 𠀀 준비"));
+    var nearLimit = new string('x', 238);
+    Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
+    Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
+    Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
     return Task.CompletedTask;
 }
 
 static Task TestWp5RecoveryModelAsync()
 {
+    var transferOnlyInvite = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext());
+    Equal("This invite is for transfer only", transferOnlyInvite.Title);
+    True(transferOnlyInvite.Message.Contains("new signed Collaboration Invite", StringComparison.Ordinal));
+    True(transferOnlyInvite.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+    var transferOnlyWithPrevious = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.Retry));
+
     var version = RecoveryUx.Resolve("teamforge_version_mismatch", new DiagnosticContext
     {
         LauncherVersion = "0.5.0",
@@ -628,6 +829,16 @@ static Task TestWp5RecoveryModelAsync()
     True(staleScene.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     True(staleScene.Message.Contains("will not bypass", StringComparison.OrdinalIgnoreCase));
 
+    var slowEditor = RecoveryUx.Resolve("unity_version_probe_timeout", new DiagnosticContext
+    {
+        UnityVersion = "6000.3.21f1",
+    });
+    Equal("Unity version check timed out", slowEditor.Title);
+    True(slowEditor.Message.Contains("could not verify Unity 6000.3.21f1 in time", StringComparison.Ordinal));
+    True(slowEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    var wrongEditor = RecoveryUx.Resolve("unity_version_mismatch", new DiagnosticContext());
+    False(string.Equals(wrongEditor.Title, slowEditor.Title, StringComparison.Ordinal));
+
     var wrongCode = RecoveryUx.Resolve("access_code_incorrect", new DiagnosticContext());
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
@@ -643,6 +854,59 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
+    Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);
+    True(failedActivation.Message.Contains("writable", StringComparison.Ordinal));
+    True(failedActivation.Message.Contains("free space", StringComparison.Ordinal));
+    False(failedActivation.Message.Contains("Host", StringComparison.OrdinalIgnoreCase));
+    True(failedActivation.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+    var failedActivationWithPrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(failedActivationWithPrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    True(failedActivationWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var incompletePrevious = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext { PreviousVerifiedActiveAvailable = true });
+    False(incompletePrevious.Message.Contains("If the Open existing verified project button is available, you can use it instead.", StringComparison.Ordinal));
+    False(incompletePrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    True(RecoveryUx.Resolve("direct_transfer_unavailable", new DiagnosticContext())
+        .Message.Contains("Keep the Host online", StringComparison.Ordinal));
+
+    var protocol = RecoveryUx.Resolve("runtime_protocol_error", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    Equal("TeamForge Runtime stopped responding", protocol.Title);
+    True(protocol.Message.StartsWith("Restart TeamForge Launcher", StringComparison.Ordinal));
+    True(protocol.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var integrity = RecoveryUx.Resolve("runtime_integrity_failed", new DiagnosticContext());
+    Equal("TeamForge Runtime is damaged", integrity.Title);
+    True(integrity.Message.Contains("Reinstall", StringComparison.Ordinal));
+
+    var missingPackage = RecoveryUx.Resolve("active_teamforge_package_missing", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(missingPackage.Message.Contains("publish a new revision", StringComparison.Ordinal));
+    True(missingPackage.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
+    True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
+    False(identity.Actions.Contains(RecoveryActionKind.Retry));
+
+    var nameTooLong = RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(nameTooLong.Message.Contains("publish again", StringComparison.Ordinal));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.ChooseShorterProjectLocation));
+    True(nameTooLong.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(RecoveryUx.Resolve("project_destination_name_too_long", new DiagnosticContext())
+        .Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     return Task.CompletedTask;
 }
 
@@ -753,7 +1017,6 @@ static async Task TestWp5ExistingActiveAsync()
 
 static async Task TestRiskyExistingActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     const string projectUuid = "123e4567-e89b-42d3-a456-426614174000";
     var manifest = new string('a', 64);
     await using var fixture = await ActiveFixture.CreateAsync(
@@ -808,6 +1071,19 @@ static Task TestPathCapabilityAsync()
     True(risk.HighRisk);
     var route = PathStrategyRouter.Select(risk, enabled, executionAliasAvailable: true);
     Equal(PathStrategy.ExecutionAlias, route.Strategy);
+    // These are capability fixtures, not physical disk operations.
+    var remote = PathCapabilityProbe.FromSignals(1, true, "NTFS", true, false);
+    foreach (var refused in new[] { unsupported, remote,
+        PathCapabilityProbe.FromSignals(1, true, "NTFS", false, true),
+        PathCapabilityProbe.FromSignals(null, true, "unknown", false, true) })
+    {
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, refused, true).Strategy);
+        Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, refused, enabled, true).Strategy);
+    }
+    Equal(PathStrategy.ExecutionAlias, PathStrategyRouter.Select(risk, enabled, missing, true).Strategy);
+    Equal(PathStrategy.Exhausted, PathStrategyRouter.Select(risk, enabled, enabled, false).Strategy);
+    Equal(PathStrategy.Canonical, PathStrategyRouter.Select(
+        PathBudgetAnalyzer.AssessExplicitLength(200), unsupported, remote, false).Strategy);
     return Task.CompletedTask;
 }
 
@@ -862,17 +1138,17 @@ static Task TestToolchainEnvironmentAsync()
         ["PATH"] = "safe",
         ["UPM_CACHE_ROOT"] = @"C:\user-global",
     };
-    ToolchainPathEnvironment.ApplyUnityCaches(environment, @"C:\TFX\cache");
-    Equal(@"C:\TFX\cache\upm", environment["UPM_CACHE_ROOT"]);
-    Equal(@"C:\TFX\cache\npm", environment["UPM_NPM_CACHE_PATH"]);
-    Equal(@"C:\TFX\cache\git-lfs", environment["UPM_GIT_LFS_CACHE_PATH"]);
+    var cacheRoot = OperatingSystem.IsWindows() ? @"C:\TFX\cache" : Path.Combine(Path.GetTempPath(), "TeamForge cache fixture");
+    ToolchainPathEnvironment.ApplyUnityCaches(environment, cacheRoot);
+    Equal(Path.Combine(cacheRoot, "upm"), environment["UPM_CACHE_ROOT"]);
+    Equal(Path.Combine(cacheRoot, "npm"), environment["UPM_NPM_CACHE_PATH"]);
+    Equal(Path.Combine(cacheRoot, "git-lfs"), environment["UPM_GIT_LFS_CACHE_PATH"]);
     Equal(original, Environment.GetEnvironmentVariable("UPM_CACHE_ROOT"));
     return Task.CompletedTask;
 }
 
 static async Task TestExecutionAliasLifecycleAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var root = Path.Combine(scratch, "aliases");
@@ -898,9 +1174,71 @@ static async Task TestExecutionAliasLifecycleAsync()
     }
 }
 
+static async Task TestExecutionAliasStagingFailureAsync()
+{
+    var scratch = Path.Combine(Path.GetTempPath(), "teamforge-alias-stage-tests", Guid.NewGuid().ToString("N"));
+    var target = Path.Combine(scratch, "target");
+    var root = Path.Combine(scratch, "aliases");
+    Directory.CreateDirectory(target);
+    var sentinel = Path.Combine(target, "fixture.txt");
+    File.WriteAllText(sentinel, "preserve canonical fixture");
+    var identity = new ExecutionAliasIdentity("123e4567-e89b-42d3-a456-426614174000", 7, new string('a', 64));
+    var final = Path.Combine(root, PathAliasAllocator.Allocate(identity.ProjectUuid, identity.Revision, identity.ManifestSha256, Array.Empty<string>()));
+    string? failedStage = null;
+    PreparedExecutionAlias? prepared = null;
+    try
+    {
+        await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, _) =>
+        {
+            failedStage = stage;
+            Directory.CreateDirectory(stage);
+            throw new System.ComponentModel.Win32Exception(5, "fixture native open failure");
+        }));
+        False(Directory.Exists(final));
+        True(failedStage is not null && Directory.Exists(failedStage));
+        prepared = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        Equal(final, prepared.AliasPath);
+        var again = await ExecutionAliasManager.PrepareAsync(root, target, identity);
+        False(again.WasCreated);
+        True(Directory.Exists(failedStage!));
+        Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
+        prepared = null;
+
+        // Simulate a competitor claiming the final path while our staged
+        // junction is created. Neither its directory nor its owner file may
+        // be deleted by our failed publication.
+        var competitor = final + ".owner.json";
+        string? contenderStage = null;
+        try
+        {
+            await ThrowsAsync<IOException>(() => ExecutionAliasManager.PrepareWithCreatorAsync(root, target, identity, (stage, dest) =>
+            {
+                contenderStage = stage;
+                WindowsJunction.Create(stage, dest);
+                Directory.CreateDirectory(final);
+                File.WriteAllText(Path.Combine(final, "foreign.txt"), "foreign data");
+                File.WriteAllText(competitor, "foreign record");
+            }));
+            Equal("foreign data", File.ReadAllText(Path.Combine(final, "foreign.txt")));
+            Equal("foreign record", File.ReadAllText(competitor));
+            Equal("preserve canonical fixture", File.ReadAllText(sentinel));
+        }
+        finally
+        {
+            if (contenderStage is not null && WindowsJunction.TryInspect(contenderStage, out _, out _))
+                Directory.Delete(contenderStage);
+        }
+    }
+    finally
+    {
+        if (prepared is not null) await ExecutionAliasManager.RemoveIfOwnedAsync(prepared);
+        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+    }
+}
+
 static async Task TestExecutionAliasAttackAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     var scratch = Path.Combine(Path.GetTempPath(), "teamforge-path-alias-negative-tests", Guid.NewGuid().ToString("N"));
     var target = Path.Combine(scratch, "target");
     var unrelatedRoot = Path.Combine(scratch, "unrelated");
@@ -928,7 +1266,6 @@ static async Task TestExecutionAliasAttackAsync()
 
 static async Task TestRiskyActiveLaunchPreparationAsync()
 {
-    if (!OperatingSystem.IsWindows()) return;
     await using var fixture = await ActiveFixture.CreateAsync(rootPadding: new string('길', 90));
     var project = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
     True(PathBudgetAnalyzer.AssessActivePath(project.ActivePath).HighRisk);
@@ -1106,12 +1443,14 @@ sealed class ActiveFixture : IAsyncDisposable
     public static async Task<ActiveFixture> CreateAsync(
         string activeName = "3-abcdefabcdef",
         long createdAtUnixMs = 1_786_642_800_000,
-        string rootPadding = "")
+        string rootPadding = "",
+        string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+        string? handoffProjectUuid = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
         var state = Path.Combine(root, "LocalState");
-        var active = Path.Combine(managed, "123e4567-e89b-42d3-a456-426614174000", "active", activeName);
+        var active = Path.Combine(managed, projectUuid, "active", activeName);
         Directory.CreateDirectory(Path.Combine(active, "Assets"));
         Directory.CreateDirectory(Path.Combine(active, "Packages"));
         Directory.CreateDirectory(Path.Combine(active, "ProjectSettings"));
@@ -1122,7 +1461,7 @@ sealed class ActiveFixture : IAsyncDisposable
         var originalHandoffJson = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            projectUuid = "123e4567-e89b-42d3-a456-426614174000",
+            projectUuid = handoffProjectUuid ?? projectUuid,
             baselineRevision = 3,
             manifestHash = new string('a', 64),
             descriptorHash = new string('b', 64),

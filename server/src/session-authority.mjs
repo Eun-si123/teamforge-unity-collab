@@ -9,13 +9,15 @@ import {
 import {
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
-  hierarchySnapshotByteLength,
+  exceedsSnapshotAdmission,
   hierarchySnapshotMessage,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
   prepareHierarchySeed,
+  restoreHierarchyCheckpoint,
   validateHierarchyOperation,
   validateHierarchySeed,
+  isPrimitiveTemplate,
 } from "./hierarchy-model.mjs";
 import {
   commitComponentPropertyTransaction,
@@ -50,6 +52,46 @@ export function createSessionState() {
   };
 }
 
+export function captureRealtimeCheckpoint(session) {
+  return {
+    version: 1,
+    revision: session.revision,
+    hierarchy: hierarchySnapshotMessage(session, "", 0),
+    transforms: Array.from(session.transforms.values(), row => ({...row,
+      requestId: "",
+      localPosition: copyVector3(row.localPosition),
+      localRotation: copyQuaternion(row.localRotation),
+      localScale: copyVector3(row.localScale),
+    })),
+  };
+}
+
+export function restoreRealtimeCheckpoint(checkpoint, config) {
+  if (!checkpoint || checkpoint.version !== 1 || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
+      !Array.isArray(checkpoint.transforms) || checkpoint.transforms.length > config.maxRetainedTransforms)
+    throw new Error("The stored realtime Session does not match the supported checkpoint format or limits.");
+
+  const revision = checkpoint.revision;
+  const hierarchy = restoreHierarchyCheckpoint(checkpoint.hierarchy, revision, config);
+  const session = {...createSessionState(), ...hierarchy, revision};
+  for (const row of checkpoint.transforms) {
+    if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
+        validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
+        row.objectId !== row.objectId.trim() || !Number.isSafeInteger(row.serverRevision) ||
+        row.serverRevision <= row.baseRevision || row.serverRevision > revision ||
+        !Number.isSafeInteger(row.serverTimestampUnixMs) || row.serverTimestampUnixMs < 0)
+      throw new Error("The stored realtime Session contains an invalid Transform.");
+    const key = makeObjectKey(row.sceneId, row.objectId);
+    if (session.transforms.has(key) || session.hierarchyTombstones.has(key))
+      throw new Error("The stored Transform conflicts with the current Hierarchy identity.");
+    session.transforms.set(key, hierarchyRecordForTransform(row, row.operationId, row.userId,
+      row.baseRevision, row.serverRevision, row.serverTimestampUnixMs));
+  }
+  if (snapshotByteLength(session, Number.MAX_SAFE_INTEGER) > config.maxSnapshotBytes)
+    throw new Error("The stored Transform snapshot exceeds its recovery response budget.");
+  return session;
+}
+
 function makeObjectKey(sceneId, objectId) {
   return JSON.stringify([sceneId, objectId]);
 }
@@ -80,6 +122,7 @@ function transformFingerprint(message, sceneId, objectId, operationId, userId) {
     sceneId,
     objectId,
     baseRevision: message.baseRevision,
+    ...(Object.hasOwn(message,"expectedTransformRevision") ? {expectedTransformRevision:message.expectedTransformRevision} : {}),
     localPosition: copyVector3(message.localPosition),
     localRotation: copyQuaternion(message.localRotation),
     localScale: copyVector3(message.localScale),
@@ -169,6 +212,10 @@ function validateTransformUpdate(message) {
   }
   if (!Number.isSafeInteger(message.baseRevision) || message.baseRevision < 0) {
     return "baseRevision must be a non-negative safe integer.";
+  }
+  if (Object.hasOwn(message,"expectedTransformRevision") &&
+      (!Number.isSafeInteger(message.expectedTransformRevision) || message.expectedTransformRevision < 0)) {
+    return "expectedTransformRevision must be a non-negative safe integer.";
   }
   const rotationMagnitudeSquared =
     message.localRotation.x * message.localRotation.x +
@@ -289,6 +336,7 @@ function registerRecentOperation(session, operationId, fingerprint, applied, max
 function hierarchyTargetCompatibilityError(session, connection, sceneId, objectId) {
   if (session.componentPropertySceneId === sceneId &&
       (!connection.supportsComponentPropertySync ||
+       (session.componentStructureSceneId === sceneId && !connection.supportsComponentStructureSync) ||
        !session.componentPropertyConnections?.has(connection.connectionId))) {
     return { code: "component_sync_required",
       message: "Join this Scene with Collider property synchronization before acquiring edit authority." };
@@ -334,7 +382,7 @@ export class SessionAuthority {
   }
 
   deleteSessionIfUnused(key, session = this.sessions.get(key)) {
-    if (session && session.members.size === 0 && !session.componentPropertySceneId) {
+    if (session && session.members.size === 0 && !session.componentPropertySceneId && !session.durableRetained) {
       this.sessions.delete(key);
       return true;
     }
@@ -498,6 +546,8 @@ export class SessionAuthority {
       supportsTransformSync: connection.supportsTransformSync,
       supportsHierarchySync: connection.supportsHierarchySync,
       supportsComponentPropertySync: connection.supportsComponentPropertySync === true,
+      supportsComponentStructureSync: connection.supportsComponentStructureSync === true,
+      supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       presence: initialPresence(connection, timestamp),
     };
     session.members.set(connection.userId, record);
@@ -667,7 +717,7 @@ export class SessionAuthority {
       ))] };
     }
     const { session } = active;
-    const prepared = prepareHierarchySeed(session, message, this.config);
+    const prepared = prepareHierarchySeed(session, message, this.config, timestamp);
     if (prepared.error) {
       return { effects: [send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -692,11 +742,13 @@ export class SessionAuthority {
       serverTimestampUnixMs: timestamp,
     })];
     if (!prepared.idempotent) {
+      // When confirmed Transform state replaced seeded values, the seeding
+      // Editor also needs the authoritative snapshot, not only its peers.
       effects.push(broadcast(
         session,
         "hierarchy",
         hierarchySnapshotMessage(session, "", timestamp),
-        connection.connectionId,
+        prepared.reconciledCount > 0 ? "" : connection.connectionId,
       ));
     }
     return { effects };
@@ -711,6 +763,18 @@ export class SessionAuthority {
         "invalid_hierarchy_operation",
         validationError,
         message.requestId ?? "",
+      ))] };
+    }
+    const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
+    const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
+    const reviewedSibling = reviewedRecovery && message.kind === "reorder_sibling";
+    if (reviewedRecovery && !(reviewedReparent
+      ? connection.supportsHierarchyReparentRecovery : reviewedSibling
+        ? connection.supportsHierarchySiblingRecovery : connection.supportsHierarchyRenameRecovery)) {
+      return { effects: [send(connection.connectionId, errorMessage(
+        "hierarchy_recovery_not_negotiated",
+        "A reviewed Hierarchy operation requires its negotiated durable recovery capability.",
+        message.requestId,
       ))] };
     }
     if (message.userId !== connection.userId) {
@@ -732,6 +796,7 @@ export class SessionAuthority {
     const sceneId = message.sceneId.trim();
     if (session.componentPropertySceneId === sceneId &&
         (!connection.supportsComponentPropertySync ||
+       (session.componentStructureSceneId === sceneId && !connection.supportsComponentStructureSync) ||
          !session.componentPropertyConnections?.has(connection.connectionId))) {
       return { effects: [send(connection.connectionId, errorMessage("component_sync_required",
         "Join the Collider Scene before editing its Hierarchy.", message.requestId))] };
@@ -739,17 +804,30 @@ export class SessionAuthority {
     const operationId = message.operationId.trim();
     const fingerprint = hierarchyOperationFingerprint(message);
     const duplicate = session.operations.get(operationId);
+    const primitiveOperation = isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true;
+    if (primitiveOperation) {
+      const context = this.primitiveLifecycle?.context(connection,message,session) ?? {
+        error:"primitive_template_sync_required",reason:"Primitive template synchronization is disabled or unavailable.",
+      };
+      if (context.error) return {effects:[send(connection.connectionId,errorMessage(context.error,context.reason,message.requestId))]};
+    }
     if (duplicate) {
-      return { effects: [send(
-        connection.connectionId,
-        duplicate.fingerprint !== fingerprint
-          ? errorMessage(
-              "operation_id_conflict",
-              "Operation ID was already used for a different operation.",
-              message.requestId,
-            )
-          : { ...duplicate.applied, requestId: message.requestId },
-      )] };
+      if (duplicate.fingerprint !== fingerprint) return {effects:[send(connection.connectionId,errorMessage(
+        "operation_id_conflict","Operation ID was already used for a different operation.",message.requestId))]};
+      if (duplicate.applied.componentTopologyChanged) {
+        const replay = this.primitiveLifecycle.replay(connection,message,session,duplicate.applied,timestamp);
+        return replay.error ? {effects:[send(connection.connectionId,errorMessage(replay.error,replay.reason,message.requestId))]} :
+          {effects:[send(connection.connectionId,replay.hierarchy),send(connection.connectionId,replay.topology)]};
+      }
+      return { effects: [send(connection.connectionId, {
+        ...duplicate.applied,
+        requestId: message.requestId,
+        ...(reviewedRecovery ? { replayed: true } : {}),
+      })] };
+    }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
     }
 
     const effects = this.#expireSessionLocks(session, timestamp);
@@ -758,6 +836,27 @@ export class SessionAuthority {
     const lockState = session.locks.get(objectKey);
     const targetLockedByOther = Boolean(lockState && lockState.ownerConnectionId !== connection.connectionId);
     const existingHierarchyRecord = session.hierarchyObjects.get(objectKey) ?? null;
+    if (reviewedRecovery) {
+      if (!lockState || targetLockedByOther) {
+        effects.push(send(connection.connectionId, errorMessage(
+          "lock_required",
+          "The connection must own an active lock before resubmitting a Hierarchy operation.",
+          message.requestId,
+        )));
+        return { effects };
+      }
+      if (message.baseRevision !== session.revision ||
+          message.expectedHierarchyRevision !== existingHierarchyRecord?.hierarchyRevision ||
+          (reviewedSibling && message.parentObjectId !== existingHierarchyRecord?.parentObjectId) ||
+          (reviewedReparent && message.expectedTransformRevision !== (session.transforms.get(objectKey)?.serverRevision ?? 0))) {
+        effects.push(send(connection.connectionId, errorMessage(
+          "hierarchy_recovery_conflict",
+          "The shared state changed after review. Refresh it and review the local change again.",
+          message.requestId,
+        )));
+        return { effects };
+      }
+    }
     const requestedParentObjectId = typeof message.parentObjectId === "string" ? message.parentObjectId.trim() : "";
     const parentIdsToCheck = new Set();
     if ((message.kind === "create_object" || message.kind === "reparent_object") && requestedParentObjectId) {
@@ -804,14 +903,14 @@ export class SessionAuthority {
       return { effects };
     }
     if (message.kind === "delete_object") {
-      const colliderView = session.componentPropertySceneId === sceneId
-        ? readComponentPropertyTransaction(session) : null;
-      if (colliderView?.properties?.some(row => prepared.deletedObjectIds.includes(row.objectId))) {
-        effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
-          "component_structure_sync_required",
-          "Deleting an admitted Collider owner requires Component structure synchronization (M2).",
-          existingHierarchyRecord,timestamp)));
-        return {effects};
+      if (!this.primitiveLifecycle) {
+        const colliderView = session.componentPropertySceneId === sceneId ? readComponentPropertyTransaction(session) : null;
+        if (colliderView?.properties?.some(row=>prepared.deletedObjectIds.includes(row.objectId))) {
+          effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
+            "component_structure_sync_required","Deleting an admitted Collider owner requires Component structure synchronization (M2).",
+            existingHierarchyRecord,timestamp)));
+          return {effects};
+        }
       }
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const subtreeLock = session.locks.get(objectKeyForHierarchy(sceneId, deletedObjectId));
@@ -829,25 +928,24 @@ export class SessionAuthority {
       }
     }
 
-    const previousRevision = session.revision;
-    session.hierarchyObjects = prepared.nextObjects;
-    session.hierarchyTombstones = prepared.nextTombstones;
-    session.revision = prepared.serverRevision;
-    for (const deletedObjectId of prepared.deletedObjectIds) {
-      const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
-      effects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
-      session.transforms.delete(deletedKey);
+    const nextRetainedTransform = prepared.transformState && session.transforms.has(objectKey)
+      ? hierarchyRecordForTransform(prepared.transformState, operationId, connection.userId,
+          session.revision, prepared.serverRevision, timestamp)
+      : null;
+    if (nextRetainedTransform) {
+      const transforms = new Map(session.transforms);
+      transforms.set(objectKey, nextRetainedTransform);
+      const projected = transformSnapshotMessage({ ...session, transforms }, "", timestamp);
+      if (exceedsSnapshotAdmission(projected, this.config.maxSnapshotBytes)) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "snapshot_size_limit",
+          "This edit would make the Transform snapshot exceed its safety limit.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
     }
-    if (prepared.transformState && session.transforms.has(objectKey)) {
-      session.transforms.set(objectKey, hierarchyRecordForTransform(
-        prepared.transformState,
-        operationId,
-        connection.userId,
-        previousRevision,
-        prepared.serverRevision,
-        timestamp,
-      ));
-    }
+
     const applied = {
       type: "hierarchy_applied",
       protocolVersion: PROTOCOL_VERSION,
@@ -863,11 +961,54 @@ export class SessionAuthority {
       deletedObjectIds: prepared.deletedObjectIds,
       serverTimestampUnixMs: timestamp,
     };
-    registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations);
-    effects.push(broadcast(session, "hierarchy", applied));
-    if (prepared.deletedObjectIds.length > 0) {
-      this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, effects);
+    const primitivePlan = this.primitiveLifecycle?.prepare(connection,message,session,prepared,applied,timestamp) ?? null;
+    if (primitivePlan?.error) {
+      effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
+        primitivePlan.error,primitivePlan.reason,existingHierarchyRecord,timestamp)));
+      return {effects};
     }
+    if (message.kind === "delete_object" && !primitivePlan) {
+      const colliderView = session.componentPropertySceneId === sceneId ? readComponentPropertyTransaction(session) : null;
+      if (colliderView?.properties?.some(row=>prepared.deletedObjectIds.includes(row.objectId))) {
+        effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
+          "component_structure_sync_required","Deleting an admitted Collider owner requires Component structure synchronization (M2).",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+    }
+    if (primitivePlan) applied.componentTopologyChanged = true;
+    const publicationEffects = [];
+    const publishHierarchy = () => {
+      session.hierarchyObjects = prepared.nextObjects;
+      session.hierarchyTombstones = prepared.nextTombstones;
+      session.revision = prepared.serverRevision;
+      for (const deletedObjectId of prepared.deletedObjectIds) {
+        const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
+        publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
+        session.transforms.delete(deletedKey);
+      }
+      if (nextRetainedTransform) {
+        session.transforms.set(objectKey, nextRetainedTransform);
+      }
+      registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations);
+      publicationEffects.push(broadcast(session, "hierarchy", applied));
+      if (prepared.deletedObjectIds.length > 0) {
+        this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, publicationEffects);
+      }
+    };
+    if (primitivePlan) {
+      const committed = primitivePlan.commit(publishHierarchy);
+      if (committed.error) {
+        effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
+          committed.error,committed.reason,existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+      effects.push(...publicationEffects);
+      effects.push({type:AUTHORITY_EFFECTS.BROADCAST,connectionIds:committed.connectionIds,message:committed.topology});
+    } else {
+      publishHierarchy();effects.push(...publicationEffects);
+    }
+
     return { effects };
   }
 
@@ -971,6 +1112,17 @@ export class SessionAuthority {
       expiresAtUnixMs: timestamp + this.config.lockLeaseMilliseconds,
     };
     session.locks.set(objectKey, lockState);
+    // Locks are part of the Transform snapshot every late joiner receives.
+    if (exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes)) {
+      if (existing) session.locks.set(objectKey, existing);
+      else session.locks.delete(objectKey);
+      effects.push(send(connection.connectionId, errorMessage(
+        "snapshot_size_limit",
+        "Granting this lock would make the Transform snapshot exceed its safety limit.",
+        message.requestId,
+      )));
+      return { effects };
+    }
     effects.push(send(connection.connectionId, {
       type: "lock_granted",
       protocolVersion: PROTOCOL_VERSION,
@@ -1055,6 +1207,11 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
+    const reviewedRecovery = Object.hasOwn(message,"expectedTransformRevision");
+    if (reviewedRecovery && !connection.supportsDurableSessionRecovery) {
+      return {effects:[send(connection.connectionId,errorMessage("transform_recovery_not_negotiated",
+        "A reviewed Transform requires durable Session recovery capability.",message.requestId))]};
+    }
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
         "transform_identity_mismatch",
@@ -1097,6 +1254,24 @@ export class SessionAuthority {
           : { ...duplicate.applied, requestId: message.requestId },
       )] };
     }
+    const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
+    if (retained) {
+      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
+    }
+    if (!session.durableEpoch) {
+      // Memory-only Sessions retain receipts in commit order. A request that
+      // observed less than the last evicted revision could be a delayed
+      // duplicate. A genuine edit can still proceed from any retained base.
+      const oldest = session.operations.values().next().value;
+      const minimumBaseRevision = (oldest?.applied.serverRevision ?? 1) - 1;
+      if (message.baseRevision < minimumBaseRevision) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "transform_refresh_required",
+          "This Transform predates the retained operation history. Refresh shared state and review local work before retrying.",
+          message.requestId,
+        ))] };
+      }
+    }
     const effects = this.#expireSessionLocks(session, timestamp);
     const lockState = session.locks.get(objectKey);
     if (!lockState || lockState.ownerConnectionId !== connection.connectionId) {
@@ -1116,6 +1291,12 @@ export class SessionAuthority {
       return { effects };
     }
     const currentObjectState = session.transforms.get(objectKey);
+    if (reviewedRecovery && (message.baseRevision !== session.revision ||
+        message.expectedTransformRevision !== (currentObjectState?.serverRevision ?? 0))) {
+      effects.push(send(connection.connectionId,errorMessage("transform_recovery_conflict",
+        "The shared Transform or Session changed after review. Refresh shared state and review the local value again.",message.requestId)));
+      return {effects};
+    }
     if (!currentObjectState && session.transforms.size >= this.config.maxRetainedTransforms) {
       effects.push(send(connection.connectionId, errorMessage(
         "session_object_limit",
@@ -1155,8 +1336,8 @@ export class SessionAuthority {
       hierarchyRecord.localScale = copyVector3(message.localScale);
     }
     if (
-      snapshotByteLength(session, timestamp) > this.config.maxSnapshotBytes ||
-      hierarchySnapshotByteLength(session) > this.config.maxHierarchySnapshotBytes
+      exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes) ||
+      exceedsSnapshotAdmission(hierarchySnapshotMessage(session), this.config.maxHierarchySnapshotBytes)
     ) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);

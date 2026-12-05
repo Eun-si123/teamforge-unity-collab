@@ -20,7 +20,7 @@ def read_bounded(file: Path, maximum: int) -> bytes:
     return data
 
 
-def verify(results: Path, evidence: Path, source_sha: str) -> None:
+def verify(results: Path, evidence: Path, source_sha: str, *, require_automatic_reconnect: bool = False) -> None:
     raw = read_bounded(results, 16 * 1024 * 1024)
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         raise ValueError("Disallowed NUnit XML declaration")
@@ -45,6 +45,14 @@ def verify(results: Path, evidence: Path, source_sha: str) -> None:
             peer.get("unityVersion") != editor.get("unityVersion") or
             remote.get("remoteCommitted") is not True):
         raise ValueError("Collider Editor/peer evidence is incomplete or inconsistent")
+    if require_automatic_reconnect:
+        interrupted = json.loads(read_bounded(evidence / "relay-interrupted.json", 16384))
+        released = json.loads(read_bounded(evidence / "relay-released.json", 16384))
+        blocked = released.get("blockedAttempts")
+        if (editor.get("automaticReconnect") is not True or interrupted.get("closed") is not True or
+                released.get("released") is not True or type(blocked) is not int or blocked <= 0):
+            raise ValueError("Automatic Collider reconnect evidence is incomplete")
+        print("PASS: automatic reconnect after isolated loopback relay interruption (not physical NIC evidence)")
     print("PASS: production Collider roundtrip, conditional Undo/Redo and reconnect; "
           "one Unity Editor + Node peer (not two-Editor field evidence)")
 
@@ -54,9 +62,10 @@ def main() -> int:
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--require-automatic-reconnect", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.results, args.evidence, args.source_sha)
+        verify(args.results, args.evidence, args.source_sha, require_automatic_reconnect=args.require_automatic_reconnect)
     except (OSError, ValueError, ET.ParseError) as error:
         print("Collider E2E evidence refused: " + str(error), file=sys.stderr)
         return 1

@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "zh-Hant",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · 位置 X",
+    "Editor B · Cube X": "Editor B · Cube · 位置 X",
     "Skip to content": "跳至內容",
     "/ Unity collaboration": "/ Unity 協作",
     "Explore": "探索",
@@ -176,7 +178,7 @@
   "patterns": [
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · 位置 X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

@@ -17,6 +17,7 @@ import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 import { hasMalformedNumericIpv4Host } from "./url-policy.mjs";
+import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
 export const DEFAULT_LAN_SEED_PORT = 5091;
 
@@ -128,6 +129,18 @@ export function resolveCoordinatorEndpoint(settings, authToken = "") {
   };
 }
 
+// Host-owned processes should contact the Coordinator on its actual local
+// listener, not the advertised Guest address. Public/DNS/NAT hairpin paths
+// may be unreachable from this same machine even while the local listener
+// and signed Project remain healthy. Only the signed Invite uses the external
+// address, and Host Ready is not a remote Guest reachability claim.
+export function ownedCoordinatorControlAddress(endpoint) {
+  const localHost = endpoint.host === "0.0.0.0" ? "127.0.0.1"
+    : endpoint.host === "::" ? "::1" : endpoint.host;
+  const authority = localHost.includes(":") ? "[" + localHost + "]" : localHost;
+  return "http://" + authority + ":" + endpoint.port;
+}
+
 async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const settings = launch.settings;
@@ -179,8 +192,11 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   review.reuseExistingBaseline = Boolean(reuseExistingBaseline);
   const selectedPublication = reuseExistingBaseline ? previousPublication : publication;
   const mode = reuseExistingBaseline ? "existing_baseline" : "publish";
+  if (await launchSettingsDigest(launch.filePath) !== launch.digest) {
+    throw new TeamForgePeerError("source_changed", "Host launch settings changed while checking the saved source. Review again.");
+  }
   const fingerprint = createPublishReviewFingerprint({
-    launchDigest: await launchSettingsDigest(launch.filePath),
+    launchDigest: launch.digest,
     sourceDescriptorDigest: publication.sourceDescriptorState.digest,
     baselineRevision: selectedPublication.descriptor.baselineRevision,
     manifestHash: selectedPublication.manifest.manifestHash,
@@ -198,9 +214,9 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   };
 }
 
-function coordinatorOptions(settings, authToken) {
+function coordinatorOptions(settings, authToken, controlAddress = settings.serverAddress) {
   return {
-    serverAddress: settings.serverAddress,
+    serverAddress: controlAddress,
     realtimePath: settings.realtimePath,
     authenticationToken: authToken,
     userId: `wp3-host-${randomUUID()}`,
@@ -210,8 +226,8 @@ function coordinatorOptions(settings, authToken) {
   };
 }
 
-async function inspectCoordinatorSnapshot(settings, authToken, expectedProjectUuid) {
-  const client = new CoordinatorClient(coordinatorOptions(settings, authToken));
+async function inspectCoordinatorSnapshot(settings, authToken, expectedProjectUuid, controlAddress) {
+  const client = new CoordinatorClient(coordinatorOptions(settings, authToken, controlAddress));
   try {
     const snapshot = await client.connect();
     if (snapshot.projectUuid && snapshot.projectUuid !== expectedProjectUuid) {
@@ -226,8 +242,8 @@ async function inspectCoordinatorSnapshot(settings, authToken, expectedProjectUu
   }
 }
 
-async function inspectCoordinatorBaseline(settings, authToken, expectedProjectUuid) {
-  return (await inspectCoordinatorSnapshot(settings, authToken, expectedProjectUuid)).baseline ?? null;
+async function inspectCoordinatorBaseline(settings, authToken, expectedProjectUuid, controlAddress) {
+  return (await inspectCoordinatorSnapshot(settings, authToken, expectedProjectUuid, controlAddress)).baseline ?? null;
 }
 
 function exactDirectPeerMatches(peer, expectedIdentity, seedHandle) {
@@ -237,9 +253,14 @@ function exactDirectPeerMatches(peer, expectedIdentity, seedHandle) {
     peer.baselineRevision === expectedIdentity.baselineRevision &&
     peer.manifestHash === expectedIdentity.manifestHash &&
     peer.endpoint === seedHandle.identity.endpoint &&
-    peer.completeBaseline === true &&
-    Number.isInteger(peer.seedRank) && peer.seedRank < 99 &&
     transferTokenFingerprint === seedHandle.identity.transferTokenFingerprint;
+}
+
+function rejectIncompleteSeed() {
+  throw new TeamForgePeerError(
+    "baseline_unavailable",
+    "The owned Seed cannot verify all approved Baseline chunks. Restore the exact signed chunks or use another complete Seed.",
+  );
 }
 
 async function assertExactDirectPeerRegistered(
@@ -248,11 +269,13 @@ async function assertExactDirectPeerRegistered(
   descriptor,
   expectedIdentity,
   seedHandle,
+  controlAddress,
 ) {
   const snapshot = await inspectCoordinatorSnapshot(
     settings,
     authToken,
     expectedIdentity.projectUuid,
+    controlAddress,
   );
   if (!exactBaselineMatches(descriptor, snapshot.baseline)) {
     throw new TeamForgePeerError(
@@ -263,7 +286,8 @@ async function assertExactDirectPeerRegistered(
   const peer = Array.isArray(snapshot.peers)
     ? snapshot.peers.find((candidate) => exactDirectPeerMatches(candidate, expectedIdentity, seedHandle))
     : null;
-  if (!peer) {
+  if (peer?.completeBaseline === false) rejectIncompleteSeed();
+  if (!peer || peer.completeBaseline !== true || !Number.isInteger(peer.seedRank) || peer.seedRank >= 99) {
     throw new TeamForgePeerError(
       "host_direct_peer_unavailable",
       "Coordinator does not currently advertise the exact owned Direct Seed.",
@@ -291,7 +315,7 @@ async function assertCompleteApprovedPublication(publication) {
   }
 }
 
-function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publication) {
+async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publication) {
   const session = parseSessionJoinCode(realtimeJoinCode);
   const scene = session.sceneBaseline;
   const entry = scene
@@ -303,10 +327,37 @@ function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publication) {
       "Realtime Scene fingerprint does not match the exact reviewed Project Baseline.",
     );
   }
+  // Path + Scene bytes alone do not bind the Unity asset identity: Guests
+  // resolve the Scene by GUID. Read it from the signed .meta chunks of the
+  // reviewed publication (never the mutable source tree) and refuse Ready on
+  // a missing, malformed or different GUID (#662).
+  let signedGuid;
+  try {
+    signedGuid = await readSignedSceneMetaGuid({
+      manifest: publication.manifest,
+      store: publication.store,
+      scenePath: scene.scenePath,
+    });
+  } catch (error) {
+    throw new TeamForgePeerError(
+      "source_changed",
+      "The reviewed Project Baseline has no valid signed Unity metadata for the realtime Scene.",
+      { signedMetadataFailure: error?.code ?? "unknown" },
+    );
+  }
+  if (signedGuid !== scene.sceneGuid) {
+    throw new TeamForgePeerError(
+      "source_changed",
+      "Realtime Scene GUID does not match the signed Scene metadata of the reviewed Project Baseline.",
+    );
+  }
   return session;
 }
 
 export class TeamForgeHostOrchestrator {
+  #transition = null;
+  #requiresStop = false;
+
   constructor({ workspaceRoot, lifecycleManager = undefined } = {}) {
     if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
       throw new TeamForgePeerError("invalid_lifecycle_config", "Host orchestrator requires an absolute workspace root.");
@@ -342,8 +393,27 @@ export class TeamForgeHostOrchestrator {
     });
   }
 
+  #transitionFailure(operationId, operation, requireStopped) {
+    if (this.#transition) {
+      return failureResult(operationId, operation, {
+        code: "host_transition_busy",
+        message: "A Host operation is in progress. Retry after it finishes.",
+      });
+    }
+    if (requireStopped && this.#requiresStop) {
+      return failureResult(operationId, operation, {
+        code: "host_stop_required",
+        message: "Stop the current Host and confirm cleanup before planning or publishing again.",
+      });
+    }
+    return null;
+  }
+
   async planHost({ launchSettingsPath, forceNewRevision = false } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "planHost", true);
+    if (blocked) return blocked;
+    this.#transition = "planHost";
     try {
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
@@ -365,6 +435,8 @@ export class TeamForgeHostOrchestrator {
       });
     } catch (error) {
       return failureResult(operationId, "planHost", error);
+    } finally {
+      this.#transition = null;
     }
   }
 
@@ -377,6 +449,8 @@ export class TeamForgeHostOrchestrator {
     preferredSeedPort = DEFAULT_LAN_SEED_PORT,
   } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "commitHost", true);
+    if (blocked) return blocked;
     const plan = this.plans.get(planId);
     if (!plan || plan.fingerprint !== reviewFingerprint || confirmation !== "PUBLISH") {
       return failureResult(operationId, "commitHost", {
@@ -385,10 +459,16 @@ export class TeamForgeHostOrchestrator {
       });
     }
     this.plans.clear();
+    this.#transition = "commitHost";
+    this.#requiresStop = true;
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
     try {
+      const currentLaunch = await loadLaunchSettings(plan.launch.filePath, { requireSeedSource: true });
+      if (currentLaunch.digest !== plan.launch.digest) {
+        throw new TeamForgePeerError("publish_review_stale", "Host launch settings changed after Publish review.");
+      }
       if (requireRealtimeBootstrap === true &&
           (typeof realtimeJoinCode !== "string" || !realtimeJoinCode.trim())) {
         throw new TeamForgePeerError(
@@ -397,13 +477,14 @@ export class TeamForgeHostOrchestrator {
         );
       }
       if (realtimeJoinCode !== undefined) {
-        assertRealtimeSceneMatchesPublication(realtimeJoinCode, plan.publication);
+        await assertRealtimeSceneMatchesPublication(realtimeJoinCode, plan.publication);
       }
       stage = "prepare_host_endpoint";
       let selectedSeedPort = normalizePreferredSeedPort(preferredSeedPort);
       const settings = plan.launch.settings;
       const authToken = String(process.env[settings.authenticationTokenEnvironmentVariable] ?? "");
       const endpoint = resolveCoordinatorEndpoint(settings, authToken);
+      const controlAddress = ownedCoordinatorControlAddress(endpoint);
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
@@ -414,6 +495,7 @@ export class TeamForgeHostOrchestrator {
         settings,
         authToken,
         plan.publication.project.projectUuid,
+        controlAddress,
       );
       const startExistingSeed = async (manifestHash, expectedIdentity) => {
         const handle = await startWithPreferredSeedPort(selectedSeedPort, (port) =>
@@ -422,7 +504,7 @@ export class TeamForgeHostOrchestrator {
               "seed",
               "--project-id", settings.projectId,
               "--session", settings.sessionId,
-              "--server", settings.serverAddress,
+              "--server", controlAddress,
               "--realtime-path", settings.realtimePath,
               "--managed-root", plan.launch.managedRoot,
               "--manifest-hash", manifestHash,
@@ -445,6 +527,7 @@ export class TeamForgeHostOrchestrator {
             arguments: [
               "publish",
               "--launch-settings", plan.launch.filePath,
+              "--server", controlAddress,
               "--host", endpoint.host,
               "--port", String(port),
               "--advertised-host", endpoint.advertisedHost,
@@ -474,6 +557,7 @@ export class TeamForgeHostOrchestrator {
           settings,
           authToken,
           previous.project.projectUuid,
+          controlAddress,
         );
         if (!exactBaselineMatches(previous.descriptor, coordinatorBaseline)) {
           throw new TeamForgePeerError(
@@ -550,6 +634,7 @@ export class TeamForgeHostOrchestrator {
         plan.publication.descriptor,
         expectedIdentity,
         this.seedHandle,
+        controlAddress,
       );
 
       stage = "create_collaboration_invite";
@@ -578,8 +663,12 @@ export class TeamForgeHostOrchestrator {
       this.healthContext = Object.freeze({
         settings,
         authToken,
+        controlAddress,
         descriptor: plan.publication.descriptor,
         expectedIdentity: Object.freeze({ ...expectedIdentity }),
+        chunkStore: plan.publication.store,
+        requiredChunks: Object.freeze(uniqueManifestChunks(plan.publication.manifest)
+          .map((chunk) => Object.freeze({ hash: chunk.hash, size: chunk.size }))),
       });
       this.ready = Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
@@ -588,7 +677,13 @@ export class TeamForgeHostOrchestrator {
         state: "host_ready",
         server: Object.freeze({ ready: true, owned: this.coordinatorHandle.owned }),
         seed: Object.freeze({ ready: true, owned: true, port: this.seedHandle.endpoint.port }),
-        baseline: Object.freeze({ revision: expectedIdentity.baselineRevision }),
+        baseline: Object.freeze({
+          projectUuid: expectedIdentity.projectUuid,
+          revision: expectedIdentity.baselineRevision,
+          manifestHash: expectedIdentity.manifestHash,
+          descriptorHash: plan.publication.descriptor.descriptorHash,
+          launchSettingsDigest: plan.launch.digest,
+        }),
         invite: inviteJson.trim(),
         invitePath: created.outputPath,
         ...(bootstrapInvite
@@ -597,18 +692,62 @@ export class TeamForgeHostOrchestrator {
       });
       return this.ready;
     } catch (error) {
-      if (this.seedHandle) await this.lifecycle.stopSeed(this.seedHandle).catch(() => {});
-      if (this.rearmSeedHandle && this.rearmSeedHandle.handleId !== this.seedHandle?.handleId) {
-        await this.lifecycle.stopSeed(this.rearmSeedHandle).catch(() => {});
-      }
-      if (this.coordinatorHandle?.owned) await this.lifecycle.stopCoordinator(this.coordinatorHandle).catch(() => {});
-      this.seedHandle = null;
-      this.rearmSeedHandle = null;
-      this.coordinatorHandle = null;
       this.ready = null;
       this.healthContext = null;
+      // Handles whose stop is not confirmed stay set, so a later stop() can
+      // retry instead of reporting Idle over a live owned child (#667).
+      const { complete } = await this.#stopOwnedChildren();
+      this.#requiresStop = !complete;
       return failureResult(operationId, "commitHost", error, stage);
+    } finally {
+      this.#transition = null;
     }
+  }
+
+  // Stops every owned child, including failed-startup records the lifecycle
+  // manager retained without a handle here. A handle is dropped only after its
+  // stop is confirmed; one failure never prevents the remaining attempts.
+  async #stopOwnedChildren() {
+    const stopped = [];
+    let incomplete = false;
+    const attempt = async (stop) => {
+      try {
+        const result = await stop();
+        stopped.push(result);
+        // owned:false means the manager no longer holds this record at all.
+        if (result?.stopped === true || result?.owned === false) return true;
+      } catch {
+        // Aggregated below; never let one child's failure skip the others.
+      }
+      incomplete = true;
+      return false;
+    };
+    const rearm = this.rearmSeedHandle;
+    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle))) {
+      if (this.rearmSeedHandle?.handleId === this.seedHandle.handleId) this.rearmSeedHandle = null;
+      this.seedHandle = null;
+    }
+    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm))) {
+      this.rearmSeedHandle = null;
+    }
+    if (this.coordinatorHandle && !this.coordinatorHandle.owned) {
+      this.coordinatorHandle = null;
+    } else if (this.coordinatorHandle && await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle))) {
+      this.coordinatorHandle = null;
+    }
+    if (typeof this.lifecycle.stopAll === "function") {
+      try {
+        for (const result of await this.lifecycle.stopAll()) {
+          stopped.push(result);
+          if (result?.stopped !== true) incomplete = true;
+        }
+      } catch {
+        incomplete = true;
+      }
+    }
+    const records = this.lifecycle.records instanceof Map ? [...this.lifecycle.records.values()] : [];
+    if (records.some((record) => record.owned)) incomplete = true;
+    return { stopped, complete: !incomplete };
   }
 
   async health() {
@@ -627,12 +766,32 @@ export class TeamForgeHostOrchestrator {
           "Owned Direct Seed is not currently connected to the Coordinator.",
         );
       }
+      const { seedAvailability } = seedStatus;
+      const { requiredChunks, chunkStore } = this.healthContext;
+      if (seedAvailability !== undefined) {
+        if (seedAvailability?.totalChunkCount !== requiredChunks.length ||
+            seedAvailability.availableChunkCount !== requiredChunks.length) {
+          rejectIncompleteSeed();
+        }
+      } else {
+        // Older Seed processes only report connection state. Preserve their
+        // existing presence and size check until they are restarted.
+        for (const chunk of requiredChunks) {
+          if (!(await chunkStore.has(chunk.hash, chunk.size))) {
+            throw new TeamForgePeerError(
+              "baseline_unavailable",
+              "A required chunk of the approved Baseline is missing locally, so this Host cannot serve a complete Project.",
+            );
+          }
+        }
+      }
       await assertExactDirectPeerRegistered(
         this.healthContext.settings,
         this.healthContext.authToken,
         this.healthContext.descriptor,
         this.healthContext.expectedIdentity,
         this.seedHandle,
+        this.healthContext.controlAddress,
       );
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
@@ -655,18 +814,22 @@ export class TeamForgeHostOrchestrator {
 
   async stop() {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "stop", false);
+    if (blocked) return blocked;
+    this.#transition = "stop";
+    this.plans.clear();
+    this.#requiresStop = true;
     try {
-      const stopped = [];
-      if (this.seedHandle) stopped.push(await this.lifecycle.stopSeed(this.seedHandle));
-      if (this.rearmSeedHandle && this.rearmSeedHandle.handleId !== this.seedHandle?.handleId) {
-        stopped.push(await this.lifecycle.stopSeed(this.rearmSeedHandle));
-      }
-      if (this.coordinatorHandle?.owned) stopped.push(await this.lifecycle.stopCoordinator(this.coordinatorHandle));
-      this.seedHandle = null;
-      this.rearmSeedHandle = null;
-      this.coordinatorHandle = null;
       this.ready = null;
       this.healthContext = null;
+      const { stopped, complete } = await this.#stopOwnedChildren();
+      if (!complete) {
+        throw new TeamForgePeerError(
+          "host_stop_incomplete",
+          "An owned Host process did not confirm shutdown. Retry Stop before treating the Host as stopped.",
+        );
+      }
+      this.#requiresStop = false;
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
@@ -676,6 +839,8 @@ export class TeamForgeHostOrchestrator {
       });
     } catch (error) {
       return failureResult(operationId, "stop", error);
+    } finally {
+      this.#transition = null;
     }
   }
 }

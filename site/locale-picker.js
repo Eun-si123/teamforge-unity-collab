@@ -43,7 +43,7 @@ function injectStyles() {
       background: #17191d; color: #fff; border-radius: 3px; padding: .62rem .68rem;
       font: inherit; font-size: .82rem; outline: none;
     }
-    .locale-picker-search:focus { border-color: #777f89; box-shadow: 0 0 0 2px rgba(255,255,255,.08); }
+    .locale-picker-search:focus { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
     .locale-picker-heading { margin: .32rem .42rem .22rem; color: var(--quiet); font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
     .locale-picker-list { display: grid; gap: .08rem; }
     .locale-picker-option { display: flex !important; align-items: center; justify-content: space-between; gap: .6rem; }
@@ -140,11 +140,11 @@ export function recommendLocaleFromPreferences(
   browserLanguages = [],
 ) {
   const remembered = locales.find((locale) => locale.code === rememberedCode) || null;
-  if (remembered && remembered.code !== active?.code) return remembered;
+  if (remembered) return remembered.code === active?.code ? null : remembered;
 
   for (const browserLanguage of browserLanguages) {
     const match = locales.find((locale) => browserMatches(locale, browserLanguage));
-    if (match && match.code !== active?.code) return match;
+    if (match) return match.code === active?.code ? null : match;
   }
   return null;
 }

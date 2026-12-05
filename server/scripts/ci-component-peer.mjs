@@ -15,6 +15,8 @@ import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
 import { createUnityProject } from "../../project-peer/test/helpers.mjs";
 
+import { createOwnedRelayFault, runOwnedRelayFaultPhase } from "./ci-component-relay-fault.mjs";
+
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-e2e");
 const projectId = "ci-m1-project", sessionId = "ci-m1-session", userId = "ci-m1-peer";
@@ -22,6 +24,7 @@ const deadline = Date.now() + 15 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 const relaySockets = new Set();
+const relayFault = createOwnedRelayFault();
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `ci-component-${++sequence}`, ...fields });
 
 async function boundedRead(file, maximum) {
@@ -99,7 +102,9 @@ async function startOwnedRelay(upstreamUrl) {
   // firewall, remote management socket or unrelated TeamForge Session changes.
   relay = new WebSocketServer({ host: "127.0.0.1", port: 5082 });
   relay.on("connection", downstream => {
-    const upstream = new WebSocket(upstreamUrl), queued = [];
+    const upstream = relayFault.admit(downstream, () => new WebSocket(upstreamUrl));
+    if (!upstream) return;
+    const queued = [];
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
@@ -210,6 +215,10 @@ try {
   await waitJson("phase.json", value => value.phase === "hold_next_ack");
   holdNextAck = true;
   await output("fault-ready.json", { ready: true, fault: "origin-commit-ack-loss" });
+  // Opt in from a new Editor fixture; legacy runs keep the ACK-only sequence.
+  if (request.exerciseAutomaticReconnect === true) {
+    await runOwnedRelayFaultPhase({ fault: relayFault, waitJson, output });
+  }
   const result = await waitJson("result.json", value => value.passed === true);
   assert.equal(result.passed, true);
   await output("fixture-result.json", { passed: true, evidenceClass: "one-unity-editor-plus-node-peer",

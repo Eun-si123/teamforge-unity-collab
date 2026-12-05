@@ -3,13 +3,16 @@
 // observations; client JSON alone is not a trusted seed. Runtime activation
 // preserves the common Session revision across unrelated supported edits.
 import { types as nodeTypes } from "node:util";
-import { isPreparedComponentIdentityBaseline, prepareComponentIdentityBaseline } from "./component-foundation.mjs";
+import { isPreparedComponentIdentityBaseline, prepareComponentIdentityBaseline, isLogicalComponentId, isSavedComponentId } from "./component-foundation.mjs";
 import { inspectComponentPropertyAuthority } from "./component-authority-preflight.mjs";
 import {
   inspectComponentPropertyTarget,
   isPreparedComponentPropertySnapshot,
   prepareComponentPropertyCandidate,
+  validateComponentPropertyCandidate,
 } from "./component-property-foundation.mjs";
+import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
+import { validateText } from "./protocol.mjs";
 import { classifyComponentPropertyReplay } from "./component-operation-preflight.mjs";
 
 const transactions = new WeakMap();
@@ -86,7 +89,7 @@ function snapshotSize(rows) {
 // and preserve ONLY known property targets. No arbitrary property creation.
 // Do not call from network handlers without a separate authenticated and
 // negotiated bootstrap, lifecycle/rollback and resnapshot design.
-export function seedComponentPropertyTransaction(session, identityBaseline, snapshot, policy, maxOperations = 256) {
+export function seedComponentPropertyTransaction(session, identityBaseline, snapshot, policy, maxOperations = 256, { allowEmpty = false } = {}) {
   if (!isPreparedComponentPropertySnapshot(snapshot, session, identityBaseline)) {
     return rejected("component_transaction_seed_untrusted",
       "A locally prepared same-Session property snapshot is required.", session);
@@ -107,18 +110,18 @@ export function seedComponentPropertyTransaction(session, identityBaseline, snap
     return rejected("component_transaction_already_seeded",
       "An active transaction cannot be silently replaced with a new seed.", session);
   }
-  if (snapshot.properties.length < 1 || snapshot.properties.length > policy.maxProperties) {
+  if ((!allowEmpty && snapshot.properties.length < 1) || snapshot.properties.length > policy.maxProperties) {
     return rejected("component_transaction_seed_empty_or_oversized",
       "The initial prototype must observe at least one allowed property within the limit.", session);
   }
   // Validate snapshot provenance through the private prepared-snapshot registry
   // rather than relying on an attacker-controlled lookalike/fingerprint.
   const first = snapshot.properties[0];
-  const checked = inspectComponentPropertyTarget(session, snapshot, {
+  const checked = first ? inspectComponentPropertyTarget(session, snapshot, {
     sceneId: snapshot.sceneId, objectId: first.objectId,
     componentId: first.componentId, typeName: first.typeName,
     propertyPath: first.propertyPath, valueKind: first.valueKind,
-  }, policy);
+  }, policy) : { error: allowEmpty && identityBaseline.records.length === 0 ? null : "component_transaction_seed_empty" };
   if (checked.error) {
     return rejected("component_transaction_seed_untrusted", "The prepared property snapshot or owner/policy is not trusted.", session);
   }
@@ -200,7 +203,120 @@ export function readComponentPropertyTransaction(session) {
   return Object.freeze({
     sceneId: tx.sceneId, serverRevision: session.revision,
     properties: Object.freeze(rows),
+    ...(tx.structure ? { structureVersion: 1, structureRevision: tx.structureRevision,
+      components: Object.freeze(catalogRows(tx.catalog)), tombstones: Object.freeze(catalogRows(tx.tombstones)) } : {}),
   });
+}
+
+export function captureColliderCheckpoint(session) {
+  const tx = transactions.get(session);
+  if (!tx?.continuous) return null;
+  const view = readComponentPropertyTransaction(session);
+  if (view.error) throw new Error(view.reason);
+  return {
+    version: 1,
+    ...view,
+    ...(tx.structure ? {
+      savedOwnerIds: [...tx.savedOwnerIds],
+      primitiveOwners: [...tx.primitiveOwners],
+    } : { identities: tx.identities }),
+  };
+}
+
+// The caller authenticates the stored source and its Project scope before
+// attaching a recovered runtime ledger. Only live state is installed here.
+// Former commands remain in the durable outcome journal under their old epoch.
+export function restoreColliderCheckpoint(session, stored, policy, maxOperations, structureEnabled) {
+  const revision = session.revision;
+  const structure = stored?.structureVersion === 1;
+  if (!stored || stored.version !== 1 || stored.serverRevision !== revision ||
+      !session.hierarchySceneIds.has(stored.sceneId) || transactions.has(session) ||
+      (stored.structureVersion !== undefined && !structure) || structure !== structureEnabled ||
+      !validSeedPolicy(policy) || !Number.isSafeInteger(maxOperations) || maxOperations < 1 || maxOperations > MAX_HISTORY ||
+      !Array.isArray(stored.properties) || stored.properties.length > policy.maxProperties)
+    throw new Error("The stored Collider checkpoint does not match the current Session capabilities or revision.");
+
+  const sceneId = stored.sceneId;
+  const tx = { instanceIdentity: Object.freeze({}), sceneId, lastRevision: revision,
+    policy: {maxProperties: policy.maxProperties, allowedProperties: new Map()},
+    maxOperations, ledger: new Map(), committed: new Map(), continuous: true };
+  const ownerExists = objectId => session.hierarchyObjects.has(JSON.stringify([sceneId, objectId]));
+  const savedIdInScene = id => isSavedComponentId(id) && id.startsWith(`GlobalObjectId_V1-2-${sceneId}-`);
+  const catalog = new Map();
+
+  if (structure) {
+    if (!Number.isSafeInteger(stored.structureRevision) || stored.structureRevision < 0 || stored.structureRevision > revision ||
+        !Array.isArray(stored.components) || stored.components.length > 512 ||
+        !Array.isArray(stored.tombstones) || stored.tombstones.length > 4096 ||
+        stored.components.length + stored.tombstones.length > 4096 ||
+        !Array.isArray(stored.savedOwnerIds) || stored.savedOwnerIds.length > 10000 ||
+        !Array.isArray(stored.primitiveOwners) || stored.primitiveOwners.length > 4096)
+      throw new Error("The stored Collider catalog exceeds its limits or is missing required structure state.");
+
+    const savedOwnerIds = new Set(stored.savedOwnerIds);
+    if (savedOwnerIds.size !== stored.savedOwnerIds.length || [...savedOwnerIds].some(id => !savedIdInScene(id)))
+      throw new Error("The stored Collider catalog has invalid signed owner identities.");
+    const primitiveOwners = new Map();
+    for (const pair of stored.primitiveOwners) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !isLogicalHierarchyObjectId(pair[0]) ||
+          !isPrimitiveTemplate(pair[1]) || primitiveOwners.has(pair[0]))
+        throw new Error("The stored Collider catalog has invalid primitive owner identities.");
+      const live = session.hierarchyObjects.get(JSON.stringify([sceneId, pair[0]]));
+      if (live && live.primitiveTemplate !== pair[1]) throw new Error("A stored primitive identity conflicts with Hierarchy.");
+      primitiveOwners.set(...pair);
+    }
+    for (const owner of session.hierarchyObjects.values())
+      if (owner.sceneId === sceneId && owner.primitiveTemplate && primitiveOwners.get(owner.objectId) !== owner.primitiveTemplate)
+        throw new Error("A live shared primitive is missing its reserved owner identity.");
+
+    const tombstones = new Map();
+    const seenIds = new Set();
+    for (const [rows, destination] of [[stored.components, catalog], [stored.tombstones, tombstones]]) {
+      for (const row of rows) {
+        if (!row || row.sceneId !== sceneId || !RUNTIME_TYPES.has(row.typeName) ||
+            (!savedIdInScene(row.componentId) && !isLogicalComponentId(row.componentId)) ||
+            (!savedOwnerIds.has(row.objectId) && !isLogicalHierarchyObjectId(row.objectId)) ||
+            (destination === catalog && !ownerExists(row.objectId)) || seenIds.has(row.componentId) ||
+            !Number.isSafeInteger(row.serverRevision) || row.serverRevision < 0 || row.serverRevision > stored.structureRevision)
+          throw new Error("The stored Collider catalog has an invalid or reused Component identity.");
+        seenIds.add(row.componentId);
+        destination.set(row.componentId, Object.freeze({sceneId, objectId: row.objectId,
+          componentId: row.componentId, typeName: row.typeName, serverRevision: row.serverRevision}));
+      }
+    }
+    Object.assign(tx, {structure: true, structureRevision: stored.structureRevision, maxComponents: 512,
+      catalog, tombstones, seenIds, savedOwnerIds, primitiveOwners, structureReceipts: new Map(), identities: []});
+  } else {
+    const baseline = prepareComponentIdentityBaseline(session, {
+      sceneId, baseRevision: revision, components: stored.identities,
+    }, {maxComponents: 512, supportedTypes: RUNTIME_TYPES});
+    if (baseline.error) throw new Error("The stored Collider checkpoint has invalid baseline identities: " + baseline.reason);
+    for (const row of baseline.records) catalog.set(row.componentId, row);
+    tx.identities = baseline.records.map(({objectId, componentId, typeName}) => ({objectId, componentId, typeName}));
+    tx.maxComponents = tx.identities.length;
+  }
+
+  for (const row of stored.properties) {
+    const {serverRevision, ...property} = row ?? {};
+    const identity = catalog.get(property.componentId);
+    const descriptor = policy.allowedProperties.get(property.typeName)?.get(property.propertyPath);
+    if (property.sceneId !== sceneId || !identity || identity.objectId !== property.objectId || identity.typeName !== property.typeName ||
+        !descriptor || descriptor.kind !== property.valueKind || !Number.isSafeInteger(serverRevision) || serverRevision < 0 ||
+        serverRevision > revision || (structure && serverRevision < identity.serverRevision) ||
+        validateComponentPropertyCandidate({...property, baseRevision: revision}, {allowLogicalComponentId: structure}) ||
+        tx.ledger.has(keyFor(property)))
+      throw new Error("The stored Collider checkpoint has an invalid or duplicate property record.");
+    const value = property.value;
+    if ((property.valueKind === "float" && (value < descriptor.minimum || value > descriptor.maximum)) ||
+        (property.valueKind === "vector3" && (Object.values(value).some(axis => Math.abs(axis) > descriptor.maximumAbsolute) ||
+          (property.propertyPath === "m_Size" && Object.values(value).some(axis => axis < 0)))))
+      throw new Error("The stored Collider checkpoint contains an out-of-range property value.");
+    tx.ledger.set(keyFor(property), ledgerRecord(property, serverRevision));
+    pinSeededPropertyPolicy(policy, property, tx.policy);
+  }
+  if (tx.ledger.size !== catalog.size * 3 || snapshotSize(snapshotRows(tx.ledger)) > MAX_LEDGER_BYTES)
+    throw new Error("The stored Collider checkpoint has incomplete or oversized property coverage.");
+  transactions.set(session, tx);
 }
 
 export function commitComponentPropertyTransaction(session, intent, operationId, connection, nowUnixMs) {
@@ -213,6 +329,7 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
   if (!Number.isSafeInteger(session.revision) || session.revision >= Number.MAX_SAFE_INTEGER) {
     return rejected("component_transaction_revision_exhausted", "No safe next shared revision is available.", session);
   }
+  if (tx.structure) return commitRuntimeProperty(session, tx, intent, operationId, connection, nowUnixMs);
   // Refresh ONLY verified saved Component IDs against CURRENT Hierarchy
   // authority, never trust a candidate or an old baseline across revisions.
   const identity = prepareComponentIdentityBaseline(session, {
@@ -293,4 +410,267 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
       if (!session.operations.has(id)) tx.committed.delete(id);
   }
   return Object.freeze({ status: "committed_locally", applied, serverRevision: revision });
+}
+
+// Structure mode is activated only after the production caller verified the
+// exact signed Scene. Initial saved-source validators remain unchanged.
+const RUNTIME_TYPES = new Set(["UnityEngine.BoxCollider", "UnityEngine.SphereCollider"]);
+const STRUCTURE_FIELDS = ["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"];
+function inertExact(value, fields) {
+  if (!value || typeof value !== "object" || nodeTypes.isProxy(value) || Array.isArray(value)) return false;
+  const p = Object.getPrototypeOf(value);
+  if (p !== Object.prototype && p !== null) return false;
+  const ds = Object.getOwnPropertyDescriptors(value), keys = Reflect.ownKeys(ds);
+  return keys.length === fields.length && keys.every(k=>typeof k === "string" && fields.includes(k) && ds[k].enumerable && Object.hasOwn(ds[k],"value"));
+}
+function catalogRows(map) { return [...map.values()].sort((a,b)=>a.componentId < b.componentId ? -1 : a.componentId > b.componentId ? 1 : 0); }
+function targetRows(tx, id) { return [...tx.ledger.values()].filter(r=>r.componentId===id); }
+function componentVersion(tx, id) {
+  const row = tx.catalog.get(id) ?? tx.tombstones.get(id);
+  return row ? Math.max(row.serverRevision,...targetRows(tx,id).map(r=>r.serverRevision)) : -1;
+}
+export function activateComponentStructureRuntime(session, savedOwnerIds) {
+  const tx = transactions.get(session);
+  if (!tx?.continuous || tx.structure || !Array.isArray(savedOwnerIds) || savedOwnerIds.length > 10000 ||
+      savedOwnerIds.some(id=>!isSavedComponentId(id) || !id.startsWith(`GlobalObjectId_V1-2-${tx.sceneId}-`))) return false;
+  tx.structure = true;
+  tx.maxComponents = 512;
+  tx.savedOwnerIds = new Set(savedOwnerIds);
+  tx.catalog = new Map(tx.identities.map(row=>[row.componentId,Object.freeze({...row,sceneId:tx.sceneId,serverRevision:session.revision})]));
+  tx.seenIds = new Set(tx.catalog.keys());
+  tx.tombstones = new Map();
+  tx.structureReceipts = new Map();
+  tx.structureRevision = session.revision;
+  tx.primitiveOwners = new Map();
+  return true;
+}
+function runtimeAuthority(session, tx, intent, operationId, connection, now, fingerprint, inspectDurableOperation) {
+  if (!(session?.members instanceof Map) || !(session?.locks instanceof Map) || !(session?.operations instanceof Map))
+    return rejected("component_authority_context_invalid","A server-owned Session is required.",session);
+  const member = session.members.get(connection?.userId);
+  if (!tx?.structure || !connection || member?.connectionId !== connection.connectionId ||
+      !connection.supportsComponentStructureSync || !session.componentPropertyConnections?.has(connection.connectionId))
+    return rejected("component_session_not_registered","A current structure-capable joined Session member is required.",session);
+  if (validateText(operationId,"operationId",128) || operationId!==operationId.trim())
+    return rejected("component_operation_invalid","A canonical operation ID is required.",session);
+  const prior = session.operations.get(operationId);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint || tx.committed.get(operationId) !== prior.applied)
+      return rejected("operation_id_conflict","This operation ID belongs to a different request.",session);
+    return {status:"replayed",applied:prior.applied,serverRevision:session.revision};
+  }
+  const retained = inspectDurableOperation?.(connection, session, operationId, fingerprint);
+  if (retained) return rejected(retained.error, retained.reason, session, "resnapshot_required");
+  if (intent.baseRevision !== session.revision)
+    return rejected("component_property_stale_revision","Observe the latest shared Session revision.",session,"resnapshot_required");
+  if (intent.sceneId !== tx.sceneId || !session.hierarchySceneIds.has(intent.sceneId) ||
+      !session.hierarchyObjects.has(JSON.stringify([intent.sceneId,intent.objectId])))
+    return rejected("component_structure_owner_missing","The exact owning GameObject must remain authoritative.",session);
+  if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(session.revision) || session.revision>=Number.MAX_SAFE_INTEGER)
+    return rejected("component_authority_context_invalid","A valid live server clock and revision are required.",session);
+  const lease = session.locks.get(JSON.stringify([intent.sceneId,intent.objectId]));
+  if (!lease || lease.ownerConnectionId!==connection.connectionId || lease.ownerUserId!==connection.userId ||
+      lease.sceneId!==intent.sceneId || lease.objectId!==intent.objectId ||
+      !Number.isSafeInteger(lease.expiresAtUnixMs) || lease.expiresAtUnixMs<=now)
+    return rejected("component_structure_lock_required","A current owned GameObject lease is required.",session);
+  return null;
+}
+function publishRuntime(session, tx, nextLedger, applied, fingerprint) {
+  tx.ledger = nextLedger;
+  tx.lastRevision = session.revision = applied.serverRevision;
+  session.operations.set(applied.operationId,{fingerprint,applied});
+  tx.committed.set(applied.operationId,applied);
+  while (session.operations.size > tx.maxOperations) session.operations.delete(session.operations.keys().next().value);
+  for (const id of tx.committed.keys()) if (!session.operations.has(id)) tx.committed.delete(id);
+  for (const id of tx.structureReceipts.keys()) if (!session.operations.has(id)) tx.structureReceipts.delete(id);
+}
+export function runtimeComponentPropertyFingerprint(intent, userId) {
+  return JSON.stringify(["m2-property", userId, intent]);
+}
+
+function commitRuntimeProperty(session, tx, intent, operationId, connection, now) {
+  const invalid = validateComponentPropertyCandidate(intent,{allowLogicalComponentId:true});
+  if (invalid) return rejected("invalid_component_property",invalid,session);
+  const row = tx.ledger.get(keyFor(intent));
+  const fp = runtimeComponentPropertyFingerprint(intent, connection?.userId);
+  const authority = runtimeAuthority(session,tx,intent,operationId,connection,now,fp);
+  if (authority) return authority;
+  if (!row || row.valueKind !== intent.valueKind) return rejected("component_property_target_missing","The exact property must exist in the runtime catalog.",session);
+  const minimum = ["m_Size","m_Radius"].includes(intent.propertyPath) ? 0 : -100;
+  const values = intent.valueKind === "boolean" ? [] : intent.valueKind === "vector3" ? [intent.value.x,intent.value.y,intent.value.z] : [intent.value];
+  if (!RUNTIME_TYPES.has(intent.typeName) || values.some(n=>n<minimum || n>100))
+    return rejected("component_property_range_exceeded","Collider value is outside its exact runtime range.",session);
+  const applied = Object.freeze({type:"component_property_applied",operationId,userId:connection.userId,...intent,
+    value:safeValue(intent.valueKind,intent.value),serverRevision:session.revision+1});
+  const next = new Map(tx.ledger); next.set(keyFor(intent),ledgerRecord(intent,applied.serverRevision));
+  if (snapshotSize(snapshotRows(next))>MAX_LEDGER_BYTES) return rejected("component_snapshot_size_limit","Runtime property ledger exceeds its bounded budget.",session);
+  publishRuntime(session,tx,next,applied,fp);
+  return Object.freeze({status:"committed_locally",applied,serverRevision:session.revision});
+}
+function initialRows(intent, revision) {
+  return [["m_IsTrigger","boolean",false],["m_Center","vector3",{x:0,y:0,z:0}],
+    intent.typeName === "UnityEngine.BoxCollider" ? ["m_Size","vector3",{x:1,y:1,z:1}] : ["m_Radius","float",0.5]]
+    .map(([propertyPath,valueKind,value])=>ledgerRecord({...intent,propertyPath,valueKind,value},revision));
+}
+export function commitComponentStructureTransaction(session, intent, operationId, connection, now,
+  inspectProjection = () => null, inspectDurableOperation) {
+  const tx = transactions.get(session);
+  if (!inertExact(intent,STRUCTURE_FIELDS) || !["add_component","remove_component"].includes(intent.kind) ||
+      typeof intent.sceneId !== "string" || !/^(?!0{32}$)[0-9a-f]{32}$/u.test(intent.sceneId) ||
+      validateText(intent.objectId,"objectId",512) || intent.objectId!==intent.objectId.trim() ||
+      !Number.isSafeInteger(intent.baseRevision) || intent.baseRevision<0 ||
+      !RUNTIME_TYPES.has(intent.typeName) || !Number.isSafeInteger(intent.expectedComponentRevision) || intent.expectedComponentRevision<0 ||
+      typeof intent.compensatesOperationId!=="string" || intent.compensatesOperationId.length>128 ||
+      (intent.compensatesOperationId!=="" && (validateText(intent.compensatesOperationId,"compensatesOperationId",128) || intent.compensatesOperationId!==intent.compensatesOperationId.trim())) ||
+      (!isLogicalComponentId(intent.componentId) && !isSavedComponentId(intent.componentId)))
+    return rejected("component_structure_invalid","An exact typed bounded structural intent is required.",session);
+  const fp = JSON.stringify(["m2-structure",connection?.userId,intent]);
+  const auth = runtimeAuthority(session,tx,intent,operationId,connection,now,fp,inspectDurableOperation);
+  if (auth) return auth;
+  const existing = tx.catalog.get(intent.componentId), tombstone = tx.tombstones.get(intent.componentId);
+  const prior = intent.compensatesOperationId ? tx.structureReceipts.get(intent.compensatesOperationId) : null;
+  if (intent.compensatesOperationId && (!prior || prior.applied.userId!==connection.userId ||
+      prior.applied.componentId!==intent.componentId || prior.applied.objectId!==intent.objectId ||
+      prior.applied.typeName!==intent.typeName || prior.applied.kind===intent.kind))
+    return rejected("component_compensation_conflict","Structure Undo/Redo requires this user's exact prior inverse operation.",session);
+  const revision = session.revision+1;
+  const catalog = new Map(tx.catalog), tombstones = new Map(tx.tombstones), ledger = new Map(tx.ledger);
+  let beforeProperties = [], addedRow;
+  if (intent.kind === "add_component") {
+    const hierarchy = session.hierarchyObjects.get(JSON.stringify([intent.sceneId,intent.objectId]));
+    if (!tx.savedOwnerIds.has(intent.objectId) && !(isLogicalHierarchyObjectId(intent.objectId) &&
+        Number.isSafeInteger(hierarchy.createdRevision) && hierarchy.createdRevision>0 && hierarchy.createdRevision<=session.revision))
+      return rejected("component_structure_owner_unverified","Addition requires a signed saved owner or an authoritative newly-created logical GameObject.",session);
+    if (existing || catalog.size>=512) return rejected("component_structure_limit_or_collision","Component count or identity collision.",session);
+    if (prior) {
+      if (!tombstone || tombstone.serverRevision!==prior.applied.serverRevision || intent.expectedComponentRevision!==tombstone.serverRevision)
+        return rejected("component_compensation_conflict","The removed Component tombstone changed or is no longer available.",session);
+      beforeProperties = prior.beforeProperties;
+    } else if (!isLogicalComponentId(intent.componentId) || tx.seenIds.has(intent.componentId) || intent.expectedComponentRevision!==0 || tx.seenIds.size>=4096) {
+      return rejected("component_structure_identity_reused","A new addition needs a never-used logical Component ID within the Session budget.",session);
+    }
+    addedRow = Object.freeze({sceneId:intent.sceneId,objectId:intent.objectId,componentId:intent.componentId,typeName:intent.typeName,serverRevision:revision});
+    catalog.set(intent.componentId,addedRow); tombstones.delete(intent.componentId);
+    for (const row of prior ? beforeProperties.map(r=>ledgerRecord(r,revision)) : initialRows(intent,revision)) ledger.set(keyFor(row),row);
+  } else {
+    if (!existing || existing.objectId!==intent.objectId || existing.typeName!==intent.typeName)
+      return rejected("component_structure_target_missing","Remove must match the exact current catalog owner and type.",session);
+    const version = componentVersion(tx,intent.componentId);
+    if (intent.expectedComponentRevision!==version || (prior && prior.applied.serverRevision!==version))
+      return rejected("component_compensation_conflict","The Component changed after this conditional remove/Undo before-image.",session);
+    if (tombstones.size>=4096) return rejected("component_structure_tombstone_limit","The Session tombstone budget is exhausted.",session);
+    beforeProperties = targetRows(tx,intent.componentId);
+    catalog.delete(intent.componentId);
+    tombstones.set(intent.componentId,Object.freeze({...existing,serverRevision:revision}));
+    for (const [key,row] of ledger) if (row.componentId===intent.componentId) ledger.delete(key);
+  }
+  const properties = snapshotRows(ledger);
+  if (properties.length>1536 || snapshotSize(properties)>MAX_LEDGER_BYTES)
+    return rejected("component_snapshot_size_limit","Structural commit would exceed the runtime property budget.",session);
+  const projected = Object.freeze({sceneId:tx.sceneId,serverRevision:revision,properties:Object.freeze(properties),
+    structureVersion:1,structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});
+  let projectionError;
+  try { projectionError = inspectProjection(projected); }
+  catch { return rejected("component_snapshot_size_limit","Structural projection could not be safely encoded.",session); }
+  if (projectionError?.error) return projectionError;
+  const applied = Object.freeze({type:"component_structure_applied",operationId,userId:connection.userId,...intent,serverRevision:revision});
+  tx.catalog=catalog; tx.tombstones=tombstones; tx.structureRevision=revision; tx.seenIds.add(intent.componentId);
+  publishRuntime(session,tx,ledger,applied,fp);
+  tx.structureReceipts.set(operationId,{applied,beforeProperties:Object.freeze(beforeProperties)});
+  return Object.freeze({status:"committed_locally",applied,serverRevision:revision});
+}
+
+
+// A primitive is one already-prepared Hierarchy operation and its exact
+// built-in Collider topology. This entry point never invents Hierarchy rights:
+// the opaque preparation registry, current joined member and publication
+// closure all come from SessionAuthority / signed ComponentCollaboration.
+export function hasPrimitiveOwnerIdentity(session, objectId) {
+  return transactions.get(session)?.primitiveOwners?.has(objectId) === true;
+}
+export function preparePrimitiveTopologyTransaction(session, message, prepared, connection, now, componentId = "") {
+  const tx = transactions.get(session);
+  if (!tx?.structure || !isPreparedHierarchyOperation(prepared,session) ||
+      !connection?.supportsPrimitiveTemplateSync || !connection.supportsComponentStructureSync ||
+      session.members?.get(connection.userId)?.connectionId !== connection.connectionId ||
+      !session.componentPropertyConnections?.has(connection.connectionId))
+    return rejected("primitive_authority_unavailable","A current joined member and genuine same-Session Hierarchy projection are required.",session);
+  const sceneId = message.sceneId.trim(), objectId = message.objectId.trim();
+  if (sceneId !== tx.sceneId || message.baseRevision !== session.revision ||
+      !Number.isSafeInteger(now) || !Number.isSafeInteger(session.revision) || session.revision >= Number.MAX_SAFE_INTEGER)
+    return rejected("primitive_stale_revision","Primitive creation/deletion must observe the current Scene revision.",session);
+  const creating = message.kind === "create_object" && isPrimitiveTemplate(message.primitiveTemplate);
+  const deleting = message.kind === "delete_object";
+  if (!creating && !deleting) return rejected("primitive_operation_invalid","Only prepared primitive creation/deletion is supported.",session);
+  const revision = prepared.serverRevision;
+  const catalog = new Map(tx.catalog), tombstones = new Map(tx.tombstones), ledger = new Map(tx.ledger);
+  const seenIds = new Set(tx.seenIds), primitiveOwners = new Map(tx.primitiveOwners);
+  if (creating) {
+    const nextOwner = prepared.nextObjects.get(JSON.stringify([sceneId,objectId]));
+    if (!isLogicalHierarchyObjectId(objectId) || primitiveOwners.has(objectId) ||
+        session.hierarchyObjects.has(JSON.stringify([sceneId,objectId])) || !nextOwner ||
+        nextOwner.primitiveTemplate !== message.primitiveTemplate || nextOwner.createdRevision !== revision ||
+        !isLogicalComponentId(componentId) || seenIds.has(componentId))
+      return rejected("primitive_identity_reused","Primitive owner and Collider IDs must be new authoritative identities.",session);
+    if (catalog.size >= 512 || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
+      return rejected("primitive_identity_limit","The bounded primitive/Collider identity budget is full.",session);
+    const typeName = PRIMITIVE_TEMPLATE_TYPES[message.primitiveTemplate];
+    const target = {sceneId,objectId,componentId,typeName};
+    catalog.set(componentId,Object.freeze({...target,serverRevision:revision}));
+    for (const row of initialRows(target,revision)) ledger.set(keyFor(row),row);
+    seenIds.add(componentId); primitiveOwners.set(objectId,message.primitiveTemplate);
+  } else {
+    const deleted = new Set(prepared.deletedObjectIds);
+    if (!deleted.size || !deleted.has(objectId))
+      return rejected("primitive_delete_invalid","A complete prepared deletion subtree is required.",session);
+    const lease = session.locks.get(JSON.stringify([sceneId,objectId]));
+    if (!lease || lease.ownerConnectionId !== connection.connectionId || lease.ownerUserId !== connection.userId ||
+        lease.sceneId !== sceneId || lease.objectId !== objectId || !Number.isSafeInteger(lease.expiresAtUnixMs) || lease.expiresAtUnixMs <= now)
+      return rejected("primitive_lock_required","A current owned root GameObject lease is required to delete primitives.",session);
+    for (const row of catalog.values()) if (deleted.has(row.objectId)) {
+      const owner = session.hierarchyObjects.get(JSON.stringify([sceneId,row.objectId]));
+      if (!owner || !isPrimitiveTemplate(owner.primitiveTemplate) || primitiveOwners.get(row.objectId) !== owner.primitiveTemplate)
+        return rejected("component_structure_sync_required","A mixed subtree still contains a non-primitive Collider owner.",session);
+      catalog.delete(row.componentId);
+      tombstones.set(row.componentId,Object.freeze({...row,serverRevision:revision}));
+    }
+    for (const [key,row] of ledger) if (deleted.has(row.objectId)) ledger.delete(key);
+  }
+  const properties = snapshotRows(ledger);
+  if (catalog.size > 512 || tombstones.size > 4096 || properties.length > 1536 || snapshotSize(properties) > MAX_LEDGER_BYTES)
+    return rejected("component_snapshot_size_limit","Primitive topology exceeds the bounded recovery state budget.",session);
+  const view = Object.freeze({sceneId,serverRevision:revision,properties:Object.freeze(properties),structureVersion:1,
+    structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});
+  const oldRevision = session.revision, oldLedger = tx.ledger, oldCatalog = tx.catalog;
+  return Object.freeze({view,commit(publishHierarchy) {
+    if (transactions.get(session) !== tx || tx.ledger !== oldLedger || tx.catalog !== oldCatalog ||
+        session.revision !== oldRevision || !isPreparedHierarchyOperation(prepared,session) || typeof publishHierarchy !== "function")
+      return rejected("primitive_projection_stale","The primitive projection changed before synchronous publication.",session);
+    // The trusted Authority closure publishes no socket effects itself. Keep
+    // rollback images for its mutable maps so an unexpected encoder/publication
+    // exception cannot expose a half-published hierarchy or operation journal.
+    const images = {objects:session.hierarchyObjects,tombstones:session.hierarchyTombstones,
+      locks:session.locks,lockRows:new Map(session.locks),transforms:session.transforms,transformRows:new Map(session.transforms),
+      operations:session.operations,operationRows:new Map(session.operations),
+      presences:[...session.members.values()].map(member=>[member,member.presence])};
+    function restore() {
+      session.hierarchyObjects=images.objects;session.hierarchyTombstones=images.tombstones;session.revision=oldRevision;
+      for (const [name,original,rows] of [["locks",images.locks,images.lockRows],["transforms",images.transforms,images.transformRows],
+        ["operations",images.operations,images.operationRows]]) {
+        original.clear();for (const [key,value] of rows) original.set(key,value);session[name]=original;
+      }
+      for (const [member,presence] of images.presences) member.presence=presence;
+    }
+    try { publishHierarchy(); }
+    catch { restore();return rejected("primitive_publication_failed","Atomic primitive publication failed; previous state was preserved.",session); }
+    if (session.revision !== revision || session.hierarchyObjects !== prepared.nextObjects ||
+        session.hierarchyTombstones !== prepared.nextTombstones) {
+      restore();return rejected("primitive_publication_failed","Hierarchy publication did not match the prepared primitive projection.",session);
+    }
+    tx.ledger=ledger;tx.catalog=catalog;tx.tombstones=tombstones;tx.seenIds=seenIds;tx.primitiveOwners=primitiveOwners;
+    tx.structureRevision=revision;tx.lastRevision=revision;
+    for (const id of tx.committed.keys()) if (!session.operations.has(id)) tx.committed.delete(id);
+    for (const id of tx.structureReceipts.keys()) if (!session.operations.has(id)) tx.structureReceipts.delete(id);
+    return Object.freeze({status:"committed",serverRevision:revision});
+  }});
 }

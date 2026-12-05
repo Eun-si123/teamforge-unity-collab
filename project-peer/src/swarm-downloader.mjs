@@ -224,12 +224,15 @@ export class SwarmDownloader {
         !["manifest", "rarest-first"].includes(chunkOrder) ||
         !["fixed", "adaptive"].includes(concurrencyMode) ||
         !["off", "hedged"].includes(endgameMode) ||
+        // The Transfer Client enforces this same deadline range. Fail during
+        // Swarm construction rather than after metadata/source discovery.
+        !Number.isInteger(timeoutMilliseconds) || timeoutMilliseconds < 100 || timeoutMilliseconds > 300_000 ||
         !Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 64 ||
         !Number.isInteger(retryRounds) || retryRounds < 0 || retryRounds > 10 ||
         !Number.isInteger(retryBaseMilliseconds) || retryBaseMilliseconds < 1 || retryBaseMilliseconds > 60_000 ||
         !Number.isInteger(retryMaximumMilliseconds) || retryMaximumMilliseconds < retryBaseMilliseconds ||
         retryMaximumMilliseconds > 60_000 ||
-        typeof retryJitterRatio !== "number" || retryJitterRatio < 0 || retryJitterRatio > 0.5 ||
+        !Number.isFinite(retryJitterRatio) || retryJitterRatio < 0 || retryJitterRatio > 0.5 ||
         !Number.isInteger(minimumPeerIntervalMilliseconds) || minimumPeerIntervalMilliseconds < 0 ||
         minimumPeerIntervalMilliseconds > 1_000 || typeof random !== "function" ||
         typeof monotonicNow !== "function" ||
@@ -683,6 +686,33 @@ export class SwarmDownloader {
         wakeWaiters();
       }
     };
+    // A partial Seed can exchange one available chunk for another without
+    // changing its advertised count. One shared refresh on missing coverage
+    // can recover that change without polling once per worker or chunk.
+    let inventoryRefresh;
+    const canRefreshInventory = peer => !peer.permanentFailure &&
+      peer.inventory instanceof Set && peer.inventory.size < chunkMap.size &&
+      peer.cooldownUntil <= Date.now();
+    const refreshInventories = () => {
+      inventoryRefresh ??= Promise.allSettled(peers.filter(canRefreshInventory).map(async peer => {
+        try {
+          await this.#reservePeer(peer, workerSignal);
+          throwIfDownloadCancelled(workerSignal);
+          const inventory = await peer.client.inventory(workerSignal);
+          throwIfDownloadCancelled(workerSignal);
+          peer.inventory = validateInventory(inventory, manifest.projectUuid, manifest.manifestHash, chunkMap);
+        } catch (error) {
+          throwIfDownloadCancelled(workerSignal);
+          if (error?.code === "download_cancelled") throw error;
+          // Refresh is optional. Do not replace validated hints on failure.
+        }
+      })).then(results => {
+        throwIfDownloadCancelled(workerSignal);
+        const cancelled = results.find(result => result.status === "rejected");
+        if (cancelled) throw cancelled.reason;
+      });
+      return inventoryRefresh;
+    };
     const failedAttempt = () => {
       if (!adaptive) return;
       const reduced = Math.max(1, Math.ceil(targetConcurrency / 2));
@@ -723,6 +753,7 @@ export class SwarmDownloader {
         const attempts = new Map();
         const unavailable = new Set();
         let accepted = false;
+        let refreshedCoverage = false;
         while (!accepted) {
           if (stopped) {
             return;
@@ -730,6 +761,12 @@ export class SwarmDownloader {
           const baseCandidates = peers.filter((peer) => !peer.permanentFailure &&
             !unavailable.has(peer) && (peer.inventory === null || peer.inventory.has(chunk.hash)));
           if (baseCandidates.length === 0) {
+            if (!refreshedCoverage && unavailable.size === 0 &&
+                (inventoryRefresh || peers.some(canRefreshInventory))) {
+              refreshedCoverage = true;
+              await refreshInventories();
+              continue;
+            }
             break;
           }
           const rotation = itemIndex % peers.length;

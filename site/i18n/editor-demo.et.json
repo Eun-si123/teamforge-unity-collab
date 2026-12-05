@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "et",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · asukoht X",
+    "Editor B · Cube X": "Editor B · Cube · asukoht X",
     "Skip to content": "Liigu sisu juurde",
     "/ Unity collaboration": "/ koostöö Unitys",
     "Explore": "Avasta",
@@ -176,7 +178,7 @@
   "patterns": [
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · asukoht X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

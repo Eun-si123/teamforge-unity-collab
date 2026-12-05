@@ -70,6 +70,10 @@ namespace EunSung.TeamForge
     [Serializable]
     public class HelloMessage : ProtocolEnvelope
     {
+        public bool supportsDurableSessionRecovery = true;
+        public bool supportsHierarchyRenameRecovery = true;
+        public bool supportsHierarchyReparentRecovery = true;
+        public bool supportsHierarchySiblingRecovery = true;
         public string userName;
         public string projectId;
         public string sessionId;
@@ -98,9 +102,25 @@ namespace EunSung.TeamForge
         public bool supportsComponentRecoveryPreview;
     }
 
+    // A separate derived wire shape keeps the unrequested v1 Hello unchanged.
+    [Serializable]
+    public sealed class PrimitiveTemplateHelloMessage : HelloMessage
+    {
+        public bool supportsComponentPropertySync = true;
+        public bool supportsComponentStructureSync = true;
+        public bool supportsPrimitiveTemplateSync = true;
+        public bool supportsComponentRecoveryPreview;
+    }
+
     [Serializable]
     public sealed class HelloAckMessage : ProtocolEnvelope
     {
+        public bool durableSessionRecoveryEnabled;
+        public bool hierarchyRenameRecoveryEnabled;
+        public bool hierarchyReparentRecoveryEnabled;
+        public bool hierarchySiblingRecoveryEnabled;
+        public string authorityEpoch;
+        public string durableSessionId;
         public string connectionId;
         public string serverVersion;
         public long serverTimestampUnixMs;
@@ -112,6 +132,8 @@ namespace EunSung.TeamForge
         public bool componentPropertySyncEnabled;
         public string componentPropertySceneId;
         public bool componentStructureSyncEnabled;
+        public bool primitiveTemplateSyncEnabled;
+        public string componentStructureSceneId;
         public bool projectTransferEnabled;
         public string userId;
         public string userColor;
@@ -124,6 +146,7 @@ namespace EunSung.TeamForge
     {
         public string sceneId;
         public long serverRevision;
+        public bool requiresStructure;
     }
 
     // Read-only WP6 request. Unknown/unsafe property shapes must never be
@@ -384,6 +407,7 @@ namespace EunSung.TeamForge
     [Serializable]
     public sealed class TeamForgeHierarchyObjectRecord
     {
+        public string primitiveTemplate;
         public string sceneId;
         public string objectId;
         public string name;
@@ -437,6 +461,8 @@ namespace EunSung.TeamForge
     [Serializable]
     public sealed class HierarchyOperationMessage : ProtocolEnvelope
     {
+        public string primitiveTemplate;
+        public string componentEpoch;
         public string operationId;
         public string userId;
         public string kind;
@@ -454,6 +480,9 @@ namespace EunSung.TeamForge
     [Serializable]
     public sealed class HierarchyAppliedMessage : ProtocolEnvelope
     {
+        public bool componentTopologyChanged;
+        public bool replayed;
+        public long operationRevision;
         public string operationId;
         public string userId;
         public string kind;

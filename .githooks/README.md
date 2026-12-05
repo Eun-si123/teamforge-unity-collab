@@ -1,6 +1,6 @@
 # Secret scanning
 
-GitHub checks proposed commits in pull requests **targeting `main`**, pushes to `main`, manual dispatches and weekly runs. The PR workflow runs from the trusted base branch (`pull_request_target`) and treats proposed source as **data only**: it must never execute PR scripts or grant write permissions. Its Gitleaks v8.30.1 CLI archive is verified against an official pinned SHA-256. It reads allowlisted historical synthetic fixtures only from the **trusted base**, using explicit pinned default detection rules. Pull requests cannot bypass scanning by editing their own `.gitleaks.toml`, `.gitleaksignore`, or workflow.
+Gitleaks scans pushes to main, manual dispatches and weekly runs. For PRs targeting main, the read-only observer uses a completed ordinary CI run to identify the exact base and head, and checks the source as bare Git data from a trusted default-branch workflow. It uses the pinned scanner and the base's configuration only. A missing or changed PR is not scanned. Its run summary is **not a PR check or a merge gate**.
 
 ## Optional local pre-push guard
 

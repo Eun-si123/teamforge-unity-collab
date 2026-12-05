@@ -10,7 +10,7 @@ namespace EunSung.TeamForge
 {
     public sealed class TeamForgeWindow : EditorWindow
     {
-        private readonly List<VisualElement> _configurationFields = new List<VisualElement>();
+        private readonly List<Action<bool>> _configurationRefresh = new List<Action<bool>>();
 
         private Label _statusValue;
         private Label _endpointValue;
@@ -66,6 +66,7 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.Changed += OnServiceChanged;
             TeamForgeHierarchySyncService.Changed += OnServiceChanged;
             TeamForgeProjectService.Changed += OnServiceChanged;
+            TeamForgeHostFlow.Changed += OnServiceChanged;
         }
 
         private void OnDisable()
@@ -75,13 +76,14 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.Changed -= OnServiceChanged;
             TeamForgeHierarchySyncService.Changed -= OnServiceChanged;
             TeamForgeProjectService.Changed -= OnServiceChanged;
+            TeamForgeHostFlow.Changed -= OnServiceChanged;
         }
 
         public void CreateGUI()
         {
             var settings = TeamForgeConnectionService.Settings;
             settings.EnsureDefaults();
-            _configurationFields.Clear();
+            _configurationRefresh.Clear();
             rootVisualElement.Clear();
             rootVisualElement.style.paddingLeft = 10;
             rootVisualElement.style.paddingRight = 10;
@@ -98,18 +100,18 @@ namespace EunSung.TeamForge
             scrollView.Add(phaseLabel);
 
             scrollView.Add(CreateTitle("Connection", 14));
-            AddTextField(scrollView, "Host Address (Guests connect here)", settings.ServerAddress, value => settings.ServerAddress = value);
-            AddTextField(scrollView, "User Name", settings.UserName, value => settings.UserName = value);
-            AddTextField(scrollView, "User Color (#RRGGBB)", settings.UserColorHtml, value => settings.UserColorHtml = value);
-            AddTextField(scrollView, "Project ID", settings.ProjectId, value => settings.ProjectId = value);
-            AddTextField(scrollView, "Session ID", settings.SessionId, value => settings.SessionId = value);
+            AddTextField(scrollView, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value);
+            AddTextField(scrollView, "User Name", () => settings.UserName, value => settings.UserName = value);
+            AddTextField(scrollView, "User Color (#RRGGBB)", () => settings.UserColorHtml, value => settings.UserColorHtml = value);
+            AddTextField(scrollView, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value);
+            AddTextField(scrollView, "Session ID", () => settings.SessionId, value => settings.SessionId = value);
 
             var advanced = new Foldout { text = "Advanced", value = false };
             advanced.style.marginTop = 4;
             advanced.style.marginBottom = 8;
             scrollView.Add(advanced);
-            AddTextField(advanced, "Coordinator Listen Address", settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value);
-            AddTextField(advanced, "Realtime Path", settings.RealtimePath, value => settings.RealtimePath = value);
+            AddTextField(advanced, "Coordinator Listen Address", () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value);
+            AddTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value);
 
             var token = new TextField("Bearer Token")
             {
@@ -118,98 +120,50 @@ namespace EunSung.TeamForge
                 isDelayed = true,
                 tooltip = "Stored locally in UserSettings as plain text. Do not reuse an account password.",
             };
-            token.RegisterValueChangedCallback(evt =>
-            {
-                settings.AuthenticationToken = evt.newValue ?? string.Empty;
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, token);
+            BindConfigurationField(advanced, token, () => settings.AuthenticationToken, value => settings.AuthenticationToken = value ?? string.Empty);
 
             var timeout = new IntegerField("Connect Timeout (s)") { value = settings.ConnectionTimeoutSeconds };
-            timeout.RegisterValueChangedCallback(evt =>
-            {
-                settings.ConnectionTimeoutSeconds = Mathf.Clamp(evt.newValue, 1, 120);
-                timeout.SetValueWithoutNotify(settings.ConnectionTimeoutSeconds);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, timeout);
+            BindConfigurationField(advanced, timeout, () => settings.ConnectionTimeoutSeconds, value => settings.ConnectionTimeoutSeconds = Mathf.Clamp(value, 1, 120));
 
             var reconnect = new Toggle("Auto Reconnect") { value = settings.AutoReconnect };
-            reconnect.RegisterValueChangedCallback(evt =>
-            {
-                settings.AutoReconnect = evt.newValue;
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, reconnect);
+            BindConfigurationField(advanced, reconnect, () => settings.AutoReconnect, value => settings.AutoReconnect = value);
 
             var maximumDelay = new IntegerField("Max Reconnect Delay (s)")
             {
                 value = settings.MaximumReconnectDelaySeconds,
             };
-            maximumDelay.RegisterValueChangedCallback(evt =>
-            {
-                settings.MaximumReconnectDelaySeconds = Mathf.Clamp(evt.newValue, 1, 300);
-                maximumDelay.SetValueWithoutNotify(settings.MaximumReconnectDelaySeconds);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, maximumDelay);
+            BindConfigurationField(advanced, maximumDelay, () => settings.MaximumReconnectDelaySeconds, value => settings.MaximumReconnectDelaySeconds = Mathf.Clamp(value, 1, 300));
 
             var presenceRate = new IntegerField("Presence Updates / s")
             {
                 value = settings.PresenceUpdatesPerSecond,
             };
-            presenceRate.RegisterValueChangedCallback(evt =>
-            {
-                settings.PresenceUpdatesPerSecond = Mathf.Clamp(evt.newValue, 1, 20);
-                presenceRate.SetValueWithoutNotify(settings.PresenceUpdatesPerSecond);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, presenceRate);
+            BindConfigurationField(advanced, presenceRate, () => settings.PresenceUpdatesPerSecond, value => settings.PresenceUpdatesPerSecond = Mathf.Clamp(value, 1, 20));
 
             var heartbeat = new IntegerField("Presence Heartbeat (s)")
             {
                 value = settings.PresenceHeartbeatSeconds,
             };
-            heartbeat.RegisterValueChangedCallback(evt =>
-            {
-                settings.PresenceHeartbeatSeconds = Mathf.Clamp(evt.newValue, 2, 60);
-                heartbeat.SetValueWithoutNotify(settings.PresenceHeartbeatSeconds);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, heartbeat);
+            BindConfigurationField(advanced, heartbeat, () => settings.PresenceHeartbeatSeconds, value => settings.PresenceHeartbeatSeconds = Mathf.Clamp(value, 2, 60));
 
             var transformRate = new IntegerField("Transform Updates / s")
             {
                 value = settings.TransformUpdatesPerSecond,
             };
-            transformRate.RegisterValueChangedCallback(evt =>
-            {
-                settings.TransformUpdatesPerSecond = Mathf.Clamp(evt.newValue, 1, 30);
-                transformRate.SetValueWithoutNotify(settings.TransformUpdatesPerSecond);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, transformRate);
+            BindConfigurationField(advanced, transformRate, () => settings.TransformUpdatesPerSecond, value => settings.TransformUpdatesPerSecond = Mathf.Clamp(value, 1, 30));
 
             var lockRenewal = new IntegerField("Lock Renewal (s)")
             {
                 value = settings.LockRenewalSeconds,
             };
-            lockRenewal.RegisterValueChangedCallback(evt =>
-            {
-                settings.LockRenewalSeconds = Mathf.Clamp(evt.newValue, 1, 30);
-                lockRenewal.SetValueWithoutNotify(settings.LockRenewalSeconds);
-                SaveSettings();
-            });
-            TrackConfigurationField(advanced, lockRenewal);
+            BindConfigurationField(advanced, lockRenewal, () => settings.LockRenewalSeconds, value => settings.LockRenewalSeconds = Mathf.Clamp(value, 1, 30));
 
             var logLevel = new EnumField("Log Level", settings.LogLevel);
-            logLevel.RegisterValueChangedCallback(evt =>
+            BindConfigurationField(advanced, logLevel, () => (Enum)settings.LogLevel, value =>
             {
-                settings.LogLevel = (TeamForgeLogLevel)evt.newValue;
+                settings.LogLevel = (TeamForgeLogLevel)value;
                 TeamForgeDiagnostics.Configure(settings.LogLevel);
-                SaveSettings();
             });
-            TrackConfigurationField(advanced, logLevel);
 
             var buttonRow = new VisualElement();
             buttonRow.style.flexDirection = FlexDirection.Row;
@@ -424,7 +378,8 @@ namespace EunSung.TeamForge
                 : serviceState == TeamForgeConnectionState.Connected
                     ? "Not supported by server"
                     : "Offline";
-            _projectBootstrapValue.text = ProjectStateSummary(projectState);
+            _projectBootstrapValue.text = TeamForgeQuickStartUtility.ProjectBootstrapSummary(
+                projectState, TeamForgeProjectService.SyncReason);
             _projectBootstrapValue.style.color =
                 projectState == TeamForgeProjectBootstrapState.Ready
                     ? new Color(0.3f, 0.8f, 0.4f)
@@ -505,14 +460,10 @@ namespace EunSung.TeamForge
             _requestLockButton.SetEnabled(hasSelectedTransformTarget && !hasSelectedLock);
             _releaseLockButton.SetEnabled(hasSelectedTransformTarget && ownsSelectedLock);
 
-            var configurationEnabled = !desired &&
-                                       serviceState != TeamForgeConnectionState.Connecting &&
-                                       serviceState != TeamForgeConnectionState.Handshaking &&
-                                       serviceState != TeamForgeConnectionState.Connected &&
-                                       serviceState != TeamForgeConnectionState.Disconnecting;
-            foreach (var field in _configurationFields)
+            var configurationEnabled = TeamForgeHomeWindow.CanEditConnectionConfiguration();
+            foreach (var refresh in _configurationRefresh)
             {
-                field.SetEnabled(configurationEnabled);
+                refresh(configurationEnabled);
             }
             _importInvitationButton.SetEnabled(configurationEnabled);
             _exportPeerSettingsButton.SetEnabled(
@@ -663,6 +614,8 @@ namespace EunSung.TeamForge
 
         private void ImportProjectInvitation()
         {
+            if (!TeamForgeHomeWindow.CanEditConnectionConfiguration()) return;
+
             var path = EditorUtility.OpenFilePanel("Import TeamForge Project Invitation", string.Empty, "json");
             if (string.IsNullOrWhiteSpace(path))
             {
@@ -717,6 +670,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (!TeamForgeHomeWindow.CanEditConnectionConfiguration()) return;
             if (!TeamForgeProjectService.TryApplyInvitation(invitation, out error))
             {
                 EditorUtility.DisplayDialog("TeamForge Project Invitation", error, "OK");
@@ -869,39 +823,6 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static string ProjectStateSummary(TeamForgeProjectBootstrapState state)
-        {
-            switch (state)
-            {
-                case TeamForgeProjectBootstrapState.Offline:
-                    return "Offline · import an invite or connect";
-                case TeamForgeProjectBootstrapState.CapabilityUnavailable:
-                    return "Server has no Project Transfer capability";
-                case TeamForgeProjectBootstrapState.DescriptorMissing:
-                    return "Local descriptor missing · managed download is available";
-                case TeamForgeProjectBootstrapState.DescriptorInvalid:
-                    return "Local descriptor rejected · current Project is protected";
-                case TeamForgeProjectBootstrapState.WaitingForRegistry:
-                    return "Waiting for Project registry snapshot";
-                case TeamForgeProjectBootstrapState.BaselineUnavailable:
-                    return "No verified baseline has been published";
-                case TeamForgeProjectBootstrapState.BaselineAvailableNoSeed:
-                    return "Verified baseline exists · no direct seed is online";
-                case TeamForgeProjectBootstrapState.Ready:
-                    return "Identity and baseline metadata match";
-                case TeamForgeProjectBootstrapState.SyncRequired:
-                    return string.IsNullOrWhiteSpace(TeamForgeProjectService.SyncReason)
-                        ? "Managed staging sync required"
-                        : $"Managed staging sync required · {TeamForgeProjectService.SyncReason}";
-                case TeamForgeProjectBootstrapState.ProjectUuidMismatch:
-                    return "Project UUID mismatch · never overwrite this open Project";
-                case TeamForgeProjectBootstrapState.InvitationMismatch:
-                    return "Invitation identity mismatch · download/activation blocked";
-                default:
-                    return state.ToString();
-            }
-        }
-
         private static string ShortHash(string value)
         {
             if (string.IsNullOrWhiteSpace(value))
@@ -930,26 +851,39 @@ namespace EunSung.TeamForge
             return label;
         }
 
-        private void AddTextField(VisualElement parent, string label, string initialValue, Action<string> assign)
+        private void AddTextField(VisualElement parent, string label, Func<string> getter, Action<string> assign)
         {
             var field = new TextField(label)
             {
-                value = initialValue ?? string.Empty,
+                value = getter() ?? string.Empty,
                 isDelayed = true,
             };
-            field.RegisterValueChangedCallback(evt =>
-            {
-                assign(evt.newValue ?? string.Empty);
-                SaveSettings();
-            });
-            TrackConfigurationField(parent, field);
+            BindConfigurationField(parent, field, getter, value => assign(value ?? string.Empty));
         }
 
-        private void TrackConfigurationField(VisualElement parent, VisualElement field)
+        private void BindConfigurationField<T>(VisualElement parent, BaseField<T> field, Func<T> getter, Action<T> assign)
         {
+            field.RegisterValueChangedCallback(evt => ApplyConfigurationEdit(field, getter, assign, SaveSettings, evt.newValue));
             field.style.marginBottom = 3;
             parent.Add(field);
-            _configurationFields.Add(field);
+            _configurationRefresh.Add(enabled =>
+            {
+                field.SetEnabled(enabled);
+                if (!enabled) field.SetValueWithoutNotify(getter());
+            });
+        }
+
+        // A delayed edit can arrive after a Host or connection begins even if
+        // the previous refresh left the control enabled.
+        internal static void ApplyConfigurationEdit<T>(
+            BaseField<T> field, Func<T> getter, Action<T> assign, Action save, T value)
+        {
+            if (TeamForgeHomeWindow.CanEditConnectionConfiguration())
+            {
+                assign(value);
+                save();
+            }
+            field.SetValueWithoutNotify(getter());
         }
 
         private static void AddRowButton(VisualElement row, Button button)

@@ -4,20 +4,20 @@
 
 - For owner-requested AI work, credit public `Eun-si123 <267835237+Eun-si123@users.noreply.github.com>` as author **and** a freely named `... Agent` through `Co-authored-by: Name Agent <ai-assisted@users.noreply.github.com>`. Only the final `Agent` word is fixed. Independent human contributors retain their own identities.
 - Never leak private names, emails, phone numbers, or secrets. Give at most three non-sensitive formatting warnings; correct any actual privacy exposure **before** publishing, regardless of warning count. Set repository-local identity and verify the published author, committer, and trailers. Do not rewrite protected/shared history.
-- Full identity, warnings, connector limitations, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
-**Cross-agent and external contributor identity:** Do not impersonate the owner when contributing for another person. Independently linked GitHub contributors may choose their own public Git author identity; a no-reply address is recommended. Unlinked agent identities and owner-attributed commits must use GitHub no-reply. Co-author identity trailers must be no-reply; ask for a contributor-safe trailer rather than publishing a private email. The `Commit identity privacy` check audits all PR commits before merge; the required `Dependency Review` job additionally enforces this on TeamForge. Agents must fix flagged PR commit history on their own unmerged branch, not force-push shared `main`.
+- Commit identity, PR provenance, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
+**Cross-agent and external contributor identity:** Never impersonate the owner. Independently linked contributors choose their own public identity (no-reply recommended); unlinked agents, owner-attributed commits and co-author trailers require no-reply. Fix flagged commits on your unmerged branch, never shared `main`. See `docs/AGENT_COMMIT_IDENTITY.md`; Commit identity privacy and Dependency Review enforce attribution.
 
 ## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
 
-- The repository owner `Eun-si123` (GitHub user ID `267835237`) is an explicit `User` bypass actor, mode `pull_request`, for the **Require external review** ruleset (ID `23691928`). When the owner explicitly requests a PR merge, `reviewDecision: REVIEW_REQUIRED` or `mergeStateStatus: BLOCKED` **by itself is not grounds to stop or repeatedly request an extra reviewer/approval**. Previous owner-requested squash merges #324, #325 and #326 succeeded through GitHub.
+- Owner `Eun-si123` (ID `267835237`) is a `User` bypass actor (`pull_request`) for **Require external review** (ruleset `23691928`). On an explicit owner merge request, `REVIEW_REQUIRED` or `BLOCKED` alone is not grounds to stop or repeatedly request approval.
 - The separate **Protect main** ruleset (ID `20962478`) has **no bypass actor** and requires CI statuses, including server, peer, launcher, and Dependency Review. Before merging, re-read current PR head SHA, mergeability, branch freshness, failing/pending CI, and current rules. Wait for required tests, do not disable any protections, and use a normal GitHub merge with an expected PR head SHA. If the API refuses, report the *actual* blocker rather than assuming review is required.
-- An owner's **explicit instruction to merge** is authorization for that merge and its **existing** `main`-push CI side effects. The pre-existing GitHub Pages workflow can redeploy the existing TeamForge website on `main` pushes; mention this succinctly, **do not obstruct an otherwise valid owner-requested merge by repeatedly asking for the same consent**. This is **not** general permission to create a new site, publish new releases, expose private data, modify billing, or perform unrelated deployments.
+- An **explicit owner merge request** authorizes that merge and existing `main`-push CI (including Pages redeployment; mention it, don't re-ask). It **does not** authorize a new site, new releases, private-data exposure, billing changes or unrelated deployments.
 - This is a checked repository-specific rule, not a blanket GitHub policy. Reverify GitHub rulesets if settings change. Keep normal code review, tests and risk assessment in place.
 
-**Agent discovery, overlap preflight, independent PR checklist and inspection receipts:** see `docs/AGENT_OPERATIONS.md` (supplementary to this file; no autonomous coding service).
+**Agent discovery, overlap preflight, independent PR checklist and receipts:** `docs/AGENT_OPERATIONS.md` (supplementary; no autonomous coding service).
 
 
-**Read only the specialist guide(s) required for the current task**; do not preload the entire documentation tree. This is a router, not a second policy manual.
+**Read only the specialist guide(s) required for the current task**; do not preload the entire documentation tree. Shared skills: `docs/SHARED_SKILLS.md`.
 
 ## Quick start
 
@@ -28,9 +28,9 @@
 
 Default mutation loop: **read → decide → write → verify → report**. For substantial changes, perform the bounded blindspot pass described in the relevant specialist guide.
 
-**Interruption-safe work:** On substantial, multi-step tasks, maintain a small, shareable checkpoint before risky work and at meaningful milestones—not only at the end or when a token limit seems near. Record the exact branch/HEAD, saved versus uncommitted changes, tests actually run, blockers and the next safe step. A new agent must verify live state and resume rather than duplicate work. See `docs/AGENT_GOVERNANCE.md`; keep public checkpoints secret-free.
+**Interruption-safe work:** For substantial tasks, record secret-free branch/HEAD, saved/unsaved changes, tests, blockers and next step before risky work and at milestones. Reverify on resume; `docs/AGENT_GOVERNANCE.md`.
 
-**Optional perspective scan:** Once the requested outcome is delivered, or at a useful milestone, an agent may *offer* a wider look at nearby product/UX, implementation, testing and operations blind spots. Ask before spending additional time/tokens unless the user already opted in; never block the core task, ask by rote, or treat this as permission for unrelated edits. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
+**Optional perspective scan:** Offer useful bounded wider review at a milestone or after delivery. Ask before extra time/tokens unless opted in; never block delivery or infer edit permission. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
 
 ## Route the task before editing
 
@@ -65,8 +65,10 @@ Before meaningful GitHub metadata writes, read `docs/AGENT_GOVERNANCE.md`. Befor
 - **Preserve history and validation.** Do not rewrite historical evidence, game tests, or turn missing physical evidence into a PASS.
 - **Involve the user just in time.** Request only consequential choices or hands-on checks that automation cannot honestly replace; keep progressing on safe independent work.
 
+
 ## Validation routing
 
+- Live source drift: `npm run status:live`
 - Changed-path advice: `npm run classify:change -- <paths...>`
 - Scenario plan (not evidence): `npm run testlab -- plan <scenario>`
 - Engineering / documentation / workflow checks: `npm run validate:engineering`, `npm run validate:docs`, `npm run validate:workflows`
@@ -74,7 +76,7 @@ Before meaningful GitHub metadata writes, read `docs/AGENT_GOVERNANCE.md`. Befor
 - Source validation: `npm run validate`; server/peer checks: relevant tests or `npm test`
 - Unity/release/field: use environment-specific tests; `npm run validate:release` requires a staged tree. Physical two-PC results stay separate.
 
-For read-only issue/work selection, use `npm run agent:queue -- plan` and inspect a candidate with `npm run agent:queue -- check --issue N`; these commands never grant an exclusive lease.
+Read-only work selection: `npm run agent:queue -- plan` and `npm run agent:queue -- check --issue N`; neither grants an exclusive lease.
 
 ## Completion report
 
@@ -86,3 +88,12 @@ State changed files and intended outcome, checks actually run, checks not run, r
 - Validate untrusted data at each trust boundary and carry validated values/types internally; avoid repeating equivalent null/format checks. Revalidate changed state, permissions, and new trust boundaries where needed.
 - Preserve concrete security, integrity, concurrency, network, lifecycle, recovery, and resource-limit safeguards. Use `try/catch` where handling, cleanup, translation, or diagnostics add value; never silently swallow failures.
 - Choose focused tests proportional to regression risk. Never remove meaningful guards, failure tests, or quality gates just to shorten code.
+
+## Instruction consistency
+
+<!-- standards:begin -->
+When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
+If `.agents/check_standards.py` fails, do not edit `.agents/standards-lock.json` or managed standards files to make it pass. Restore them by re-syncing the pinned central revision or reverting the change, then report what failed and how it was recovered.
+
+LLMs, including you and other agents, can err. Verify consequential claims with independent evidence, not confidence or consensus; correct and recheck mistakes. For substantial work, check overlooked assumptions, risks and waste (including CI); act within scope.
+<!-- standards:end -->

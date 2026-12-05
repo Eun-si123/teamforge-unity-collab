@@ -36,6 +36,24 @@ class ComponentEvidenceTests(unittest.TestCase):
     def test_matching_editor_and_peer_pass(self):
         self.verify()
 
+    def test_primary_requires_editor_and_relay_automatic_reconnect_evidence(self):
+        def verify_required():
+            MODULE.verify(self.xml, self.root, "a" * 40, require_automatic_reconnect=True)
+
+        self.verify()  # Existing nonprimary evidence is accepted.
+        with self.assertRaises(ValueError):
+            verify_required()  # A passing NUnit case alone is not enough.
+        self.write("relay-interrupted.json", {"closed": True})
+        self.write("relay-released.json", {"released": True, "blockedAttempts": 1})
+        with self.assertRaises(ValueError):
+            verify_required()
+        self.write("result.json", {**self.editor, "automaticReconnect": True})
+        verify_required()
+        for blocked in (0, True, "1"):
+            self.write("relay-released.json", {"released": True, "blockedAttempts": blocked})
+            with self.assertRaises(ValueError):
+                verify_required()
+
     def test_skipped_missing_duplicate_and_unsafe_nunit_fail(self):
         for xml in ['<test-run total="0" failed="0" inconclusive="0" />',
                     f'<test-run total="1" failed="0" inconclusive="0">{self.case.replace("Passed", "Skipped")}</test-run>',

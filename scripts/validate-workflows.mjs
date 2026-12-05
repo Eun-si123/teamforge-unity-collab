@@ -75,13 +75,31 @@ export function assertCacheAccessPolicy(source, relativePath) {
   }
 }
 
-// Explicit security-reviewed exception: no PR code execution, minimal token
-// permissions, and both detection config/ignores sourced from trusted base.
-// Any future edit requires fresh review and a deliberate digest update.
-export function assertReviewedGitleaksWorkflow(source) {
-  const approvedSha256 = "fc012adbb2136baff823b25b8d755284991dd94c0a0d5f2dbfa78a2c1fb5efd7";
-  assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), approvedSha256,
-    "Gitleaks pull_request_target workflow changed; security review and digest update required.");
+// Immutable trusted scanner, exact revision resolver and workflow routing.
+// Review any future change to these three sources as one trust boundary.
+const gitleaksObserverSource = await readFile(join(root, "scripts/pr-gitleaks-observer.mjs"), "utf8");
+const gitleaksTargetSource = await readFile(join(root, "scripts/pr-gitleaks-target.mjs"), "utf8");
+export function assertReviewedGitleaksWorkflow(workflow, observer = gitleaksObserverSource, target = gitleaksTargetSource) {
+  for (const [source, digest] of [
+    [workflow, "dd699800e1d4296249908acec007904f24b8c5ed557bfe494c72c28187bb7280"],
+    [observer, "d8fc9a8a7111585f98f392f8a39d5932a7e0c782bd37ce6ef4726f2428083099"],
+    [target, "9f453567e3f9e9614e3bcf6a9326c7a7a78b47acc8c2b456790be6822416cd3c"],
+  ]) {
+    assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), digest,
+      "Gitleaks observer workflow or controller changed; security review and digest update required.");
+  }
+}
+
+// Reviewed write-token workflow_run exception: trusted default-branch
+// controller, fixed GitHub API endpoints, no PR checkout or artifact execution.
+export function assertReviewedUnityRetryWorkflow(workflow, controller) {
+  for (const [source, digest] of [
+    [workflow, "674a85c7a6c69c82cb4b21a8cd0dfb4bb3f7ee66c316c4171df5d0f9910ba74f"],
+    [controller, "7f1c61b5ce238224f7b7aae5d8f079c26a13092b20554b81fe2f55d377f77ee3"],
+  ]) {
+    assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), digest,
+      "Unity license retry workflow or controller changed; security review and digest update required.");
+  }
 }
 
 for (const name of workflowNames) {
@@ -101,22 +119,29 @@ for (const name of workflowNames) {
     .split(/\r?\n/u)
     .map((line) => line.replace(/#.*$/u, ""))
     .some((line) => /\bpull_request_target\b/u.test(line));
+  if (relativePath === ".github/workflows/gitleaks.yml") {
+    assertReviewedGitleaksWorkflow(text);
+  }
   if (unsafeTrigger) {
-    if (relativePath === ".github/workflows/gitleaks.yml") {
-      assertReviewedGitleaksWorkflow(text);
-    } else {
-      // Reviewed exception: read-only metadata inspection, trusted base checkout only.
-      assert.equal(relativePath, ".github/workflows/commit-identity-privacy.yml",
-        `${relativePath} must not use pull_request_target without an explicit security review and validator update.`);
-      assert.match(text, /^  contents: read$/mu);
-      assert.match(text, /^  pull-requests: read$/mu);
-      assert.match(text, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u,
-        "Identity audit must checkout a trusted base-branch commit, not PR code.");
-      assert.match(text, /persist-credentials: false/u);
-      assert.doesNotMatch(text, /github\.event\.pull_request\.head\.(?:sha|ref)/u,
-        "Identity audit must never checkout attacker-controlled PR code.");
-      assert.match(text, /node scripts\/check-commit-identity\.mjs/u);
-    }
+    // Reviewed exception: read-only metadata inspection, trusted base checkout only.
+    assert.equal(relativePath, ".github/workflows/commit-identity-privacy.yml",
+      `${relativePath} must not use pull_request_target without an explicit security review and validator update.`);
+    assert.match(text, /^  contents: read$/mu);
+    assert.match(text, /^  pull-requests: read$/mu);
+    assert.match(text, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u,
+      "Identity audit must checkout a trusted base-branch commit, not PR code.");
+    assert.match(text, /persist-credentials: false/u);
+    assert.doesNotMatch(text, /github\.event\.pull_request\.head\.(?:sha|ref)/u,
+      "Identity audit must never checkout attacker-controlled PR code.");
+    assert.match(text, /node scripts\/check-commit-identity\.mjs/u);
+  }
+
+  if (/^  workflow_run:\s*$/mu.test(eventSection) && /^\s+actions:\s*write\s*$/mu.test(text)) {
+    assert.equal(relativePath, ".github/workflows/unity-license-retry.yml",
+      "Privileged workflow_run requires explicit security review.");
+  }
+  if (relativePath === ".github/workflows/unity-license-retry.yml") {
+    assertReviewedUnityRetryWorkflow(text, await readFile(join(root, "scripts/unity-license-retry.py"), "utf8"));
   }
 
   for (const match of text.matchAll(/^(?: {4}| {8})uses:\s*([^\s#]+)(?:\s+#.*)?$/gmu)) {

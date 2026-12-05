@@ -6,7 +6,11 @@ import {
   createTransferSourceError,
   MAXIMUM_SOURCE_RETRY_AFTER_MILLISECONDS,
 } from "./transfer-source.mjs";
-import { LEGACY_TRANSFER_DEFAULTS } from "./policy-profile.mjs";
+import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
+
+// Keep the largest supported pacing allowance at its existing ceiling. A
+// locally configured higher Seed concurrency must pair with smaller chunks.
+const MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT = MAXIMUM_CHUNK_SIZE * LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests;
 
 const TRANSIENT_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_NETWORK_CODES = new Set([
@@ -29,10 +33,12 @@ function normalizeEndpoint(value) {
   return url;
 }
 
-async function readBounded(response, maximumBytes) {
+async function readBounded(response, maximumBytes, { signal, onProgress } = {}) {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maximumBytes) {
-    await response.body?.cancel().catch(() => {});
+    // A remote stream's cancel promise can stall forever. Do not make
+    // rejecting an oversized response depend on cancellation completing.
+    void response.body?.cancel().catch(() => {});
     fail("peer_response_too_large", `Peer response exceeds ${maximumBytes} bytes.`);
   }
   if (!response.body) {
@@ -40,13 +46,33 @@ async function readBounded(response, maximumBytes) {
   }
   const chunks = [];
   let total = 0;
-  for await (const chunk of response.body) {
-    total += chunk.length;
-    if (total > maximumBytes) {
-      await response.body.cancel().catch(() => {});
-      fail("peer_response_too_large", `Peer response exceeds ${maximumBytes} bytes.`);
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) throw interruptedRequestError();
+      if (done) {
+        complete = true;
+        break;
+      }
+      if (value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maximumBytes) {
+        fail("peer_response_too_large", `Peer response exceeds ${maximumBytes} bytes.`);
+      }
+      chunks.push(Buffer.from(value));
+      onProgress?.();
     }
-    chunks.push(Buffer.from(chunk));
+  } finally {
+    // Unlike the async iterator, an explicit reader can be released without
+    // awaiting the peer-controlled cancellation acknowledgement.
+    signal?.removeEventListener("abort", cancel);
+    if (!complete && !signal?.aborted) cancel();
+    reader.releaseLock();
   }
   return Buffer.concat(chunks, total);
 }
@@ -90,6 +116,14 @@ function responseErrorCode(bytes) {
   }
 }
 
+function interruptedRequestError() {
+  // Keep cancellation/deadlines independent of fetch implementations that
+  // ignore AbortSignal. Never echo an endpoint, path or transfer token.
+  const error = new Error("Direct peer request interrupted.");
+  error.name = "AbortError";
+  return error;
+}
+
 function networkCode(error) {
   for (const value of [error?.code, error?.cause?.code]) {
     if (typeof value === "string" && /^[A-Z0-9_]{1,64}$/u.test(value)) {
@@ -100,6 +134,8 @@ function networkCode(error) {
 }
 
 export class DirectTransferClient {
+  #expectedSeedConcurrency;
+
   constructor({
     endpoint,
     transferToken,
@@ -109,6 +145,7 @@ export class DirectTransferClient {
     timeoutMilliseconds = LEGACY_TRANSFER_DEFAULTS.timeoutMilliseconds,
     maxJsonBytes = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes,
     maxChunkBytes = LEGACY_TRANSFER_DEFAULTS.maxChunkBytes,
+    expectedSeedConcurrency = LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests,
     fetchImplementation = globalThis.fetch,
   }) {
     if (typeof fetchImplementation !== "function") {
@@ -120,7 +157,9 @@ export class DirectTransferClient {
         !UUID_PATTERN.test(projectUuid ?? "") || !SHA256_PATTERN.test(manifestHash ?? "") ||
         !Number.isInteger(timeoutMilliseconds) || timeoutMilliseconds < 100 || timeoutMilliseconds > 300_000 ||
         !Number.isSafeInteger(maxJsonBytes) || maxJsonBytes < 1 || maxJsonBytes > 16_777_216 ||
-        !Number.isSafeInteger(maxChunkBytes) || maxChunkBytes < 1 || maxChunkBytes > MAXIMUM_CHUNK_SIZE) {
+        !Number.isSafeInteger(maxChunkBytes) || maxChunkBytes < 1 || maxChunkBytes > MAXIMUM_CHUNK_SIZE ||
+        !Number.isInteger(expectedSeedConcurrency) || expectedSeedConcurrency < 1 || expectedSeedConcurrency > 256 ||
+        maxChunkBytes * expectedSeedConcurrency > MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT) {
       fail("invalid_peer_configuration", "Direct transfer peer configuration is invalid.");
     }
     this.endpoint = normalizeEndpoint(endpoint);
@@ -131,27 +170,51 @@ export class DirectTransferClient {
     this.timeoutMilliseconds = timeoutMilliseconds;
     this.maxJsonBytes = maxJsonBytes;
     this.maxChunkBytes = maxChunkBytes;
+    this.#expectedSeedConcurrency = expectedSeedConcurrency;
     this.fetchImplementation = fetchImplementation;
     assertProjectTransferSource(this);
   }
 
-  async #request(suffix, maximumBytes, signal = undefined) {
+  async #request(suffix, maximumBytes, signal = undefined, chunkBytes = undefined) {
     const controller = new AbortController();
     let timedOut = false;
+    // A transport adapter or streaming body can ignore AbortSignal. Settle
+    // the caller independently, without awaiting an uncooperative peer.
+    let rejectInterruption;
+    const interrupted = new Promise((_, reject) => {
+      rejectInterruption = () => reject(interruptedRequestError());
+    });
     const timeout = () => {
       timedOut = true;
       controller.abort();
+      rejectInterruption();
     };
-    const cancelled = () => controller.abort();
+    const cancelled = () => {
+      controller.abort();
+      rejectInterruption();
+    };
     const timer = setTimeout(timeout, this.timeoutMilliseconds);
-    if (signal?.aborted) cancelled();
+    // A Seed shares its pacing budget among admitted requests. Allow a
+    // signed chunk enough total time at the minimum rate for the locally
+    // configured Seed concurrency. Valid headers and nonempty reads renew the
+    // idle timeout, and the peer cannot extend the total.
+    const pacingAllowance = chunkBytes === undefined ? 0 : Math.ceil(
+      chunkBytes * this.#expectedSeedConcurrency * 1_000 / MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND,
+    );
+    const totalTimer = pacingAllowance > 0 ? setTimeout(timeout, this.timeoutMilliseconds + pacingAllowance) : null;
+    const renewProgress = () => {
+      if (!controller.signal.aborted) timer.refresh();
+    };
+    // Do not start a request when cancellation was already requested.
+    if (signal?.aborted) controller.abort();
     else signal?.addEventListener?.("abort", cancelled, { once: true });
     try {
+      if (controller.signal.aborted) throw interruptedRequestError();
       // URL serializes an origin-only endpoint with a trailing slash. Strip it
       // before appending a route so a root-mounted peer receives /descriptor,
       // not //descriptor (which its exact-path router rejects).
       const endpointBase = this.endpoint.toString().replace(/\/+$/u, "");
-      const response = await this.fetchImplementation(`${endpointBase}${suffix}`, {
+      const response = await Promise.race([this.fetchImplementation(`${endpointBase}${suffix}`, {
         method: "GET",
         headers: {
           authorization: `Bearer ${this.transferToken}`,
@@ -161,13 +224,18 @@ export class DirectTransferClient {
         },
         redirect: "error",
         signal: controller.signal,
-      });
+      }), interrupted]);
       if (!response.ok) {
-        const body = await readBounded(response, Math.min(65_536, maximumBytes)).catch((error) => {
+        const body = await Promise.race([readBounded(response, Math.min(65_536, maximumBytes), {
+          signal: controller.signal,
+        }).catch((error) => {
           // Cancellation and deadlines must reach the request's abort classifier.
           if (error?.name === "AbortError") throw error;
+          // HTTP status still owns the user-visible failure, but a rejected
+          // body must not retain an unbounded transfer socket.
+          controller.abort();
           return Buffer.alloc(0);
-        });
+        }), interrupted]);
         const retryable = TRANSIENT_HTTP_STATUS.has(response.status);
         const retryAfterMilliseconds = parseRetryAfter(response);
         const serverErrorCode = responseErrorCode(body);
@@ -190,8 +258,17 @@ export class DirectTransferClient {
           },
         );
       }
-      return { response, bytes: await readBounded(response, maximumBytes) };
+      const tracksProgress = chunkBytes !== undefined && hasMediaType(response, "application/octet-stream");
+      if (tracksProgress) renewProgress();
+      return {
+        response,
+        bytes: await Promise.race([readBounded(response, maximumBytes, {
+          signal: controller.signal,
+          onProgress: tracksProgress ? renewProgress : undefined,
+        }), interrupted]),
+      };
     } catch (error) {
+      if (error?.code === "peer_response_too_large") controller.abort();
       if (error?.name === "AbortError") {
         if (signal?.aborted && !timedOut) {
           throw new TeamForgePeerError("download_cancelled", "Project download was cancelled.");
@@ -223,6 +300,7 @@ export class DirectTransferClient {
       throw error;
     } finally {
       clearTimeout(timer);
+      clearTimeout(totalTimer);
       signal?.removeEventListener?.("abort", cancelled);
     }
   }
@@ -257,7 +335,7 @@ export class DirectTransferClient {
         expectedSize < 1 || expectedSize > this.maxChunkBytes) {
       fail("invalid_chunk_request", "Chunk request hash or size is invalid.");
     }
-    const { response, bytes } = await this.#request(`/chunks/${hash}`, this.maxChunkBytes, signal);
+    const { response, bytes } = await this.#request(`/chunks/${hash}`, this.maxChunkBytes, signal, expectedSize);
     if (!hasMediaType(response, "application/octet-stream")) {
       fail("peer_content_type", "Peer chunk response is not application/octet-stream.");
     }

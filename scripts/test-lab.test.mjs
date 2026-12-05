@@ -8,7 +8,80 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const runner = fileURLToPath(new URL("./test-lab.mjs", import.meta.url));
 
-function executeFixture(scenarios, command = "validate", scenarioId = "", { preload, keepLogs = false } = {}) {
+// A Test Lab runner can exit before Windows releases a terminated descendant's
+// working-directory or output handles. Node's native rmSync maxRetries does not
+// reliably retry this root-level EPERM/EBUSY, so retry those errors explicitly.
+// Persistent failures still fail the test after a bounded 6-second budget.
+const FIXTURE_TEARDOWN_OPTIONS = Object.freeze({
+  recursive: true, force: true, maxRetries: 0,
+});
+const TRANSIENT_TEARDOWN_CODES = new Set(["EPERM", "EBUSY", "ENOTEMPTY"]);
+const FIXTURE_TEARDOWN_RETRIES = 30;
+const FIXTURE_TEARDOWN_DELAY_MS = 200;
+const TEARDOWN_SLEEP_SIGNAL = new Int32Array(new SharedArrayBuffer(4));
+
+function removeFixtureRoot(root, remove = rmSync,
+  sleep = delay => Atomics.wait(TEARDOWN_SLEEP_SIGNAL, 0, 0, delay)) {
+  for (let retry = 0; ; retry += 1) {
+    try {
+      remove(root, FIXTURE_TEARDOWN_OPTIONS);
+      return;
+    } catch (error) {
+      if (!TRANSIENT_TEARDOWN_CODES.has(error?.code) || retry >= FIXTURE_TEARDOWN_RETRIES) {
+        throw error;
+      }
+      sleep(FIXTURE_TEARDOWN_DELAY_MS);
+    }
+  }
+}
+
+test("fixture cleanup retains a bounded Windows handle-release retry budget", () => {
+  const pathUnderTest = path.join(os.tmpdir(), "synthetic-testlab-cleanup-fixture");
+  let observed;
+  removeFixtureRoot(pathUnderTest, (actual, options) => {
+    assert.equal(actual, pathUnderTest);
+    observed = options;
+  });
+  assert.equal(observed.recursive, true);
+  assert.equal(observed.force, true);
+  assert.equal(observed.maxRetries, 0,
+    "Nested native retries must not multiply the bounded explicit retry budget");
+  const error = Object.assign(new Error("persistent unsafe teardown"), { code: "EPERM" });
+  assert.throws(() => removeFixtureRoot(pathUnderTest, () => { throw error; }, () => {}),
+    error, "Persistent directory teardown failures must not be concealed");
+
+  const delays = [];
+  let attempted = 0;
+  const denied = Object.assign(new Error("Windows handle still busy"), { code: "EPERM" });
+  const busy = Object.assign(new Error("Folder is in use"), { code: "EBUSY" });
+  removeFixtureRoot(pathUnderTest, () => {
+    attempted += 1;
+    if (attempted === 1) throw denied;
+    if (attempted === 2) throw busy;
+  }, delay => delays.push(delay));
+  assert.equal(attempted, 3, "A released Windows directory should eventually be removed");
+  assert.deepEqual(delays, [200, 200], "Retry delays must be bounded and explicit");
+
+  let persistentAttempts = 0;
+  const persistentDelays = [];
+  assert.throws(() => removeFixtureRoot(pathUnderTest, () => {
+    persistentAttempts += 1;
+    throw denied;
+  }, delay => persistentDelays.push(delay)), denied);
+  assert.equal(persistentAttempts, 31, "Persistent EPERM must propagate after a finite budget");
+  assert.equal(persistentDelays.length, 30);
+
+  let fatalAttempts = 0;
+  assert.throws(() => removeFixtureRoot(pathUnderTest, () => {
+    fatalAttempts += 1;
+    throw Object.assign(new Error("not transient"), { code: "EIO" });
+  }, () => assert.fail("Non-transient errors must not sleep")), { code: "EIO" });
+  assert.equal(fatalAttempts, 1);
+});
+
+function executeFixture(scenarios, command = "validate", scenarioId = "", {
+  preload, keepLogs = false, onResult, fixtureTimeoutMs = 10_000,
+} = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-"));
   try {
     mkdirSync(path.join(root, "scripts"));
@@ -22,7 +95,12 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", { prel
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
     const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...(scenarioId ? [scenarioId] : []), ...(keepLogs ? ["--keep-logs"] : [])], {
-      cwd: root, encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024,
+      cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
+    });
+    // A fixture runner can die after creating its evidence directory but
+    // before finalizing the summary. Do not hide a harness timeout as ENOENT.
+    if (result.error) throw new Error("Test Lab fixture subprocess failed before evidence could be read", {
+      cause: result.error,
     });
     const resultDir = path.join(root, "test-results", "test-lab");
     const folders = existsSync(resultDir) ? readdirSync(resultDir) : [];
@@ -31,11 +109,50 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", { prel
       : null;
     const logs = summary ? summary.steps.filter((step) => step.logFile).map((step) =>
       readFileSync(path.join(resultDir, folders[0], step.logFile), "utf8")) : [];
-    return { ...result, summary, logs };
+    const fixtureResult = { ...result, summary, logs };
+    onResult?.(fixtureResult);
+    return fixtureResult;
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeFixtureRoot(root);
   }
 }
+
+test("fixture subprocess timeout is not masked by a missing summary", () => {
+  const preload = `
+    import { mkdirSync } from 'node:fs';
+    mkdirSync('test-results/test-lab/unfinished', { recursive: true });
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+  `;
+  assert.throws(() => executeFixture({}, "validate", "", { preload, fixtureTimeoutMs: 500 }),
+    error => error.message === "Test Lab fixture subprocess failed before evidence could be read"
+      && error.cause?.code === "ETIMEDOUT");
+});
+
+test("Windows fixture cleanup waits for a recently exiting detached child cwd", {
+  skip: process.platform !== "win32",
+}, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-cwd-"));
+  try {
+    // Independent child releases its working directory after the parent
+    // returns. This does not touch another process or a real user directory.
+    const bootstrap = [
+      "const {spawn}=require('node:child_process');",
+      "const child=spawn(process.execPath,['-e','setTimeout(()=>{},1250)'],",
+      "{cwd:process.argv[1],stdio:'ignore',detached:true,windowsHide:true});",
+      "child.once('error',()=>process.exit(2));",
+      "child.once('spawn',()=>{process.stdout.write(String(child.pid));child.unref();});",
+    ].join("");
+    const launched = spawnSync(process.execPath, ["-e", bootstrap, root], {
+      encoding: "utf8", timeout: 5000, windowsHide: true,
+    });
+    assert.equal(launched.status, 0, launched.stderr);
+    assert.match(launched.stdout, /^\d+$/u, "Expected a disposable descendant PID");
+    removeFixtureRoot(root);
+    assert.equal(existsSync(root), false, "Released Windows cwd must not leave fixture files");
+  } finally {
+    if (existsSync(root)) removeFixtureRoot(root);
+  }
+});
 
 const empty = { empty: { description: "No evidence", steps: [] } };
 
@@ -112,7 +229,7 @@ test("parallel runs with identical timestamps preserve independent evidence", as
       assert.equal(summary.steps.length, 1);
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeFixtureRoot(root);
   }
 });
 
@@ -270,71 +387,118 @@ test("timeout also terminates a descendant retaining command output pipes", { sk
 });
 
 
-test("Windows timeout cleans an orphan whose parent exited with inherited output pipes", { skip: process.platform !== "win32" }, async () => {
+test("Windows timeout cleans an orphan whose parent exited with inherited output pipes", { skip: process.platform !== "win32" }, () => {
   const code = "const {spawn}=require('node:child_process');const kid=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','inherit','inherit'],windowsHide:true,detached:true});console.log('orphan-pid='+kid.pid);kid.unref();";
+  let orphanPid = null;
+  let leakedBeforeEmergencyCleanup = null;
+  let probeFailure = null;
+  let emergencyKillFailure = null;
+  const isExactNodeAlive = (pid) => {
+    const observed = spawnSync("tasklist", ["/FI", "PID eq " + pid, "/FO", "CSV", "/NH"], {
+      encoding: "utf8", timeout: 5000,
+    });
+    if (observed.error || observed.status !== 0) {
+      probeFailure = observed.error?.message ?? "tasklist status " + observed.status;
+      return null; // unknown does not count as a pass
+    }
+    return observed.stdout.split(/\r?\n/).some((line) =>
+      /^"node(?:\.exe)?","(\d+)"/i.exec(line)?.[1] === String(pid));
+  };
+  // onResult executes before fixture temp-root teardown. Observe the actual
+  // runner outcome; emergency PID-scoped cleanup never turns a leak into PASS.
   const result = executeFixture({ orphan: {
     description: "Orphan inherited stdout after parent exit",
     steps: [{ id: "orphan", kind: "command", command: process.execPath,
       args: ["-e", code], timeoutMs: 1800 }],
-  } }, "run", "orphan", { keepLogs: true });
-  assert.ok(result.summary, "No Test Lab fixture summary; exit=" + result.status +
-    " stdout=" + result.stdout + " stderr=" + result.stderr);
-  const pid = Number(result.logs[0]?.match(/orphan-pid=(\d+)/)?.[1]);
-  assert.ok(Number.isSafeInteger(pid) && pid > 0,
-    "Orphan PID missing; status=" + result.status + " summary=" + JSON.stringify(result.summary) +
-    " stdout=" + result.stdout + " stderr=" + result.stderr + " logs=" + JSON.stringify(result.logs));
-  const isAlive = () => {
-    const observed = spawnSync("tasklist", ["/FI", "PID eq " + pid, "/FO", "CSV", "/NH"], {
-      encoding: "utf8", timeout: 5000,
-    });
-    assert.equal(observed.error, undefined, "Windows tasklist must be executable");
-    assert.equal(observed.status, 0, "Tasklist failure must not be mistaken for process exit");
-    return observed.stdout.split(/\r?\n/).some((line) => {
-      const match = /^"[^"]+","(\d+)"/.exec(line);
-      return match !== null && Number(match[1]) === pid;
-    });
-  };
-  const deadline = Date.now() + 2500;
-  while (isAlive() && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const leaked = isAlive();
-  if (leaked) spawnSync("taskkill", ["/PID", String(pid), "/F"], { timeout: 5000 });
-  assert.equal(leaked, false, "Windows orphan survived parent exit; status=" + result.status +
-    " summary=" + JSON.stringify(result.summary) + " logs=" + JSON.stringify(result.logs));
-  assert.equal(result.status, 1, "Test Lab must not mark an abandoned descendant successful; " +
-    JSON.stringify(result.summary));
-  assert.equal(result.summary?.steps[0].timedOut, true);
+  } }, "run", "orphan", { keepLogs: true, onResult: (fixture) => {
+    const pid = Number(fixture.logs[0]?.match(/orphan-pid=(\d+)/)?.[1]);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    orphanPid = pid;
+    const deadline = Date.now() + 2500;
+    let alive = isExactNodeAlive(pid);
+    while (alive === true && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      alive = isExactNodeAlive(pid);
+    }
+    leakedBeforeEmergencyCleanup = alive;
+    if (alive !== true) return;
+    const killed = spawnSync("taskkill", ["/PID", String(pid), "/F"], { timeout: 5000 });
+    if (killed.error || killed.status !== 0)
+      emergencyKillFailure = killed.error?.message ?? "taskkill status " + killed.status;
+  } });
+  assert.ok(result.summary, "No fixture summary: " + result.stderr);
+  assert.ok(Number.isSafeInteger(orphanPid) && orphanPid > 0,
+    "Orphan PID missing; stdout=" + result.stdout + " stderr=" + result.stderr);
+  assert.equal(probeFailure, null, "Windows PID liveness unknown: " + probeFailure);
+  assert.equal(emergencyKillFailure, null, "Windows emergency cleanup failed: " + emergencyKillFailure);
+  assert.equal(leakedBeforeEmergencyCleanup, false,
+    "Windows orphan survived the runner timeout (emergency cleanup is not a PASS)");
+  assert.equal(result.status, 1, "Test Lab must not mark abandoned descendants successful");
+  assert.equal(result.summary.steps[0].timedOut, true);
   assert.doesNotMatch(result.logs[0], /cleanup could not be verified/);
 });
 
+test("fixture observer receives summary before teardown", () => {
+  let observed = false;
+  const result = executeFixture({ simple: {
+    description: "Safe no-op",
+    steps: [{ id: "noop", kind: "command", command: process.execPath,
+      args: ["-e", "process.exit(0)"] }],
+  } }, "run", "simple", { onResult: (evidence) => {
+    observed = true;
+    assert.equal(evidence.status, 0);
+    assert.equal(evidence.summary?.status, "passed");
+  } });
+  assert.equal(result.status, 0);
+  assert.equal(observed, true);
+});
 
 test("Windows hung CIM helper is bounded and taskkill fallback marks timeout evidence", { skip: process.platform !== "win32" }, () => {
   // Only the isolated runner fixture intercepts PowerShell; the real host is
   // untouched. Simulate a CIM helper that never exits and verify the CLI
   // still completes with failed evidence rather than waiting indefinitely.
+  // The synthetic children self-exit after the outer harness deadline, only
+  // as an orphan guard if this regression fails before stopping them.
   const preload = [
     "import childProcess from 'node:child_process';",
     "import { syncBuiltinESMExports } from 'node:module';",
     "const realSpawn = childProcess.spawn;",
-    "childProcess.spawn = (command, args, options) =>",
-    "  command === 'powershell.exe' ? realSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options) :",
-    "  realSpawn(command, args, options);",
+    "let fixturePid;",
+    "childProcess.spawn = (command, args, options) => {",
+    "  if (command === 'powershell.exe') return realSpawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 24_000)'], options);",
+    "  if (command === 'taskkill') {",
+    "    if (!fixturePid || args.join(' ') !== '/PID ' + fixturePid + ' /T /F') throw new Error('Unexpected taskkill fixture target');",
+    "    const child = realSpawn(command, args, options);",
+    "    process.stderr.write('TESTLAB_FIXTURE_TASKKILL_DISPATCHED\\n');",
+    "    return child;",
+    "  }",
+    "  const child = realSpawn(command, args, options);",
+    "  if (command === process.execPath && args[1]?.includes('bounded-helper-test')) fixturePid = child.pid;",
+    "  return child;",
+    "};",
     "syncBuiltinESMExports();",
   ].join("\n");
   const scenarios = { hung: {
     description: "Hung Windows cleanup helper",
     steps: [{ id: "hang", kind: "command", command: process.execPath,
-      args: ["-e", "console.log('bounded-helper-test');setInterval(()=>{},1000)"], timeoutMs: 240 }],
+      args: ["-e", "console.log('bounded-helper-test');setTimeout(()=>process.exit(0),24_000)"], timeoutMs: 240 }],
   } };
-  const started = Date.now();
-  const result = executeFixture(scenarios, "run", "hung", { preload, keepLogs: true });
-  const elapsed = Date.now() - started;
+  // The 8 s CIM deadline can be followed by a separately bounded 8 s
+  // fallback; the 10 s step cleanup grace is not the runner's exit deadline.
+  // Measure CLI completion, not independent fixture-directory teardown.
+  const started = performance.now();
+  let elapsed;
+  const result = executeFixture(scenarios, "run", "hung", {
+    preload, keepLogs: true, fixtureTimeoutMs: 22_000,
+    onResult: () => { elapsed = performance.now() - started; },
+  });
   assert.equal(result.status, 1, "Test Lab must record a failing timeout; " + result.stderr + result.stdout);
   assert.equal(result.summary?.status, "failed");
   assert.equal(result.summary?.steps[0].timedOut, true);
   assert.match(result.logs[0], /Windows process-tree cleanup could not be verified/);
-  assert.ok(elapsed < 9600, "Hung Windows CIM helper must not prevent runner shutdown");
+  assert.equal((result.stderr.match(/^TESTLAB_FIXTURE_TASKKILL_DISPATCHED\r?$/gm) ?? []).length, 1,
+    "Test Lab must dispatch one taskkill fallback for its owned fixture PID");
+  assert.ok(elapsed < 20_000, "Hung Windows CIM helper must not prevent runner shutdown");
 });
 
 test("POSIX runner interruption kills its detached command group and skips later steps", { skip: process.platform === "win32" }, async () => {
@@ -417,6 +581,28 @@ test("POSIX runner interruption kills its detached command group and skips later
     if (runnerProcess?.exitCode === null) {
       runnerProcess.kill("SIGKILL");
     }
-    rmSync(root, { recursive: true, force: true });
+    removeFixtureRoot(root);
   }
+});
+
+test("timeout followed by interrupt uses a single cleanup deadline", {skip:process.platform==="win32"}, () => {
+  // Inject an interrupt immediately after the real timeout callback returns,
+  // before the real child's close event is delivered. No wall-clock race.
+  const preload = [
+    "const schedule = globalThis.setTimeout;",
+    "globalThis.setTimeout = (fn, delay, ...args) => {",
+    "  if (delay === 2000) console.log('fixture-cleanup-timer');",
+    "  if (delay === 137) return schedule((...values)=>{fn(...values);process.emit('SIGINT');}, delay, ...args);",
+    "  return schedule(fn, delay, ...args);",
+    "};",
+  ].join("\n");
+  const result = executeFixture({ race: {description:"Timeout then interrupt",steps:[
+    {id:"hang",kind:"command",command:process.execPath,args:["-e","setInterval(()=>{},1000)"],timeoutMs:137},
+    {id:"after",kind:"command",command:process.execPath,args:["-e","process.exit(0)"]},
+  ]}}, "run","race",{preload});
+  assert.equal(result.status,1,result.stderr);
+  assert.equal(result.summary?.steps[0].timedOut,true);
+  assert.equal(result.summary?.steps[0].interruptedSignal,"SIGINT");
+  assert.equal(result.summary?.steps[1].status,"not-run");
+  assert.equal((result.stdout.match(/fixture-cleanup-timer/g)||[]).length,1);
 });

@@ -22,7 +22,6 @@ The server does **not** own:
 - Project Manifest/File/Chunk payload storage;
 - Project payload relay;
 - Unity filesystem activation;
-- durable session persistence or restart recovery;
 - automatic Internet discovery/NAT traversal/relay.
 
 Project payload bytes move directly between Project Peer processes.
@@ -54,12 +53,30 @@ The packaged Host flow keeps the local bind address separate from the concrete G
 
 A non-loopback listener requires authentication according to current policy. The shared access-code model is intended for a trusted team/LAN/VPN environment, not an untrusted public-Internet identity system.
 
+## Docker Compose (legacy in-memory Coordinator)
+
+Compose requires a nonempty `TEAMFORGE_AUTH_TOKEN` in the operator's environment or private local environment file. Do not commit or share that file. The published port defaults to IPv4 loopback (`127.0.0.1:5080`); the container itself listens on its internal network. Set `TEAMFORGE_PUBLISH_HOST` to the intended LAN interface only when authenticated LAN access is required. The port can be overridden with `TEAMFORGE_PORT`.
+
+Run `docker compose up --build` from the server directory after configuring the access code. If building the image directly, use `docker build -f server/Dockerfile .` from the repository root so the required Project Peer modules are available. The Dockerfile-specific allowlist excludes local environment files and dependency installs. The default Compose service is read-only, drops Linux capabilities and disables privilege escalation; its existing image runs as the non-root node user. Direct source execution on loopback remains available for deliberate unauthenticated local development.
+
+This Compose profile is memory-resident. It does not enable Collider admission or durable Session storage. Those features require separately reviewed writable database mounts, an existing managed Project store and correct permissions. Do not use this profile to claim durable restart recovery. Treat resolved Compose configuration and container environment inspection as credential-bearing; do not share their output.
+
+### Optional Compose storage for M4
+
+For M4 durable Sessions without experimental Collider/primitive capabilities, combine the two Compose files. Set `TEAMFORGE_DURABLE_STATE_DIR` to an **existing private writable directory** on local disk and `TEAMFORGE_MANAGED_PROJECT_DIR` to the **existing approved managed Project store**. Use absolute host paths. The container's non-root `node` user needs write access to the state directory (including SQLite's journal/WAL files) and only read/search access to the Project store. The overlay will not create missing host directories or grant permissions.
+
+```sh
+docker compose -f compose.yaml -f compose.durable.yaml up --build
+```
+
+Set the access code just as for the default service. The image still runs non-root, with a read-only root filesystem and loopback publication by default. The Project store is mounted read-only and is not approved or created by starting the service. Keep the same private state directory and approved store for a restart, and never open one database from two running Coordinators. The overlay does not enable experimental features or migrate a database from a different feature profile. To stop and return to in-memory operation, bring down the durable configuration before starting the base service; this does not delete the host database. See [M4 Coordinator restart recovery](#m4-coordinator-restart-recovery).
+
+
 ## Authority / state boundary
 
-- Session authority and Project Coordinator registries are currently memory-resident.
+- Session authority and Project Coordinator registries are memory-resident during operation. Opt-in M4 recovery stores committed Session state and its signed Project publication record in SQLite.
 - The Session Authority core owns collaboration transitions; the socket host should execute effects rather than duplicate authority rules.
 - The Project Coordinator carries signed metadata and coordination state, not Project payload bytes.
-- Server restart persistence and durable old-session recovery are separate future capabilities.
 
 ## Networking boundary
 
@@ -130,6 +147,110 @@ recover those commits until M4. Current Unity/package/field evidence is in
 While a Project retains an M1 ledger, publishing a different baseline is refused
 with `component_checkpoint_required` and existing shared edits remain available.
 An explicit Project checkpoint/refresh transition belongs to M5.
+
+## M2 shared Collider add and remove
+
+Set `TEAMFORGE_COMPONENT_STRUCTURE_SYNC=1` alongside the property setting and
+managed store above. In each Editor, enable **Enable shared add/remove** in
+**Collider Collaboration** before connecting. Editors need the structure
+capability and must join the Scene before acquiring edit authority. A clean
+signed Scene can initially contain zero Colliders.
+
+When joining an existing structure Session for the first time, open the clean
+signed Scene before connecting. The Editor records its saved source before the
+Hierarchy snapshot applies and verifies that the saved files still match when
+you join Collider collaboration.
+
+Select and lock a GameObject, then choose **Add shared BoxCollider** or **Add
+shared SphereCollider**. The server commits the structure change and each joined
+Editor applies it. Use the shared Component list to remove the intended Collider.
+Each addition gets its own identity, including multiple Colliders of the same
+type on one GameObject. Save the Scene to retain the local objects across reopen.
+TeamForge stores the mapping to their local saved IDs in the project's Library.
+
+Use **Undo my shared edit / Redo my shared edit** for conditional own changes.
+If a newer edit prevents compensation or acceptance is unconfirmed, review the
+status and recovery inbox after synchronizing again. To delete an owning
+GameObject through Hierarchy collaboration, remove its shared Colliders first.
+Unity can refuse an exact removal when a local Component requires that Collider.
+The Editor reports the conflict and preserves local state for reconciliation.
+
+## M3 shared Cube and Sphere
+
+Set `TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC=1` alongside both Collider settings and
+the managed signed Project store. In each participating Editor, enable
+**Enable shared Cube and Sphere** in **Collider Collaboration** before
+connecting. This path uses the Built-in Render Pipeline and a saved Scene
+outside Prefab Mode. Editors that participate in Hierarchy or Transform
+collaboration must negotiate the shared primitive capability on this server.
+
+Join Collider collaboration in the active Scene and choose **GameObject →
+TeamForge → Create Shared Cube** or **Create Shared Sphere**. When the Coordinator
+accepts the operation, each Editor applies the built-in Mesh and Renderer and
+the exact shared BoxCollider or SphereCollider. Use the usual GameObject lock
+to move the object or edit its Collider. A late join or reconnect reads the same
+shape and current Collider catalog. Save the Scene to retain the local objects
+across reopen.
+
+Lock a shared primitive and use **GameObject → TeamForge → Delete Selected Shared
+Primitive** to remove its GameObject and shared Colliders in one revision. A subtree with shared
+Colliders on ordinary GameObjects still requires those Colliders to be removed
+first. The catalog also supports removing an individual Collider without
+deleting the visual object. Shared primitive templates use Unity's built-in
+references. Current verification and package status are in [STATUS](../docs/STATUS.md).
+
+## M4 Coordinator restart recovery
+
+Set `TEAMFORGE_DURABLE_SESSION_DB` to an absolute path on the Coordinator's
+local disk and set `TEAMFORGE_COMPONENT_PROJECT_ROOT` to the approved managed
+Project store. Use one running Coordinator per database. Enable the desired
+Collider and primitive capabilities before the first Session and keep them
+enabled when reopening their saved state.
+
+Approve the signed Project from the normal Host flow, then join its Session
+with compatible Editors. Reconnect after approval if the Editor opened before
+the managed publication was ready. Shared writes store their current state
+and operation result in one SQLite transaction before the Coordinator reports
+acceptance. The configured database and Project store are needed to reopen the
+same Session after stopping or restarting the Coordinator.
+
+Every restart assigns a fresh authority epoch. Editors join again and acquire
+fresh GameObject locks. The shared Hierarchy, Transforms, Collider values and
+logical identities resume from the last committed checkpoint. Save the Scene
+in Unity to persist its local native state. Use Collider Collaboration to review
+unconfirmed values before resubmitting them. A storage failure closes editing
+connections and preserves the previous recoverable checkpoint. The Coordinator
+reports incompatible or corrupted state before listening.
+
+Open **Window → TeamForge → Session Recovery** to review a preserved local
+Transform alongside the confirmed pose for its exact GameObject. Restore the
+shared pose for that target, acquire its current TeamForge lock, and resubmit
+the reviewed local pose. A changed shared revision requires another review.
+The Project Library retains the intent until its desired pose is confirmed or
+you explicitly discard it.
+
+The **Hierarchy names** section in **Session Recovery** can also preserve an
+unconfirmed rename of an existing shared GameObject. Compare the local name
+with the current shared name, restore the shared name on that object, then
+acquire its current lock and resubmit the reviewed name. This workflow needs
+support negotiated by both the Coordinator and Editor in a durable Session.
+The archive is local to the exact signed Project and durable Session lineage.
+
+The same window can preserve a pending move of an existing shared GameObject
+to a different parent in the same saved Scene. Review the saved destination,
+sibling position and local pose alongside the current shared placement. Restore
+the shared placement on the exact object, acquire its current lock and resubmit
+the reviewed move once both sides negotiate reparent recovery. A missing or
+replaced parent, a competing lock or a changed shared revision requires further
+review. Save the Scene to keep the resulting native placement on disk.
+
+When the Coordinator and Editor negotiate sibling order recovery, **Session
+Recovery** can retain a single unconfirmed move among the roots of a saved
+Scene or the children of one shared parent. Compare the saved and shared
+order, restore shared order if needed, acquire the moved object's current
+lock and explicitly resubmit. The operation preserves local poses. If the
+shared group changed since capture, the saved order remains available for
+manual review.
 
 ## Disconnected WP6 Component identity experiment
 

@@ -43,10 +43,21 @@ namespace EunSung.TeamForge
         private static int _queuedMainThreadActions;
         private static int _mainThreadQueueOverflowed;
         private static bool _resumeAfterAssemblyReloadPending;
+        // In-memory Host-only route. Never assign this to Settings.ServerAddress:
+        // that persisted/advertised URL belongs to signed Guest Invites.
+        private static string _ownedHostControlAddress = string.Empty;
+        private static string _ownedHostAdvertisedAddress = string.Empty;
+        private static string _ownedHostListenHost = string.Empty;
+        private static string _ownedHostProjectId = string.Empty;
+        private static string _ownedHostSessionId = string.Empty;
+        private static string _ownedHostRealtimePath = string.Empty;
         // Explicit Test Lab-only opt-in. Never persisted or carried across assembly reload.
         private static bool _componentPreviewOptInForTestLab;
         private static bool _componentPreviewOffered;
         private static bool _componentPropertyOffered;
+        private static bool _componentStructureOffered;
+        private static bool _primitiveTemplateOffered;
+        private static bool _durableSessionRecoveryOffered;
         private static string _componentPreviewPendingRequestId = string.Empty;
         private static string _componentPreviewPendingSceneId = string.Empty;
         private static DateTime _componentPreviewPendingDeadlineUtc;
@@ -137,8 +148,19 @@ namespace EunSung.TeamForge
         public static bool HierarchySyncAvailable { get; private set; }
         public static bool ComponentRecoveryPreviewAvailable { get; private set; }
         public static bool ComponentPropertySyncAvailable { get; private set; }
+        public static bool ComponentStructureSyncAvailable { get; private set; }
+        public static bool PrimitiveTemplateSyncAvailable { get; private set; }
+        public static bool DurableSessionRecoveryAvailable { get; private set; }
+        public static bool HierarchyRenameRecoveryAvailable { get; private set; }
+        public static bool HierarchyReparentRecoveryAvailable { get; private set; }
+        public static bool HierarchySiblingRecoveryAvailable { get; private set; }
+        public static string AuthorityEpoch { get; private set; } = string.Empty;
+        public static string DurableSessionId { get; private set; } = string.Empty;
+        internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
         internal static string RequiredComponentSceneId { get; private set; } = string.Empty;
         public static bool ComponentPropertySyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderSync.Enabled.v1", false);
+        public static bool ComponentStructureSyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderStructureSync.Enabled.v1", false);
+        public static bool PrimitiveTemplateSyncOptIn => SessionState.GetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", false);
         public static bool ComponentRecoveryPreviewOptInForTestLab => _componentPreviewOptInForTestLab;
         public static string ComponentSourceChallengeStatus => SourceChallenge.Status;
         public static string ComponentRecoveryPreviewStatus { get; private set; } =
@@ -161,6 +183,53 @@ namespace EunSung.TeamForge
 
                 return Math.Max(0, (_nextReconnectUtc - DateTime.UtcNow).TotalSeconds);
             }
+        }
+
+        internal static bool TryUseOwnedHostControlAddress(
+            string verifiedAdvertisedAddress, string verifiedListenHost, out string error)
+        {
+            Settings.EnsureDefaults();
+            if (_editorIsShuttingDown || _connectionDesired ||
+                (State != TeamForgeConnectionState.Disconnected &&
+                 State != TeamForgeConnectionState.Faulted))
+            {
+                error = "Disconnect the current Unity collaboration before starting an owned Host.";
+                return false;
+            }
+            if (!string.Equals(Settings.ServerAddress, verifiedAdvertisedAddress, StringComparison.Ordinal) ||
+                !string.Equals(Settings.CoordinatorListenHost, verifiedListenHost, StringComparison.Ordinal))
+            {
+                error = "The owned Host network identity changed after Coordinator startup. Review and restart Host.";
+                return false;
+            }
+            if (!TeamForgeHostEndpointPolicy.TryValidateHostingPolicy(
+                    verifiedAdvertisedAddress, verifiedListenHost,
+                    Settings.EffectiveAuthenticationToken, out error) ||
+                !TeamForgeHostEndpointPolicy.TryBuildOwnedHostControlAddress(
+                    verifiedAdvertisedAddress, verifiedListenHost,
+                    out var localAddress, out error))
+            {
+                return false;
+            }
+
+            _ownedHostControlAddress = localAddress;
+            _ownedHostAdvertisedAddress = verifiedAdvertisedAddress;
+            _ownedHostListenHost = verifiedListenHost;
+            _ownedHostProjectId = Settings.ProjectId;
+            _ownedHostSessionId = Settings.SessionId;
+            _ownedHostRealtimePath = Settings.RealtimePath;
+            error = string.Empty;
+            return true;
+        }
+
+        internal static void ClearOwnedHostControlAddress()
+        {
+            _ownedHostControlAddress = string.Empty;
+            _ownedHostAdvertisedAddress = string.Empty;
+            _ownedHostListenHost = string.Empty;
+            _ownedHostProjectId = string.Empty;
+            _ownedHostSessionId = string.Empty;
+            _ownedHostRealtimePath = string.Empty;
         }
 
         public static void Connect()
@@ -196,6 +265,7 @@ namespace EunSung.TeamForge
 
         public static void Disconnect()
         {
+            if (DurableSessionRecoveryAvailable) TeamForgeHierarchyIdentityRegistry.PreserveIdentitiesUntilReconnect();
             if (State == TeamForgeConnectionState.Connected && _transport != null)
             {
                 try
@@ -209,6 +279,7 @@ namespace EunSung.TeamForge
             }
 
             _connectionDesired = false;
+            ClearOwnedHostControlAddress();
             TeamForgeConnectionSettings.ClearTestLabGuestAuthenticationOverride();
             Settings.ResumeAfterAssemblyReload = false;
             _resumeAfterAssemblyReloadPending = false;
@@ -351,10 +422,18 @@ namespace EunSung.TeamForge
                 ResolvedProfile.Connection.ConnectionTimeoutSeconds);
             _helloRequestId = Guid.NewGuid().ToString("N");
 
+            _durableSessionRecoveryOffered = true;
             _componentPreviewOffered = _componentPreviewOptInForTestLab;
             _componentPropertyOffered = ComponentPropertySyncOptIn;
-            HelloMessage hello = _componentPropertyOffered
-                ? new ComponentPropertyHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
+            _componentStructureOffered = _componentPropertyOffered && ComponentStructureSyncOptIn;
+            _primitiveTemplateOffered = _componentStructureOffered && PrimitiveTemplateSyncOptIn;
+            if (_primitiveTemplateOffered && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var primitiveError))
+            { HandleConnectionLoss(epoch, transport, primitiveError, false); return; }
+            HelloMessage hello = _primitiveTemplateOffered
+                ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
+                : _componentPropertyOffered
+                ? new ComponentPropertyHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered,
+                    supportsComponentStructureSync = _componentStructureOffered }
                 : _componentPreviewOffered ? new ComponentRecoveryPreviewHelloMessage() : new HelloMessage();
             hello.type = "hello";
             hello.protocolVersion = TeamForgeProtocol.Version;
@@ -409,11 +488,15 @@ namespace EunSung.TeamForge
                     case "component_scene_required":
                         HandleComponentSceneRequired(epoch, transport, text);
                         break;
+                    case "component_topology_changed":
                     case "component_snapshot":
+                    case "component_structure_applied":
                     case "component_property_applied":
                     case "component_property_rejected":
                     case "component_apply_report_ack":
-                        if (State != TeamForgeConnectionState.Connected || !ComponentPropertySyncAvailable)
+                        if (State != TeamForgeConnectionState.Connected || !ComponentPropertySyncAvailable ||
+                            (envelope.type == "component_structure_applied" && !ComponentStructureSyncAvailable) ||
+                            (envelope.type == "component_topology_changed" && (!PrimitiveTemplateSyncAvailable || !ComponentStructureSyncAvailable)))
                         {
                             HandleConnectionLoss(epoch, transport,
                                 "Server sent Collider data before capability negotiation.", false);
@@ -517,6 +600,14 @@ namespace EunSung.TeamForge
                 (acknowledgement.serverVersion?.Length ?? 0) > 64 ||
                 ((acknowledgement.presenceEnabled || acknowledgement.projectTransferEnabled) &&
                  acknowledgement.userId != Settings.UserId.Trim()) ||
+                (acknowledgement.durableSessionRecoveryEnabled &&
+                 (!_durableSessionRecoveryOffered || !TeamForgeDurableSessionWire.IsCanonicalUuid(acknowledgement.authorityEpoch) ||
+                  !TeamForgeDurableSessionWire.IsCanonicalUuid(acknowledgement.durableSessionId))) ||
+                (!acknowledgement.durableSessionRecoveryEnabled &&
+                 (!string.IsNullOrEmpty(acknowledgement.authorityEpoch) || !string.IsNullOrEmpty(acknowledgement.durableSessionId))) ||
+                ((acknowledgement.hierarchyRenameRecoveryEnabled || acknowledgement.hierarchyReparentRecoveryEnabled ||
+                  acknowledgement.hierarchySiblingRecoveryEnabled) &&
+                 (!acknowledgement.durableSessionRecoveryEnabled || !acknowledgement.hierarchySyncEnabled || !acknowledgement.projectTransferEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
                 (acknowledgement.hierarchySyncEnabled &&
                  (!acknowledgement.presenceEnabled || !acknowledgement.transformSyncEnabled)) ||
@@ -526,7 +617,13 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrEmpty(acknowledgement.componentPropertySceneId) &&
                  (!acknowledgement.componentPropertySyncEnabled ||
                   !TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentPropertySceneId))) ||
-                acknowledgement.componentStructureSyncEnabled ||
+                (acknowledgement.primitiveTemplateSyncEnabled &&
+                 (!_primitiveTemplateOffered || !acknowledgement.componentStructureSyncEnabled || !acknowledgement.componentPropertySyncEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.componentStructureSyncEnabled &&
+                 (!_componentStructureOffered || !acknowledgement.componentPropertySyncEnabled)) ||
+                (!string.IsNullOrEmpty(acknowledgement.componentStructureSceneId) &&
+                 (!TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentStructureSceneId) ||
+                  acknowledgement.componentStructureSceneId != acknowledgement.componentPropertySceneId)) ||
                 (acknowledgement.componentRecoveryPreviewEnabled &&
                  (!_componentPreviewOffered || !acknowledgement.hierarchySyncEnabled)))
             {
@@ -534,12 +631,23 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            TeamForgeHierarchyIdentityRegistry.AllowIdentityBinding();
+            DurableSessionRecoveryAvailable = _durableSessionRecoveryOffered && acknowledgement.durableSessionRecoveryEnabled;
+            HierarchyRenameRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchyRenameRecoveryEnabled;
+            HierarchyReparentRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchyReparentRecoveryEnabled;
+            HierarchySiblingRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchySiblingRecoveryEnabled;
+            AuthorityEpoch = DurableSessionRecoveryAvailable ? acknowledgement.authorityEpoch : string.Empty;
+            DurableSessionId = DurableSessionRecoveryAvailable ? acknowledgement.durableSessionId : string.Empty;
+            TeamForgeColliderSyncService.ObserveDurableAuthority(AuthorityEpoch, DurableSessionId);
             ConnectionId = acknowledgement.connectionId;
             ServerVersion = acknowledgement.serverVersion ?? string.Empty;
             PresenceAvailable = acknowledgement.presenceEnabled;
             TransformSyncAvailable = acknowledgement.transformSyncEnabled;
             HierarchySyncAvailable = acknowledgement.hierarchySyncEnabled;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
+            ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
+            PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
+            RequiredComponentStructureSceneId = acknowledgement.componentStructureSceneId ?? string.Empty;
             // Pin the requirement before Connected observers can auto-acquire a lock.
             RequiredComponentSceneId = acknowledgement.componentPropertySceneId ?? string.Empty;
             ComponentRecoveryPreviewAvailable = _componentPreviewOffered &&
@@ -553,6 +661,7 @@ namespace EunSung.TeamForge
             _helloRequestId = string.Empty;
             _reconnectAttempt = 0;
             LastError = string.Empty;
+            TeamForgeColliderSyncService.CaptureRetainedStructureSource();
             SetState(TeamForgeConnectionState.Connected);
             TeamForgeDiagnostics.Info($"Connected. Server {ServerVersion}, connection {ConnectionId}.");
             if (!PresenceAvailable)
@@ -587,6 +696,7 @@ namespace EunSung.TeamForge
                 return;
             }
             RequiredComponentSceneId = requirement.sceneId;
+            if (requirement.requiresStructure) RequiredComponentStructureSceneId = requirement.sceneId;
             TeamForgeAuthorityView.ObserveRevision(requirement.serverRevision);
         }
 
@@ -752,6 +862,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (DurableSessionRecoveryAvailable) TeamForgeHierarchyIdentityRegistry.PreserveIdentitiesUntilReconnect();
             _transport = null;
             ++_connectionEpoch;
             transport.Dispose();
@@ -784,23 +895,43 @@ namespace EunSung.TeamForge
         }
 
         private static void SendMessage(object message, int epoch, string operation)
+        { TrySendPreparedMessage(message, epoch, operation); }
+
+        private static bool TrySendPreparedMessage(object message, int epoch, string operation)
         {
             var transport = _transport;
-            if (transport == null || epoch != _connectionEpoch)
-            {
-                return;
-            }
-
+            if (transport == null || epoch != _connectionEpoch) return false;
+            if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
             MessagesSent += 1;
-            var json = TeamForgeProtocol.Serialize(message);
             _ = ObserveSendAsync(transport, epoch, json, operation);
-            RaiseChanged();
+            RaiseChanged(); return true;
+        }
+
+        internal static bool TryPrepareAuthorityCommand(string json, out string prepared)
+        {
+            if (TeamForgeDurableSessionWire.TryPrepare(json, DurableSessionRecoveryAvailable, AuthorityEpoch,
+                out prepared, out var error)) return true;
+            LastError = error;
+            TeamForgeDiagnostics.Warning(error);
+            return false;
         }
 
         private static void ResetComponentRecoveryPreviewState()
         {
             ComponentRecoveryPreviewAvailable = false;
+            DurableSessionRecoveryAvailable = false;
+            HierarchyRenameRecoveryAvailable = false;
+            HierarchyReparentRecoveryAvailable = false;
+            HierarchySiblingRecoveryAvailable = false;
+            AuthorityEpoch = string.Empty;
+            DurableSessionId = string.Empty;
+            _durableSessionRecoveryOffered = false;
             ComponentPropertySyncAvailable = false;
+            ComponentStructureSyncAvailable = false;
+            PrimitiveTemplateSyncAvailable = false;
+            _primitiveTemplateOffered = false;
+            RequiredComponentStructureSceneId = string.Empty;
+            _componentStructureOffered = false;
             RequiredComponentSceneId = string.Empty;
             _componentPreviewOffered = false;
             _componentPreviewPendingRequestId = string.Empty;
@@ -1197,21 +1328,31 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            SendMessage(message, _connectionEpoch, operation);
-            return true;
+            return TrySendPreparedMessage(message, _connectionEpoch, operation);
         }
 
         internal static bool SendHierarchy(object message, string operation)
         {
-            if (message == null ||
-                State != TeamForgeConnectionState.Connected ||
-                !HierarchySyncAvailable ||
-                _transport == null)
-            {
+            if (message == null || State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null)
                 return false;
-            }
+            string json;
+            if (message is HierarchyOperationMessage hierarchy)
+                json = TeamForgePrimitiveHierarchyWire.SerializeOperation(hierarchy);
+            else if (message is HierarchySeedMessage seed)
+            { if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false; }
+            else json = TeamForgeProtocol.Serialize(message);
+            return SendHierarchyJson(json, operation);
+        }
 
-            SendMessage(message, _connectionEpoch, operation);
+        internal static bool SendHierarchyJson(string json, string operation)
+        {
+            if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
+                string.IsNullOrEmpty(json) || json.Length > 1024 * 1024 ||
+                !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
+                (envelope.type != "hierarchy_operation" && envelope.type != "hierarchy_seed")) return false;
+            if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            MessagesSent += 1;
+            _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
         }
 
@@ -1225,8 +1366,39 @@ namespace EunSung.TeamForge
                 return false;
             }
             SessionState.SetBool("EunSung.TeamForge.ColliderSync.Enabled.v1", enabled);
+            if (!enabled)
+            {
+                SessionState.SetBool("EunSung.TeamForge.ColliderStructureSync.Enabled.v1", false);
+                SessionState.SetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", false);
+            }
             RaiseChanged();
             return true;
+        }
+
+        public static bool TrySetComponentStructureSyncOptIn(bool enabled, out string error)
+        {
+            error = string.Empty;
+            if (State == TeamForgeConnectionState.Connected || State == TeamForgeConnectionState.Handshaking ||
+                State == TeamForgeConnectionState.Connecting || State == TeamForgeConnectionState.Reconnecting)
+            { error = "Disconnect before changing Component lifecycle compatibility."; return false; }
+            if (enabled && !ComponentPropertySyncOptIn)
+            { error = "Enable Collider collaboration before enabling shared Component add/remove."; return false; }
+            SessionState.SetBool("EunSung.TeamForge.ColliderStructureSync.Enabled.v1", enabled);
+            if (!enabled) SessionState.SetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", false);
+            RaiseChanged(); return true;
+        }
+
+        public static bool TrySetPrimitiveTemplateSyncOptIn(bool enabled, out string error)
+        {
+            error = string.Empty;
+            if (State == TeamForgeConnectionState.Connected || State == TeamForgeConnectionState.Handshaking ||
+                State == TeamForgeConnectionState.Connecting || State == TeamForgeConnectionState.Reconnecting)
+            { error = "Disconnect before changing shared primitive compatibility."; return false; }
+            if (enabled && (!ComponentPropertySyncOptIn || !ComponentStructureSyncOptIn))
+            { error = "Enable Collider property and Component add/remove collaboration first."; return false; }
+            if (enabled && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
+            SessionState.SetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", enabled);
+            RaiseChanged(); return true;
         }
 
         // Raw JSON is assembled exclusively by the narrow Collider codec so native
@@ -1236,9 +1408,11 @@ namespace EunSung.TeamForge
             if (State != TeamForgeConnectionState.Connected || !ComponentPropertySyncAvailable ||
                 _transport == null || string.IsNullOrEmpty(json) || json.Length > 1024 * 1024 ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
-                !envelope.type.StartsWith("component_", StringComparison.Ordinal)) return false;
+                !envelope.type.StartsWith("component_", StringComparison.Ordinal) ||
+                (envelope.type == "component_structure_set" && !ComponentStructureSyncAvailable)) return false;
+            if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
             MessagesSent += 1;
-            _ = ObserveSendAsync(_transport, _connectionEpoch, json, operation);
+            _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
         }
 
@@ -1260,6 +1434,7 @@ namespace EunSung.TeamForge
         {
             _resumeAfterAssemblyReloadPending = false;
             _connectionDesired = false;
+            ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
         }
 
@@ -1325,8 +1500,29 @@ namespace EunSung.TeamForge
         {
             Settings.EnsureDefaults();
             var connectionPolicy = ResolvedProfile.Connection;
+            var targetAddress = connectionPolicy.ServerAddress;
+            if (!string.IsNullOrEmpty(_ownedHostControlAddress))
+            {
+                if (!string.Equals(Settings.ServerAddress, _ownedHostAdvertisedAddress,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(connectionPolicy.ServerAddress, _ownedHostAdvertisedAddress,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(Settings.CoordinatorListenHost, _ownedHostListenHost,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(Settings.ProjectId, _ownedHostProjectId, StringComparison.Ordinal) ||
+                    !string.Equals(Settings.SessionId, _ownedHostSessionId, StringComparison.Ordinal) ||
+                    !string.Equals(connectionPolicy.RealtimePath, _ownedHostRealtimePath,
+                        StringComparison.Ordinal))
+                {
+                    ClearOwnedHostControlAddress();
+                    attempts = Array.Empty<RealtimeConnectionAttempt>();
+                    error = "Owned Host connection identity changed. Review Host before reconnecting.";
+                    return false;
+                }
+                targetAddress = _ownedHostControlAddress;
+            }
             if (!ConnectionStrategy.TryCreateAttempts(
-                    connectionPolicy.ServerAddress,
+                    targetAddress,
                     connectionPolicy.RealtimePath,
                     Settings.EffectiveAuthenticationToken,
                     connectionPolicy.KeepAliveSeconds,
@@ -1432,9 +1628,11 @@ namespace EunSung.TeamForge
             Settings.ResumeAfterAssemblyReload =
                 _connectionDesired && ResolvedProfile.Connection.AutoReconnect &&
                 !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride &&
+                string.IsNullOrEmpty(_ownedHostControlAddress) &&
                 State != TeamForgeConnectionState.Disconnected &&
                 State != TeamForgeConnectionState.Faulted;
             Settings.SaveSettings();
+            ClearOwnedHostControlAddress();
 
             _editorIsShuttingDown = true;
             ++_connectionEpoch;
@@ -1458,6 +1656,7 @@ namespace EunSung.TeamForge
         {
             _editorIsShuttingDown = true;
             _connectionDesired = false;
+            ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
             Settings.SaveSettings();
             ++_connectionEpoch;

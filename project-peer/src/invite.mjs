@@ -10,6 +10,14 @@ import { hasMalformedNumericIpv4Host, hasUnsafeServerAddressCharacters, websocke
 // A valid signed invite must also be round-trippable through the bounded saved-file reader.
 const MAXIMUM_SAVED_INVITE_BYTES = 65_536;
 
+// Signed identities must survive both Project storage and Coordinator admission
+// without trimming, case-folding or Unicode replacement after verification.
+function canonicalIdentity(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 &&
+    value === value.trim() && value.isWellFormed() &&
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value);
+}
+
 function invitePayload(invite) {
   return [
     "teamforge-project-invite-v1",
@@ -60,10 +68,11 @@ export function validateInvite(invite) {
   }
   if (invite?.format !== "teamforge-project-invite-v1" ||
       !/^https?:$|^wss?:$/u.test(server.protocol) || server.username || server.password ||
-      server.search || server.hash || !UUID_PATTERN.test(invite.projectUuid ?? "") ||
+      server.search || server.hash ||
+      typeof invite.projectUuid !== "string" || !UUID_PATTERN.test(invite.projectUuid) ||
+      invite.projectUuid !== invite.projectUuid.toLowerCase() ||
       typeof invite.realtimePath !== "string" || invite.realtimePath.length === 0 ||
-      typeof invite.projectId !== "string" || invite.projectId.trim().length === 0 || invite.projectId.length > 128 ||
-      typeof invite.sessionId !== "string" || invite.sessionId.trim().length === 0 || invite.sessionId.length > 128 ||
+      !canonicalIdentity(invite.projectId) || !canonicalIdentity(invite.sessionId) ||
       !/^[0-9a-f]{64}$/u.test(invite.ownerKeyId ?? "") ||
       keyIdFromPublicKey(invite.ownerPublicKey) !== invite.ownerKeyId ||
       !verifyText(invite.ownerPublicKey, invitePayload(invite), invite.ownerSignature)) {

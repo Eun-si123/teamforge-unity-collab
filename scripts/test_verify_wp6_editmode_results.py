@@ -52,11 +52,12 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
             })
         ET.ElementTree(root).write(self.xml, encoding="utf-8", xml_declaration=True)
 
-    def run_check(self, path=None, directory=None, allow_empty_legacy=False):
+    def run_check(self, path=None, directory=None, allow_empty_legacy=False, required_method=None):
         return subprocess.run([
             sys.executable, str(SCRIPT), "--results", str(path or self.xml),
             "--tests-dir", str(directory or self.src),
             *(["--allow-empty-legacy"] if allow_empty_legacy else []),
+            *(["--require-method", required_method] if required_method else []),
         ], text=True, capture_output=True, timeout=5)
 
     def test_real_nunit_names_all_passed(self):
@@ -64,6 +65,21 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2 WP6 EditMode test methods", result.stdout)
+
+    def test_additional_required_method_must_execute(self):
+        method = "ExternalHostBridgeRegression"
+        required = ROOT + NAME + "." + method
+        self.set_xml()
+        self.assertIn("missing from Unity run", self.run_check(required_method=required).stderr)
+
+        cases = [*METHODS, method]
+        self.set_xml(cases, {**dict.fromkeys(METHODS, "Passed"), method: "Skipped"})
+        self.assertIn("not passed", self.run_check(required_method=required).stderr)
+
+        self.set_xml(cases)
+        result = self.run_check(required_method=required)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(required, result.stdout)
 
     def test_no_wp6_test_classes_on_older_main_is_skipped(self):
         empty = self.root / "legacy"

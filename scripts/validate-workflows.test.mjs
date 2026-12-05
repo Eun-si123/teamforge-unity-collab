@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow } from "./validate-workflows.mjs";
+import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow } from "./validate-workflows.mjs";
 
 const reviewedGitleaksWorkflow = await readFile(
   new URL("../.github/workflows/gitleaks.yml", import.meta.url), "utf8");
@@ -129,7 +129,7 @@ function assertUnityWorkflowMatrix(source) {
     assert.equal(scalar(10, "cliVersion", primary), "v0.1.69");
     assert.equal(scalar(10, "node-version"), `'${releaseContract.node.version}'`);
     assert.equal(scalar(10, "customParameters", primary), flow.parameter +
-      (flow.id === "editmode" ? " -teamforgeComponentE2E ${{ steps.clone-init.outputs.exportParameters }}" : ""));
+      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
     assert.equal(scalar(10, "projectPath", primary), "unity-project");
     assert.equal(scalar(10, "UNITY_EMAIL", primary), "${{ secrets.UNITY_EMAIL }}");
     assert.equal(scalar(10, "UNITY_PASSWORD", primary), "${{ secrets.UNITY_PASSWORD }}");
@@ -310,6 +310,19 @@ test("WP6 primary Unity EditMode jobs cannot skip fresh NUnit execution evidence
   assert.equal(unguarded.includes(name), false);
 });
 
+test("candidate identity snapshot tests execute with no credentials persisted", async () => {
+  const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const check = (source) => {
+    const job = source.split(/^  source-contract:\s*$/mu)[1]?.split(/^  server:\s*$/mu)[0];
+    assert(job, "Missing public source contract job");
+    assert.match(job, /fetch-depth: 0\r?\n          persist-credentials: false/u);
+    assert.match(job, /- name: Test candidate commit attribution snapshot binding offline\r?\n        run: node scripts\/check-commit-identity\.mjs --self-test/u);
+  };
+  check(ci);
+  assert.throws(() => check(ci.replace(
+    "run: node scripts/check-commit-identity.mjs --self-test", "run: true")));
+});
+
 test("source-contract CI executes WP6 NUnit XML validator regression fixtures", async () => {
   const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /- name: Test WP6 NUnit evidence parser and fail-closed XML fixtures\r?\n        run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results\.py/u);
@@ -319,6 +332,46 @@ test("production Collider Editor E2E requires its fixture, explicit opt-in and a
   const authority = unityWorkflow.split("  editmode:\n")[1].split("  lock-contention-e2e:\n")[0];
   assert.match(authority, /node server\/scripts\/ci-component-peer\.mjs/u);
   assert.match(authority, /customParameters: -teamforgeCiE2E -teamforgeComponentE2E /u);
-  assert.match(authority, /python3 scripts\/verify-component-e2e-results\.py/u);
+  const evidence = authority.split("      - name: Require actual production Collider Editor and peer evidence")[1]
+    .split("\n      - name:", 1)[0];
+  assert.match(evidence, /python3 scripts\/verify-component-e2e-results\.py/u);
+  assert.match(evidence, /if \[ '\$\{\{ matrix\.editor \}\}' = '6000\.3\.21f1' \]; then\s+args\+=\(--require-automatic-reconnect\)/u);
+  assert.match(evidence, /--source-sha "\$GITHUB_SHA" "\$\{args\[@\]\}"/u);
+  assert.doesNotMatch(evidence, /\n\s+(?:if|continue-on-error):/u);
   assert.match(authority, /test-results\/component-e2e\/peer\.pid/u);
+});
+
+test("Collider lifecycle requires its own actual Editor case, fixture and unskippable evidence gate", () => {
+  const authority = unityWorkflow.split("  editmode:\n")[1].split("  lock-contention-e2e:\n")[0];
+  assert.match(authority, /node server\/scripts\/ci-component-structure-peer\.mjs/u);
+  assert.match(authority, /TEAMFORGE_PRIMITIVE_E2E: '1'/u);
+  assert.match(authority, /TEAMFORGE_DURABLE_E2E: '1'/u);
+  assert.match(authority, /TEAMFORGE_DURABLE_TRANSFORM_E2E: '1'/u);
+  assert.match(authority, /TEAMFORGE_DURABLE_HIERARCHY_E2E: '1'/u);
+  assert.match(authority, /TEAMFORGE_DURABLE_REPARENT_E2E: '1'/u);
+  assert.match(authority, /TEAMFORGE_DURABLE_SIBLING_E2E: '1'/u);
+  assert.match(authority, /customParameters: [^\n]*-teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E/u);
+  const name = "      - name: Require actual production Collider lifecycle Editor and peer evidence";
+  const start = authority.indexOf(name);
+  assert(start > authority.indexOf("      - name: Run Unity EditMode tests"));
+  const step = authority.slice(start).split("\n      - name:", 1)[0];
+  assert.match(step, /python3 scripts\/verify-component-structure-e2e-results\.py/u);
+  assert.match(step, /--source-sha "\$GITHUB_SHA" --require-primitive --require-durable --require-durable-transform --require-durable-hierarchy --require-durable-reparent --require-durable-sibling/u);
+  assert.doesNotMatch(step, /\n\s+(?:if|continue-on-error):/u);
+  assert.match(authority, /test-results\/component-structure-e2e\/peer\.pid/u);
+  assert.match(authority, /test-results\/component-structure-e2e\/\*\.json/u);
+});
+
+test("source-contract CI executes Collider lifecycle evidence rejection fixtures", async () => {
+  const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(ci, /- name: Test production Collider lifecycle evidence rejection paths\r?\n        run: python3 -m unittest discover -s scripts -p test_verify_component_structure_e2e_results\.py/u);
+});
+
+const retryWorkflow = await readFile(new URL("../.github/workflows/unity-license-retry.yml", import.meta.url), "utf8");
+const retryController = await readFile(new URL("./unity-license-retry.py", import.meta.url), "utf8");
+test("privileged Unity retry binds the reviewed default-branch workflow and controller", () => {
+  assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController));
+  assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace(/\n/gu, "\r\n"), retryController));
+  assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace("github.sha", "github.event.workflow_run.head_sha"), retryController), /security review/u);
+  assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController.replace('run.get("run_attempt") == 1', 'True')), /security review/u);
 });

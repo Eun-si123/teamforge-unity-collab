@@ -8,6 +8,25 @@ For repository infrastructure, validation milestones, AI/search work, privacy mi
 
 Current implementation and release readiness are tracked separately in **[docs/STATUS.md](docs/STATUS.md)**. A changelog entry describes what changed; it is not proof that the current packaged candidate passed every field gate. Current source can also be newer than the latest immutable packaged candidate; use STATUS and `builds/README.md` for that distinction.
 
+## Unreleased source additions after immutable r10 (2026-11-18 onward)
+
+- **Audited defect fixes (#662, #670, #651, #667, #658, #652, #671, #673, #672, #648, #660, #666; source only, Node host tests):** Host Ready now requires the realtime Scene GUID to match the signed Scene `.meta`; a full durable Session store refuses only the new Session instead of disconnecting unrelated live Sessions; every Guest activation is a monotonic compare-and-swap; a failed Host startup or stop no longer drops ownership of live child processes or reports Idle over them; Editor-bound message budgets cannot exceed the Unity Editor's 1 MiB receive limit; a connection that announced an outdated signed Baseline cannot keep committing realtime edits (Unity Editors do not announce one yet); and a first Hierarchy seed keeps previously confirmed Transform state. Durable mode keeps per-connection request order behind asynchronous admission; locks and empty Scene seeds are admitted only if the resulting snapshot still fits a late joiner; activation and approved-pointer locks are released by the OS when their owner process dies (ambiguous legacy locks still stay busy); an incompatible TeamForge Package is refused before activation; and Host health stops reporting Ready after a required chunk is lost. Unity Editor, Launcher, packaged and physical two-PC checks are NOT RUN.
+
+- **Launcher Runtime file verification (#570, source only):** SHA-256 of pinned Runtime files is now computed by streaming rather than buffering entire files; the fail-closed manifest, inventory, path and trust checks remain. New exact packaged startup and Windows physical checks are NOT RUN.
+
+- **M3 shared built-in primitives (PR #569, source only):** opt-in Cube/Sphere creation/deletion, built-in Mesh/Renderer, exact Collider identities and atomic Hierarchy/Collider revisions; 3-version Editor/Node CI passed. Physical two-Editor and new package NOT RUN. r10 unchanged; release remains FIELD BLOCKED.
+
+- **Unreleased source dependency update:** server and Project Peer now use the same pinned ws 8.23.0; root and workspace lockfiles and the current source Runtime contract share the exact npm registry integrity. The upgrade includes the upstream fix for unbounded automatic Pong buffering from malicious Ping frames. This does **not** change the published r10 ZIP or its source/tag hash, and does not claim a newer packaged or physical two-Editor validation.
+
+- **Source-only WebSocket dependency patch:** server, Project Peer, workspace lockfiles and the Runtime source contract now agree on ws 8.23.1. The published r11 candidate and its hashes are unchanged.
+
+These changes are on main source, **not** in the published r10 Windows ZIP. No newer exact Windows package or two-physical-Editor field certification exists; release readiness remains **FIELD BLOCKED**. See [STATUS](docs/STATUS.md) for source/CI/field distinctions.
+
+- **M1 opt-in Collider properties** (PR #533): signed Scene admission, Server Authority, WebSocket, Box/SphereCollider trigger/center/size/radius, conditional own Undo/Redo and explicit recovery review. One real Unity Editor and Node peer passed versioned CI; simultaneous physical Editor tests remain pending.
+- **M2 opt-in Collider lifecycle** (PR #559 including late-join fix #565): add/remove exact Box/SphereCollider Components, same-type sibling identities, save/reopen/reconnect and conditional compensation. The merged PR head passed Unity/Node CI; physical two-Editor use and packaged promotion are not yet certified. Structural sync requires explicit server/Editor capability enablement and is off by default.
+
+- **Post-r10 source-only Launcher and field hardening** (PRs #543, #546, #548, #564): bound untrusted status text, refuse overwriting existing diagnostics ZIP files, normalize local Host identity in field control frames, and reject unsafe manifest file path syntax before filesystem access. These changes have CI coverage and are not retroactively present in the published r10 package.
+
 ## 0.5.1
 
 Collaboration bootstrap, networking, release-contract, recovery, path-resilience, and security stabilization around the 0.5.0 collaboration foundation.

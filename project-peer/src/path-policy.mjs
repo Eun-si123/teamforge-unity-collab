@@ -2,21 +2,31 @@ import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fail } from "./errors.mjs";
+import { isPathInsideOrEqual as isInside } from "./filesystem-safety.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_INVALID_SEGMENT_CHARACTERS = /[<>:"|?*]/u;
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const EXCLUDED_DIRECTORY_NAMES = new Set([
   "library", "temp", "logs", "obj", "usersettings", ".git", ".vs", ".idea",
   ".vscode", "build", "builds", "crash", "crashes", "memorycaptures",
   "recordings", "artifacts", "node_modules", ".secrets", "secrets",
 ]);
+// An imported Unity Asset folder can legitimately be named Library, Build,
+// Temp, etc. Only exempt these ambiguous names under Assets when Unity's
+// regular sibling folder .meta exists. Security-sensitive directories such
+// as .git, node_modules, and .secrets NEVER receive this exemption.
+const UNITY_META_ASSET_DIRECTORY_NAMES = new Set([
+  "library", "temp", "logs", "obj", "usersettings", "build", "builds",
+  "crash", "crashes", "memorycaptures", "recordings", "artifacts",
+]);
 const EXCLUDED_FILE_NAMES = new Set([
-  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json",
+  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json", "teamforgeproject.json.lock",
 ]);
 const EXCLUDED_FILE_PATTERNS = [
   /^\.env(?:\..*)?$/i,
@@ -39,11 +49,6 @@ const SCRIPT_EXTENSIONS = new Set([
   ".cs", ".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".bash", ".ps1",
   ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".asmdef", ".asmref", ".rsp",
 ]);
-
-function isInside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-}
 
 async function requireRegularFile(filePath, code, label) {
   const info = await lstat(filePath).catch((error) => {
@@ -165,11 +170,13 @@ function localPackageReferenceSegments(value) {
   return segments;
 }
 
-function shouldExclude(relativePath, isDirectory, allowLockedRuntimeDependency = false) {
+function shouldExclude(relativePath, isDirectory, allowLockedRuntimeDependency = false,
+  importedAssetDirectories = undefined) {
   const segments = relativePath.split("/");
-  if (segments.some((segment) =>
+  if (segments.some((segment, index) =>
     (EXCLUDED_DIRECTORY_NAMES.has(segment.toLowerCase()) &&
-      !(allowLockedRuntimeDependency && segment.toLowerCase() === "node_modules")) ||
+      !(allowLockedRuntimeDependency && segment.toLowerCase() === "node_modules") &&
+      !importedAssetDirectories?.has(segments.slice(0, index + 1).join("/"))) ||
       /^\.env(?:\..*)?$/iu.test(segment))) {
     return true;
   }
@@ -459,9 +466,9 @@ async function embeddedPackageRoots(projectRoot) {
   return result;
 }
 
-export async function discoverProjectContent(projectRoot) {
+async function scanProjectContent(projectRoot, expectedFiles = null) {
   const absoluteRoot = path.resolve(projectRoot);
-  const rootInfo = await lstat(absoluteRoot).catch((error) => {
+  const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
     fail("project_root_unavailable", `Project root is unavailable: ${error.message}`);
   });
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
@@ -547,6 +554,7 @@ export async function discoverProjectContent(projectRoot) {
   const discovered = new Map();
   const caseFolded = new Map();
   const visitedRoots = new Set();
+  const importedAssetDirectories = new Set();
   const lockedRuntimeDependencyPrefixes = Array.from(packageRoots.values())
     .filter((candidate) => candidate.name === "com.eunsung.teamforge")
     .flatMap((candidate) => ["server", "project-peer"].map((target) =>
@@ -559,13 +567,21 @@ export async function discoverProjectContent(projectRoot) {
 
   async function addFile(absolute, info) {
     const relative = normalizeFilesystemRelativePath(path.relative(absoluteRoot, absolute));
-    if (shouldExclude(relative, false, isLockedRuntimeDependencyPath(relative))) {
+    if (shouldExclude(relative, false, isLockedRuntimeDependencyPath(relative),
+      importedAssetDirectories)) {
       return;
     }
     if (info.size < 0n || info.size > BigInt(Number.MAX_SAFE_INTEGER)) {
       fail("source_changed", "Source file exceeds the supported manifest size.");
     }
-    await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    if (expectedFiles) {
+      const expected = expectedFiles.get(relative);
+      if (!expected || !sameSourceIdentity(expected.sourceIdentity, info)) {
+        fail("source_changed", "Transfer source changed after content discovery.");
+      }
+    } else {
+      await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    }
     const folded = relative.toLowerCase();
     const collision = caseFolded.get(folded);
     if (collision && collision !== relative) {
@@ -614,7 +630,18 @@ export async function discoverProjectContent(projectRoot) {
     const relativeRaw = path.relative(absoluteRoot, absolute);
     if (relativeRaw) {
       const relative = normalizeFilesystemRelativePath(relativeRaw);
-      if (shouldExclude(relative, info.isDirectory(), isLockedRuntimeDependencyPath(relative))) {
+      if (info.isDirectory() && relative.startsWith("Assets/") &&
+          UNITY_META_ASSET_DIRECTORY_NAMES.has(path.basename(absolute).toLowerCase())) {
+        const marker = await lstat(`${absolute}.meta`, { bigint: true }).catch(error => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (marker?.isFile() && !marker.isSymbolicLink() && marker.size > 0n) {
+          importedAssetDirectories.add(relative);
+        }
+      }
+      if (shouldExclude(relative, info.isDirectory(), isLockedRuntimeDependencyPath(relative),
+        importedAssetDirectories)) {
         return;
       }
     }
@@ -641,6 +668,14 @@ export async function discoverProjectContent(projectRoot) {
     await walk(resolved);
   }
 
+  // A folder metadata marker must itself be present in the same discovered
+  // snapshot. Its deletion or replacement cannot silently convert an omitted
+  // generated directory into a partially transferable imported Asset.
+  for (const directory of importedAssetDirectories) {
+    if (!discovered.has(`${directory}.meta`)) {
+      fail("source_changed", "Imported Unity folder metadata changed during content discovery.");
+    }
+  }
   const files = Array.from(discovered.values()).sort((left, right) =>
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   const embeddedPackages = Array.from(packageRoots.values())
@@ -661,7 +696,27 @@ export async function discoverProjectContent(projectRoot) {
       );
     }
   }
-  return { files, embeddedPackages, canonicalRoot };
+  return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
+}
+
+export function discoverProjectContent(projectRoot) {
+  return scanProjectContent(projectRoot);
+}
+
+// Reuse the exact include/exclude rules once after hashing. Identical file
+// identities already passed Owner-file checks during discovery.
+export async function assertProjectContentUnchanged(projectRoot, discovery) {
+  const expectedFiles = new Map(discovery.files.map(file => [file.path, file]));
+  const checked = await scanProjectContent(projectRoot, expectedFiles).catch(() => {
+    fail("source_changed", "Publish source changed or could not be verified after hashing. Review the saved Project again.");
+  });
+  if (path.relative(checked.canonicalRoot, discovery.canonicalRoot) !== "" ||
+      !isDeepStrictEqual(checked.rootIdentity, discovery.rootIdentity) ||
+      !isDeepStrictEqual(checked.embeddedPackages, discovery.embeddedPackages) ||
+      checked.files.length !== expectedFiles.size ||
+      checked.files.some(file => file.kind !== expectedFiles.get(file.path).kind)) {
+    fail("source_changed", "Publish source changed after hashing. Review the saved Project again.");
+  }
 }
 
 export async function discoverProjectFiles(projectRoot) {

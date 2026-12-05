@@ -12,17 +12,30 @@ import { prepareComponentPropertySnapshot, validateComponentPropertyCandidate }
 import { inspectCompleteSavedColliderObservation, seedCompleteSavedColliderTransaction }
   from "./component-collider-completeness.mjs";
 import { activateComponentPropertyRuntime, commitComponentPropertyTransaction,
-  readComponentPropertyTransaction, retireComponentPropertyTransaction }
+  readComponentPropertyTransaction, retireComponentPropertyTransaction, activateComponentStructureRuntime,
+  commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity,
+  captureColliderCheckpoint, restoreColliderCheckpoint, runtimeComponentPropertyFingerprint }
   from "./component-property-transaction.mjs";
+import { componentPropertyFingerprint } from "./component-operation-preflight.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
+import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_LEDGERS = 128;
 const SHA = /^[0-9a-f]{64}$/u;
 const GUID = /^(?!0{32}$)[0-9a-f]{32}$/u;
 const envelope = ["type", "protocolVersion", "requestId"];
+// Every M2 recovery view must also fit its largest possible structural result
+// envelope, including an old operation replayed against a newer full snapshot.
+const MAX_STRUCTURE_RESULT_OVERHEAD = Buffer.byteLength(JSON.stringify({
+  type:"component_structure_applied",operationId:"\uffff".repeat(128),userId:"\uffff".repeat(128),
+  kind:"remove_component",objectId:"\uffff".repeat(512),componentId:"\uffff".repeat(512),
+  typeName:"\uffff".repeat(256),baseRevision:Number.MAX_SAFE_INTEGER,
+  compensatesOperationId:"\uffff".repeat(128),operationRevision:Number.MAX_SAFE_INTEGER,
+  replayed:false,currentServerRevision:Number.MAX_SAFE_INTEGER,
+}));
 const identityFields = ["sceneId", "objectId", "componentId", "typeName", "propertyPath", "valueKind"];
 function canonicalValue(kind, value) {
   if (kind === "float") return typeof value === "number" ? Math.fround(value) : value;
@@ -38,10 +51,17 @@ function floatHex(value) {
 // All strings are canonical identities; numeric values use IEEE754 binary32
 // big-endian lowercase hex (negative zero is normalized to positive zero).
 export function componentSnapshotHash(snapshot) {
-  const fields = ["teamforge-collider-snapshot-v1",snapshot.source.projectUuid,
+  const fields = [snapshot.structureVersion === 1 ? "teamforge-collider-snapshot-v2" : "teamforge-collider-snapshot-v1",snapshot.source.projectUuid,
     String(snapshot.source.baselineRevision),snapshot.source.manifestHash,snapshot.source.descriptorHash,
     snapshot.source.scenePath,snapshot.source.sceneFileSha256,snapshot.source.sceneMetaSha256,
     snapshot.epoch,snapshot.sceneId,String(snapshot.serverRevision)];
+  if (snapshot.structureVersion === 1) {
+    fields.push(String(snapshot.structureRevision),"components",String(snapshot.components.length));
+    for (const row of snapshot.components) fields.push(row.sceneId,row.objectId,row.componentId,row.typeName,String(row.serverRevision));
+    fields.push("tombstones",String(snapshot.tombstones.length));
+    for (const row of snapshot.tombstones) fields.push(row.sceneId,row.objectId,row.componentId,row.typeName,String(row.serverRevision));
+    fields.push("properties",String(snapshot.properties.length));
+  }
   for (const row of snapshot.properties) {
     fields.push(row.sceneId,row.objectId,row.componentId,row.typeName,
       row.propertyPath,row.valueKind,String(row.serverRevision));
@@ -91,7 +111,9 @@ function canonicalIdentities(records) {
 }
 
 export class ComponentCollaboration {
-  constructor({ coordinator, authority, managedRoot, maximumBytes, maximumOperations }) {
+  constructor({ coordinator, authority, managedRoot, maximumBytes, maximumOperations, enableStructure = false, enablePrimitives = false }) {
+    this.enableStructure = enableStructure;
+    this.enablePrimitives = enablePrimitives;
     this.coordinator = coordinator;
     this.authority = authority;
     this.managedRoot = managedRoot;
@@ -117,6 +139,10 @@ export class ComponentCollaboration {
   context(connection, sceneId, epoch = undefined) {
     if (!connection.supportsComponentPropertySync)
       return denied("component_sync_not_negotiated", "Collider property synchronization was not negotiated.");
+    if (this.enableStructure && !connection.supportsComponentStructureSync)
+      return denied("component_structure_sync_required", "This Scene requires negotiated Component structure synchronization.");
+    if (this.enablePrimitives && !connection.supportsPrimitiveTemplateSync)
+      return denied("primitive_template_sync_required", "This Session requires primitive template synchronization.");
     const signed = inspectCurrentSignedProjectForRecoveryPreview(this.coordinator, this.authority, connection);
     if (signed.error) return signed;
     const active = this.authority.activeSession(connection);
@@ -129,27 +155,66 @@ export class ComponentCollaboration {
     return {session:active.session, state, pin:sourcePin(this.coordinator, connection)};
   }
 
-  snapshot(state, requestId = "") {
-    const view = readComponentPropertyTransaction(state.session);
+  snapshot(state, requestId = "", projectedView = null, hierarchyObjects = state.session.hierarchyObjects) {
+    const view = projectedView ?? readComponentPropertyTransaction(state.session);
     if (view.error) return view;
     for (const row of view.properties) {
-      if (!state.session.hierarchyObjects.has(JSON.stringify([state.sceneId,row.objectId])))
+      if (!hierarchyObjects.has(JSON.stringify([state.sceneId,row.objectId])))
         return denied("component_owner_missing", "An admitted Collider owner was removed. Structure recovery is required.");
     }
     const snapshotHash = componentSnapshotHash({epoch:state.epoch,sceneId:state.sceneId,
-      serverRevision:view.serverRevision,properties:view.properties,source:state.source});
+      serverRevision:view.serverRevision,properties:view.properties,source:state.source,
+      ...(view.structureVersion === 1 ? {structureVersion:1,structureRevision:view.structureRevision,components:view.components,tombstones:view.tombstones} : {})});
     const response = { type:"component_snapshot", protocolVersion:1, requestId,
       sceneId:state.sceneId, epoch:state.epoch, serverRevision:view.serverRevision,
       properties:view.properties, source:state.source, snapshotHash,
+      ...(view.structureVersion === 1 ? {structureVersion:1,structureRevision:view.structureRevision,components:view.components,tombstones:view.tombstones} : {}),
       serverCommitted:true, editorApplyVerified:false, diskSaved:false };
-    if (Buffer.byteLength(JSON.stringify({...response,requestId:"\uffff".repeat(128)})) > this.maximumBytes)
+    if (Buffer.byteLength(JSON.stringify({...response,requestId:"\uffff".repeat(128)})) +
+        (view.structureVersion === 1 ? MAX_STRUCTURE_RESULT_OVERHEAD : 0) > this.maximumBytes)
       return denied("component_snapshot_size_limit", "The Collider recovery snapshot exceeds the configured message budget.");
     return response;
   }
 
-  async join(connection, message) {
+  captureCheckpoint(session) {
+    const state = this.ledgers.get(session);
+    if (!state) return null;
+    const collider = captureColliderCheckpoint(session);
+    if (!collider) throw new Error("The admitted signed Scene is missing its active Collider ledger.");
+    return { collider, source: state.source };
+  }
+
+  async restoreCheckpoint(session, stored, pin, epoch) {
+    if (this.ledgers.size >= MAX_LEDGERS || !stored?.collider || !stored.source || !samePin(pin, stored.source))
+      throw new Error("The durable Collider source does not match the approved Project baseline.");
+    const sceneId = stored.collider.sceneId;
+    const publication = await loadStoredPublication({managedRoot:this.managedRoot,
+      projectId:pin.projectId,projectUuid:pin.projectUuid,manifestHash:pin.manifestHash,requireApproved:true});
+    const verified = await verifyWp6PublishedSceneSource({publication,expectedBaseline:pin,
+      scenePath:stored.source.scenePath,sceneGuid:sceneId,maxSceneBytes:MAX_SCENE_BYTES});
+    if (verified.scenePath !== stored.source.scenePath || verified.sceneFileSha256 !== stored.source.sceneFileSha256 ||
+        verified.sceneMetaSha256 !== stored.source.sceneMetaSha256)
+      throw new Error("The durable Collider source bytes differ from the current approved signed Scene.");
+    restoreColliderCheckpoint(session, stored.collider, propertyPolicy(), this.maximumOperations, this.enableStructure);
+    const state = {session,pin,sceneId,scenePath:verified.scenePath,epoch,sceneRequirementPending:false,
+      identities:stored.collider.identities ? canonicalIdentities(stored.collider.identities) : "",
+      results:new Map(),reports:new Map(),source:Object.freeze({...pin,scenePath:verified.scenePath,
+        sceneFileSha256:verified.sceneFileSha256,sceneMetaSha256:verified.sceneMetaSha256})};
+    const snapshot = this.snapshot(state);
+    if (snapshot.error) {
+      retireComponentPropertyTransaction(session);
+      throw new Error("The restored Collider snapshot cannot be delivered: " + snapshot.reason);
+    }
+    this.ledgers.set(session,state);
+    session.componentPropertySceneId = sceneId;
+    if (this.enableStructure) session.componentStructureSceneId = sceneId;
+    session.componentPropertyConnections = new Set();
+  }
+
+  async join(connection, message, isConnectionLive) {
     const fields = [...envelope, "sceneId", "scenePath", "sceneFileSha256", "sceneMetaSha256",
       "baseRevision", "components", "properties"];
+    if (connection.supportsDurableSessionRecovery) fields.push("authorityEpoch");
     if (!exact(message, fields) || !requestValid(message) || !GUID.test(message.sceneId ?? "") ||
         !SHA.test(message.sceneFileSha256 ?? "") || !SHA.test(message.sceneMetaSha256 ?? "") ||
         typeof message.scenePath !== "string" || message.scenePath.length > 1024)
@@ -160,6 +225,18 @@ export class ComponentCollaboration {
     if (this.pending.has(session)) return denied("component_admission_busy", "Signed Scene admission is already in progress. Retry after its result.");
     if (message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "Join must observe the current shared Session revision.");
+    if (context.state && this.enableStructure) {
+      if (context.state.scenePath !== message.scenePath ||
+          context.state.source.sceneFileSha256 !== message.sceneFileSha256 || context.state.source.sceneMetaSha256 !== message.sceneMetaSha256 ||
+          !Array.isArray(message.components) || message.components.length > 512 ||
+          !Array.isArray(message.properties) || message.properties.length > 1536)
+        return denied("component_join_source_mismatch", "Runtime recovery must retain the verified Scene source pin and bounded observation shape.");
+      const reply = this.snapshot(context.state,message.requestId);
+      if (reply.error) return reply;
+      this.joined.set(connection,context.state);
+      session.componentPropertyConnections.add(connection.connectionId);
+      return reply;
+    }
     const policy = propertyPolicy();
     const identity = prepareComponentIdentityBaseline(session, {
       sceneId:message.sceneId, baseRevision:message.baseRevision, components:message.components,
@@ -169,14 +246,14 @@ export class ComponentCollaboration {
       sceneId:message.sceneId,baseRevision:message.baseRevision,properties:message.properties,
     },policy);
     if (rawProperties.error) return rawProperties;
-    const rawComplete = inspectCompleteSavedColliderObservation(session,identity,rawProperties);
+    const rawComplete = inspectCompleteSavedColliderObservation(session,identity,rawProperties,{allowEmpty:this.enableStructure});
     if (rawComplete.error) return rawComplete;
     const properties = prepareComponentPropertySnapshot(session, identity, {
       sceneId:message.sceneId,baseRevision:message.baseRevision,
       properties:message.properties.map(row=>({...row,value:canonicalValue(row.valueKind,row.value)})),
     }, policy);
     if (properties.error) return properties;
-    const complete = inspectCompleteSavedColliderObservation(session, identity, properties);
+    const complete = inspectCompleteSavedColliderObservation(session, identity, properties,{allowEmpty:this.enableStructure});
     if (complete.error) return complete;
     if (context.state) {
       if (context.state.scenePath !== message.scenePath ||
@@ -221,12 +298,12 @@ export class ComponentCollaboration {
         return denied("component_join_source_changed", "The exact bytes read differ from the signed Scene hash.");
       const witness = inspectSerializedColliderSceneValues({
         sceneBytes:Buffer.concat(buffers,size),sceneGuid:message.sceneId,
-        identityBaseline:identity,propertySnapshot:properties,
+        identityBaseline:identity,propertySnapshot:properties,allowEmpty:this.enableStructure,
       });
       if (witness.error) return witness;
       const after = this.context(connection,message.sceneId);
       if (after.error) return after;
-      if (after.session !== session || after.state || session.revision !== initialRevision ||
+      if (!isConnectionLive() || after.session !== session || after.state || session.revision !== initialRevision ||
           !samePin(pin,after.pin))
         return denied("component_admission_changed", "Project, membership or Session revision changed during signed source verification.");
       // Other Sessions may have consumed the remaining capacity while this
@@ -234,11 +311,15 @@ export class ComponentCollaboration {
       if (this.ledgers.size >= MAX_LEDGERS)
         return denied("component_session_capacity", "The bounded Collider Session capacity is full.");
       const seeded = seedCompleteSavedColliderTransaction(
-        session,identity,properties,policy,this.maximumOperations);
+        session,identity,properties,policy,this.maximumOperations,{allowEmpty:this.enableStructure});
       if (seeded.error) return seeded;
       activateComponentPropertyRuntime(session);
+      if (this.enableStructure && !activateComponentStructureRuntime(session,witness.savedOwnerIds)) {
+        retireComponentPropertyTransaction(session);
+        return denied("component_structure_activation_failed","The verified Scene structure could not be activated.");
+      }
       const state = {session,pin,sceneId:message.sceneId,scenePath:message.scenePath,
-        sceneRequirementPending:true,epoch:randomUUID(),identities:canonicalIdentities(identity.records),results:new Map(),
+        sceneRequirementPending:true,epoch:session.durableEpoch ?? randomUUID(),identities:canonicalIdentities(identity.records),results:new Map(),
         reports:new Map(), source:Object.freeze({...pin,scenePath:source.scenePath,
           sceneFileSha256:source.sceneFileSha256,sceneMetaSha256:source.sceneMetaSha256})};
       const reply = this.snapshot(state,message.requestId);
@@ -248,8 +329,10 @@ export class ComponentCollaboration {
       }
       this.ledgers.set(session,state);
       session.componentPropertySceneId = message.sceneId;
+      if (this.enableStructure) session.componentStructureSceneId = message.sceneId;
       session.componentPropertyConnections = new Set([connection.connectionId]);
       this.joined.set(connection,state);
+      this.persistAdmission?.(connection,session);
       return reply;
     } catch (error) {
       return denied("component_signed_source_unavailable", "Signed Scene admission failed: " + String(error?.code ?? "verification_failed").slice(0,80));
@@ -287,8 +370,8 @@ export class ComponentCollaboration {
     const intent = Object.fromEntries([...identityFields,"value","baseRevision"].map(k=>[k,message[k]]));
     // Validate exact raw shape before numeric normalization, so extra vector
     // keys or an out-of-range double cannot disappear during canonicalization.
-    const invalid = validateComponentPropertyCandidate(intent);
-    const expectedInvalid = validateComponentPropertyCandidate({...intent,value:message.expectedValue});
+    const invalid = validateComponentPropertyCandidate(intent,{allowLogicalComponentId:this.enableStructure});
+    const expectedInvalid = validateComponentPropertyCandidate({...intent,value:message.expectedValue},{allowLogicalComponentId:this.enableStructure});
     if (invalid || expectedInvalid) return denied("component_operation_invalid", invalid ?? expectedInvalid);
     const rangeValid = value => {
       if (message.valueKind === "boolean") return true;
@@ -310,6 +393,10 @@ export class ComponentCollaboration {
       message.expectedRevision,message.valueKind === "vector3"
         ? [message.expectedValue.x,message.expectedValue.y,message.expectedValue.z] : message.expectedValue,
       message.compensatesOperationId]);
+    const retained = this.authority.inspectDurableOperation?.(connection, session, message.operationId,
+      this.enableStructure ? runtimeComponentPropertyFingerprint(intent, connection.userId) :
+        componentPropertyFingerprint(intent, message.operationId, connection.userId));
+    if (retained) return denied(retained.error, retained.reason);
     if (!session.operations.has(message.operationId) && message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "New edits must observe the current shared Session revision.");
     for (const id of state.results.keys()) if (!session.operations.has(id)) state.results.delete(id);
@@ -334,8 +421,11 @@ export class ComponentCollaboration {
     const projected = {...before,requestId:"\uffff".repeat(128),serverRevision:session.revision+1,
       properties:before.properties.map(row=>targetKey(row)===targetKey(message)
         ? {...row,value:message.value,serverRevision:session.revision+1} : row)};
-    if (Buffer.byteLength(JSON.stringify(projected)) > this.maximumBytes)
-      return denied("component_snapshot_size_limit", "This edit would exceed the bounded recovery snapshot budget.");
+    // Use the same complete recovery/result-envelope ceiling as structure
+    // commits. A small float/text growth must not publish a state that can
+    // subsequently neither be acknowledged nor recovered.
+    const projectedSnapshot = this.snapshot(state,"\uffff".repeat(128),projected);
+    if (projectedSnapshot.error) return projectedSnapshot;
     const result = commitComponentPropertyTransaction(session,intent,message.operationId,connection,nowUnixMs);
     if (result.error) return result;
     const current = this.snapshot(state);
@@ -343,10 +433,90 @@ export class ComponentCollaboration {
     // commit. Property sets cannot change topology or grow record count.
     const reply = {...result.applied,protocolVersion:1,requestId:message.requestId,epoch:state.epoch,
       previousValue:cloneValue(previous.value),compensatesOperationId:message.compensatesOperationId,
-      snapshotHash:current.snapshotHash,serverCommitted:true,editorApplyVerified:false,diskSaved:false,
+      snapshotHash:current.snapshotHash,
+      ...(current.structureVersion === 1 ? {structureVersion:1,structureRevision:current.structureRevision} : {}),serverCommitted:true,editorApplyVerified:false,diskSaved:false,
       replayed:result.status==="replayed"};
     state.results.set(message.operationId,{fingerprint,reply});
     return reply;
+  }
+
+  structure(connection,message,nowUnixMs) {
+    const fields = [...envelope,"operationId","epoch","sceneId","baseRevision","kind","objectId","componentId","typeName","expectedComponentRevision","compensatesOperationId"];
+    if (!this.enableStructure || !exact(message,fields) || !requestValid(message))
+      return denied("component_structure_invalid","A negotiated exact structural request is required.");
+    const context = this.requireJoined(connection,message);
+    if (context.error) return context;
+    const intent = Object.fromEntries(["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"].map(k=>[k,message[k]]));
+    const result = commitComponentStructureTransaction(context.session,intent,message.operationId,connection,nowUnixMs,
+      view=>this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
+    if (result.error) return result;
+    const snapshot = this.snapshot(context.state,message.requestId);
+    if (snapshot.error) return snapshot;
+    return {...snapshot,type:"component_structure_applied",operationId:result.applied.operationId,
+      userId:result.applied.userId,kind:result.applied.kind,objectId:result.applied.objectId,
+      componentId:result.applied.componentId,typeName:result.applied.typeName,
+      baseRevision:result.applied.baseRevision,compensatesOperationId:result.applied.compensatesOperationId,
+      operationRevision:result.applied.serverRevision,replayed:result.status==="replayed",currentServerRevision:context.session.revision};
+  }
+
+  primitiveContext(connection,message,session) {
+    if (!this.enablePrimitives || !connection.supportsPrimitiveTemplateSync)
+      return denied("primitive_template_sync_required","Primitive template synchronization was not negotiated.");
+    if (typeof message.componentEpoch !== "string" || !message.componentEpoch)
+      return denied("component_epoch_mismatch","A current Component epoch is required for primitive operations.");
+    const context = this.requireJoined(connection,{sceneId:message.sceneId.trim(),epoch:message.componentEpoch});
+    if (context.error) return context;
+    if (context.session !== session) return denied("primitive_session_mismatch","Primitive authority belongs to another Session.");
+    return context;
+  }
+
+  prepareHierarchyTopology(connection,message,session,prepared,applied,timestamp) {
+    if (message.kind === "create_object" && !isPrimitiveTemplate(message.primitiveTemplate)) {
+      return hasPrimitiveOwnerIdentity(session,message.objectId.trim())
+        ? denied("primitive_identity_reused","A retired primitive owner ID cannot be recreated as an empty object.") : null;
+    }
+    const deletesPrimitive = message.kind === "delete_object" && prepared.deletedObjectIds.some(id=>
+      isPrimitiveTemplate(session.hierarchyObjects.get(JSON.stringify([message.sceneId.trim(),id]))?.primitiveTemplate));
+    if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive) return null;
+    const context = this.primitiveContext(connection,message,session);
+    if (context.error) return context;
+    const componentId = message.kind === "create_object" ? "tf:c:" + randomUUID().replaceAll("-","") : "";
+    const plan = preparePrimitiveTopologyTransaction(session,message,prepared,connection,timestamp,componentId);
+    if (plan.error) return plan;
+    const snapshot = this.snapshot(context.state,"",plan.view,prepared.nextObjects);
+    if (snapshot.error) return snapshot;
+    const hierarchyView = hierarchySnapshotMessage({...session,hierarchyObjects:prepared.nextObjects,
+      hierarchyTombstones:prepared.nextTombstones,revision:prepared.serverRevision},"\uffff".repeat(128),Number.MAX_SAFE_INTEGER);
+    const hierarchyResult = {...applied,componentTopologyChanged:true,requestId:"\uffff".repeat(128),serverTimestampUnixMs:Number.MAX_SAFE_INTEGER};
+    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > Math.min(this.maximumBytes,this.authority.config.maxHierarchySnapshotBytes) ||
+        Buffer.byteLength(JSON.stringify(hierarchyResult)) > this.maximumBytes)
+      return denied("primitive_hierarchy_snapshot_size_limit","The complete primitive Hierarchy result/recovery view exceeds its message budget.");
+    const topology = Object.freeze({...snapshot,type:"component_topology_changed",requestId:""});
+    return Object.freeze({commit:publishHierarchy=>{
+      const result = plan.commit(publishHierarchy);
+      return result.error ? result : {topology,connectionIds:this.recipientConnectionIds(context.state)};
+    }});
+  }
+
+  replayHierarchyTopology(connection,message,session,original,timestamp) {
+    const context = this.primitiveContext(connection,message,session);
+    if (context.error) return context;
+    const snapshot = this.snapshot(context.state);
+    if (snapshot.error) return snapshot;
+    // Rehydrate only current authoritative records. Replaying a lost create ACK
+    // after a move, edit or deletion must not resurrect its old native object.
+    const sceneId = message.sceneId.trim();
+    const ids = new Set([original.objectId,...original.changedObjects.map(row=>row.objectId),...original.deletedObjectIds]);
+    const full = hierarchySnapshotMessage(session);
+    const changedObjects = full.objects.filter(row=>row.sceneId === sceneId && ids.has(row.objectId));
+    const active = new Set(changedObjects.map(row=>row.objectId));
+    const deletedObjectIds = [...ids].filter(id=>!active.has(id) &&
+      (session.hierarchyTombstones.has(JSON.stringify([sceneId,id])) || original.deletedObjectIds.includes(id) || hasPrimitiveOwnerIdentity(session,id)));
+    const hierarchy = {...original,requestId:message.requestId,serverRevision:session.revision,
+      operationRevision:original.serverRevision,changedObjects,deletedObjectIds,replayed:true,serverTimestampUnixMs:timestamp};
+    if (Buffer.byteLength(JSON.stringify({...hierarchy,requestId:"\uffff".repeat(128)})) > this.maximumBytes)
+      return denied("primitive_hierarchy_snapshot_size_limit","The current primitive replay result exceeds its message budget.");
+    return {hierarchy,topology:{...snapshot,type:"component_topology_changed",requestId:""}};
   }
 
   report(connection,message) {
@@ -372,6 +542,7 @@ export class ComponentCollaboration {
     for (const state of this.ledgers.values()) {
       retireComponentPropertyTransaction(state.session);
       delete state.session.componentPropertySceneId;
+      delete state.session.componentStructureSceneId;
       delete state.session.componentPropertyConnections;
     }
     this.ledgers.clear();
@@ -391,7 +562,8 @@ export class ComponentCollaboration {
   recipientConnectionIds(state) {
     return [...state.session.members.values()].filter(member=>{
       const connection = this.connections?.get(member.connectionId)?.state;
-      return connection && this.joined.get(connection)===state;
+      return connection && this.joined.get(connection)===state &&
+        (!this.enableStructure || connection.supportsComponentStructureSync);
     }).map(member=>member.connectionId);
   }
 }

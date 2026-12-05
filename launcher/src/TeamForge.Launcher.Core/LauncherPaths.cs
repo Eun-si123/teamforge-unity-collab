@@ -23,7 +23,13 @@ public static class LauncherPaths
             ? Directory.GetParent(Path.GetFullPath(documents))?.FullName
             : userProfile;
         var shortProfileRoot = string.IsNullOrWhiteSpace(profile) ? string.Empty : Path.GetFullPath(Path.Combine(profile, "TF"));
-        var defaultProjectsRoot = legacyProjectsRoot;
+        // Windows can resolve UserProfile even when Documents is unavailable.
+        // Use the same short profile location as the path-budget fallback, but
+        // never invent a location from the process's working directory.
+        var defaultProjectsRoot = string.IsNullOrEmpty(legacyProjectsRoot) &&
+            !string.IsNullOrWhiteSpace(profile) && Path.IsPathFullyQualified(profile)
+                ? shortProfileRoot
+                : legacyProjectsRoot;
         if (!string.IsNullOrEmpty(legacyProjectsRoot) && !Directory.Exists(legacyProjectsRoot) && !string.IsNullOrEmpty(shortProfileRoot))
         {
             var legacyBudget = UnityPathBudgetPolicy.Assess(legacyProjectsRoot, "00000000-0000-4000-8000-000000000000");

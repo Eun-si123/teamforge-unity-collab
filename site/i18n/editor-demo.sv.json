@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "sv",
   "exact": {
+    "Editor A · Cube X": "Editor A · Cube · position X",
+    "Editor B · Cube X": "Editor B · Cube · position X",
     "Skip to content": "Hoppa till innehållet",
     "/ Unity collaboration": "/ Unity-samarbete",
     "Explore": "Utforska",
@@ -176,7 +178,7 @@
   "patterns": [
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · position X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

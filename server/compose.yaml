@@ -1,15 +1,24 @@
 services:
   teamforge-server:
-    build: .
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${TEAMFORGE_PORT:-5080}:5080"
+      - target: 5080
+        published: "${TEAMFORGE_PORT:-5080}"
+        host_ip: "${TEAMFORGE_PUBLISH_HOST:-127.0.0.1}"
+        protocol: tcp
     environment:
       TEAMFORGE_HOST: 0.0.0.0
       TEAMFORGE_PORT: 5080
       TEAMFORGE_WS_PATH: ${TEAMFORGE_WS_PATH:-/ws}
       TEAMFORGE_HEALTH_PATH: ${TEAMFORGE_HEALTH_PATH:-/health}
-      TEAMFORGE_AUTH_TOKEN: ${TEAMFORGE_AUTH_TOKEN:-}
+      TEAMFORGE_AUTH_TOKEN: ${TEAMFORGE_AUTH_TOKEN:?Set a nonempty TeamForge access code before starting Compose}
       TEAMFORGE_MAX_MESSAGE_BYTES: ${TEAMFORGE_MAX_MESSAGE_BYTES:-1048576}
       TEAMFORGE_MAX_CONNECTIONS: ${TEAMFORGE_MAX_CONNECTIONS:-32}
       TEAMFORGE_RATE_LIMIT_PER_SECOND: ${TEAMFORGE_RATE_LIMIT_PER_SECOND:-60}

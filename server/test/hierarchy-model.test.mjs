@@ -121,6 +121,25 @@ test("clean hierarchy seed canonicalizes independent sibling groups without mixi
   }
 });
 
+test("first Hierarchy seed ignores expired leases and edit state in other Scenes (#671)", () => {
+  const model = session();
+  const now = 100;
+  const key = (sceneId) => JSON.stringify([sceneId, "global-missing"]);
+  const expired = { sceneId: "scene-a", expiresAtUnixMs: now };
+  model.locks = new Map([
+    [key("scene-a"), expired],
+    [key("scene-b"), { sceneId: "scene-b", expiresAtUnixMs: now + 1 }],
+  ]);
+  model.transforms = new Map([[key("scene-b"), { sceneId: "scene-b" }]]);
+  const message = seed("scene-a", 0, []);
+  assert.equal(prepareHierarchySeed(model, message, config, now).error, undefined);
+
+  expired.expiresAtUnixMs = now + 1;
+  const refused = prepareHierarchySeed(model, message, config, now);
+  assert.equal(refused.error, "hierarchy_seed_conflict");
+  assert.match(refused.reason, /locked object/);
+});
+
 test("clean hierarchy seed identifies parent cycles separately from excessive acyclic depth", () => {
   const cyclic = seed("scene-a", 0, [saved("global-a", "global-b"), saved("global-b", "global-a")]);
   assert.equal(validateHierarchySeed(cyclic, config), null);

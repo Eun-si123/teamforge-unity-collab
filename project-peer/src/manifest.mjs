@@ -12,8 +12,35 @@ import {
 } from "./constants.mjs";
 import { canonicalJson } from "./canonical-json.mjs";
 import { sha256 } from "./hash.mjs";
-import { discoverProjectContent, normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
+import {
+  assertProjectContentUnchanged, discoverProjectContent, normalizeRelativePath, sameSourceIdentity,
+} from "./path-policy.mjs";
 import { fail } from "./errors.mjs";
+
+// Keep newly published sources portable without invalidating historical
+// signed manifests. A known directory already has all its parents checked.
+function assertPortableSourceTree(files) {
+  const entries = new Map();
+  for (const file of files) {
+    let entry = file.path;
+    let directory = false;
+    while (entry) {
+      const key = entry.toLowerCase();
+      const existing = entries.get(key);
+      if (existing) {
+        if (existing.entry !== entry || existing.directory !== directory) {
+          fail("case_collision", `Project paths '${existing.entry}' and '${entry}' refer to the same name on Windows. Rename one before sharing.`);
+        }
+        break;
+      }
+      entries.set(key, { entry, directory });
+      const slash = entry.lastIndexOf("/");
+      if (slash < 0) break;
+      entry = entry.slice(0, slash);
+      directory = true;
+    }
+  }
+}
 
 function validateChunkSize(chunkSize) {
   if (!Number.isInteger(chunkSize) || chunkSize < MINIMUM_CHUNK_SIZE || chunkSize > MAXIMUM_CHUNK_SIZE) {
@@ -182,12 +209,14 @@ export async function buildManifest({
 
   const discovery = await discoverProjectContent(projectRoot);
   const canonicalRoot = discovery.canonicalRoot;
+  assertPortableSourceTree(discovery.files);
   const files = [];
   for (const file of discovery.files) {
     files.push(await hashFile(file, chunkSize, store, path.resolve(projectRoot), canonicalRoot));
   }
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   await assertEmbeddedPackageCoverage(projectRoot, files);
+  await assertProjectContentUnchanged(projectRoot, discovery);
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const totalChunks = files.reduce((sum, file) => sum + file.chunks.length, 0);
   const base = {

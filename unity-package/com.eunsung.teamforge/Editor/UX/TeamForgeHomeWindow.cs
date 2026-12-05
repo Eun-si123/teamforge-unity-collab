@@ -31,7 +31,14 @@ namespace EunSung.TeamForge
         private Button _copyGuestShareButton;
         private Button _saveProjectInviteButton;
         private Button _stopHostButton;
+        private VisualElement _checkpointPreviewCard;
+        private Button _checkpointPreviewButton;
+        private Label _checkpointPreviewSummary;
+        private ScrollView _checkpointPreviewFiles;
+        private Label _checkpointPreviewPaths;
+        private TeamForgeHostFlow.Review _displayedCheckpointReview;
         private TextField _hostAccessCodeField;
+        private readonly List<Action<bool>> _configurationRefresh = new List<Action<bool>>();
         private Button _copyHostAccessCodeButton;
         private Button _generateHostAccessCodeButton;
         private bool _editingHostAccessCode;
@@ -103,6 +110,7 @@ namespace EunSung.TeamForge
             settings.EnsureDefaults();
 
             rootVisualElement.Clear();
+            _configurationRefresh.Clear();
             rootVisualElement.style.paddingLeft = 12;
             rootVisualElement.style.paddingRight = 12;
             rootVisualElement.style.paddingTop = 10;
@@ -205,6 +213,8 @@ namespace EunSung.TeamForge
                     "선택 사항: 서명 초대와 재사용 가능한 호스트 접속 코드를 평문으로 함께 복사합니다. 경고 및 명시적 동의가 필요합니다."),
             };
             AddFlexButton(optionalShareRow, _copyGuestShareButton);
+
+            AddCheckpointPreview(scroll);
 
             _inviteCodeField = new TextField(T("TF1 session code (Unity Editor)", "TF1 세션 코드 (Unity Editor)"))
             {
@@ -394,10 +404,10 @@ namespace EunSung.TeamForge
             };
             var hostAddressError = new HelpBox(string.Empty, HelpBoxMessageType.Error);
             hostAddressError.style.display = DisplayStyle.None;
-            hostAddressField.RegisterValueChangedCallback(evt =>
+            RegisterDelayedConfigurationEdit(hostAddressField, () => settings.ServerAddress, value =>
             {
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.ServerAddress = evt.newValue ?? string.Empty;
+                settings.ServerAddress = value;
                 settings.SaveSettings();
                 if (TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out _, out var addressError))
                 {
@@ -409,11 +419,13 @@ namespace EunSung.TeamForge
                     hostAddressError.style.display = DisplayStyle.Flex;
                 }
             });
+            TrackConfigurationField(hostAddressField, () => settings.ServerAddress);
             advanced.Add(hostAddressField);
             advanced.Add(hostAddressError);
 
             void SelectHostLanAddress(string selected)
             {
+                if (!CanEditConnectionConfiguration()) return;
                 // A user can recover from a malformed manually typed Host address.
                 // When that origin is invalid, reset to the explicit default port 5080.
                 var origin = TeamForgeUriBuilder.TryValidateBaseAddress(
@@ -436,6 +448,7 @@ namespace EunSung.TeamForge
 
             var adapterPicker = new Button(() =>
             {
+                if (!CanEditConnectionConfiguration()) return;
                 var menu = new GenericMenu();
                 if (TeamForgeHostEndpointPolicy.TryDiscoverPreferredLanAddress(
                     out var automatic, out _))
@@ -472,18 +485,19 @@ namespace EunSung.TeamForge
                     "Lists this Host PC's active IPv4 adapters, including VPNs. Selection only sets the Host address; it does not prove Guest reachability. An invalid old address resets the port to 5080.",
                     "이 호스트 PC의 활성 IPv4 어댑터(VPN 포함)를 표시합니다. 선택은 호스트 주소만 변경하며 참가자 연결 가능성을 보장하지 않습니다. 이전 주소가 잘못됐다면 포트를 5080으로 초기화합니다."),
             };
+            _configurationRefresh.Add(enabled => adapterPicker.SetEnabled(enabled));
             advanced.Add(adapterPicker);
             advanced.Add(new HelpBox(T(
                 "Detected addresses belong to this Host PC. Choose the adapter reachable by Guests; VPN and virtual adapters may not be reachable from every Guest.",
                 "감지된 주소는 이 호스트 PC의 주소입니다. 참가자들이 연결할 수 있는 어댑터를 고르세요. VPN 및 가상 어댑터는 모든 참가자에게 연결되지 않을 수 있습니다."),
                 HelpBoxMessageType.Info));
-            AddDelayedTextField(advanced, T("Coordinator listen address", "Coordinator 수신 주소"), settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value,
+            AddDelayedTextField(advanced, T("Coordinator listen address", "Coordinator 수신 주소"), () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value,
                 T("0.0.0.0 accepts LAN connections and requires a Server access code. Use 127.0.0.1 only for explicit same-PC testing.", "0.0.0.0은 LAN 연결을 수신하며 서버 액세스 코드가 필요합니다. 명시적인 동일 PC 테스트에만 127.0.0.1을 사용하세요."));
-            AddDelayedTextField(advanced, "Realtime Path", settings.RealtimePath, value => settings.RealtimePath = value,
+            AddDelayedTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value,
                 T("WebSocket path used by realtime collaboration.", "실시간 협업에 사용하는 WebSocket 경로입니다."));
-            AddDelayedTextField(advanced, "Project ID", settings.ProjectId, value => settings.ProjectId = value,
+            AddDelayedTextField(advanced, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value,
                 T("Routing ID for the TeamForge Project. This is not the Project UUID identity.", "TeamForge 프로젝트의 라우팅 ID입니다. 프로젝트 UUID 정체성과는 다른 값입니다."));
-            AddDelayedTextField(advanced, "Session ID", settings.SessionId, value => settings.SessionId = value,
+            AddDelayedTextField(advanced, "Session ID", () => settings.SessionId, value => settings.SessionId = value,
                 T("Exact collaboration session to reconnect to.", "다시 연결할 정확한 협업 세션 ID입니다."));
             var token = new TextField(T("Server access code (Bearer Token)", "서버 액세스 코드 (Bearer Token)"))
             {
@@ -494,14 +508,16 @@ namespace EunSung.TeamForge
                     "Stored only in this Project's UserSettings. Join codes never include this value.",
                     "이 프로젝트의 UserSettings에만 저장됩니다. 초대 코드에는 이 값이 절대 포함되지 않습니다."),
             };
-            token.RegisterValueChangedCallback(evt =>
+            RegisterDelayedConfigurationEdit(token, () => settings.AuthenticationToken, value =>
             {
-                settings.AuthenticationToken = evt.newValue ?? string.Empty;
+                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+                settings.AuthenticationToken = value;
                 settings.SaveSettings();
                 RefreshDoctorNow();
             });
             advanced.Add(token);
             _hostAccessCodeField = token;
+            TrackConfigurationField(token, () => settings.AuthenticationToken);
             token.RegisterCallback<FocusInEvent>(_ => _editingHostAccessCode = true);
             token.RegisterCallback<FocusOutEvent>(_ => _editingHostAccessCode = false);
 
@@ -535,10 +551,10 @@ namespace EunSung.TeamForge
 
             _generateHostAccessCodeButton = new Button(() =>
             {
-                if (TeamForgeHostFlow.IsBusy || TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
+                if (!CanEditConnectionConfiguration())
                 {
-                    EditorUtility.DisplayDialog("Stop Host first",
-                        "Stop the current Host session before changing its access code.", "OK");
+                    EditorUtility.DisplayDialog("Leave collaboration first",
+                        "Stop the Host and leave the current session before changing its access code.", "OK");
                     return;
                 }
                 if (!string.IsNullOrWhiteSpace(settings.AuthenticationToken) &&
@@ -548,6 +564,7 @@ namespace EunSung.TeamForge
                 {
                     return;
                 }
+                if (!CanEditConnectionConfiguration()) return;
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
                 settings.AuthenticationToken = TeamForgeConnectionSettings.GenerateHostAccessCode();
                 settings.SaveSettings();
@@ -845,12 +862,14 @@ namespace EunSung.TeamForge
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
                                     TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
-            _joinButton.SetEnabled(!connected && !busy);
+            var configurationEnabled = CanEditConnectionConfiguration();
+            _joinButton.SetEnabled(configurationEnabled);
             if (_inviteCodeField != null)
             {
-                _inviteCodeField.SetEnabled(!connected && !busy);
+                _inviteCodeField.SetEnabled(configurationEnabled);
             }
-            _connectCurrentButton.SetEnabled(!connected && !busy && descriptor != null && !string.IsNullOrWhiteSpace(settings.SessionId));
+            _connectCurrentButton.SetEnabled(configurationEnabled && descriptor != null &&
+                !string.IsNullOrWhiteSpace(settings.SessionId));
             _copyInviteButton.SetEnabled(descriptor != null && !string.IsNullOrWhiteSpace(settings.SessionId));
             _leaveButton.SetEnabled(connected || busy || TeamForgeConnectionService.ConnectionDesired);
             _fixButton.SetEnabled(!busy);
@@ -859,6 +878,7 @@ namespace EunSung.TeamForge
             _copyGuestShareButton?.SetEnabled(TeamForgeHostFlow.CanCopySensitiveGuestShare);
             _stopHostButton?.SetEnabled(TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready &&
                                         !TeamForgeHostFlow.IsBusy);
+            RefreshCheckpointPreview();
             if (_hostAccessCodeField != null && !_editingHostAccessCode &&
                 _hostAccessCodeField.value != settings.AuthenticationToken)
             {
@@ -866,8 +886,8 @@ namespace EunSung.TeamForge
                 _hostAccessCodeField.SetValueWithoutNotify(settings.AuthenticationToken);
             }
             _copyHostAccessCodeButton?.SetEnabled(!string.IsNullOrWhiteSpace(settings.AuthenticationToken));
-            _generateHostAccessCodeButton?.SetEnabled(!TeamForgeHostFlow.IsBusy &&
-                                                       TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
+            foreach (var refresh in _configurationRefresh) refresh(configurationEnabled);
+            _generateHostAccessCodeButton?.SetEnabled(configurationEnabled);
         }
 
         // No historical Host/Guest error may appear as the current result of a new Host
@@ -886,6 +906,95 @@ namespace EunSung.TeamForge
         {
             TeamForgeHostFlow.StartCollaboration();
             Refresh();
+        }
+
+        private void AddCheckpointPreview(VisualElement parent)
+        {
+            _checkpointPreviewCard = Card(parent);
+            _checkpointPreviewCard.style.marginTop = 6;
+            _checkpointPreviewButton = new Button(() =>
+            {
+                if (TeamForgeHostFlow.CheckpointPreviewState == TeamForgeCheckpointPreviewState.Scanning)
+                    TeamForgeHostFlow.CancelCheckpointPreview();
+                else TeamForgeHostFlow.BeginCheckpointPreview();
+            })
+            {
+                tooltip = T("Compares saved files with the running Host's approved revision.",
+                    "저장된 파일을 실행 중인 호스트의 승인 리비전과 비교합니다."),
+            };
+            _checkpointPreviewCard.Add(_checkpointPreviewButton);
+            _checkpointPreviewSummary = new Label { enableRichText = false };
+            _checkpointPreviewSummary.style.whiteSpace = WhiteSpace.Normal;
+            _checkpointPreviewCard.Add(_checkpointPreviewSummary);
+
+            _checkpointPreviewFiles = new ScrollView(ScrollViewMode.Vertical);
+            _checkpointPreviewFiles.style.maxHeight = 176;
+            _checkpointPreviewPaths = new Label { enableRichText = false };
+            _checkpointPreviewPaths.style.whiteSpace = WhiteSpace.Normal;
+            _checkpointPreviewFiles.Add(_checkpointPreviewPaths);
+            _checkpointPreviewCard.Add(_checkpointPreviewFiles);
+            _displayedCheckpointReview = null;
+        }
+
+        private void RefreshCheckpointPreview()
+        {
+            if (_checkpointPreviewCard == null) return;
+            var available = TeamForgeHostFlow.HasCheckpointPreviewContext;
+            _checkpointPreviewCard.style.display = available ? DisplayStyle.Flex : DisplayStyle.None;
+            var state = TeamForgeHostFlow.CheckpointPreviewState;
+            var scanning = state == TeamForgeCheckpointPreviewState.Scanning;
+            _checkpointPreviewButton.text = scanning ? T("Cancel preview", "미리보기 취소") :
+                T("Review saved changes", "저장된 변경 검토");
+            _checkpointPreviewButton.SetEnabled(scanning || TeamForgeHostFlow.CanBeginCheckpointPreview);
+
+            var review = TeamForgeHostFlow.CheckpointPreviewResult;
+            if (review == null)
+            {
+                _checkpointPreviewSummary.text = state switch
+                {
+                    TeamForgeCheckpointPreviewState.Scanning => T("Comparing saved files…", "저장된 파일을 비교하는 중…"),
+                    TeamForgeCheckpointPreviewState.Cancelling => T("Cancelling preview…", "미리보기를 취소하는 중…"),
+                    TeamForgeCheckpointPreviewState.Cancelled => T("Preview cancelled.", "미리보기를 취소했습니다."),
+                    TeamForgeCheckpointPreviewState.Unavailable => T("This Host runtime could not start the preview.", "현재 호스트 런타임에서 미리보기를 시작하지 못했습니다."),
+                    TeamForgeCheckpointPreviewState.TimedOut => T("Preview timed out. Try again after the project finishes saving.",
+                        "미리보기 시간이 초과되었습니다. 프로젝트 저장이 끝나면 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
+                        "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
+                    _ => string.Empty,
+                };
+            }
+            else
+            {
+                var revision = TeamForgeHostFlow.BaselineRevision;
+                _checkpointPreviewSummary.text = review.reuseExistingBaseline
+                    ? T($"No saved changes since approved revision {revision}.", $"승인 리비전 {revision} 이후 저장된 변경이 없습니다.")
+                    : T($"Since approved revision {revision} · {review.added} added · {review.changed} changed · {review.deleted} deleted",
+                        $"승인 리비전 {revision} 이후 · 추가 {review.added} · 변경 {review.changed} · 삭제 {review.deleted}");
+            }
+            _checkpointPreviewSummary.style.display = string.IsNullOrEmpty(_checkpointPreviewSummary.text) ? DisplayStyle.None : DisplayStyle.Flex;
+
+            if (!ReferenceEquals(review, _displayedCheckpointReview))
+            {
+                _displayedCheckpointReview = review;
+                var lines = new List<string>();
+                if (review != null)
+                {
+                    AddCheckpointPaths(lines, T("Added", "추가"), review.addedPreview);
+                    AddCheckpointPaths(lines, T("Changed", "변경"), review.changedPreview);
+                    AddCheckpointPaths(lines, T("Deleted", "삭제"), review.deletedPreview);
+                    if (review.previewTruncated)
+                        lines.Add(T("Some paths are omitted from this preview.", "이 미리보기에서는 일부 경로가 생략됩니다."));
+                }
+                _checkpointPreviewPaths.text = string.Join("\n", lines);
+            }
+            _checkpointPreviewFiles.style.display = string.IsNullOrEmpty(_checkpointPreviewPaths.text) ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private static void AddCheckpointPaths(List<string> lines, string heading, string[] paths)
+        {
+            if (paths.Length == 0) return;
+            lines.Add(heading);
+            foreach (var path in paths) lines.Add("  " + path);
         }
 
         private void CopyProjectTransferInvite()
@@ -937,12 +1046,12 @@ namespace EunSung.TeamForge
 
         private void JoinInvite()
         {
-            if (TeamForgeConnectionService.ConnectionDesired ||
-                TeamForgeConnectionService.State == TeamForgeConnectionState.Connected)
+            if (!CanEditConnectionConfiguration())
             {
                 EditorUtility.DisplayDialog(
                     "TeamForge",
-                    T("Leave the current session before joining another one.", "다른 세션에 참가하려면 현재 세션에서 먼저 나가세요."),
+                    T("Stop the Host or leave the current session before joining another one.",
+                        "다른 세션에 참가하려면 호스트를 중지하거나 현재 세션에서 먼저 나가세요."),
                     "OK");
                 return;
             }
@@ -988,16 +1097,19 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (!EditorUtility.DisplayDialog(
+            TryBeginHomeSessionAction(
+                () => EditorUtility.DisplayDialog(
                     T("Join TeamForge Session?", "TeamForge 세션에 참가할까요?"),
                     DescribeInvite(payload),
                     T("Join", "참가"),
-                    T("Cancel", "취소")))
-            {
-                return;
-            }
+                    T("Cancel", "취소")),
+                () => JoinConfirmedCode(code));
+        }
 
-            if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error, out var failureCode))
+        private void JoinConfirmedCode(string code)
+        {
+            if (!TeamForgeQuickStartUtility.TryJoinCode(
+                    code, true, CanEditConnectionConfiguration, out var error, out var failureCode))
             {
                 ShowRecovery(failureCode, error);
                 RefreshDoctorNow();
@@ -1223,7 +1335,10 @@ namespace EunSung.TeamForge
                 $"호스트: {host}\n프로젝트: {payload.projectId}\n세션: {payload.sessionId}\nScene: {scene}\n서버: {payload.serverAddress}");
         }
 
-        private void ConnectCurrentSession()
+        private void ConnectCurrentSession() =>
+            TryBeginHomeSessionAction(null, ConnectSavedSession);
+
+        private void ConnectSavedSession()
         {
             if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(false, out var error))
             {
@@ -1447,20 +1562,70 @@ namespace EunSung.TeamForge
             row.Add(button);
         }
 
-        private static void AddDelayedTextField(
+        internal static bool CanEditConnectionConfiguration(
+            TeamForgeConnectionState connectionState, bool connectionDesired,
+            TeamForgeHostFlowState hostState, bool hostBusy) =>
+            !connectionDesired && !hostBusy &&
+            (connectionState == TeamForgeConnectionState.Disconnected || connectionState == TeamForgeConnectionState.Faulted) &&
+            (hostState == TeamForgeHostFlowState.Idle || hostState == TeamForgeHostFlowState.NeedsAction);
+
+        internal static bool CanEditConnectionConfiguration() =>
+            CanEditConnectionConfiguration(TeamForgeConnectionService.State, TeamForgeConnectionService.ConnectionDesired,
+                TeamForgeHostFlow.State, TeamForgeHostFlow.IsBusy);
+
+        internal static bool TryBeginHomeSessionAction(Func<bool> confirm, Action apply)
+        {
+            if (!CanEditConnectionConfiguration()) return false;
+            // Host and reconnect state can change while the Join confirmation is open.
+            if (confirm != null && (!confirm() || !CanEditConnectionConfiguration())) return false;
+            apply();
+            return true;
+        }
+
+        private void TrackConfigurationField(TextField field, Func<string> getter)
+        {
+            _configurationRefresh.Add(enabled =>
+            {
+                field.SetEnabled(enabled);
+                if (!enabled) field.SetValueWithoutNotify(getter() ?? string.Empty);
+            });
+        }
+
+        private static void RegisterDelayedConfigurationEdit(
+            TextField field, Func<string> savedValue, Action<string> commit)
+        {
+            field.RegisterValueChangedCallback(evt =>
+                ApplyDelayedConfigurationEdit(field, savedValue, commit, evt.newValue));
+        }
+
+        internal static void ApplyDelayedConfigurationEdit(
+            TextField field, Func<string> savedValue, Action<string> commit, string pendingValue)
+        {
+            // UI Toolkit may deliver a delayed value after the field's last
+            // enabled refresh, when Host or reconnect already owns the settings.
+            if (!CanEditConnectionConfiguration())
+            {
+                field.SetValueWithoutNotify(savedValue() ?? string.Empty);
+                return;
+            }
+            commit(pendingValue ?? string.Empty);
+        }
+
+        private void AddDelayedTextField(
             VisualElement parent,
             string label,
-            string value,
+            Func<string> getter,
             Action<string> setter,
             string tooltip)
         {
-            var field = new TextField(label) { value = value, isDelayed = true, tooltip = tooltip };
-            field.RegisterValueChangedCallback(evt =>
+            var field = new TextField(label) { value = getter(), isDelayed = true, tooltip = tooltip };
+            RegisterDelayedConfigurationEdit(field, getter, value =>
             {
                 TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                setter(evt.newValue ?? string.Empty);
+                setter(value);
                 TeamForgeConnectionService.Settings.SaveSettings();
             });
+            TrackConfigurationField(field, getter);
             parent.Add(field);
         }
 

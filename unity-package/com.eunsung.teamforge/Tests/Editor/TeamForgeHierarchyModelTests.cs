@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
@@ -16,6 +17,98 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("tf:0123456789ABCDEF0123456789abcdef"), Is.False);
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("tf:0123"), Is.False);
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("GlobalObjectId_V1-2-scene-1-0"), Is.False);
+        }
+
+        [Test]
+        public void SavedHierarchyAliasesRoundTripAsOneToOneMap()
+        {
+            WithSavedAliasFile(path =>
+            {
+                var writer = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(writer.TryLoad(), Is.True, "A missing cache is an empty writable starting point.");
+                writer.GlobalByLogical[LogicalA] = GlobalA;
+                writer.GlobalByLogical[LogicalB] = GlobalB;
+                Assert.That(writer.TryPersist(), Is.True);
+
+                var reader = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(reader.TryLoad(), Is.True);
+                Assert.That(reader.GlobalByLogical, Has.Count.EqualTo(2));
+                Assert.That(reader.LogicalByGlobal, Has.Count.EqualTo(2));
+                Assert.That(reader.GlobalByLogical[LogicalA], Is.EqualTo(GlobalA));
+                Assert.That(reader.GlobalByLogical[LogicalB], Is.EqualTo(GlobalB));
+                Assert.That(reader.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+                Assert.That(reader.LogicalByGlobal[GlobalB], Is.EqualTo(LogicalB));
+            });
+        }
+
+        [Test]
+        public void ExplicitEmptyHierarchyAliasArrayStaysValidAndWritable()
+        {
+            WithSavedAliasFile(path =>
+            {
+                File.WriteAllText(path, "{ \n  \"entries\" : [ ] }");
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(cache.TryLoad(), Is.True);
+                Assert.That(cache.GlobalByLogical, Is.Empty);
+                Assert.That(cache.LogicalByGlobal, Is.Empty);
+                Assert.That(cache.TryPersist(), Is.True);
+                Assert.That(cache.TryLoad(), Is.True, "The writer must continue to emit a valid empty array.");
+            });
+        }
+
+        [TestCase("logical")]
+        [TestCase("global")]
+        [TestCase("missing-entries")]
+        [TestCase("null-entries")]
+        [TestCase("invalid-json")]
+        [TestCase("invalid-logical-id")]
+        [TestCase("invalid-global-id")]
+        [TestCase("noncanonical-global-id")]
+        public void InvalidHierarchyAliasCacheDoesNotReplaceLiveAliasesOrSavedBytes(string defect)
+        {
+            WithSavedAliasFile(path =>
+            {
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                File.WriteAllText(path, AliasJson(AliasRow(LogicalA, GlobalA)));
+                Assert.That(cache.TryLoad(), Is.True);
+
+                var invalid = defect == "logical" ? AliasJson(AliasRow(LogicalB, GlobalA), AliasRow(LogicalB, GlobalB)) :
+                    defect == "global" ? AliasJson(AliasRow(LogicalA, GlobalB), AliasRow(LogicalB, GlobalB)) :
+                    defect == "missing-entries" ? "{}" :
+                    defect == "null-entries" ? "{\"entries\":null}" :
+                    defect == "invalid-logical-id" ? AliasJson(AliasRow("not-a-logical-id", GlobalA)) :
+                    defect == "invalid-global-id" ? AliasJson(AliasRow(LogicalA, "not-a-global-id")) :
+                    defect == "noncanonical-global-id" ? AliasJson(AliasRow(LogicalA, GlobalA),
+                        AliasRow(LogicalB, GlobalA.Replace("-41-0", "-041-0"))) : "{";
+                File.WriteAllText(path, invalid);
+                var original = File.ReadAllBytes(path);
+
+                Assert.That(cache.TryLoad(), Is.False);
+                Assert.That(cache.GlobalByLogical, Has.Count.EqualTo(1));
+                Assert.That(cache.LogicalByGlobal, Has.Count.EqualTo(1));
+                Assert.That(cache.GlobalByLogical[LogicalA], Is.EqualTo(GlobalA));
+                Assert.That(cache.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+                Assert.That(cache.CanPersist, Is.False);
+                Assert.That(cache.TryPersist(), Is.False);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            });
+        }
+
+        private const string LogicalA = "tf:0123456789abcdef0123456789abcdef";
+        private const string LogicalB = "tf:1123456789abcdef0123456789abcdef";
+        private const string GlobalA = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-41-0";
+        private const string GlobalB = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-42-0";
+
+        private static string AliasRow(string logical, string global) =>
+            "{\"logicalId\":\"" + logical + "\",\"globalObjectId\":\"" + global + "\"}";
+        private static string AliasJson(params string[] rows) => "{\"entries\":[" + string.Join(",", rows) + "]}";
+
+        private static void WithSavedAliasFile(System.Action<string> run)
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "teamforge-identity-alias-" + System.Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try { run(Path.Combine(directory, "hierarchy-ids-v1.json")); }
+            finally { Directory.Delete(directory, true); }
         }
 
         [Test]
@@ -268,6 +361,75 @@ namespace EunSung.TeamForge.Tests
                 Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(temporaryFolder);
+            }
+        }
+
+        // A characterization gate, not a claim that native DestroyImmediate
+        // fails to mark a Scene dirty. Exercise the real deletion paths with no
+        // unrelated object updates that could mask the affected Scene's state.
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void AuthoritativeDeletionPersistsFromCleanScene(bool tombstone, bool primitives)
+        {
+            var name = "__TeamForgeDeleteEvidence_" + System.Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            AssetDatabase.CreateFolder("Assets", name);
+            var path = folder + "/Affected.unity";
+            var otherPath = folder + "/Unaffected.unity";
+            var capability = typeof(TeamForgeConnectionService).GetProperty(
+                nameof(TeamForgeConnectionService.PrimitiveTemplateSyncAvailable), BindingFlags.Public | BindingFlags.Static);
+            var previousCapability = (bool)capability.GetValue(null);
+            var previousSetup = EditorSceneManager.GetSceneManagerSetup();
+            try
+            {
+                capability.GetSetMethod(true).Invoke(null, new object[] { primitives });
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var target = new GameObject("Authoritative delete fixture");
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                var sceneId = AssetDatabase.AssetPathToGUID(path);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId), Is.True);
+                var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(EditorSceneManager.SaveScene(other, otherPath), Is.True);
+                Assert.That(scene.isDirty, Is.False);
+                Assert.That(other.isDirty, Is.False);
+                object[] arguments;
+                string methodName;
+                if (tombstone)
+                {
+                    methodName = "TryApplyAuthoritativeTombstones";
+                    arguments = new object[] { new[] { new TeamForgeHierarchyTombstoneRecord
+                    {
+                        sceneId = sceneId, objectId = objectId, deletedRevision = 2, deletedByUserId = "fixture"
+                    } }, null };
+                }
+                else
+                {
+                    methodName = "ApplyRemoteAppliedMessage";
+                    arguments = new object[] { new HierarchyAppliedMessage
+                    {
+                        sceneId = sceneId, objectId = objectId, kind = "delete_object",
+                        deletedObjectIds = new[] { objectId },
+                    }, new List<TeamForgeHierarchyState>(), null };
+                }
+                var method = typeof(TeamForgeHierarchySyncService).GetMethod(methodName, BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That((bool)method.Invoke(null, arguments), Is.True, arguments[arguments.Length - 1] as string);
+                Assert.That(target == null, Is.True);
+                Assert.That(scene.isDirty, Is.True, "Authoritative deletion must participate in normal Scene save.");
+                Assert.That(other.isDirty, Is.False);
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                Assert.That(reopened.GetRootGameObjects(), Is.Empty, "Deleted object reappeared after reopening saved Scene.");
+            }
+            finally
+            {
+                capability.GetSetMethod(true).Invoke(null, new object[] { previousCapability });
+                Selection.activeObject = null;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(folder);
+                if (previousSetup.Length > 0 && System.Array.TrueForAll(previousSetup, item => !string.IsNullOrEmpty(item.path)))
+                    EditorSceneManager.RestoreSceneManagerSetup(previousSetup);
             }
         }
 

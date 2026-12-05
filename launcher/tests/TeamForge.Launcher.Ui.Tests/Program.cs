@@ -49,6 +49,7 @@ internal static class Program
             ("Launcher splash uses honest indeterminate progress", LauncherStartupTests.SplashIsIndeterminate),
             ("closing the real App splash cancels startup and retires activation", LauncherStartupTests.ClosingSplashCancelsAppStartup),
             ("real App promotion survives splash retirement and duplicate activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
+            ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
@@ -61,6 +62,7 @@ internal static class Program
             ("unloading clears and detaches the previous window", UnloadAndReattach),
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
+            ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
@@ -75,9 +77,17 @@ internal static class Program
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
+            ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),
+            ("mutating recovery actions cannot interrupt an in-flight receive", () => ShutdownTests.RecoveryActionsCannotInterruptReceive(Pump)),
+            ("commit-phase cancellation refusal never reports success", () => ShutdownTests.CommittingProjectRefusesCancellationWithoutFalseSuccess(Pump)),
             ("cancel rejection cannot echo the already-retired synthetic access code", () => ShutdownTests.CancelledControlNeverEchoesRetiredCredential(Pump)),
             ("cancel-time diagnostic cannot echo the already-retired synthetic access code", () => ShutdownTests.CancelLateDiagnosticDoesNotReopenSecretBearingUI(Pump)),
             ("old trust ACK cannot block replacement receive trust approval", () => ShutdownTests.OldTrustAckCannotBlockNewReceiveTrustChallenge(Pump)),
+            ("real publisher trust modal retires with receive and preserves approval", () => ShutdownTests.TrustModalRetirement(Pump)),
+            ("invalid publisher trust retains primary error across control and terminal outcomes", () => ShutdownTests.InvalidTrustRetainsPrimaryFailure(Pump)),
+            ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
+            ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
+            ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),
             ("failed receive redacts an opt-out synthetic access code before retiring it", () => ShutdownTests.FailedReceiveRedactsOptOutSecret(Pump)),
             ("repeated Close waits for real bridge cleanup", () => ShutdownTests.RepeatedClose(Pump)),
             ("shutdown cancels pending requests and disables new input", () => ShutdownTests.PendingRequestAndInput(Pump)),
@@ -86,6 +96,7 @@ internal static class Program
             ("late runtime verification cannot start a child after close", () => ShutdownTests.CloseDuringVerification(Pump)),
             ("close during startup health is handled without becoming ready", () => ShutdownTests.CloseDuringHealth(Pump)),
             ("healthy startup still reaches the ready UI", () => ShutdownTests.HealthyStartup(Pump)),
+            ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
             ("healthy preview publishes once and suppresses duplicate input", () => PreviewTests.Healthy(Pump)),
             ("current inspection validation publishes its recovery project", () => PreviewTests.CurrentValidation(Pump)),
@@ -104,16 +115,20 @@ internal static class Program
             ("invite replacement fences late Active validation", () => UnityLaunchTests.InviteDuringValidation(Pump)),
             ("close cancels and waits for Unity operation cleanup", () => UnityLaunchTests.CloseDuringValidation(Pump)),
             ("invite replacement fences a late Editor probe", () => UnityLaunchTests.InviteDuringProbe(Pump)),
+            ("failed automatic Editor probe preserves verified receive for manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsVerifiedReceive(Pump)),
             ("cancel after refresh retires only the unused handoff", () => UnityLaunchTests.InviteAfterRefresh(Pump)),
             ("late path preparation cannot open the previous context", () => UnityLaunchTests.InviteDuringPathPreparation(Pump)),
             ("repeated open starts only one Unity pipeline", () => UnityLaunchTests.DuplicateOpen(Pump)),
             ("late launch failure preserves the newer ready context", () => UnityLaunchTests.LateFailure(Pump)),
+            ("malformed handoff fails closed and fresh receive can launch", () => UnityLaunchTests.InvalidHandoffThenFreshReceive(Pump, false)),
+            ("truncated handoff fails closed and fresh receive can launch", () => UnityLaunchTests.InvalidHandoffThenFreshReceive(Pump, true)),
             ("Unity validation failure redacts the transient code", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, false)),
             ("Unity post-refresh failure redacts and cleans its handoff", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, true)),
             ("Existing Active opens without realtime auth or handoff", () => UnityLaunchTests.ExistingActive(Pump, false)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
+            ("existing Active recovery survives exact Editor selection without joining", () => UnityLaunchTests.ExistingRecoveryAfterEditorSelection(Pump)),
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
         };
@@ -286,6 +301,34 @@ internal static class Program
         }
     }
 
+    private static void DiagnosticsClipboardFailure()
+    {
+        WithMainWindow(window =>
+        {
+            var input = SeedMainWindow(window);
+            var status = (TextBlock)window.FindName("StatusText");
+            Invoke(window, "AppendDiagnostic", "fixture diagnostic " + SampleCode);
+            var writes = 0;
+            Action<string> busy = bundle =>
+            {
+                writes++;
+                Require(!bundle.Contains(SampleCode, StringComparison.Ordinal), "Clipboard payload leaked a synthetic credential.");
+                throw new System.Runtime.InteropServices.COMException(SampleCode, unchecked((int)0x800401D0));
+            };
+            Invoke(window, "CopyDiagnostics", busy);
+            Require(writes == 1, "Clipboard contention must not spin or retry automatically.");
+            Require(status.Text.Contains("Could not copy", StringComparison.Ordinal), "Clipboard failure must be reported.");
+            Require(!status.Text.Contains(SampleCode, StringComparison.Ordinal), "Clipboard exception details leaked.");
+            Require(input.Password == SampleCode && Equals(PendingCode(window), SampleCode), "Retry credentials changed.");
+            string? copied = null;
+            Invoke(window, "CopyDiagnostics", (Action<string>)(bundle => copied = bundle));
+            Require(copied is not null && copied.Contains("diagnostics_clipboard_write_failed", StringComparison.Ordinal),
+                "A successful retry must include the safe failure diagnostic.");
+            Require(!copied!.Contains(SampleCode, StringComparison.Ordinal), "Retry payload leaked a synthetic credential.");
+            Require(status.Text.StartsWith("Diagnostics copied.", StringComparison.Ordinal), "Success must be reported only after writing.");
+        });
+    }
+
     private static void MainWindowRetainsRetry()
     {
         WithMainWindow(window =>
@@ -401,6 +444,16 @@ internal static class Program
             var context = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             Require(context.TransferState == "verifying", "Support diagnostics must retain the actual phase.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":2,"totalFiles":5,"percent":100}""");
+            Require(!progress.IsIndeterminate && progress.Value == 40, "File preparation must use verified file counts.");
+            Require(status.Text.Contains("2 of 5 verified", StringComparison.Ordinal), "Show the counts with the current stage.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":9,"totalFiles":5}""");
+            Require(progress.IsIndeterminate, "Invalid file counts must stay indeterminate.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":5,"totalFiles":5}""");
+            Require(!progress.IsIndeterminate && progress.Value == 100, "The full count applies only to verified files.");
+            PresentEvent(window, "progress", """{"state":"Activating"}""");
+            Require(progress.IsIndeterminate && status.Text.Contains("Activating", StringComparison.Ordinal),
+                "A full file count must still be followed by a distinct activation stage.");
             PresentEvent(window, "progress", """{"percent":"NaN"}""");
             Require(progress.IsIndeterminate && double.IsFinite(progress.Value), "Non-finite progress must not enter WPF controls.");
         });

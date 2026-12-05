@@ -9,6 +9,10 @@ using TeamForge.Launcher.Core;
 
 internal static class ShutdownTests
 {
+    private const string ProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174000";
+    private const string ResumedProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174001";
+    private const string RetryFixtureInvite = "public synthetic same-invite retry";
+    private const string RetryFixtureCode = "public-synthetic-same-invite-code";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     // Only the self-contained test executable enters this mode. No production
@@ -21,18 +25,128 @@ internal static class ShutdownTests
         using var release = EventWaitHandle.OpenExisting(args[3]);
         using var secondTrustRelease = args.Length == 6 ? EventWaitHandle.OpenExisting(args[5]) : null;
         var trustRequestNumber = 0;
+        var retryInspectionCount = 0;
+        var retryStartCount = 0;
+        var retryMode = args[4] is "retry-keep" or "retry-retire";
+        string? invalidTrustReceiveId = null;
+        var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
+        var reportsReady = true;
         while (Console.ReadLine() is { } line)
         {
             using var document = JsonDocument.Parse(line);
             var type = document.RootElement.GetProperty("type").GetString();
+            if ((type == "health" && args[4] == "hold-health") ||
+                (type == "hold" && args[4] == "hold-request"))
+            {
+                shutdown.Set(); // Prove the child received the complete frame.
+                continue;
+            }
+            if (type == "report-unready")
+            {
+                reportsReady = false;
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { accepted = true },
+                }));
+                continue;
+            }
             if (type == "health" && args[4] != "hold-health")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     id = document.RootElement.GetProperty("id").GetString(),
-                    @event = "complete", result = new { productVersion = "0.5.1" },
+                    @event = "complete",
+                    result = new
+                    {
+                        ready = reportsReady,
+                        bridge = "teamforge-guest-bridge-v1",
+                        productVersion = "0.5.1",
+                        backend = "project-peer",
+                        runtimeStrategy = "bundled-verified-only",
+                    },
                 }));
+                continue;
+            }
+            if (retryMode && type is ("inspect" or "start"))
+            {
+                var body = document.RootElement;
+                var id = body.GetProperty("id").GetString();
+                var hasCode = body.TryGetProperty("authenticationToken", out var code);
+                var sameInvite = body.GetProperty("invite").GetString() == RetryFixtureInvite;
+                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete", result = new { includesRealtimeSession = true },
+                    }));
+                    continue;
+                }
+                if (type == "start" && ++retryStartCount == retryInspectionCount && retryStartCount <= 2 && sameInvite)
+                {
+                    var expectCode = retryStartCount == 1 || args[4] == "retry-keep";
+                    if (expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            id, @event = "error", code = "coordinator_timeout",
+                            message = $"Verified synthetic start attempt {retryStartCount}.",
+                        }));
+                        continue;
+                    }
+                }
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id, @event = "error", code = "unexpected_retry_fixture_frame",
+                    message = "The synthetic retry did not preserve the expected invite and credential policy.",
+                }));
+                continue;
+            }
+            if (invalidTrustMode && type == "inspect")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { includesRealtimeSession = true },
+                }));
+                continue;
+            }
+            if (invalidTrustMode && type == "start")
+            {
+                invalidTrustReceiveId = document.RootElement.GetProperty("id").GetString();
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = invalidTrustReceiveId, @event = "trust", challengeId = "",
+                    publisherFingerprint = "public-publisher", ownerFingerprint = "public-owner",
+                }));
+                continue;
+            }
+            if (invalidTrustMode && type == "cancel")
+            {
+                var cancelId = document.RootElement.GetProperty("id").GetString();
+                var ack = JsonSerializer.Serialize(new { id = cancelId, @event = "complete",
+                    result = new { accepted = args[4] != "invalid-trust-refused" } });
+                if (args[4] == "invalid-trust-error")
+                    ack = JsonSerializer.Serialize(new { id = cancelId, @event = "error",
+                        code = "public-synthetic-invalid-trust-secret", message = "public-synthetic-invalid-trust-secret" });
+                var terminal = args[4] == "invalid-trust-refused"
+                    ? JsonSerializer.Serialize(new { id = invalidTrustReceiveId, @event = "complete", result = new { } })
+                    : JsonSerializer.Serialize(new { id = invalidTrustReceiveId, @event = "error",
+                        code = args[4] == "invalid-trust-error" ? "guest_activation_failed" : "guest_cancelled",
+                        message = "public-synthetic-invalid-trust-secret" });
+                var terminalFirst = args[4] == "invalid-trust-terminal-first";
+                if (args[4] != "invalid-trust-timeout") Console.WriteLine(terminalFirst ? terminal : ack);
+                shutdown.Set();
+                if (!release.WaitOne(TimeSpan.FromSeconds(20))) return 3;
+                if (args[4] == "invalid-trust-timeout") Console.WriteLine(ack);
+                Console.WriteLine(terminalFirst ? ack : terminal);
+                continue;
+            }
+            if (invalidTrustMode && type == "trust")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { accepted = true } }));
                 continue;
             }
             if (type == "inspect" && args[4] == "reject-inspection-secret")
@@ -76,6 +190,20 @@ internal static class ShutdownTests
                 }));
                 continue;
             }
+            if (type == "review_project_update" && args[4] == "hold-project-review")
+            {
+                if (document.RootElement.GetProperty("challengeId").GetString() is not (ProjectReviewChallenge or ResumedProjectReviewChallenge) ||
+                    document.RootElement.GetProperty("approved").ValueKind != JsonValueKind.False)
+                    return 4;
+                shutdown.Set();
+                if (!release.WaitOne(TimeSpan.FromSeconds(15))) return 3;
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = document.RootElement.GetProperty("id").GetString(),
+                    @event = "complete", result = new { accepted = true },
+                }));
+                continue;
+            }
             if (type == "start")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -97,6 +225,12 @@ internal static class ShutdownTests
                         code = "cancel_failed:public-synthetic-cancel-secret",
                         message = "public-synthetic-cancel-secret appeared in the rejected cancel ACK",
                         advancedDetail = "public-synthetic-cancel-secret",
+                    }));
+                else if (args[4] == "refuse-committing-cancel" && type == "cancel")
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id = document.RootElement.GetProperty("id").GetString(),
+                        @event = "complete", result = new { accepted = false, state = "Committing" },
                     }));
                 else if (args[4] == "reject-control")
                     Console.WriteLine(JsonSerializer.Serialize(new
@@ -175,6 +309,30 @@ internal static class ShutdownTests
             control.GetAwaiter().GetResult();
             Require(PendingCount(fixture.Bridge) == 0, "Completed controls retained requests.");
         }
+    }
+
+    public static void CommittingProjectRefusesCancellationWithoutFalseSuccess(Action pump)
+    {
+        using var fixture = new Fixture(pump, refuseCommittingCancel: true);
+        SetField(fixture.Window, "_runtimeReady", true);
+        Invoke(fixture.Window, "SetReceiving", true);
+        SetField(fixture.Window, "_pendingAccessCode", "public-synthetic-commit-code");
+        var control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
+        fixture.WaitForShutdown();
+        Require(GetField(fixture.Window, "_pendingAccessCode") is null,
+            "Cancellation request must retire transient credentials even when activation is committing.");
+        fixture.Release();
+        WaitUntil(() => control.IsCompleted, pump, "Commit-phase control ACK did not settle.");
+        control.GetAwaiter().GetResult();
+        Require((bool)GetField(fixture.Window, "_cancellingReceive")! == false,
+            "A rejected cancel must let a verified receive complete and open its Active Project.");
+        var status = ((TextBlock)fixture.Window.FindName("StatusText")).Text;
+        Require(status.Contains("already committing", StringComparison.Ordinal) &&
+                status.Contains("not accepted", StringComparison.Ordinal),
+            "Launcher must never claim cancellation succeeded when the runtime refused it.");
+        Require(PendingCount(fixture.Bridge) == 0, "Refused cancellation leaked a pending bridge request.");
+        Require(((Border)fixture.Window.FindName("FailureBorder")).Visibility != Visibility.Visible,
+            "A normal commit-phase refusal is not a corrupt runtime error.");
     }
 
     public static void CancelledControlNeverEchoesRetiredCredential(Action pump)
@@ -302,6 +460,301 @@ internal static class ShutdownTests
             "A stale trust ACK must not leak its challenge into the replacement diagnostics.");
     }
 
+    public static void InvalidTrustRetainsPrimaryFailure(Action pump)
+    {
+        const string secret = "public-synthetic-invalid-trust-secret";
+        foreach (var mode in new[] { "ack-first", "terminal-first", "refused", "error", "timeout" })
+        {
+            var root = Path.Combine(Path.GetTempPath(), "tf-invalid-trust-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using var fixture = new Fixture(pump, invalidTrustMode: mode);
+                var window = fixture.Window;
+                var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+                SetField(window, "_userPaths", paths);
+                SetField(window, "_stateStore", new LauncherStateStore(paths));
+                SetField(window, "_runtimeReady", true);
+                var approvals = 0;
+                SetField(window, "_confirmTrustForTests", (Func<TrustPresentation, bool>)(_ => { approvals++; return false; }));
+                fixture.Bridge.EventReceived += (sender, message) => Invoke(window, "Bridge_EventReceived", sender!, message);
+                ((TextBox)window.FindName("InviteTextBox")).Text = "public malformed trust fixture";
+                ((TextBox)window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+                ((CheckBox)window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = false;
+                ((AccessCodeInput)window.FindName("AccessCodeBox")).Password = secret;
+                var receive = (Task)Invoke(window, "ReceiveAsync")!;
+                var status = (TextBlock)window.FindName("StatusText");
+                var details = (TextBox)window.FindName("DiagnosticsTextBox");
+                var failure = (TextBlock)window.FindName("FailureCodeText");
+                WaitUntil(() => mode == "terminal-first" ? receive.IsCompleted :
+                    details.Text.Contains(mode switch {
+                        "ack-first" => "trust_cancel_acknowledged", "refused" => "trust_cancel_unconfirmed",
+                        "error" => "trust_cancel_failed", _ => "trust_cancel_timeout",
+                    }, StringComparison.Ordinal), pump, "Invalid trust control outcome did not settle: " + mode,
+                    mode == "timeout" ? 14 : 8);
+                Require(failure.Text == "Code: trust_challenge_invalid", "Primary failure was replaced: " + mode);
+                Require(GetField(window, "_pendingAccessCode") is null, "Invalid trust retained transient credentials.");
+                Require(approvals == 0, "Malformed challenge opened approval.");
+                if (mode != "terminal-first")
+                {
+                    Require(!receive.IsCompleted && GetField(window, "_cancellingReceive") is true,
+                        "Cancellation acknowledgement must not retire the receive early.");
+                    Require(!status.Text.Contains("Receive cancelled.", StringComparison.Ordinal), "Unconfirmed stop reported success.");
+                }
+                fixture.Release();
+                WaitUntil(() => receive.IsCompleted && PendingCount(fixture.Bridge) == 0, pump, "Invalid trust receive did not settle.");
+                receive.GetAwaiter().GetResult();
+                Require(failure.Text == "Code: trust_challenge_invalid", "Terminal response overwrote primary failure.");
+                Require(GetField(window, "_readyProject") is null, "Invalid trust reached ready handoff.");
+                Require(details.Text.Contains(mode switch {
+                    "refused" => "trust_receive_unexpected_completion", "error" => "trust_receive_activation_failed",
+                    _ => "trust_receive_cancelled",
+                }, StringComparison.Ordinal), "Terminal outcome missing: " + mode);
+                Require(!details.Text.Contains(secret, StringComparison.Ordinal) && !status.Text.Contains(secret, StringComparison.Ordinal),
+                    "Retired credential leaked.");
+                Invoke(window, "SetReceiving", true);
+                var retry = (Task)Invoke(window, "HandleTrustAsync", JsonSerializer.SerializeToElement(new
+                {
+                    challengeId = "public-retry", publisherFingerprint = "public-publisher", ownerFingerprint = "public-owner",
+                }))!;
+                WaitUntil(() => retry.IsCompleted, pump, "Valid replacement challenge did not settle.");
+                retry.GetAwaiter().GetResult();
+                Require(approvals == 1, "Valid replacement challenge blocked by old failure.");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        }
+    }
+
+    public static void TrustModalRetirement(Action pump)
+    {
+        foreach (var mode in new[] { "replace", "cancel", "close", "approve" })
+        {
+            using var fixture = new Fixture(pump, holdTrust: true);
+            // Create only the owner's HWND, without showing the window or running
+            // production Loaded/runtime initialization.
+            _ = new System.Windows.Interop.WindowInteropHelper(fixture.Window).EnsureHandle();
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
+            var message = JsonSerializer.SerializeToElement(new
+            {
+                challengeId = "public-modal-trust-challenge",
+                publisherFingerprint = "public-publisher",
+                ownerFingerprint = "public-owner",
+            });
+            Exception? callbackFailure = null;
+            Task? control = null;
+            var acted = false;
+            fixture.Window.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var dialog = Application.Current.Windows.OfType<TrustDialog>().SingleOrDefault();
+                try
+                {
+                    Require(dialog is not null && dialog.IsVisible, "Real trust dialog did not open.");
+                    Require(ReferenceEquals(GetField(fixture.Window, "_trustDialog"), dialog), "Modal is not tracked.");
+                    if (mode == "replace")
+                    {
+                        Invoke(fixture.Window, "SetReceiving", false);
+                        Invoke(fixture.Window, "SetReceiving", true);
+                    }
+                    else if (mode == "cancel")
+                        control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
+                    else if (mode == "close")
+                    {
+                        fixture.Release();
+                        fixture.Window.Close();
+                    }
+                    else dialog!.DialogResult = true;
+                    Require(!dialog!.IsVisible, "Retired or approved modal stayed open.");
+                    acted = true;
+                }
+                catch (Exception exception) { callbackFailure = exception; }
+                finally { if (dialog?.IsVisible == true) dialog.Close(); }
+            }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+            var trust = (Task)Invoke(fixture.Window, "HandleTrustAsync", message)!;
+            if (callbackFailure is not null) throw callbackFailure;
+            Require(acted, "Modal dispatcher callback did not run.");
+            Require(GetField(fixture.Window, "_trustDialog") is null, "Modal reference leaked.");
+            if (mode != "approve")
+                Require(trust.IsCompleted, "Retired modal sent a trust decision.");
+            fixture.Release();
+            WaitUntil(() => trust.IsCompleted && (control?.IsCompleted ?? true), pump, "Modal operation did not settle.");
+            trust.GetAwaiter().GetResult();
+            control?.GetAwaiter().GetResult();
+            var diagnostics = ((TextBox)fixture.Window.FindName("DiagnosticsTextBox")).Text;
+            Require(diagnostics.Contains("publisher_trust_approved", StringComparison.Ordinal) == (mode == "approve"),
+                "Approval must be recorded only for a live accepted modal.");
+            Require(!diagnostics.Contains("publisher_trust_declined", StringComparison.Ordinal),
+                "Retirement must not be reported as a user's decline.");
+        }
+    }
+
+    public static void ProjectUpdateReviewShowsHonestFreshnessBoundary()
+    {
+        var review = new ProjectUpdateReviewPresentation(
+            "135e4567-e89b-42d3-a456-426614174010", 1, 2, 1, 0, 0,
+            Array.Empty<ProjectUpdateDisplayChange>());
+        var dialog = new ProjectUpdateReviewDialog(review);
+        try
+        {
+            var note = (TextBlock)dialog.FindName("PublicationFreshnessText");
+            Require(note is not null && note.Text.Contains("latest signed revision observed", StringComparison.Ordinal) &&
+                    note.Text.Contains("not a guarantee", StringComparison.Ordinal),
+                "Review must not promise that a delayed Coordinator update cannot exist.");
+            Require(((Button)dialog.FindName("ReceiveRevisionButton")).Content.ToString() == "Receive revision 2",
+                "Review still identifies the exact signed revision being approved.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    public static void ProjectUpdateReviewDecision(Action pump)
+    {
+        using var fixture = new Fixture(pump, holdProjectUpdateReview: true);
+        BridgeEventArgs ReviewEvent(string challengeId) => new("public-review-fixture", "project_update_review",
+            JsonSerializer.SerializeToElement(new
+            {
+                challengeId,
+                currentRevision = 1,
+                proposedRevision = 2,
+                currentManifestHash = new string('a', 64),
+                proposedManifestHash = new string('b', 64),
+                addedCount = 1,
+                modifiedCount = 0,
+                removedCount = 0,
+                changes = new[] { new { kind = "added", path = "Assets/PreviewOnly.asset" } },
+            }));
+        var bridgeEvent = ReviewEvent(ProjectReviewChallenge);
+        var prompts = 0;
+        SetField(fixture.Window, "_confirmProjectUpdateForTests", (Func<ProjectUpdateReviewPresentation, bool>)(review =>
+        {
+            prompts++;
+            Require(review.ProposedRevision == 2 && review.Changes.Single().Path == "Assets/PreviewOnly.asset",
+                "The dialog must receive the signed proposed revision and file preview.");
+            return false;
+        }));
+        Invoke(fixture.Window, "SetReceiving", true);
+        var reviewTask = (Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!;
+        fixture.WaitForShutdown();
+        Require(prompts == 1 && PendingCount(fixture.Bridge) == 1, "The decline must reach the runtime for the exact challenge.");
+        ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!).GetAwaiter().GetResult();
+        Require(prompts == 1 && PendingCount(fixture.Bridge) == 1, "A repeated review event must not open a second prompt or send a second decision.");
+        fixture.Release();
+        WaitUntil(() => reviewTask.IsCompleted, pump, "The project review decision did not settle.");
+        reviewTask.GetAwaiter().GetResult();
+        ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!).GetAwaiter().GetResult();
+        var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
+        Require(prompts == 1 && diagnostics.Text.Contains("project_update_declined", StringComparison.Ordinal) &&
+                !diagnostics.Text.Contains("PreviewOnly.asset", StringComparison.Ordinal),
+            "The review remains closed after the ACK and the file preview stays out of diagnostics.");
+
+        var empty = JsonSerializer.SerializeToElement(new { });
+        foreach (var state in new[] { "paused", "resumed" })
+            ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", new BridgeEventArgs("public-review-fixture", state, empty))!).GetAwaiter().GetResult();
+        var resumed = (Task)Invoke(fixture.Window, "HandleBridgeEventAsync", ReviewEvent(ResumedProjectReviewChallenge))!;
+        WaitUntil(() => resumed.IsCompleted, pump, "The resumed project review did not settle.");
+        resumed.GetAwaiter().GetResult();
+        Require(prompts == 2 && PendingCount(fixture.Bridge) == 0, "A resumed receive must accept its fresh review challenge.");
+
+        Invoke(fixture.Window, "SetReceiving", false);
+        Invoke(fixture.Window, "SetReceiving", true);
+        SetField(fixture.Window, "_confirmProjectUpdateForTests", (Func<ProjectUpdateReviewPresentation, bool>)(_ =>
+        {
+            Invoke(fixture.Window, "SetReceiving", false);
+            Invoke(fixture.Window, "SetReceiving", true);
+            return true; // The old dialog returns after the receive was replaced.
+        }));
+        ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!).GetAwaiter().GetResult();
+        Require(PendingCount(fixture.Bridge) == 0 && !diagnostics.Text.Contains("project_update_approved", StringComparison.Ordinal),
+            "Approval from a retired receive must never be sent to the current runtime operation.");
+    }
+
+    public static void RecoveryActionsCannotInterruptReceive(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-recovery-busy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, holdInspection: true);
+            var window = fixture.Window;
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(window, "_userPaths", paths);
+            SetField(window, "_stateStore", new LauncherStateStore(paths));
+            SetField(window, "_runtimeReady", true);
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var destination = (TextBox)window.FindName("DestinationTextBox");
+            invite.Text = "public held-inspection invite";
+            destination.Text = paths.DefaultProjectsRoot;
+            ((AccessCodeInput)window.FindName("AccessCodeBox")).Password = "public-recovery-fixture";
+            Invoke(window, "ShowFailure", "Previous failure", "peer_http_error", "public previous failure detail");
+            var failure = (Border)window.FindName("FailureBorder");
+            Require(failure.Visibility == Visibility.Visible, "Old failure fixture missing.");
+            var receive = (Task)Invoke(window, "ReceiveAsync")!;
+            fixture.WaitForShutdown();
+            Require(failure.Visibility == Visibility.Collapsed, "Old failure remained visible at receive start.");
+            // A current control failure may make the panel visible again while
+            // receive still owns its lifetime. Exercise every recovery handler.
+            Invoke(window, "ShowFailure", "Current control failure", "peer_http_error", "public current failure detail");
+            var context = GetField(window, "_unityProjectContext");
+            var epoch = GetField(window, "_receiveEpoch");
+            var code = GetField(window, "_pendingAccessCode");
+            foreach (var name in new[] { "RetryButton", "PasteNewInviteButton", "EnterAccessCodeButton",
+                "UseLatestProjectButton", "ChooseShorterLocationButton", "ChooseUnityRecoveryButton", "OpenExistingProjectButton" })
+                Require(!((Button)window.FindName(name)).IsEnabled, "Recovery enabled during receive: " + name);
+            foreach (var method in new[] { "RetryRecovery_Click", "PasteNewInviteRecovery_Click", "EnterAccessCodeRecovery_Click",
+                "UseLatestProjectRecovery_Click", "ChooseDestination_Click", "ChooseUnity_Click", "OpenInvite_Click" })
+                Invoke(window, method, window, new RoutedEventArgs());
+            var existing = (Task)Invoke(window, "TryOpenExistingProjectAsync")!;
+            existing.GetAwaiter().GetResult();
+            Require(Invoke(window, "BeginUnityOperation") is null, "Unity operation admitted during receive.");
+            Require(invite.Text == "public held-inspection invite" && destination.Text == paths.DefaultProjectsRoot &&
+                ReferenceEquals(context, GetField(window, "_unityProjectContext")) &&
+                Equals(epoch, GetField(window, "_receiveEpoch")) && Equals(code, GetField(window, "_pendingAccessCode")),
+                "Recovery changed an in-flight receive.");
+            Require(((Button)window.FindName("CopyDiagnosticsRecoveryButton")).IsEnabled, "Read-only diagnostic recovery unavailable.");
+            var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Receive recovery fixture did not settle.");
+            receive.GetAwaiter().GetResult();
+            cancel.GetAwaiter().GetResult();
+            Require(((Button)window.FindName("PasteNewInviteButton")).IsEnabled, "Idle recovery stayed disabled.");
+            Invoke(window, "PasteNewInviteRecovery_Click", window, new RoutedEventArgs());
+            Require(invite.Text.Length == 0, "Idle recovery did not work.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    public static void UnwritablePreferenceDoesNotBlockReceive(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-preference-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, holdInspection: true);
+            var state = Path.Combine(root, "state");
+            var preference = Path.Combine(state, "state.json");
+            Directory.CreateDirectory(preference);
+            var marker = Path.Combine(preference, "keep.txt");
+            File.WriteAllText(marker, "public preference collision fixture");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), state, preference);
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public blocked-preference fixture";
+            ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            var receive = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+            fixture.WaitForShutdown();
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted, pump, "The blocked preference fixture did not settle.");
+            receive.GetAwaiter().GetResult();
+            var code = ((TextBlock)fixture.Window.FindName("FailureCodeText")).Text;
+            var diagnostics = ((TextBox)fixture.Window.FindName("DiagnosticsTextBox")).Text;
+            Require(code == "Code: unexpected_start",
+                "The fixture's synthetic start outcome must reach the Launcher after successful inspection.");
+            Require(diagnostics.Contains("projects_root_preference_not_saved", StringComparison.Ordinal),
+                "Launcher must identify that its optional preference was not saved.");
+            Require(File.ReadAllText(marker) == "public preference collision fixture" &&
+                    Directory.GetFileSystemEntries(state).Length == 1,
+                "The preference collision must not overwrite existing contents or leave a temporary file.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
     public static void CancelDuringInspection(Action pump)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-inspect-" + Guid.NewGuid().ToString("N"));
@@ -330,6 +783,53 @@ internal static class ShutdownTests
             Require(GetField(fixture.Window, "_pendingAccessCode") is null, "Cancelled inspection retained launch credentials.");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    public static void RetryAfterReceiveStartFailure(Action pump)
+    {
+        foreach (var rememberCode in new[] { true, false })
+        {
+            var root = Path.Combine(Path.GetTempPath(), "tf-retry-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using var fixture = new Fixture(pump, retryMode: rememberCode ? "retry-keep" : "retry-retire");
+                var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+                SetField(fixture.Window, "_userPaths", paths);
+                SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+                SetField(fixture.Window, "_runtimeReady", true);
+                var invite = (TextBox)fixture.Window.FindName("InviteTextBox");
+                invite.Text = RetryFixtureInvite;
+                ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+                ((CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = rememberCode;
+                var input = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+                var retry = (Button)fixture.Window.FindName("RetryButton");
+                var status = (TextBlock)fixture.Window.FindName("StatusText");
+                var failureCode = (TextBlock)fixture.Window.FindName("FailureCodeText");
+                input.Password = RetryFixtureCode;
+
+                var first = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+                WaitUntil(() => first.IsCompleted, pump, "The first synthetic start did not settle.");
+                first.GetAwaiter().GetResult();
+                Require(status.Text == "Verified synthetic start attempt 1." &&
+                        failureCode.Text == "Code: coordinator_timeout",
+                    "Expected a real start failure after successful inspection.");
+                Require(retry.Visibility == Visibility.Visible && retry.IsEnabled,
+                    "The idle recovery UI must offer Retry after the Coordinator failure.");
+                Require(input.Password == (rememberCode ? RetryFixtureCode : string.Empty) &&
+                        GetField(fixture.Window, "_pendingAccessCode") is null,
+                    "The failed start must retain masked input only when opted in and retire its working copy.");
+
+                retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitUntil(() => !(bool)GetField(fixture.Window, "_receiving")! &&
+                    status.Text == "Verified synthetic start attempt 2.", pump,
+                    "Clicking Retry did not re-inspect and start the same invite with the expected code policy.");
+                Require(invite.Text == RetryFixtureInvite && failureCode.Text == "Code: coordinator_timeout" &&
+                        input.Password == (rememberCode ? RetryFixtureCode : string.Empty) &&
+                        GetField(fixture.Window, "_pendingAccessCode") is null && PendingCount(fixture.Bridge) == 0,
+                    "The completed retry must preserve its invite, obey the input policy, and leave no pending credential or bridge request.");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        }
     }
 
     public static void FailedReceiveRedactsOptOutSecret(Action pump)
@@ -461,13 +961,14 @@ internal static class ShutdownTests
 
     public static void PendingRequestAndInput(Action pump)
     {
-        using var fixture = new Fixture(pump);
+        using var fixture = new Fixture(pump, holdRequest: true);
         var input = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
         ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
         SetField(fixture.Window, "_runtimeReady", true);
         input.Password = "public-synthetic-shutdown-code";
         SetField(fixture.Window, "_pendingAccessCode", input.Password);
         var pending = fixture.Bridge.SendRequestAsync("hold");
+        fixture.WaitForHeldFrame();
         fixture.Window.Close();
         fixture.WaitForShutdown();
         WaitUntil(() => pending.IsCompleted, pump, "Pending bridge request did not settle.");
@@ -579,6 +1080,7 @@ internal static class ShutdownTests
         var initialization = Initialize(fixture.Window,
             () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ => fixture.Bridge);
         Require(!initialization.IsCompleted, "Synthetic child must hold the health request.");
+        fixture.WaitForHeldFrame();
         fixture.Window.Close();
         fixture.WaitForShutdown();
         WaitUntil(() => initialization.IsCompleted, pump, "Startup health did not settle during close.");
@@ -602,6 +1104,24 @@ internal static class ShutdownTests
         ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
         Require(((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
             "Healthy startup must keep the normal Guest workflow available.");
+    }
+
+    public static void UnreadyStartup(Action pump)
+    {
+        using var fixture = new Fixture(pump);
+        var prepare = fixture.Bridge.SendRequestAsync("report-unready");
+        WaitUntil(() => prepare.IsCompleted, pump, "Synthetic unready setup did not settle.");
+        Require(prepare.GetAwaiter().GetResult().GetProperty("accepted").GetBoolean(),
+            "Synthetic child must acknowledge scripted readiness state.");
+        var initialization = Initialize(fixture.Window,
+            () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ => fixture.Bridge);
+        WaitUntil(() => initialization.IsCompleted, pump, "Unready initialization did not settle.");
+        initialization.GetAwaiter().GetResult();
+        ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
+        Require(GetField(fixture.Window, "_runtimeReady") is false &&
+            !((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled &&
+            ((TextBlock)fixture.Window.FindName("FailureCodeText")).Text == "Code: runtime_protocol_error",
+            "An otherwise exact health reply with ready:false must leave receive unavailable.");
     }
 
     public static void RejectedEnvelopes(Action pump)
@@ -686,12 +1206,12 @@ internal static class ShutdownTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private static void WaitUntil(Func<bool> complete, Action pump, string failure)
+    private static void WaitUntil(Func<bool> complete, Action pump, string failure, int seconds = 8)
     {
         var clock = Stopwatch.StartNew();
         while (!complete())
         {
-            Require(clock.Elapsed < TimeSpan.FromSeconds(8), failure);
+            Require(clock.Elapsed < TimeSpan.FromSeconds(seconds), failure);
             pump();
             Thread.Sleep(10);
         }
@@ -711,7 +1231,7 @@ internal static class ShutdownTests
         public int ClosedCount { get; private set; }
         public bool ChildExited => _observer.HasExited;
 
-        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false)
+        public Fixture(Action pump, bool ignoreShutdown = false, bool holdHealth = false, bool rejectControl = false, bool holdInspection = false, bool rejectInspectionWithSecret = false, bool rejectControlWithSecret = false, bool holdTrust = false, bool holdProjectUpdateReview = false, bool refuseCommittingCancel = false, string? invalidTrustMode = null, bool holdRequest = false, string? retryMode = null)
         {
             _pump = pump;
             var prefix = "Local\\TeamForge.Ui.Shutdown." + Guid.NewGuid().ToString("N");
@@ -727,9 +1247,9 @@ internal static class ShutdownTests
                 RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             };
             foreach (var arg in new[] { "--shutdown-fixture", prefix + ".ready", prefix + ".shutdown",
-                         prefix + ".release", ignoreShutdown ? "ignore" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : rejectControlWithSecret ? "reject-control-secret"
-                             : rejectControl ? "reject-control" : holdInspection ? "hold-inspection"
-                             : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate" }) info.ArgumentList.Add(arg);
+                         prefix + ".release", retryMode ?? (invalidTrustMode is not null ? "invalid-trust-" + invalidTrustMode : ignoreShutdown ? "ignore" : holdRequest ? "hold-request" : holdHealth ? "hold-health" : holdTrust ? "hold-trust" : holdProjectUpdateReview ? "hold-project-review" : rejectControlWithSecret ? "reject-control-secret"
+                             : refuseCommittingCancel ? "refuse-committing-cancel" : rejectControl ? "reject-control" : holdInspection ? "hold-inspection"
+                             : rejectInspectionWithSecret ? "reject-inspection-secret" : "gate") }) info.ArgumentList.Add(arg);
             if (holdTrust) info.ArgumentList.Add(prefix + ".release-trust-second");
             EnvironmentPolicy.Scrub(info.Environment);
             var process = Process.Start(info) ?? throw new InvalidOperationException("Synthetic child did not start.");
@@ -761,6 +1281,15 @@ internal static class ShutdownTests
 
         public void WaitForShutdown() =>
             Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Graceful shutdown frame did not reach the child.");
+
+        public void WaitForHeldFrame()
+        {
+            Require(_shutdown.WaitOne(TimeSpan.FromSeconds(8)), "Held frame did not reach the child.");
+            _shutdown.Reset();
+            var gate = (SemaphoreSlim)typeof(BridgeClient).GetField("_writeLock", PrivateInstance)!.GetValue(Bridge)!;
+            Require(gate.Wait(TimeSpan.FromSeconds(8)), "Held frame did not finish flushing.");
+            gate.Release();
+        }
 
         public void Release() => _release.Set();
 

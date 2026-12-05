@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { configFromEnv } from "./config.mjs";
+import { DurableSessionRuntime } from "./durable-session-runtime.mjs";
 import {
   PROTOCOL_VERSION,
   SERVER_VERSION,
@@ -21,6 +22,7 @@ import {
   createSessionAuthority,
   makeSessionKey,
 } from "./session-authority.mjs";
+import { assertEditorReceivableBudgets } from "./policy-profile.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import {
@@ -35,6 +37,13 @@ const NOOP_LOGGER = Object.freeze({
 });
 const MAX_BUFFERED_BYTES = Symbol("teamForgeMaxBufferedBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
+const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
+// Requests that would change shared realtime state or acquire edit authority.
+// lock_release, snapshots and reports stay allowed so an outdated Editor can
+// always let go of its locks and recover.
+const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request",
+  "component_property_set", "component_structure_set"]);
+const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
   PENDING: "pending/unidentified",
   UNITY_EDITOR: "Unity Editor realtime",
@@ -183,13 +192,26 @@ export function createTeamForgeServer(options = {}) {
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
   const enableComponentPropertySync = config.enableComponentPropertySync === true &&
     typeof config.componentProjectManagedRoot === "string" && config.componentProjectManagedRoot.trim() !== "";
+  const enableComponentStructureSync = config.enableComponentStructureSync === true;
+  if (enableComponentStructureSync && !enableComponentPropertySync)
+    throw new Error("Component structure synchronization requires explicit property synchronization and its managed root.");
+  const enablePrimitiveTemplateSync = config.enablePrimitiveTemplateSync === true;
+  if (enablePrimitiveTemplateSync && (!enableComponentPropertySync || !enableComponentStructureSync))
+    throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
+  const durableSessionDatabasePath = config.durableSessionDatabasePath;
+  if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
+    throw new Error("Durable Sessions require an approved managed Project store.");
   delete config.enableComponentPropertySync;
+  delete config.enableComponentStructureSync;
+  delete config.enablePrimitiveTemplateSync;
   delete config.componentProjectManagedRoot;
+  delete config.durableSessionDatabasePath;
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
 
+  assertEditorReceivableBudgets(config);
   if (config.wsPath === config.healthPath) {
     throw new Error("WebSocket and health paths must be different.");
   }
@@ -209,15 +231,144 @@ export function createTeamForgeServer(options = {}) {
   const projects = coordinator.projects;
   const componentCollaboration = enableComponentPropertySync ? new ComponentCollaboration({
     coordinator, authority, managedRoot: componentProjectManagedRoot,
-    maximumBytes: config.maxMessageBytes, maximumOperations: config.maxRecentOperations,
+    maximumBytes: config.maxMessageBytes, maximumOperations: config.maxRecentOperations, enableStructure:enableComponentStructureSync, enablePrimitives:enablePrimitiveTemplateSync,
   }) : null;
   if (componentCollaboration) componentCollaboration.connections = clientsByConnectionId;
+  if (enablePrimitiveTemplateSync) authority.primitiveLifecycle = {
+    context:(...args)=>componentCollaboration.primitiveContext(...args),
+    prepare:(...args)=>componentCollaboration.prepareHierarchyTopology(...args),
+    replay:(...args)=>componentCollaboration.replayHierarchyTopology(...args),
+  };
   const startedAt = Date.now();
   let lockSweepTimer = null;
   let connectionSweepTimer = null;
   let stopping = false;
   let startPromise = null;
   let stopPromise = null;
+  let durable = null;
+  let durableFaulted = false;
+
+  function faultDurableStorage(error) {
+    if (durableFaulted) return;
+    durableFaulted = true;
+    logger.error("Durable Session checkpoint failed. Realtime editing stopped before publishing the result (" +
+      (typeof error?.code === "string" ? error.code : "checkpoint_failed") + ").");
+    for (const socket of clients) {
+      safeSend(socket,errorMessage("durable_storage_unavailable", "The confirmed Session was retained on disk. Restart the Coordinator after checking its storage."));
+      socket.close(1011,"durable_storage_unavailable");
+    }
+  }
+
+  if (durableSessionDatabasePath) authority.inspectDurableOperation = (connection, session, operationId, fingerprint) => {
+    if (!operationId.isWellFormed()) {
+      return { error: "invalid_operation_identity", reason: "The operation ID must contain valid Unicode text." };
+    }
+    try {
+      if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
+      if (session.operations.has(operationId)) return null;
+      return durable.inspectOperation(connection, session, operationId, fingerprint);
+    } catch (error) {
+      faultDurableStorage(error);
+      return { error: "durable_storage_unavailable", reason: "The confirmed Session was retained on disk." };
+    }
+  };
+
+  function persistDurableResult(connection, session, operationId = null, response = null) {
+    try {
+      if (durableFaulted || !durable || !session) throw new Error("Durable storage is unavailable.");
+      let operation = null;
+      if (operationId !== null) {
+        const entry = session.operations.get(operationId);
+        if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
+        operation = {operationId,userId:connection.userId,fingerprint:entry.fingerprint,result:response ?? entry.applied};
+      }
+      durable.commit(connection,session,operation);
+      return true;
+    } catch (error) {
+      faultDurableStorage(error);
+      return false;
+    }
+  }
+
+  // Per-connection causal order in durable mode (#673). A message that waits
+  // on asynchronous durable admission must not be overtaken by a later,
+  // otherwise synchronous message from the same connection (for example a
+  // lock_release after a transform_update). Other connections never wait.
+  function chainInConnectionOrder(connection, task) {
+    const tail = (connection.durableOrderTail ?? Promise.resolve()).then(task).catch(error => {
+      logger.error(`Ordered durable request failed (${typeof error?.code === "string" ? error.code : "unexpected"}).`);
+    });
+    connection.durableOrderTail = tail;
+    tail.finally(() => { if (connection.durableOrderTail === tail) connection.durableOrderTail = null; });
+  }
+
+  function isLiveRealtimeConnection(socket, connection) {
+    return !durableFaulted && !stopping && socket.readyState === WebSocket.OPEN &&
+      authority.activeSession(connection) !== null;
+  }
+
+  function inConnectionOrder(socket, connection, message, task) {
+    if (!durable || !connection.durableOrderTail) return task();
+    chainInConnectionOrder(connection, () => {
+      if (isLiveRealtimeConnection(socket, connection) && admitRealtimeRequest(socket, connection, message))
+        return task();
+    });
+  }
+
+  function withDurableSource(socket, connection, message, dispatch) {
+    if (!durable) { dispatch(); return; }
+    const admit = (approved, waited = false) => {
+      if (!isLiveRealtimeConnection(socket, connection) ||
+          (waited && !admitRealtimeRequest(socket, connection, message))) return;
+      if (coordinator.projects.get(connection.projectId)?.baseline?.descriptorHash !== approved.descriptorHash) {
+        safeSend(socket,errorMessage("durable_source_required","The current approved Project changed. Reconnect to recover its state.",message.requestId ?? ""));
+        return;
+      }
+      try { return dispatch(); } catch (error) { faultDurableStorage(error); }
+    };
+    const refuse = () => {
+      if (socket.readyState === WebSocket.OPEN)
+        safeSend(socket,errorMessage("durable_source_required","Wait for the Host to approve the managed signed Project publication, then retry.",message.requestId ?? ""));
+    };
+    // Cached Project approval stays synchronous. A Scene join can still
+    // wait for signed Scene IO, so later commands must wait for its result.
+    const cached = durable.approvedFor(connection.projectId, coordinator.projects.get(connection.projectId)?.baseline);
+    if (cached && !connection.durableOrderTail) {
+      const pending = admit(cached);
+      if (typeof pending?.then === "function") chainInConnectionOrder(connection, () => pending);
+      return;
+    }
+    // The baseline is read when this request's turn comes, not when queued.
+    chainInConnectionOrder(connection, () => {
+      if (!isLiveRealtimeConnection(socket, connection)) return;
+      return durable.approveProject(connection.projectId, coordinator.projects.get(connection.projectId)?.baseline)
+        .then(approved => admit(approved, true), refuse);
+    });
+  }
+
+  function admitRealtimeRequest(socket, state, message) {
+    if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
+        (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
+          message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
+      safeSend(socket,errorMessage("authority_epoch_mismatch","Reconnect and review local work against the current durable Session.",message.requestId ?? ""));
+      return false;
+    }
+    if (!REALTIME_MUTATION_TYPES.has(message.type)) return true;
+    const blocked = coordinator.realtimeWriteBlockReason(state);
+    if (!blocked) return true;
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    safeSend(socket, message.type.startsWith("component_")
+      ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
+        operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
+        sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
+        epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
+        error:"project_sync_required",
+        reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
+        repair:"resnapshot_required"}
+      : errorMessage("project_sync_required",
+        `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
+    return false;
+  }
 
   function identifyClientRole(state, role) {
     if (state.clientRole === role) return;
@@ -273,7 +424,28 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function executeAuthorityCommand(command) {
+    const session = durable && DURABLE_REALTIME_WRITES.has(command.type) ? authority.activeSession(command.connection)?.session : null;
+    if (session && !durableFaulted) {
+      let admitted;
+      try { admitted = durable.canAdmit(command.connection); }
+      catch (error) { faultDurableStorage(error); return {effects:[]}; }
+      if (!admitted) {
+        // Refuse this new Session's first durable write before any in-memory
+        // mutation. Established Sessions keep editing (#670).
+        const target = clientsByConnectionId.get(command.connection.connectionId);
+        if (target) safeSend(target.socket, errorMessage("durable_session_capacity",
+          "The Coordinator's durable Session capacity is full. Existing Sessions are unaffected; free retained Sessions, then retry.",
+          command.message?.requestId ?? ""));
+        return {effects:[]};
+      }
+    }
+    const revisionBefore = session?.revision;
     const result = authority.dispatch(command);
+    if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
+        effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent))) {
+      const operationId = session.revision !== revisionBefore ? command.message.operationId.trim() : null;
+      if (!persistDurableResult(command.connection,session,operationId)) return {effects:[]};
+    }
     executeAuthorityEffects(result.effects);
     return result;
   }
@@ -370,6 +542,11 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function handleProjectBaselinePublish(socket, state, message) {
+    const previous = durable?.approvedProjects.get(state.projectId);
+    if (previous && message.descriptorHash !== previous.descriptorHash) {
+      safeSend(socket,errorMessage("durable_checkpoint_required","Changing the signed Project requires a durable Project checkpoint transition.",message.requestId ?? ""));
+      return;
+    }
     const transition = componentCollaboration?.inspectBaselinePublication(state,message);
     if (transition) {
       safeSend(socket,errorMessage(transition.error,transition.reason,message.requestId ?? ""));
@@ -420,23 +597,23 @@ export function createTeamForgeServer(options = {}) {
     }
   }
 
-  function handleHierarchySeed(_socket, state, message) {
-    executeAuthorityCommand({
+  function handleHierarchySeed(socket, state, message) {
+    withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "hierarchy_seed",
       connection: state,
       message,
       nowUnixMs: Date.now(),
-    });
+    }));
   }
 
 
-  function handleHierarchyOperation(_socket, state, message) {
-    executeAuthorityCommand({
+  function handleHierarchyOperation(socket, state, message) {
+    withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "hierarchy_operation",
       connection: state,
       message,
       nowUnixMs: Date.now(),
-    });
+    }));
   }
 
 
@@ -462,38 +639,39 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleLockRequest(_socket, state, message) {
-    executeAuthorityCommand({
+  function handleLockRequest(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_request",
       connection: state,
       message,
       nowUnixMs: Date.now(),
-    });
+    }));
   }
 
 
-  function handleLockRelease(_socket, state, message) {
-    executeAuthorityCommand({
+  function handleLockRelease(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_release",
       connection: state,
       message,
       nowUnixMs: Date.now(),
-    });
+    }));
   }
 
 
-  function handleTransformUpdate(_socket, state, message) {
-    executeAuthorityCommand({
+  function handleTransformUpdate(socket, state, message) {
+    withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "transform_update",
       connection: state,
       message,
       nowUnixMs: Date.now(),
-    });
+    }));
   }
 
 
   const httpServer = createServer((request, response) => {
     if (request.method === "GET" && requestPath(request) === config.healthPath) {
+      if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
         service: "unity-teamforge-server",
@@ -562,8 +740,13 @@ export function createTeamForgeServer(options = {}) {
       supportsPresence: false,
       supportsTransformSync: false,
       supportsHierarchySync: false,
+      supportsHierarchyRenameRecovery: false,
+      supportsHierarchyReparentRecovery: false,
+      supportsHierarchySiblingRecovery: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
+      supportsComponentStructureSync: false,
+      supportsPrimitiveTemplateSync: false,
       supportsProjectTransfer: false,
       projectClientRegistered: false,
       userId: "",
@@ -586,6 +769,10 @@ export function createTeamForgeServer(options = {}) {
     logger.info(`WebSocket connected (${state.connectionId}) [pending hello].`);
 
     socket.on("message", (data, isBinary) => {
+      if (durableFaulted) {
+        socket.close(1011,"durable_storage_unavailable");
+        return;
+      }
       const now = Date.now();
       if (now - state.rateWindowStartedAt >= 1_000) {
         state.rateWindowStartedAt = now;
@@ -637,6 +824,12 @@ export function createTeamForgeServer(options = {}) {
         const wantsComponentRecoveryPreview = message.supportsComponentRecoveryPreview === true;
         const wantsProjectTransfer = message.supportsProjectTransfer === true;
         const wantsComponentPropertySync = message.supportsComponentPropertySync === true;
+        const wantsComponentStructureSync = message.supportsComponentStructureSync === true;
+        const wantsPrimitiveTemplateSync = message.supportsPrimitiveTemplateSync === true;
+        const wantsDurableSessionRecovery = message.supportsDurableSessionRecovery === true;
+        const wantsHierarchyRenameRecovery = message.supportsHierarchyRenameRecovery === true;
+        const wantsHierarchyReparentRecovery = message.supportsHierarchyReparentRecovery === true;
+        const wantsHierarchySiblingRecovery = message.supportsHierarchySiblingRecovery === true;
         const validationError =
           validateText(message.requestId, "requestId", 128) ??
           validateText(message.userName, "userName", 64) ??
@@ -660,6 +853,27 @@ export function createTeamForgeServer(options = {}) {
             : "supportsComponentRecoveryPreview must be a boolean.") ??
           (message.supportsComponentPropertySync === undefined || typeof message.supportsComponentPropertySync === "boolean"
             ? null : "supportsComponentPropertySync must be a boolean.") ??
+          (message.supportsComponentStructureSync === undefined || typeof message.supportsComponentStructureSync === "boolean"
+            ? null : "supportsComponentStructureSync must be a boolean.") ??
+          (message.supportsPrimitiveTemplateSync === undefined || typeof message.supportsPrimitiveTemplateSync === "boolean"
+            ? null : "supportsPrimitiveTemplateSync must be a boolean.") ??
+          (message.supportsDurableSessionRecovery === undefined || typeof message.supportsDurableSessionRecovery === "boolean"
+            ? null : "supportsDurableSessionRecovery must be a boolean.") ??
+          (message.supportsHierarchyRenameRecovery === undefined || typeof message.supportsHierarchyRenameRecovery === "boolean"
+            ? null : "supportsHierarchyRenameRecovery must be a boolean.") ??
+          (message.supportsHierarchyReparentRecovery === undefined || typeof message.supportsHierarchyReparentRecovery === "boolean"
+            ? null : "supportsHierarchyReparentRecovery must be a boolean.") ??
+          (message.supportsHierarchySiblingRecovery === undefined || typeof message.supportsHierarchySiblingRecovery === "boolean"
+            ? null : "supportsHierarchySiblingRecovery must be a boolean.") ??
+          (durable && (wantsHierarchySync || wantsTransformSync) && (!wantsDurableSessionRecovery || !wantsProjectTransfer)
+            ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
+          (wantsPrimitiveTemplateSync && (!wantsComponentStructureSync || !wantsComponentPropertySync || !wantsHierarchySync || !wantsProjectTransfer)
+            ? "Primitive template synchronization requires Component property/structure, Hierarchy and Project Transfer capabilities." : null) ??
+          (enablePrimitiveTemplateSync && (wantsHierarchySync || wantsTransformSync) &&
+              (!wantsPrimitiveTemplateSync || !wantsComponentStructureSync || !wantsComponentPropertySync)
+            ? "This operator-enabled Session requires primitive template and Component structure capabilities for Editor connections." : null) ??
+          (wantsComponentStructureSync && !wantsComponentPropertySync
+            ? "Component structure synchronization requires property synchronization." : null) ??
           (wantsComponentPropertySync && (!wantsHierarchySync || !wantsProjectTransfer)
             ? "Collider property synchronization requires Hierarchy and Project Transfer capabilities." : null) ??
           (wantsTransformSync && !wantsPresence
@@ -689,6 +903,14 @@ export function createTeamForgeServer(options = {}) {
           enableComponentRecoveryPreview && wantsComponentRecoveryPreview && wantsHierarchySync;
         state.supportsProjectTransfer = wantsProjectTransfer;
         state.supportsComponentPropertySync = enableComponentPropertySync && wantsComponentPropertySync;
+        state.supportsComponentStructureSync = enableComponentStructureSync && wantsComponentStructureSync && state.supportsComponentPropertySync;
+        state.supportsPrimitiveTemplateSync = enablePrimitiveTemplateSync && wantsPrimitiveTemplateSync && state.supportsComponentStructureSync;
+        state.supportsDurableSessionRecovery = Boolean(durable && wantsDurableSessionRecovery && wantsTransformSync);
+        state.supportsHierarchyRenameRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyRenameRecovery;
+        state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyReparentRecovery;
+        state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchySiblingRecovery;
+        const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
+          state.supportsHierarchySiblingRecovery;
         state.userId = wantsPresence || wantsProjectTransfer ? message.userId.trim() : state.connectionId;
         state.userColor = wantsPresence ? message.userColor.toUpperCase() : deterministicColor(state.connectionId);
         state.userName = message.userName.trim();
@@ -699,15 +921,23 @@ export function createTeamForgeServer(options = {}) {
         let projectRegistrationError = wantsProjectTransfer
           ? projectRegistrationCapacityError(state)
           : null;
-        // Collider capability depends on an actual Project registration. Finish
-        // that synchronous registration before advertising it; a rejected
-        // Project member may still use the legacy Presence connection.
-        if (!projectRegistrationError && state.supportsComponentPropertySync)
+        // Collider admission and Hierarchy recovery depend on actual
+        // Project registration before the capability is advertised.
+        if (!projectRegistrationError && (state.supportsComponentPropertySync || projectBeforeHierarchy))
           projectRegistrationError = registerProjectClient(state);
         if (projectRegistrationError) {
+          if (state.supportsDurableSessionRecovery) {
+            closeWithProtocolError(socket,"project_session_limit",projectRegistrationError,message.requestId);
+            return;
+          }
           state.supportsProjectTransfer = false;
           state.supportsComponentPropertySync = false;
+          state.supportsComponentStructureSync = false;
+          state.supportsPrimitiveTemplateSync = false;
         }
+        const durableSession = state.supportsDurableSessionRecovery
+          ? authority.getOrCreateSession(makeSessionKey(state.projectId,state.sessionId)) : null;
+        const durableSessionId = durableSession ? durable.lineageFor(durableSession) : null;
 
         safeSend(socket, {
           type: "hello_ack",
@@ -726,24 +956,38 @@ export function createTeamForgeServer(options = {}) {
             : {}),
           ...(wantsComponentPropertySync ? {
             componentPropertySyncEnabled: state.supportsComponentPropertySync,
-            componentStructureSyncEnabled: false,
+            componentStructureSyncEnabled: state.supportsComponentStructureSync,
+            ...(state.supportsComponentPropertySync && enableComponentStructureSync ? {componentStructureSceneId:
+              authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentStructureSceneId ?? ""} : {}),
             ...(state.supportsComponentPropertySync ? {componentPropertySceneId:
               authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
           } : {}),
+          ...(wantsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
+          ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
+          ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
+          ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
+          ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
           projectTransferEnabled: state.supportsProjectTransfer,
           userId: state.userId,
           userColor: state.userColor,
         });
 
+        // Hierarchy recovery needs the signed Project pin to reconcile the first
+        // Hierarchy snapshot. Transform still depends on that Hierarchy.
+        if (projectBeforeHierarchy) {
+          sendProjectSnapshot(state, message.requestId);
+        }
         if (state.supportsPresence) {
           registerPresence(socket, state, message.requestId);
         }
-        if (state.supportsProjectTransfer) {
+        if (state.supportsProjectTransfer && !projectBeforeHierarchy) {
           if (!state.projectClientRegistered)
             projectRegistrationError = registerProjectClient(state);
           if (projectRegistrationError) {
             state.supportsProjectTransfer = false;
             state.supportsComponentPropertySync = false;
+            state.supportsComponentStructureSync = false;
+            state.supportsPrimitiveTemplateSync = false;
             safeSend(socket, errorMessage("project_session_limit", projectRegistrationError, message.requestId));
           } else {
             state.projectClientRegistered = true;
@@ -754,6 +998,8 @@ export function createTeamForgeServer(options = {}) {
         }
         return;
       }
+
+      if (!admitRealtimeRequest(socket, state, message)) return;
 
       if (message.type === "ping") {
         const validationError = validateText(message.requestId, "requestId", 128);
@@ -778,7 +1024,7 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_apply_report"].includes(message.type)) {
+      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
         const rejectComponent = result => {
           const live = authority.activeSession(state)?.session;
           const ledger = live && componentCollaboration?.ledgers.get(live);
@@ -794,6 +1040,7 @@ export function createTeamForgeServer(options = {}) {
           return;
         }
         const deliverComponent = result => {
+          if (!isLiveRealtimeConnection(socket, state)) return;
           if (result.error) { rejectComponent(result); return; }
           if (message.type === "component_scene_join") {
             const current = authority.activeSession(state)?.session;
@@ -803,7 +1050,8 @@ export function createTeamForgeServer(options = {}) {
               // Existing compatible Editors must gate this Scene's lock/edit
               // requests before applying their own Collider join snapshot.
               const required = {type:"component_scene_required",protocolVersion:PROTOCOL_VERSION,
-                sceneId:ledger.sceneId,serverRevision:current.revision};
+                sceneId:ledger.sceneId,serverRevision:current.revision,
+                ...(current.componentStructureSceneId ? {requiresStructure:true} : {})};
               for (const member of current.members.values()) {
                 const peer = clientsByConnectionId.get(member.connectionId);
                 if (member.supportsComponentPropertySync && peer?.state.supportsComponentPropertySync)
@@ -811,7 +1059,7 @@ export function createTeamForgeServer(options = {}) {
               }
             }
           }
-          if (message.type === "component_property_set" && !result.replayed) {
+          if (["component_property_set","component_structure_set"].includes(message.type) && !result.replayed) {
             const current = authority.activeSession(state)?.session;
             const ledger = current && componentCollaboration.ledgers.get(current);
             if (ledger) for (const id of componentCollaboration.recipientConnectionIds(ledger)) {
@@ -821,17 +1069,24 @@ export function createTeamForgeServer(options = {}) {
           } else safeSend(socket,result);
         };
         if (message.type === "component_scene_join") {
-          componentCollaboration.join(state,message).then(deliverComponent).catch(() => {
-            rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
-          });
-        } else {
+          withDurableSource(socket, state, message, () => componentCollaboration
+            .join(state, message, () => isLiveRealtimeConnection(socket, state))
+            .then(deliverComponent).catch(() => {
+              rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
+            }));
+        } else inConnectionOrder(socket, state, message, () => {
+          if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
           const result = message.type === "component_property_set"
             ? componentCollaboration.commit(state,message,Date.now())
+            : message.type === "component_structure_set"
+              ? componentCollaboration.structure(state,message,Date.now())
             : message.type === "component_apply_report"
               ? componentCollaboration.report(state,message)
               : componentCollaboration.recover(state,message);
+          if (durable && !result.error && !result.replayed && ["component_property_set","component_structure_set"].includes(message.type) &&
+              !persistDurableResult(state,authority.activeSession(state)?.session,message.operationId,result)) return;
           deliverComponent(result);
-        }
+        });
         return;
       }
 
@@ -1030,6 +1285,23 @@ export function createTeamForgeServer(options = {}) {
   }
 
   async function startListening() {
+    if (durableSessionDatabasePath && !durable) {
+      durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
+        authority,coordinator,components:componentCollaboration});
+      try { await durable.restore(); }
+      catch (error) {
+        durable.close();
+        durable = null;
+        componentCollaboration?.clear();
+        sessions.clear();
+        coordinator.clear();
+        throw error;
+      }
+      if (componentCollaboration) componentCollaboration.persistAdmission = (connection,session) => {
+        if (!persistDurableResult(connection,session)) throw new Error("The Collider admission checkpoint failed.");
+      };
+      if (stopping) throw stoppingError();
+    }
     await new Promise((resolve, reject) => {
       const onError = (error) => {
         httpServer.off("error", onError);
@@ -1107,6 +1379,7 @@ export function createTeamForgeServer(options = {}) {
     clients.clear();
     clientsByConnectionId.clear();
     componentCollaboration?.clear();
+    durable?.close();
     sessions.clear();
     coordinator.clear();
 

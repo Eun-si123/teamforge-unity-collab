@@ -14,6 +14,20 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
 ]);
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
+export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
+  "cube-v1": "UnityEngine.BoxCollider", "sphere-v1": "UnityEngine.SphereCollider",
+});
+export function isPrimitiveTemplate(value) {
+  return typeof value === "string" && Object.hasOwn(PRIMITIVE_TEMPLATE_TYPES,value);
+}
+const preparedOperations = new WeakMap();
+export function isPreparedHierarchyOperation(value,session) {
+  const binding = value && typeof value === "object" ? preparedOperations.get(value) : null;
+  return binding?.session === session && binding.baseRevision === session?.revision &&
+    binding.nextObjects === value.nextObjects && binding.nextTombstones === value.nextTombstones &&
+    value.serverRevision === binding.baseRevision + 1;
+}
+
 
 function copyVector3(value) {
   return { x: value.x, y: value.y, z: value.z };
@@ -49,6 +63,7 @@ function cloneRecord(record) {
     localScale: copyVector3(record.localScale),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
+    ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
   };
 }
 
@@ -178,6 +193,8 @@ export function validateHierarchySeed(message, config) {
     if (record === null || typeof record !== "object" || Array.isArray(record)) {
       return `objects[${index}] must be an object.`;
     }
+    if (record.primitiveTemplate !== undefined && record.primitiveTemplate !== null && record.primitiveTemplate !== "")
+      return `objects[${index}].primitiveTemplate is not allowed in a clean baseline seed.`;
     const prefix = `objects[${index}]`;
     const recordError =
       validateText(record.objectId, `${prefix}.objectId`, 512) ??
@@ -228,7 +245,27 @@ export function validateHierarchyOperation(message, config) {
   if (!Number.isSafeInteger(message.baseRevision) || message.baseRevision < 0) {
     return "baseRevision must be a non-negative safe integer.";
   }
+  const reviewed = Object.hasOwn(message, "expectedHierarchyRevision");
+  const carriesTransformRevision = Object.hasOwn(message, "expectedTransformRevision");
+  if (reviewed &&
+      (!["rename_object", "reparent_object", "reorder_sibling"].includes(message.kind) ||
+       !Number.isSafeInteger(message.expectedHierarchyRevision) ||
+       message.expectedHierarchyRevision < 0)) {
+    return "expectedHierarchyRevision must be a non-negative safe integer on a supported reviewed Hierarchy operation.";
+  }
+  if (carriesTransformRevision !== (reviewed && message.kind === "reparent_object") ||
+      (carriesTransformRevision &&
+       (!Number.isSafeInteger(message.expectedTransformRevision) || message.expectedTransformRevision < 0))) {
+    return "A reviewed reparent also requires a non-negative safe integer expectedTransformRevision.";
+  }
 
+  if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
+      (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
+    return "primitiveTemplate must be cube-v1 or sphere-v1 on a create_object only.";
+  if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
+      (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
+       validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))
+    return "componentEpoch must be a canonical bounded epoch string.";
   switch (message.kind) {
     case "create_object": {
       if (!isLogicalHierarchyObjectId(message.objectId.trim())) {
@@ -253,10 +290,19 @@ export function validateHierarchyOperation(message, config) {
           : null) ??
         validateTransformFields(message, "reparent_object")
       );
-    case "reorder_sibling":
-      return !Number.isSafeInteger(message.siblingIndex) || message.siblingIndex < 0
-        ? "siblingIndex must be a non-negative safe integer."
-        : null;
+    case "reorder_sibling": {
+      if (!Number.isSafeInteger(message.siblingIndex) || message.siblingIndex < 0) {
+        return "siblingIndex must be a non-negative safe integer.";
+      }
+      if (reviewed) {
+        if (["localPosition", "localRotation", "localScale"].some(field => Object.hasOwn(message, field))) {
+          return "A reviewed sibling reorder cannot include Transform fields.";
+        }
+        return validateTextOrEmpty(message.parentObjectId, "parentObjectId", 512) ??
+          (message.parentObjectId === message.parentObjectId.trim() ? null : "parentObjectId must be canonical.");
+      }
+      return null;
+    }
     case "delete_object":
       return null;
     default:
@@ -273,12 +319,18 @@ export function hierarchyOperationFingerprint(message) {
     objectId: message.objectId.trim(),
     kind: message.kind,
     baseRevision: message.baseRevision,
+    ...(Object.hasOwn(message, "expectedHierarchyRevision")
+      ? { expectedHierarchyRevision: message.expectedHierarchyRevision } : {}),
+    ...(Object.hasOwn(message, "expectedTransformRevision")
+      ? { expectedTransformRevision: message.expectedTransformRevision } : {}),
     name: typeof message.name === "string" ? message.name : "",
     parentObjectId: typeof message.parentObjectId === "string" ? message.parentObjectId.trim() : "",
     siblingIndex: Number.isSafeInteger(message.siblingIndex) ? message.siblingIndex : -1,
     localPosition: message.localPosition ? copyVector3(message.localPosition) : null,
     localRotation: message.localRotation ? copyQuaternion(message.localRotation) : null,
     localScale: message.localScale ? copyVector3(message.localScale) : null,
+    ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
+    ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
   });
 }
 
@@ -305,6 +357,84 @@ export function hierarchySnapshotMessage(session, requestId = "", timestamp = Da
 
 export function hierarchySnapshotByteLength(session) {
   return Buffer.byteLength(JSON.stringify(hierarchySnapshotMessage(session)));
+}
+
+// Some valid request IDs contain code units JSON.stringify escapes as six
+// ASCII bytes. Leave room for the largest wire envelope, even after a later
+// edit in another subsystem grows the shared revision. Disk restore has its
+// own checks so checkpoints written with the previous margin stay loadable.
+export const SNAPSHOT_REQUEST_ID_HEADROOM_BYTES = 6 * 128;
+
+export function exceedsSnapshotAdmission(snapshot, maximumBytes) {
+  const envelope = {
+    ...snapshot,
+    requestId: "",
+    serverRevision: Number.MAX_SAFE_INTEGER,
+    serverTimestampUnixMs: Number.MAX_SAFE_INTEGER,
+  };
+  return Buffer.byteLength(JSON.stringify(envelope)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES > maximumBytes;
+}
+
+// Disk recovery loads a server-produced snapshot, including runtime logical
+// identities. Client baseline seeds continue to require saved object IDs.
+export function restoreHierarchyCheckpoint(snapshot, revision, config) {
+  if (!snapshot || snapshot.type !== "hierarchy_snapshot" || snapshot.serverRevision !== revision ||
+      !Array.isArray(snapshot.sceneIds) || !Array.isArray(snapshot.objects) || !Array.isArray(snapshot.tombstones) ||
+      snapshot.objects.length > config.maxHierarchyObjects || snapshot.tombstones.length > config.maxHierarchyTombstones)
+    throw new Error("Stored Hierarchy snapshot has the wrong revision or exceeds the configured limits.");
+
+  const hierarchySceneIds = new Set();
+  const hierarchyObjects = new Map();
+  const hierarchyTombstones = new Map();
+  const objectsByScene = new Map();
+  const validId = (value, field, maximum) => validateText(value, field, maximum) === null && value === value.trim();
+  for (const sceneId of snapshot.sceneIds) {
+    if (!validId(sceneId, "sceneId", 128) || hierarchySceneIds.has(sceneId))
+      throw new Error("Stored Hierarchy has an invalid or duplicate Scene identity.");
+    hierarchySceneIds.add(sceneId);
+  }
+
+  const siblingCounts = new Map();
+  for (const row of snapshot.objects) {
+    if (!row || !hierarchySceneIds.has(row.sceneId) || !validId(row.objectId, "objectId", 512) ||
+        validateHierarchyName(row.name, "name", config.maxHierarchyNameLength) ||
+        validateTextOrEmpty(row.parentObjectId, "parentObjectId", 512) || row.parentObjectId !== row.parentObjectId.trim() ||
+        validateTransformFields(row, "object") || !Number.isSafeInteger(row.siblingIndex) || row.siblingIndex < 0 ||
+        !Number.isSafeInteger(row.createdRevision) || row.createdRevision < 0 ||
+        !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
+        (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))))
+      throw new Error("Stored Hierarchy has an invalid object record.");
+    const key = objectKey(row.sceneId, row.objectId);
+    if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
+    const parentKey = objectKey(row.sceneId, row.parentObjectId);
+    const expectedIndex = siblingCounts.get(parentKey) ?? 0;
+    if (row.siblingIndex !== expectedIndex) throw new Error("Stored Hierarchy has inconsistent sibling ordering.");
+    siblingCounts.set(parentKey, expectedIndex + 1);
+    hierarchyObjects.set(key, cloneRecord(row));
+    if (!objectsByScene.has(row.sceneId)) objectsByScene.set(row.sceneId, new Map());
+    objectsByScene.get(row.sceneId).set(key, row);
+  }
+
+  for (const [sceneId, sceneObjects] of objectsByScene) {
+    const graphError = validateNoCyclesAndDepth(sceneObjects, sceneId, config.maxHierarchyDepth);
+    if (graphError) throw new Error("Stored Hierarchy parent graph is invalid: " + graphError);
+  }
+  for (const row of snapshot.tombstones) {
+    if (!row || !hierarchySceneIds.has(row.sceneId) || !validId(row.objectId, "objectId", 512) ||
+        !validId(row.deletedByUserId, "deletedByUserId", 128) || !Number.isSafeInteger(row.deletedRevision) ||
+        row.deletedRevision < 1 || row.deletedRevision > revision || !Number.isSafeInteger(row.serverTimestampUnixMs) ||
+        row.serverTimestampUnixMs < 0)
+      throw new Error("Stored Hierarchy has an invalid tombstone record.");
+    const key = objectKey(row.sceneId, row.objectId);
+    if (hierarchyObjects.has(key) || hierarchyTombstones.has(key))
+      throw new Error("Stored Hierarchy has a duplicate tombstone or a live object with the same identity.");
+    hierarchyTombstones.set(key, cloneTombstone(row));
+  }
+
+  const result = {hierarchySceneIds, hierarchyObjects, hierarchyTombstones};
+  if (hierarchySnapshotByteLength({...result, revision}) > config.maxHierarchySnapshotBytes)
+    throw new Error("Stored Hierarchy cannot fit the configured recovery response budget.");
+  return result;
 }
 
 function normalizedSeedObjects(message) {
@@ -361,7 +491,7 @@ function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
   return null;
 }
 
-export function prepareHierarchySeed(session, message, config) {
+export function prepareHierarchySeed(session, message, config, timestamp = Date.now()) {
   if (message.baseRevision !== session.revision) {
     return {
       error: "hierarchy_seed_revision_conflict",
@@ -392,6 +522,36 @@ export function prepareHierarchySeed(session, message, config) {
         };
   }
 
+  // A Transform-only Editor may already have confirmed Transform state for
+  // objects of this Scene before any Hierarchy existed. The first seed must
+  // not roll that back: confirmed authority state wins over the seeding
+  // Editor's snapshot, so Hierarchy and Transform snapshots agree (#671).
+  for (const [key, confirmed] of session.transforms ?? []) {
+    if (confirmed.sceneId === sceneId && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits an object with a confirmed Transform. Reconcile the Scene before retrying.",
+      };
+    }
+  }
+  for (const [key, lock] of session.locks ?? []) {
+    if (lock.sceneId === sceneId && lock.expiresAtUnixMs > timestamp && !incoming.has(key)) {
+      return {
+        error: "hierarchy_seed_conflict",
+        reason: "The first Scene seed omits a locked object. Release its lock or include it before retrying.",
+      };
+    }
+  }
+  let reconciledCount = 0;
+  for (const [key, record] of incoming) {
+    const confirmed = session.transforms?.get(key);
+    if (!confirmed) continue;
+    record.localPosition = copyVector3(confirmed.localPosition);
+    record.localRotation = copyQuaternion(confirmed.localRotation);
+    record.localScale = copyVector3(confirmed.localScale);
+    reconciledCount += 1;
+  }
+
   const nextObjects = new Map(session.hierarchyObjects);
   for (const [key, record] of incoming) {
     nextObjects.set(key, record);
@@ -402,17 +562,20 @@ export function prepareHierarchySeed(session, message, config) {
       reason: "The combined Session Hierarchy would exceed the configured object safety limit.",
     };
   }
+  // The snapshot also lists this Scene once it is registered, including an
+  // empty Scene with no objects.
   const shadow = {
     ...session,
     hierarchyObjects: nextObjects,
+    hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (hierarchySnapshotByteLength(shadow) > config.maxHierarchySnapshotBytes) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
     return {
       error: "hierarchy_snapshot_size_limit",
       reason: "The Hierarchy seed would exceed the configured snapshot safety limit.",
     };
   }
-  return { nextObjects, idempotent: false };
+  return { nextObjects, idempotent: false, reconciledCount };
 }
 
 function authoritativeObject(objects, sceneId, objectId) {
@@ -555,6 +718,7 @@ export function prepareHierarchyOperation(
         localScale: copyVector3(message.localScale),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
+        ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
       };
       nextObjects.set(key, record);
       changedKeys.add(key);
@@ -604,6 +768,14 @@ export function prepareHierarchyOperation(
         return { conflict: "parent_cycle", reason: "The requested parent would create a Hierarchy cycle." };
       }
       const oldParent = existing.parentObjectId;
+      if (Object.hasOwn(message, "expectedHierarchyRevision") &&
+          (oldParent === parentObjectId || message.siblingIndex > childrenOf(nextObjects, sceneId, parentObjectId, objectId).length)) {
+        return {
+          conflict: "hierarchy_recovery_conflict",
+          reason: "The reviewed parent and sibling index must describe an exact move to a different parent.",
+          authoritativeObject: existing,
+        };
+      }
       existing.parentObjectId = parentObjectId;
       existing.localPosition = copyVector3(message.localPosition);
       existing.localRotation = normalizedQuaternion(message.localRotation);
@@ -626,6 +798,15 @@ export function prepareHierarchyOperation(
       break;
     }
     case "reorder_sibling": {
+      if (Object.hasOwn(message, "expectedHierarchyRevision") &&
+          (message.siblingIndex === existing.siblingIndex ||
+           message.siblingIndex > childrenOf(nextObjects, sceneId, existing.parentObjectId, objectId).length)) {
+        return {
+          conflict: "hierarchy_recovery_conflict",
+          reason: "The reviewed sibling index must describe an exact move within the current parent.",
+          authoritativeObject: existing,
+        };
+      }
       affectedParentIds.add(existing.parentObjectId);
       insertAtCanonicalIndex(nextObjects, existing, message.siblingIndex, operationRevision, changedKeys);
       existing.hierarchyRevision = operationRevision;
@@ -650,7 +831,7 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (hierarchySnapshotByteLength(shadow) > config.maxHierarchySnapshotBytes) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
       reason: "This edit would make the Hierarchy snapshot exceed its safety limit.",
@@ -658,7 +839,7 @@ export function prepareHierarchyOperation(
     };
   }
 
-  return {
+  const result = {
     nextObjects,
     nextTombstones,
     serverRevision: operationRevision,
@@ -667,6 +848,8 @@ export function prepareHierarchyOperation(
     affectedParentIds: Array.from(affectedParentIds),
     transformState,
   };
+  preparedOperations.set(result,{session,baseRevision:session.revision,nextObjects,nextTombstones});
+  return result;
 }
 
 export function objectKeyForHierarchy(sceneId, objectId) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { access, cp, readFile, readdir } from "node:fs/promises";
+import { access, cp, lstat, mkdir, readFile, readdir, rename, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -8,9 +8,96 @@ import { DirectTransferServer, createTransferToken } from "../src/direct-transfe
 import { descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
 import { createInvite, saveInvite } from "../src/invite.mjs";
 import { sha256 } from "../src/hash.mjs";
+import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { cleanup, createUnityProject, publicationFixture, temporaryRoot } from "./helpers.mjs";
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
+
+test("signed Project transfer preserves nested empty Asset folders and their GUIDs across updates (#674)", async () => {
+  const root = await temporaryRoot("teamforge-folder-transfer-");
+  try {
+    const source = path.join(root, "source");
+    const folderMeta = (guid) => `fileFormatVersion: 2\r\nguid: ${guid}\r\nfolderAsset: yes\r\nDefaultImporter:\r\n  externalObjects: {}\r\n`;
+    const empty = folderMeta("3cc0a8baeda1408aa82f7b671969112b");
+    const leaf = folderMeta("4de54eeac9fc4819a65da2bfc951242c");
+    const nested = folderMeta("576dd7e614554c1aa125b280bfd8ffbf");
+    const collision = folderMeta("6aaea6258f3e4b04be585f9a47821113");
+    const duplicate = folderMeta("772b58894f804c9da1640d525d626d5f") + "folderAsset: no\r\n";
+    await createUnityProject(source, {
+      dependencies: { "com.eunsung.teamforge": "0.5.1" },
+      assetFiles: {
+        "Assets/Empty.meta": empty,
+        "Assets/Nested.meta": nested,
+        "Assets/Nested/Leaf.meta": leaf,
+        "Assets/Missing.txt.meta": "fileFormatVersion: 2\nguid: c033a8aaeda1408aa82f7b672769112b\nDefaultImporter:\n",
+        "Assets/Collision": "signed file occupies the path",
+        "Assets/collision.meta": collision,
+        "Assets/Ambiguous.meta": duplicate,
+        "Assets/Unsafe..meta": folderMeta("89cb840de9fb40bdae357fc4392f1f1b"),
+      },
+    });
+    await mkdir(path.join(source, "Assets", "Empty"));
+    await mkdir(path.join(source, "Assets", "Nested", "Leaf"));
+    const projectId = "signed-folders";
+    const sessionId = "signed-folders";
+    const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+    async function receive(baselineRevision) {
+      const publication = await host.preparePublication({ projectRoot: source, projectId, baselineRevision });
+      const transferToken = createTransferToken();
+      const seed = new DirectTransferServer({
+        ...publication, projectUuid: publication.project.projectUuid, sessionId, transferToken,
+      });
+      let received;
+      try {
+        const { endpoint } = await seed.start();
+        const identity = descriptorCoordinatorFields(publication.descriptor);
+        received = await guest.syncFromSnapshot({
+          projectId, sessionId, trustApproval: async () => true,
+          snapshot: { baseline: identity, peers: [{ ...identity, connectionId: "folder-seed", seedRank: 0, endpoint, transferToken }] },
+        });
+        const managed = new ManagedProjectStore({
+          managedRoot: guest.managedRoot, projectUuid: publication.project.projectUuid,
+          chunkStore: received.partialServer.store,
+        });
+        const current = await managed.validatedCurrent();
+        assert.equal(current.manifestHash, publication.manifest.manifestHash);
+        return current.activePath;
+      } finally {
+        await received?.partialServer.stop();
+        await seed.stop();
+      }
+    }
+
+    const first = await receive(1);
+    const firstAssets = path.join(first, "Assets");
+    assert.deepEqual(await readdir(path.join(firstAssets, "Empty")), []);
+    assert.deepEqual(await readdir(path.join(firstAssets, "Nested", "Leaf")), []);
+    assert.equal(await readFile(path.join(firstAssets, "Empty.meta"), "utf8"), empty);
+    assert.equal(await readFile(path.join(firstAssets, "Nested", "Leaf.meta"), "utf8"), leaf);
+    assert.equal(await readFile(path.join(firstAssets, "Collision"), "utf8"), "signed file occupies the path");
+    assert.equal((await readdir(firstAssets)).includes("Unsafe."), false);
+    assert.equal((await lstat(path.join(firstAssets, "Unsafe..meta"))).isFile(), true);
+    for (const absent of ["Missing.txt", "Ambiguous"]) {
+      await assert.rejects(lstat(path.join(firstAssets, absent)), { code: "ENOENT" });
+    }
+
+    const sourceAssets = path.join(source, "Assets");
+    await rename(path.join(sourceAssets, "Nested", "Leaf"), path.join(sourceAssets, "Nested", "Moved"));
+    await rename(path.join(sourceAssets, "Nested", "Leaf.meta"), path.join(sourceAssets, "Nested", "Moved.meta"));
+    await rmdir(path.join(sourceAssets, "Empty"));
+    await unlink(path.join(sourceAssets, "Empty.meta"));
+    const second = await receive(2);
+    const secondAssets = path.join(second, "Assets");
+    assert.deepEqual(await readdir(path.join(secondAssets, "Nested", "Moved")), []);
+    assert.equal(await readFile(path.join(secondAssets, "Nested", "Moved.meta"), "utf8"), leaf);
+    await assert.rejects(lstat(path.join(secondAssets, "Nested", "Leaf")), { code: "ENOENT" });
+    await assert.rejects(lstat(path.join(secondAssets, "Empty")), { code: "ENOENT" });
+    assert.deepEqual(await readdir(path.join(firstAssets, "Empty")), []);
+  } finally {
+    await cleanup(root);
+  }
+});
 
 async function treeHashes(root, relative = "", result = new Map()) {
   const entries = await readdir(path.join(root, ...relative.split("/").filter(Boolean)), {
@@ -27,6 +114,88 @@ async function treeHashes(root, relative = "", result = new Map()) {
   }
   return result;
 }
+
+test("signed Project Peer transfers imported Prefab, Mesh, Material, Texture and .meta GUIDs verbatim", async () => {
+  // Synthetic example only: never redistribute a real Asset Store package.
+  // Unity imports these source bytes after receiving the Project, so keeping
+  // exact GUID sidecars and dependency files is part of the baseline contract.
+  const root = await temporaryRoot("teamforge-external-assets-");
+  let seed;
+  let partial;
+  const guid = {
+    prefab: "7cbb23be3d7b47a996676459b5db4301",
+    model: "9f6a625a38ef41da8b0cf6c3aad97c02",
+    material: "acc8896d8acb4ae6bdd6fb9614474003",
+    texture: "6cdf4686d5a744eca41ee82988f77304",
+  };
+  const assetFiles = {
+    "Assets/ThirdParty/Sample.prefab":
+      "%YAML 1.1\n--- !u!1 &1000\nGameObject:\n  m_Name: Imported Sample\n" +
+      "  m_SourcePrefab: {fileID: 1000, guid: " + guid.model + ", type: 3}\n" +
+      "  m_Material: {fileID: 2100000, guid: " + guid.material + ", type: 2}\n",
+    "Assets/ThirdParty/Sample.prefab.meta": "fileFormatVersion: 2\nguid: " + guid.prefab + "\nPrefabImporter:\n",
+    "Assets/ThirdParty/Meshes/Model.fbx": Buffer.from([0x4b, 0x61, 0x79, 0x64, 0x61, 0x72, 0x61, 0x00, 0x10, 0xff]),
+    "Assets/ThirdParty/Meshes/Model.fbx.meta": "fileFormatVersion: 2\nguid: " + guid.model + "\nModelImporter:\n",
+    "Assets/ThirdParty/Materials/Sample.mat":
+      "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n" +
+      "  m_Texture: {fileID: 2800000, guid: " + guid.texture + ", type: 3}\n",
+    "Assets/ThirdParty/Materials/Sample.mat.meta": "fileFormatVersion: 2\nguid: " + guid.material + "\nNativeFormatImporter:\n",
+    "Assets/ThirdParty/Textures/Sample.png": Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]),
+    "Assets/ThirdParty/Textures/Sample.png.meta": "fileFormatVersion: 2\nguid: " + guid.texture + "\nTextureImporter:\n",
+    "Assets/ThirdParty/Scripts/ExternalBehavior.cs": "using UnityEngine; public class ExternalBehavior : MonoBehaviour {}\n",
+    "Assets/ThirdParty/Scripts/ExternalBehavior.cs.meta":
+      "fileFormatVersion: 2\nguid: 0d8a832f30e04980a17a5e479dd13005\nMonoImporter:\n",
+  };
+  try {
+    const fixture = await publicationFixture(root, {
+      projectId: "third-party-asset-fixture", assetFiles,
+    });
+    for (const [relative, original] of Object.entries(assetFiles)) {
+      const entry = fixture.manifest.files.find((file) => file.path === relative);
+      assert(entry, "Manifest omitted a third-party asset or its GUID sidecar: " + relative);
+      assert.equal(entry.fileHash, sha256(Buffer.from(original)), relative);
+    }
+    const token = createTransferToken();
+    seed = new DirectTransferServer({
+      projectUuid: fixture.projectUuid,
+      sessionId: "third-party-baseline",
+      manifest: fixture.manifest,
+      descriptor: fixture.descriptor,
+      store: fixture.store,
+      transferToken: token,
+    });
+    const bound = await seed.start();
+    const snapshot = {
+      baseline: descriptorCoordinatorFields(fixture.descriptor),
+      peers: [{
+        ...descriptorCoordinatorFields(fixture.descriptor),
+        connectionId: "signed-source",
+        endpoint: bound.endpoint,
+        transferToken: token,
+        seedRank: 0,
+      }],
+    };
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+    const accepted = await guest.syncFromSnapshot({
+      projectId: fixture.projectId,
+      snapshot,
+      sessionId: "third-party-baseline",
+      trustApproval: async (summary) => summary.ownerKeyId === fixture.owner.keyId,
+    });
+    partial = accepted.partialServer;
+    assert.equal(accepted.activation.state, "Complete");
+    for (const [relative, original] of Object.entries(assetFiles)) {
+      const bytes = await readFile(path.join(accepted.activation.activePath, ...relative.split("/")));
+      assert.deepEqual(bytes, Buffer.from(original),
+        "Activated Project changed asset, GUID metadata or script bytes: " + relative);
+    }
+    assert.equal(accepted.descriptor.manifestHash, fixture.manifest.manifestHash);
+  } finally {
+    await partial?.stop();
+    await seed?.stop();
+    await cleanup(root);
+  }
+});
 
 test("invalid advertised endpoints release Host and Guest Seed listeners", { timeout: 10_000 }, async (t) => {
   const root = await temporaryRoot();

@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using UnityEngine;
 using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
@@ -40,7 +41,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), scenePath));
+            var fullPath = ResolveProjectScenePath(scenePath);
             if (!File.Exists(fullPath))
             {
                 error = "The active Scene file is missing on disk.";
@@ -74,6 +75,14 @@ namespace EunSung.TeamForge
             TeamForgeSceneBaseline expected,
             bool allowOpenExpectedScene,
             out string error,
+            out string failureCode) =>
+            TryValidateLocalScene(expected, allowOpenExpectedScene, null, out error, out failureCode);
+
+        internal static bool TryValidateLocalScene(
+            TeamForgeSceneBaseline expected,
+            bool allowOpenExpectedScene,
+            Func<bool> canOpenScene,
+            out string error,
             out string failureCode)
         {
             failureCode = string.Empty;
@@ -98,7 +107,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), expectedPath));
+            var fullPath = ResolveProjectScenePath(expectedPath);
             if (!File.Exists(fullPath))
             {
                 error =
@@ -142,17 +151,39 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            return TryOpenExpectedScene(
+                EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo,
+                canOpenScene,
+                () => EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single),
+                out error, out failureCode);
+        }
+
+        internal static bool TryOpenExpectedScene(
+            Func<bool> confirmSceneSave,
+            Func<bool> canOpenScene,
+            Action openScene,
+            out string error,
+            out string failureCode)
+        {
+            if (!confirmSceneSave())
             {
                 error = "Join cancelled while handling unsaved Scene changes.";
                 failureCode = "scene_open_cancelled";
                 return false;
             }
 
+            if (canOpenScene != null && !canOpenScene())
+            {
+                error = "Join cancelled because TeamForge started another operation while the Scene save dialog was open.";
+                failureCode = "scene_open_cancelled";
+                return false;
+            }
+
             try
             {
-                EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single);
+                openScene();
                 error = string.Empty;
+                failureCode = string.Empty;
                 return true;
             }
             catch (Exception exception)
@@ -195,7 +226,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var fullPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), expectedPath));
+            var fullPath = ResolveProjectScenePath(expectedPath);
             if (!File.Exists(fullPath))
             {
                 error = $"The cloned Project is missing the host Scene baseline file ({expectedPath}).";
@@ -311,6 +342,13 @@ namespace EunSung.TeamForge
         private static string ToHex(byte[] bytes)
         {
             return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        internal static string ResolveProjectScenePath(string scenePath)
+        {
+            // AssetDatabase resolves scene paths against the open Unity project, not the process directory.
+            var projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            return Path.GetFullPath(Path.Combine(projectRoot, scenePath));
         }
 
         private static string NormalizeAssetPath(string path)

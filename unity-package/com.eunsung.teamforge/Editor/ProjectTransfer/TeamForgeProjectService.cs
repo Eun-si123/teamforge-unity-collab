@@ -29,7 +29,6 @@ namespace EunSung.TeamForge
         private static TeamForgeProjectInvitation _invitation;
         private static string _descriptorError = string.Empty;
         private static string _lastError = string.Empty;
-        private static string _registryProjectUuid = string.Empty;
         private static string _syncReason = string.Empty;
         private static bool _receivedRegistrySnapshot;
         private static bool _currentProjectSeedSourceSelected;
@@ -65,8 +64,7 @@ namespace EunSung.TeamForge
         {
             get
             {
-                var baseline = Registry.Baseline;
-                return baseline?.projectUuid ?? _registryProjectUuid;
+                return Registry.ProjectUuid;
             }
         }
 
@@ -182,10 +180,9 @@ namespace EunSung.TeamForge
         public static bool TryBuildLaunchSettingsJson(out string json, out string error)
         {
             json = string.Empty;
-            var baseline = Registry.Baseline;
             var projectUuid = _currentProjectSeedSourceSelected
                 ? _descriptor?.projectUuid
-                : baseline?.projectUuid ?? _registryProjectUuid;
+                : Registry.ProjectUuid;
             if (string.IsNullOrEmpty(projectUuid))
             {
                 projectUuid = _invitation?.projectUuid ?? _descriptor?.projectUuid;
@@ -446,7 +443,6 @@ namespace EunSung.TeamForge
             {
                 _wasProjectConnected = projectConnected;
                 Registry.Clear();
-                _registryProjectUuid = string.Empty;
                 _receivedRegistrySnapshot = false;
                 _syncRequired = false;
                 _syncReason = string.Empty;
@@ -505,13 +501,12 @@ namespace EunSung.TeamForge
             }
 
             if (!TryValidateSnapshotProjectUuid(snapshot, out error) ||
-                !Registry.ReplaceAll(snapshot.baseline, snapshot.peers, out error))
+                !Registry.ReplaceAll(snapshot.baseline, snapshot.peers, snapshot.projectUuid ?? string.Empty, out error))
             {
                 RejectProjectMessage(error);
                 return;
             }
 
-            _registryProjectUuid = snapshot.projectUuid ?? string.Empty;
             _receivedRegistrySnapshot = true;
             _syncRequired = false;
             _syncReason = string.Empty;
@@ -593,7 +588,6 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _registryProjectUuid = changed.baseline.projectUuid;
             _syncRequired = false;
             _syncReason = string.Empty;
             _lastError = string.Empty;
@@ -612,7 +606,6 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _registryProjectUuid = required.baseline.projectUuid;
             _syncRequired = true;
             _syncReason = required.reason.Trim();
             _lastError = string.Empty;
@@ -685,7 +678,7 @@ namespace EunSung.TeamForge
             }
 
             var baseline = Registry.Baseline;
-            var remoteProjectUuid = baseline?.projectUuid ?? _registryProjectUuid;
+            var remoteProjectUuid = Registry.ProjectUuid;
             if (_invitation != null &&
                 (!string.Equals(_invitation.projectUuid, remoteProjectUuid, StringComparison.Ordinal) ||
                  (baseline != null &&

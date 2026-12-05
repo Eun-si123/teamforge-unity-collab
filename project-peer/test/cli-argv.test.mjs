@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, readdir } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { cleanup, temporaryRoot } from "./helpers.mjs";
+
+const entrypoint = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+
+async function runCli(args, verify) {
+  const root = await temporaryRoot();
+  try {
+    const managed = path.join(root, "managed");
+    await mkdir(managed);
+    const result = spawnSync(process.execPath, [entrypoint, ...args, "--managed-root", managed], {
+      cwd: root, encoding: "utf8", timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    verify(result);
+    assert.deepEqual(await readdir(managed), []);
+    assert.deepEqual(await readdir(root), ["managed"]);
+  } finally {
+    await cleanup(root);
+  }
+}
+
+test("unknown commands fail without initializing managed Project Peer state", async () => {
+  await runCli(["statsu"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /^invalid_command: Unknown command 'statsu'\./);
+  });
+});
+
+test("the standard top-level -h shortcut prints help without initializing managed state", async () => {
+  await runCli(["-h"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /^TeamForge Project Peer /);
+    assert.match(stdout, /\nCommands:\n/);
+    assert.equal(stderr, "");
+  });
+});
+
+test("the long --help form stays read-only", async () => {
+  await runCli(["--help"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /^TeamForge Project Peer /);
+    assert.equal(stderr, "");
+  });
+});

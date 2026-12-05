@@ -5,13 +5,13 @@
   "htmlLang": "cs",
   "path": "cs/",
   "reviewedSources": {
-    "site/index.html": "dbb106f4b771f5b0970b1fe7ab13d1fad93f6b4e",
-    "site/editor-demo-v2.js": "f57701ab57fbd9b503131c2df380059261dcff39",
-    "site/editor-demo-v4.js": "120c345a588ea630c6d14a8e6b7362ca8725abee",
+    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
+    "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
+    "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
-    "docs/STATUS.md": "267126a2e1f9eaea6f6124bffb94e2066a80abe4",
-    "release-contract.json": "c1522c84ab788885b061a6b9d7a3cc66ab862450",
-    "site/theme-toggle.js": "44bfcc7f81dacb0bddf988cf54b3c82685a1dbcf"
+    "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
+    "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
+    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0"
   },
   "metadata": {
     "title": "TeamForge — open-source spolupráce v Unity Editoru v reálném čase",
@@ -361,6 +361,30 @@
     {
       "source": ">Compatibility<",
       "target": ">Kompatibilita<"
+    },
+    {
+      "source": ">Get started<",
+      "target": ">Začít<"
+    },
+    {
+      "source": ">Illustration · not Unity<",
+      "target": ">Ilustrace · není Unity<"
+    },
+    {
+      "source": "aria-label=\"Pause the scene\"",
+      "target": "aria-label=\"Pozastavit scénu\""
+    },
+    {
+      "source": "data-play-label=\"Play the scene\"",
+      "target": "data-play-label=\"Přehrát scénu\""
+    },
+    {
+      "source": ">Drag the Cube or use the position slider.<",
+      "target": ">Přetáhněte objekt Cube nebo použijte posuvník polohy.<"
+    },
+    {
+      "source": "aria-label=\"Cube position\"",
+      "target": "aria-label=\"Poloha objektu Cube\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

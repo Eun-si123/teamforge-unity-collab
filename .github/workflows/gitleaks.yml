@@ -1,11 +1,12 @@
 name: Gitleaks secret scan
 
-# For PRs, run the workflow from the trusted base branch, not the PR.
-# Never execute code or workflows supplied by an untrusted PR.
+# A completed ordinary PR run is only evidence of which public revision to
+# inspect. The workflow and observer are always sourced from the default
+# branch and never execute the proposed revision or consume its artifacts.
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   push:
     branches: [main]
   workflow_dispatch:
@@ -16,27 +17,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: gitleaks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: gitleaks-${{ github.workflow }}-${{ github.event.workflow_run.id || github.ref }}
   cancel-in-progress: true
 
 jobs:
   secret-scan:
     name: Gitleaks secret scan
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout trusted policy from base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           path: trusted-policy
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Checkout proposed source as untrusted data
+      - name: Checkout source for mainline or operator-requested scan
+        if: github.event_name != 'workflow_run'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           path: scan-source
           fetch-depth: 0
           persist-credentials: false
@@ -59,7 +62,8 @@ jobs:
 
       # Use *trusted-base* ignores and the pinned built-in rules.
       # A PR cannot silence the scanner by editing its own .gitleaks files.
-      - name: Scan PR Git history without executing PR code
+      - name: Scan mainline or operator-requested Git history
+        if: github.event_name != 'workflow_run'
         shell: bash
         run: |
           set -euo pipefail
@@ -76,3 +80,7 @@ jobs:
             --config "$config" \
             --gitleaks-ignore-path "$ignore" \
             --redact=100 --no-banner --log-level error
+
+      - name: Observe exact PR history without checkout or permission changes
+        if: github.event_name == 'workflow_run'
+        run: node trusted-policy/scripts/pr-gitleaks-observer.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/gitleaks"

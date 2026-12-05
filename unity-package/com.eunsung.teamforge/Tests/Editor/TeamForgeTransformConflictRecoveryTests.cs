@@ -373,6 +373,73 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void HierarchyAuthorityDoesNotClearProtectedTransformConflict(bool recoverable, bool durable)
+        {
+            var target = new GameObject("Protected hierarchy fixture");
+            var type = typeof(TeamForgeTransformSyncService);
+            var durableField = RequiredField(typeof(TeamForgeConnectionService), "<DurableSessionRecoveryAvailable>k__BackingField");
+            var oldDurable = durableField.GetValue(null);
+            var baseline = TeamForgeTransformSyncService.SelectionBaseline;
+            var previous = baseline.Snapshot();
+            var oldHotControl = GUIUtility.hotControl;
+            try
+            {
+                ResetAuthorityView();
+                ResetServiceState(type);
+                durableField.SetValue(null, durable);
+                GUIUtility.hotControl = 912345;
+                var confirmed = TeamForgeTransformState.Capture(target.transform);
+                target.transform.localPosition = new Vector3(7, 8, 9);
+                var rejected = TeamForgeTransformState.Capture(target.transform);
+                ConfigureSelectedConflict(type, target, confirmed, rejected, recoverable);
+                var state = new TeamForgeHierarchyState
+                {
+                    SceneId = SceneId, ObjectId = ObjectId, Name = "Renamed",
+                    ParentObjectId = string.Empty, Transform = confirmed.Clone(),
+                };
+                foreach (var parent in new[] { "", "new-parent", "" })
+                {
+                    state.ParentObjectId = parent;
+                    state.SiblingIndex++;
+                    TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(new[] { state }, SceneId, null);
+                    Assert.That(TeamForgeTransformSyncService.SelectedObjectBlocked, Is.True);
+                    Assert.That(ProtectedKeys(type).Contains(ObjectKey()), Is.True);
+                    Assert.That(RecoveryRegistry(type).IsLockRequired(SceneId, ObjectId), Is.EqualTo(recoverable));
+                    Assert.That(target.transform.localPosition, Is.EqualTo(rejected.LocalPosition));
+                }
+                // Exercise the same restoration helper used by local reconciliation.
+                RequiredField(type, "_syncBlocked").SetValue(null, false);
+                RequiredMethod(type, "RestoreTransformConflictBlock").Invoke(null, null);
+                Assert.That(TeamForgeTransformSyncService.SelectedObjectBlocked, Is.True);
+                Assert.That(TeamForgeTransformSyncService.TryRecoverSelectedLockRequiredConflict(), Is.False);
+                // Simulate a stale cached bit; the network entry points still reject.
+                RequiredField(type, "_syncBlocked").SetValue(null, false);
+                RequiredField(type, "_selectedLockGranted").SetValue(null, true);
+                Assert.That(RequiredMethod(type, "SendLockRequest").Invoke(null, new object[] { false }), Is.False);
+                Assert.That(RequiredMethod(type, "SendLockRequest").Invoke(null, new object[] { true }), Is.False);
+                Assert.That(RequiredMethod(type, "TrySendCurrentTransform").Invoke(null, new object[] { true }), Is.False);
+                TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(null, SceneId, new[] { ObjectId });
+                Assert.That(ProtectedKeys(type).Contains(ObjectKey()), Is.False);
+                Assert.That(RecoveryRegistry(type).IsLockRequired(SceneId, ObjectId), Is.False);
+                RequiredMethod(type, "RestoreTransformConflictBlock").Invoke(null, null);
+                Assert.That(TeamForgeTransformSyncService.SelectedObjectBlocked, Is.False);
+            }
+            finally
+            {
+                GUIUtility.hotControl = oldHotControl;
+                durableField.SetValue(null, oldDurable);
+                ResetServiceState(type);
+                ResetAuthorityView();
+                baseline.ReplaceAll(previous);
+                RequiredMethod(type, "PersistBaseline").Invoke(null, null);
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
         private static void ConfigureSelectedTracking(
             Type serviceType,
             GameObject target,

@@ -10,7 +10,7 @@ import { uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { requireSha256, safeTokenEqual } from "./hash.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
-import { LEGACY_TRANSFER_DEFAULTS } from "./policy-profile.mjs";
+import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
 
 function normalizeBasePath(value) {
   const candidate = value ?? DEFAULT_TRANSFER_BASE_PATH;
@@ -167,10 +167,11 @@ export class DirectTransferServer {
       }
     }
     if (!Number.isInteger(maxBytesPerSecond) || maxBytesPerSecond < 0 ||
-        (maxBytesPerSecond > 0 && maxBytesPerSecond < 65_536) || maxBytesPerSecond > 1_073_741_824) {
+        (maxBytesPerSecond > 0 && maxBytesPerSecond < MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND) ||
+        maxBytesPerSecond > 1_073_741_824) {
       fail(
         "invalid_transfer_limit",
-        "maxBytesPerSecond must be 0 (unlimited) or an integer between 65536 and 1073741824.",
+        `maxBytesPerSecond must be 0 (unlimited) or an integer between ${MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND} and 1073741824.`,
       );
     }
 
@@ -189,6 +190,7 @@ export class DirectTransferServer {
     this.rateLimitPerSecond = rateLimitPerSecond;
     this.maxBytesPerSecond = maxBytesPerSecond;
     this.nextTransferAt = 0;
+    this.bandwidthWaiters = new Set();
     this.allowedChunks = new Map(uniqueManifestChunks(manifest).map((chunk) => [chunk.hash, chunk.size]));
     this.activeRequests = 0;
     this.rateWindows = new Map();
@@ -455,22 +457,25 @@ export class DirectTransferServer {
       return;
     }
     const reservationMilliseconds = byteCount * 1_000 / this.maxBytesPerSecond;
-    while (true) {
-      if (signal.aborted) {
-        throw abortError(signal);
+    // Queue one slice per active request. A fast writer must yield its next
+    // turn to other Guests, and a cancelled request leaves the queue at once.
+    let wake;
+    const ready = new Promise((resolve) => { wake = resolve; });
+    this.bandwidthWaiters.add(wake);
+    if (this.bandwidthWaiters.size === 1) wake();
+    try {
+      await raceWithAbort(ready, signal);
+      let delay = this.nextTransferAt - performance.now();
+      while (delay > 0) {
+        await abortableDelay(Math.ceil(delay), signal);
+        delay = this.nextTransferAt - performance.now();
       }
-      const now = Date.now();
-      const delay = this.nextTransferAt - now;
-      if (delay > 0) {
-        await abortableDelay(delay, signal);
-        continue;
-      }
-      const claimedAt = Date.now();
-      if (this.nextTransferAt > claimedAt) {
-        continue;
-      }
-      this.nextTransferAt = claimedAt + reservationMilliseconds;
-      return;
+      if (signal.aborted) throw abortError(signal);
+      this.nextTransferAt = performance.now() + reservationMilliseconds;
+    } finally {
+      const wasFirst = this.bandwidthWaiters.values().next().value === wake;
+      this.bandwidthWaiters.delete(wake);
+      if (wasFirst) this.bandwidthWaiters.values().next().value?.();
     }
   }
 

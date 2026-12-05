@@ -5,7 +5,17 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
-import { readGuestFrame } from "./field-realtime-guest.mjs";
+import { readGuestFrame, validateFieldFrame } from "./field-realtime-guest.mjs";
+
+test("field identity rejects local Host name even when padded with whitespace",()=>{
+  const localName="HOST-PC";
+  const head="a".repeat(40);
+  const frame={version:1,mode:"authority",head,hostName:"  host-pc  ",
+    token:"A".repeat(48),endpoint:"ws://127.0.0.1:5077/ws"};
+  assert.throws(()=>validateFieldFrame(frame,localName,head),
+    {code:"field_peer_identity_mismatch"});
+  assert.equal(validateFieldFrame({...frame,hostName:"GUEST-PC"},localName,head).mode,"authority");
+});
 
 function frameFromChunks(chunks, end=false){
   const input=new PassThrough();
@@ -25,6 +35,13 @@ test("guest control frame accepts a bounded JSON line across chunks and CRLF",as
 test("guest rejects oversized unterminated input before EOF or newline",async()=>{
   await assert.rejects(frameFromChunks([Buffer.alloc(4096,0x41),Buffer.alloc(1,0x42)]),{code:"field_frame_too_large"});
   await assert.rejects(frameFromChunks([Buffer.alloc(5000,0x41)]),{code:"field_frame_too_large"});
+});
+
+test("guest rejects malformed UTF-8 inside a syntactically valid JSON frame",async()=>{
+  const prefix=Buffer.from('{"mode":"');
+  const suffix=Buffer.from('"}\n');
+  await assert.rejects(frameFromChunks([Buffer.concat([prefix,Buffer.from([0xc3,0x28]),suffix])]),
+    {code:"invalid_field_frame"});
 });
 
 test("guest rejects malformed, missing and bundled control frames",async()=>{
@@ -129,3 +146,48 @@ async function runGuestChild({invalidIdentity=false,lateDuplicate=false}={}){
   });
   return {code,stdout,stderr,sentDuplicate};
 }
+
+test("field evidence rejects placeholder JSON instead of certifying physical success",async()=>{
+  const {summarizeEvidence}=await import("./field-realtime-guest.mjs");
+  const {mkdtempSync,writeFileSync,rmSync}=await import("node:fs");
+  const {tmpdir}=await import("node:os");
+  const dir=mkdtempSync(path.join(tmpdir(),"tf-evidence-negative-"));
+  const names=["peer-ready.json","peer-saw-unity.json","peer-target.json",
+    "peer-saw-unity-transform-before-takeover.json","peer-applied-transform.json",
+    "peer-saw-unity-transform-after-takeover.json"];
+  try{
+    for(const name of names)writeFileSync(path.join(dir,name),"{}\n");
+    assert.throws(()=>summarizeEvidence("authority",dir),{code:"peer_evidence_invalid"});
+    writeFileSync(path.join(dir,names[0]),"not-json\n");
+    assert.throws(()=>summarizeEvidence("authority",dir),{code:"peer_evidence_invalid"});
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+// Evidence must retain the producer's field types; placeholders with the right keys
+// cannot certify a real two-PC run.
+test("field evidence rejects wrong revision and timestamp types",async()=>{
+  const {summarizeEvidence}=await import("./field-realtime-guest.mjs");
+  const {mkdtempSync,writeFileSync,rmSync}=await import("node:fs");
+  const {tmpdir}=await import("node:os");
+  const dir=mkdtempSync(path.join(tmpdir(),"tf-evidence-types-"));
+  const values={
+    "peer-ready.json":{readyAt:new Date().toISOString(),userId:"peer",sessionId:"session"},
+    "peer-target.json":{observedAt:new Date().toISOString(),sceneId:"scene",objectId:"object"},
+    "peer-authoritative-transform.json":{observedAt:new Date().toISOString(),operationId:"op",serverRevision:1},
+    "peer-release.json":{observedAt:new Date().toISOString(),serverRevision:1},
+    "peer-saw-unity-recovery-transform.json":{observedAt:new Date().toISOString(),operationId:"op",serverRevision:2},
+  };
+  const save=()=>{for(const [name,value] of Object.entries(values))writeFileSync(path.join(dir,name),JSON.stringify(value));};
+  try{
+    save();assert.equal(summarizeEvidence("contention",dir).complete,true);
+    for(const invalid of ["1",-1,1.5,Number.MAX_SAFE_INTEGER+1]){
+      values["peer-release.json"].serverRevision=invalid;save();
+      assert.throws(()=>summarizeEvidence("contention",dir),{code:"peer_evidence_invalid"});
+    }
+    values["peer-release.json"].serverRevision=1;
+    for(const invalid of [1,"not-a-date","","2026-02-30T12:00:00.000Z","2026-11-26T24:00:00.000Z"]){
+      values["peer-ready.json"].readyAt=invalid;save();
+      assert.throws(()=>summarizeEvidence("contention",dir),{code:"peer_evidence_invalid"});
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

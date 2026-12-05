@@ -38,7 +38,7 @@ namespace EunSung.TeamForge
                 !root.TryGetValue("serverRevision", out var revisionText) || !Revision(revisionText, out var revision) ||
                 !root.TryGetValue("properties", out var array)) return false;
             var scan = new Scanner(array);
-            if (!scan.ReadArray(out var values) || values.Count > MaximumProperties) return false;
+            if (!scan.ReadArray(MaximumProperties, out var values)) return false;
             var result = new List<TeamForgeColliderProperty>(values.Count);
             var keys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var value in values)
@@ -54,6 +54,30 @@ namespace EunSung.TeamForge
             rows = result;
             error = string.Empty;
             return true;
+        }
+
+        internal static bool TryParseCatalog(string json, string name, int maximum,
+            out List<TeamForgeColliderComponentCatalogRow> rows, out string error)
+        {
+            rows = null; error = "Invalid Component catalog metadata.";
+            if (!TryObject(json, out var root) || !root.TryGetValue(name, out var array) ||
+                !root.TryGetValue("structureVersion", out var version) || version != "1" ||
+                !root.TryGetValue("structureRevision", out var revisionText) || !Revision(revisionText, out _)) return false;
+            var scanner = new Scanner(array);
+            if (!scanner.ReadArray(maximum, out var values)) return false;
+            var result = new List<TeamForgeColliderComponentCatalogRow>(values.Count);
+            foreach (var value in values)
+            {
+                if (!TryObject(value, out var fields) || fields.Count != 5 ||
+                    !String(fields, "sceneId", out var sceneId) || !String(fields, "objectId", out var ownerId) ||
+                    !String(fields, "componentId", out var componentId) || !String(fields, "typeName", out var typeName) ||
+                    !fields.TryGetValue("serverRevision", out var stamp) || !Revision(stamp, out var revision)) return false;
+                var row = new TeamForgeColliderComponentCatalogRow
+                { sceneId = sceneId, objectId = ownerId, componentId = componentId, typeName = typeName, serverRevision = revision };
+                if (!row.IsValid) return false;
+                result.Add(row);
+            }
+            rows = result; error = string.Empty; return true;
         }
 
         internal static bool TryParseRow(string json, string inheritedSceneId,
@@ -97,10 +121,23 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool TryObject(string json, out Dictionary<string, string> fields)
+        internal static bool TryReadOptionalTopLevelString(string json, string name, int maximumBytes,
+            out bool present, out string value)
+        {
+            present = false; value = null;
+            if (!TryObject(json, maximumBytes, out var fields)) return false;
+            present = fields.ContainsKey(name);
+            return !present || String(fields, name, out value);
+        }
+
+        private static bool TryObject(string json, out Dictionary<string, string> fields) =>
+            TryObject(json, MaximumBytes, out fields);
+
+        private static bool TryObject(string json, int maximumBytes, out Dictionary<string, string> fields)
         {
             fields = null;
-            return json != null && json.Length <= MaximumBytes && Encoding.UTF8.GetByteCount(json) <= MaximumBytes &&
+            return json != null && maximumBytes > 0 && json.Length <= maximumBytes &&
+                Encoding.UTF8.GetByteCount(json) <= maximumBytes &&
                 new Scanner(json).ReadObject(out fields);
         }
         private static bool String(Dictionary<string, string> fields, string name, out string value)
@@ -151,15 +188,17 @@ namespace EunSung.TeamForge
                 } while (Take(','));
                 return false;
             }
-            internal bool ReadArray(out List<string> values)
+            internal bool ReadArray(int maximum, out List<string> values)
             {
-                values = new List<string>(); Space();
+                values = new List<string>();
+                if (maximum < 0) return false;
+                Space();
                 if (!Take('[')) return false;
                 Space(); if (Take(']')) return End();
                 do
                 {
                     Space(); var start = index;
-                    if (values.Count >= MaximumProperties || !Value(0)) return false;
+                    if (values.Count >= maximum || !Value(0)) return false;
                     values.Add(source.Substring(start, index - start));
                     Space(); if (Take(']')) return End();
                 } while (Take(','));
