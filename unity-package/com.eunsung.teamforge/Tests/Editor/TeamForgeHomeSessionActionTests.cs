@@ -5,6 +5,55 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeHomeSessionActionTests
     {
+        [TestCase(TeamForgeHostFlowState.Preflighting, false)]
+        [TestCase(TeamForgeHostFlowState.Ready, false)]
+        [TestCase(TeamForgeHostFlowState.Stopping, false)]
+        [TestCase(TeamForgeHostFlowState.Idle, true)]
+        public void StaleLanMenuSelectionDoesNotCommitAndIdleSelectionPreservesPort(
+            TeamForgeHostFlowState blockedState, bool reconnectDesired)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var connectionDesired = typeof(TeamForgeConnectionService).GetField("_connectionDesired",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            const string configured = "http://127.0.0.1:6021";
+            const string selected = "192.168.10.25";
+            var applied = new System.Collections.Generic.List<string>();
+            // Capture while idle, as the picker does, then invoke only after the state changes.
+            Func<bool> queuedSelection = () =>
+            {
+                var result = TeamForgeHomeWindow.TrySelectHostLanAddress(configured, selected, applied.Add, out var error);
+                Assert.That(error, Is.Empty);
+                return result;
+            };
+
+            try
+            {
+                setHostState.Invoke(null, new object[] { blockedState });
+                connectionDesired.SetValue(null, reconnectDesired);
+                Assert.That(queuedSelection(), Is.False);
+                Assert.That(applied, Is.Empty);
+
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+                connectionDesired.SetValue(null, false);
+                Assert.That(queuedSelection(), Is.True);
+                Assert.That(TeamForgeHomeWindow.TrySelectHostLanAddress("invalid", selected, applied.Add, out var recoveryError), Is.True);
+                Assert.That(recoveryError, Is.Empty);
+                Assert.That(TeamForgeHomeWindow.TrySelectHostLanAddress(configured, "invalid", applied.Add, out var selectionError), Is.False);
+                Assert.That(selectionError, Is.Not.Empty);
+                Assert.That(applied, Is.EqualTo(new[] { "http://192.168.10.25:6021", "http://192.168.10.25:5080" }));
+            }
+            finally
+            {
+                connectionDesired.SetValue(null, false);
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.Ready)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
