@@ -175,6 +175,49 @@ test(".NET SDK inventory is bounded and a missing, wrong, failed or timed-out pr
   assert.equal(inspect(directory, { requirements: ["dotnet-sdk"] }).status, "blocked");
 });
 
+test("batch doctor distinguishes ready, blocked and incomplete lanes with only one shared SDK probe", (t) => {
+  const directory = fixture(t);
+  const bin = path.join(directory, "bin");
+  fakeExecutable(path.join(bin, "dotnet"));
+  let probes = 0;
+  const result = inspect(directory, {
+    scenario: null,
+    env: { PATH: bin },
+    requirements: ["dotnet-sdk", "windows", "physical-field"],
+    selections: [
+      { id: "portable", requirements: [] },
+      { id: "first-sdk", requirements: ["dotnet-sdk"] },
+      { id: "native-ui", requirements: ["windows", "dotnet-sdk"] },
+      { id: "hosted", requirements: [] },
+      { id: "field", requirements: ["physical-field"] },
+    ],
+    steps: [
+      { id: "shared", kind: "command", command: "node", requestedBy: ["portable", "hosted"] },
+      { id: "sdk", kind: "command", command: "dotnet", requestedBy: ["first-sdk", "native-ui"] },
+      { id: "gui", kind: "command", command: "missing-teamforge-fixture-executable", requestedBy: ["native-ui"] },
+      { id: "ci", kind: "external", reference: "synthetic", reason: "Remote.", requestedBy: ["hosted"] },
+      { id: "physical", kind: "manual", reference: "synthetic", reason: "Physical.", requestedBy: ["field"] },
+    ],
+    probe(file, args) {
+      probes += 1;
+      assert.equal(file, path.join(bin, "dotnet"));
+      assert.deepEqual(args, ["--list-sdks"]);
+      return { status: 0, stdout: "10.0.303 [/sdk]\n" };
+    },
+  });
+  assert.equal(probes, 1);
+  assert.equal(result.checks.filter(check => check.id === "command:dotnet").length, 1);
+  assert.equal(result.status, "blocked");
+  assert.equal(result.testsExecuted, false);
+  assert.deepEqual(result.scenarioReadiness, [
+    { id: "portable", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "first-sdk", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "native-ui", status: "blocked", blockedChecks: ["command:missing-teamforge-fixture-executable", "windows"], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "hosted", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+    { id: "field", status: "blocked", blockedChecks: ["field-command:git", "field-command:ssh"], unverifiedChecks: ["physical-field-setup"], externalOrManualNotRun: 1 },
+  ]);
+});
+
 test("physical setup cannot be READY from tool discovery or disclose field configuration", (t) => {
   const directory = fixture(t);
   const bin = path.join(directory, "bin");

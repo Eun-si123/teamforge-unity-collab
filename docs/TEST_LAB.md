@@ -59,6 +59,8 @@ npm run testlab -- run source core --keep-logs
 npm run testlab -- run source field-two-pc-selftest --keep-going
 ```
 
+Batch `doctor` shows which scenarios are ready on this machine and which have blockers, unverified prerequisites, or unrun external/manual evidence. It checks shared prerequisites once. `--json` includes the individual results in `scenarioReadiness` alongside the existing `scenarios` names. The aggregate status and exit code still describe the whole selection. Doctor never runs or silently drops a scenario.
+
 Use `plan` before selecting lanes for the current machine. The first example plans **10 unique commands instead of 20 separate command launches**. This is not a claim about wall-clock time; the Launcher lane still needs its declared environment. Batch execution runs each shared declared step once and preserves the required order of each scenario. Equal-looking commands declared separately are not treated as the same check. Conflicting scenario orders fail before any command starts.
 
 By default, commands stop on the first failure. With `--keep-going` and at least two distinct scenarios, an ordinary nonzero exit only skips later steps that depend on the failure. Independent checks continue in order, but the batch still exits with status 1. A timeout, interruption or abnormal process exit still stops the whole batch. One `summary.json` records the actual result of each command, the scenarios it served, and a status for each requested scenario. An unrun dependency is not a pass. External/manual work remains incomplete. A batch containing a physical-field scenario can be planned or checked with `doctor`, but cannot be run as a batch; use its dedicated field procedure on the correct machines.
