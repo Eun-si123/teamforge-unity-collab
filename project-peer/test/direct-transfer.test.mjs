@@ -1056,7 +1056,7 @@ test("unlimited chunk responses retain the concurrency slot until finish or clos
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     if (running.server.activeRequests === 0) {
-      context.diagnostic("Loopback socket accepted the entire 4 MiB response before observation.");
+      context.skip("Loopback did not expose an active response slot; finish/close retention was not verified.");
       return;
     }
     const second = await fetch(`${running.endpoint}/descriptor`, {
