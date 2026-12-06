@@ -540,7 +540,7 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool TryValidateRevision(long revision, bool allowUnpublished, out string error)
+        internal static bool TryValidateRevision(long revision, bool allowUnpublished, out string error)
         {
             var minimum = allowUnpublished ? 0 : 1;
             if (revision < minimum)
