@@ -280,6 +280,13 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            return TryParseConsumedHandoff(bytes, out data, out error);
+        }
+
+        internal static bool TryParseConsumedHandoff(
+            byte[] bytes, out TeamForgeGuestHandoffData data, out string error)
+        {
+            data = null;
             string json;
             try
             {
@@ -308,7 +315,8 @@ namespace EunSung.TeamForge
 
             error = string.Empty;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (data == null || data.schemaVersion != SchemaVersion || data.baselineRevision <= 0 ||
+            if (data == null || data.schemaVersion != SchemaVersion ||
+                !TeamForgeProjectValidation.TryValidateRevision(data.baselineRevision, false, out _) ||
                 !TeamForgeProjectValidation.TryValidateCanonicalProjectUuid(data.projectUuid, out error) ||
                 !IsLowerHex(data.manifestHash, 64) || !IsLowerHex(data.descriptorHash, 64) ||
                 !IsLowerHex(data.ownerKeyId, 64) || !IsLowerHex(data.publisherKeyId, 64) ||
