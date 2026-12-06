@@ -425,25 +425,19 @@ namespace EunSung.TeamForge
 
             void SelectHostLanAddress(string selected)
             {
-                if (!CanEditConnectionConfiguration()) return;
-                // A user can recover from a malformed manually typed Host address.
-                // When that origin is invalid, reset to the explicit default port 5080.
-                var origin = TeamForgeUriBuilder.TryValidateBaseAddress(
-                    settings.ServerAddress, out _, out _)
-                    ? settings.ServerAddress : "http://127.0.0.1:5080";
-                if (!TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(
-                    origin, selected, out var suggested, out var selectionError))
+                if (!TrySelectHostLanAddress(settings.ServerAddress, selected, suggested =>
+                {
+                    TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+                    settings.ServerAddress = suggested;
+                    settings.SaveSettings();
+                    hostAddressField.SetValueWithoutNotify(suggested);
+                    hostAddressError.style.display = DisplayStyle.None;
+                    RefreshDoctorNow();
+                }, out var selectionError) && !string.IsNullOrEmpty(selectionError))
                 {
                     hostAddressError.text = selectionError;
                     hostAddressError.style.display = DisplayStyle.Flex;
-                    return;
                 }
-                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.ServerAddress = suggested;
-                settings.SaveSettings();
-                hostAddressField.SetValueWithoutNotify(suggested);
-                hostAddressError.style.display = DisplayStyle.None;
-                RefreshDoctorNow();
             }
 
             var adapterPicker = new Button(() =>
@@ -1578,6 +1572,24 @@ namespace EunSung.TeamForge
             // Host and reconnect state can change while the Join confirmation is open.
             if (confirm != null && (!confirm() || !CanEditConnectionConfiguration())) return false;
             apply();
+            return true;
+        }
+
+        internal static bool TrySelectHostLanAddress(
+            string configuredAddress, string selected, Action<string> apply, out string selectionError)
+        {
+            selectionError = string.Empty;
+            // Recheck on selection: the native menu can outlive the idle state in which it opened.
+            if (!CanEditConnectionConfiguration()) return false;
+
+            // Recover a malformed manually typed Host address using the existing default port.
+            var origin = TeamForgeUriBuilder.TryValidateBaseAddress(configuredAddress, out _, out _)
+                ? configuredAddress : "http://127.0.0.1:5080";
+            if (!TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(
+                origin, selected, out var suggested, out selectionError))
+                return false;
+
+            apply(suggested);
             return true;
         }
 

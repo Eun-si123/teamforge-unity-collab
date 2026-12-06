@@ -94,6 +94,46 @@ namespace EunSung.TeamForge.Tests
             });
         }
 
+        [Test]
+        public void FailedHierarchyAliasCommitPreservesOriginalBytesAndCleansStagingFile()
+        {
+            WithSavedAliasFile(path =>
+            {
+                File.WriteAllText(path, AliasJson(AliasRow(LogicalA, GlobalA)));
+                var original = File.ReadAllBytes(path);
+                var stagedPath = string.Empty;
+                var stagedBytes = string.Empty;
+                byte[] destinationBeforeCommit = null;
+                var destinationPath = string.Empty;
+                var file = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path, (temporary, destination) =>
+                {
+                    stagedPath = temporary;
+                    stagedBytes = File.ReadAllText(temporary);
+                    destinationBeforeCommit = File.ReadAllBytes(destination);
+                    destinationPath = destination;
+                    throw new IOException("synthetic pre-commit failure");
+                });
+                Assert.That(file.TryLoad(), Is.True);
+                file.GlobalByLogical[LogicalB] = GlobalB;
+                Assert.That(file.TryPersist(), Is.False);
+                Assert.That(destinationPath, Is.EqualTo(path));
+                Assert.That(stagedPath, Is.Not.EqualTo(path));
+                Assert.That(Path.GetDirectoryName(stagedPath), Is.EqualTo(Path.GetDirectoryName(path)));
+                Assert.That(stagedBytes, Does.Contain(GlobalB));
+                Assert.That(destinationBeforeCommit, Is.EqualTo(original));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+                Assert.That(Directory.GetFiles(Path.GetDirectoryName(path)), Is.EqualTo(new[] { path }));
+
+                var retry = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                Assert.That(retry.TryLoad(), Is.True);
+                retry.GlobalByLogical[LogicalB] = GlobalB;
+                Assert.That(retry.TryPersist(), Is.True);
+                Assert.That(retry.TryLoad(), Is.True);
+                Assert.That(retry.GlobalByLogical[LogicalB], Is.EqualTo(GlobalB));
+                Assert.That(Directory.GetFiles(Path.GetDirectoryName(path)), Is.EqualTo(new[] { path }));
+            });
+        }
+
         private const string LogicalA = "tf:0123456789abcdef0123456789abcdef";
         private const string LogicalB = "tf:1123456789abcdef0123456789abcdef";
         private const string GlobalA = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-41-0";
