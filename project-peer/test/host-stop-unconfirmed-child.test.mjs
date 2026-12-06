@@ -89,6 +89,18 @@ async function markerText(filePath, timeoutMilliseconds = 10_000) {
   throw last;
 }
 
+// A released child is unref'd on purpose, so its exit event cannot be awaited
+// with once(): a test that only listens on an unref'd handle lets the event
+// loop empty before the child is reaped. A ref'd poll keeps the turn alive.
+async function waitFor(predicate, label, timeoutMilliseconds = 10_000) {
+  const deadline = Date.now() + timeoutMilliseconds;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`${label} did not happen within ${timeoutMilliseconds} ms`);
+}
+
 function seedIdentity({ sessionId, boundPort }) {
   return {
     projectId: "wp3-host",
@@ -223,7 +235,9 @@ test("Stop never reports Idle over an unconfirmed child, and the bridge release 
     // and the child runs its own parent-disconnect cleanup.
     const released = orchestrator.releaseUnconfirmedChildren();
     assert.equal(released.released, 1);
-    await once(manager.records.get(handle.handleId).child, "exit", { signal: AbortSignal.timeout(10_000) });
+    const record = manager.records.get(handle.handleId);
+    await waitFor(() => record.child.exitCode !== null || record.child.signalCode !== null,
+      "released child exit");
     assert.equal(await readFile(exitMarker, "utf8"), "parent_disconnect");
     assert.equal(manager.records.size, 1, "releasing IPC must not drop ownership");
 
