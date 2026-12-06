@@ -49,7 +49,11 @@ internal static class VersionProbeTests
         }
         var excessiveOutput = mode is "stdout-over-limit" or "stderr-over-limit";
         if (mode is not ("hold" or "hold-inherited-pipes") && !excessiveOutput) return 2;
-        await File.WriteAllTextAsync(Path.Combine(root, "pid"), Environment.ProcessId.ToString());
+        // The parent treats "pid" as ready and may open it on Windows immediately.
+        // Publish only after closing the writer, like the finished receipt below.
+        var pendingPid = Path.Combine(root, "pid.pending");
+        await File.WriteAllTextAsync(pendingPid, Environment.ProcessId.ToString());
+        File.Move(pendingPid, Path.Combine(root, "pid"));
         if (excessiveOutput)
         {
             var output = mode == "stdout-over-limit" ? Console.OpenStandardOutput() : Console.OpenStandardError();
