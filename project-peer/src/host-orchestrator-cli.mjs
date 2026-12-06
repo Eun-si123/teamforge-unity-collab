@@ -210,6 +210,17 @@ function shutdown() {
       if (result?.state !== "idle") {
         process.exitCode = 1;
         process.stderr.write("TeamForge Host bridge stopped: host_stop_incomplete\n");
+        // Nothing is left here that could retry this Stop. Release our IPC to
+        // the children the stop could not confirm so they run their own
+        // parent-disconnect cleanup instead of staying attached to a bridge
+        // that is exiting; their drained pipes would otherwise keep this
+        // process alive with no Unity Host to report to.
+        try {
+          orchestrator.releaseUnconfirmedChildren?.();
+        } catch {
+          // Teardown stays best effort; the exit status already says it is
+          // unconfirmed.
+        }
       }
     })();
   }
