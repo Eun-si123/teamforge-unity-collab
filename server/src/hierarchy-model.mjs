@@ -4,6 +4,7 @@ import {
   validateTextOrEmpty,
   validateVector3,
 } from "./protocol.mjs";
+import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -366,7 +367,11 @@ export function hierarchySnapshotMessage(session, requestId = "", timestamp = Da
 export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
   // JSON array element order does not affect UTF-8 length. Use the same
   // projection and admission envelope but do not sort recovery-only fields.
-  return exceedsSnapshotAdmission(projectHierarchySnapshot(session, "", 0, false), maximumBytes);
+  return hierarchySnapshotAdmissionByteLength(session) > maximumBytes;
+}
+
+export function hierarchySnapshotAdmissionByteLength(session) {
+  return snapshotAdmissionByteLength(projectHierarchySnapshot(session, "", 0, false));
 }
 
 export function hierarchySnapshotByteLength(session) {
@@ -379,14 +384,21 @@ export function hierarchySnapshotByteLength(session) {
 // own checks so checkpoints written with the previous margin stay loadable.
 export const SNAPSHOT_REQUEST_ID_HEADROOM_BYTES = 6 * 128;
 
-export function exceedsSnapshotAdmission(snapshot, maximumBytes) {
+// The exact number of wire bytes a snapshot message occupies, envelope, UTF-8
+// expansions and requestId escapes included. Admission and the send boundary
+// both compare this number with one budget (#658).
+export function snapshotAdmissionByteLength(snapshot) {
   const envelope = {
     ...snapshot,
     requestId: "",
     serverRevision: Number.MAX_SAFE_INTEGER,
     serverTimestampUnixMs: Number.MAX_SAFE_INTEGER,
   };
-  return Buffer.byteLength(JSON.stringify(envelope)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES > maximumBytes;
+  return Buffer.byteLength(JSON.stringify(envelope)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+}
+
+export function exceedsSnapshotAdmission(snapshot, maximumBytes) {
+  return snapshotAdmissionByteLength(snapshot) > maximumBytes;
 }
 
 // Disk recovery loads a server-produced snapshot, including runtime logical
@@ -446,8 +458,11 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
   }
 
   const result = {hierarchySceneIds, hierarchyObjects, hierarchyTombstones};
-  if (hierarchySnapshotByteLength({...result, revision}) > config.maxHierarchySnapshotBytes)
-    throw new Error("Stored Hierarchy cannot fit the configured recovery response budget.");
+  const storedBytes = hierarchySnapshotByteLength({...result, revision});
+  if (storedBytes > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))
+    throw new Error("Stored Hierarchy cannot fit the configured recovery response budget: " +
+      `it needs a ${storedBytes}-byte snapshot message, above the ` +
+      `${effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes")}-byte effective limit.`);
   return result;
 }
 
@@ -583,10 +598,11 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchyObjects: nextObjects,
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
     return {
       error: "hierarchy_snapshot_size_limit",
-      reason: "The Hierarchy seed would exceed the configured snapshot safety limit.",
+      reason: snapshotBudgetRefusal("The Hierarchy seed",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
     };
   }
   return { nextObjects, idempotent: false, reconciledCount };
@@ -845,10 +861,11 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), config.maxHierarchySnapshotBytes)) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
-      reason: "This edit would make the Hierarchy snapshot exceed its safety limit.",
+      reason: snapshotBudgetRefusal("This edit",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
       authoritativeObject: existing,
     };
   }
