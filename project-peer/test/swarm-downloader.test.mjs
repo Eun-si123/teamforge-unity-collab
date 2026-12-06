@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { createServer } from "node:http";
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { writeFile } from "node:fs/promises";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import { ChunkStore } from "../src/content-store.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
@@ -2217,26 +2218,32 @@ test("hedged Endgame rejects a corrupt secondary and accepts valid slow primary"
     const chunks = uniqueManifestChunks(fixture.manifest);
     const tail = chunks.at(-1).hash;
     let calls = 0;
+    const hedge = new EventTarget();
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "corrupt-hedge")),
       endgameMode: "hedged", maxConcurrency: 1, retryRounds: 0,
     }).download({
-      manifest: fixture.manifest, sessionId: "corrupt-hedge",
+      manifest: fixture.manifest, sessionId: "corrupt-hedge", signal: AbortSignal.timeout(6_000),
       seeds: ["a", "b"].map(id => ({
         id, client: fakeClient(fixture, bytes, {
-          chunk: async hash => {
+          chunk: async (hash, _size, signal) => {
             if (hash !== tail) return bytes.get(hash);
             calls += 1;
             if (calls === 1) {
-              await new Promise(resolve => setTimeout(resolve, 300));
+              // Release the primary only when the actual secondary request starts.
+              await once(hedge, "started", { signal });
+              // Let the secondary response settle before returning the primary bytes.
+              await yieldToIO(undefined, { signal });
               return bytes.get(hash);
             }
+            hedge.dispatchEvent(new Event("started"));
             return Buffer.alloc(bytes.get(hash).length, 0xff);
           },
         }),
       })),
     });
     assert.equal(result.completedChunks, chunks.length);
+    assert.equal(calls, 2);
     assert.equal(result.endgame.speculativeRequests, 1);
     assert.equal(result.endgame.speculativeWins, 0);
     assert.equal(result.failures.length, 0);
@@ -2348,21 +2355,27 @@ test("Endgame accounts for failed hedges and falls back to another verified sour
     const bytes = await bytesByHash(fixture);
     const tail = uniqueManifestChunks(fixture.manifest).at(-1).hash;
     let tailCalls = 0;
+    const hedge = new EventTarget();
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "failed-hedge")),
       maxConcurrency: 1, retryRounds: 0, endgameMode: "hedged",
     }).download({
-      manifest: fixture.manifest, sessionId: "failed-hedge",
+      manifest: fixture.manifest, sessionId: "failed-hedge", signal: AbortSignal.timeout(6_000),
       seeds: ["one", "two"].map(id => ({
         id, client: fakeClient(fixture, bytes, {
-          chunk: async hash => {
+          chunk: async (hash, _size, signal) => {
             if (hash !== tail) return bytes.get(hash);
             tailCalls += 1;
             if (tailCalls === 1) {
-              await new Promise(resolve => setTimeout(resolve, 260));
+              await once(hedge, "started", { signal });
+              // Let the secondary response settle before returning the primary bytes.
+              await yieldToIO(undefined, { signal });
               return Buffer.alloc(bytes.get(hash).length, 0xff);
             }
-            if (tailCalls === 2) return Buffer.alloc(bytes.get(hash).length, 0xff);
+            if (tailCalls === 2) {
+              hedge.dispatchEvent(new Event("started"));
+              return Buffer.alloc(bytes.get(hash).length, 0xff);
+            }
             return bytes.get(hash);
           },
         }),
