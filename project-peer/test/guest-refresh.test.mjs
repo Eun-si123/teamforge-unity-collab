@@ -270,8 +270,8 @@ async function assertNoUpdateWrites(fixture) {
   });
 }
 
-test("Launcher receives an established signed Project alongside a damaged sibling (#678)", async (t) => {
-  const { host, managedRoot, stateRoot, secondSession, metadataRoot } = await updateFixture(t);
+test("Guest receives beside a damaged sibling and reopens after target repair (#678)", async (t) => {
+  const { host, managedRoot, stateRoot, secondSession, metadataRoot, currentPath, chunkReads } = await updateFixture(t);
   const guest = new ProjectPeerEngine({ managedRoot });
   const sibling = await guest.ensureProject({ projectId: "unrelated-project" });
   const siblingRecord = path.join(guest.metadataRoot(sibling.projectUuid), "project.json");
@@ -306,8 +306,35 @@ test("Launcher receives an established signed Project alongside a damaged siblin
   await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0", projectId: host.projectId }));
   await assert.rejects(orchestrator.inspect(options), { code: "invite_conflict" });
   await writeFile(siblingRecord, JSON.stringify(sibling));
-  await writeFile(path.join(metadataRoot, "project.json"), "");
+
+  const targetRecord = path.join(metadataRoot, "project.json");
+  const targetBackup = await readFile(targetRecord);
+  const siblingBefore = await readFile(siblingRecord);
+  const current = await readFile(currentPath);
+  const activeRoot = path.dirname(received.activePath);
+  const activeEntries = (await readdir(activeRoot)).sort();
+  const localAsset = path.join(received.activePath, "Assets", "LocalAfterReceive.txt");
+  await writeFile(localAsset, "keep local work\n");
+  chunkReads.clear();
+  await writeFile(targetRecord, "");
   await assert.rejects(orchestrator.inspect(options), { code: "invalid_project_metadata" });
+  await assert.rejects(orchestrator.start(options), { code: "invalid_project_metadata" });
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(targetRecord, "utf8"), "");
+  assert.equal(chunkReads.size, 0);
+
+  // Simulate restoring the exact owned record from a verified backup.
+  await writeFile(targetRecord, targetBackup);
+  const reopened = await receive({ session: secondSession, managedRoot, stateRoot });
+  assert.equal(reopened.result.activePath, received.activePath);
+  assert.equal(reopened.result.baselineRevision, 2);
+  assert.equal(reopened.events.some(event => event.event === "trust"), false);
+  assert.equal(chunkReads.size, 0);
+  assert.equal(await readFile(localAsset, "utf8"), "keep local work\n");
+  assert.deepEqual((await readdir(activeRoot)).sort(), activeEntries);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.deepEqual(await readFile(targetRecord), targetBackup);
+  assert.deepEqual(await readFile(siblingRecord), siblingBefore);
 });
 
 test("Launcher refuses a signed revision without TeamForge before replacing the verified Active (#651)", async (t) => {
