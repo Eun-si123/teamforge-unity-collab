@@ -212,6 +212,14 @@ namespace EunSung.TeamForge
                                      State == TeamForgeHostFlowState.Starting ||
                                      State == TeamForgeHostFlowState.Stopping;
 
+        // A Host is not always owned only in the Ready state. After a transport failure,
+        // an unconfirmed stop, or a revoked health proof, State becomes NeedsAction while
+        // the owned Seed/Coordinator may still be serving Guests. CanStopCollaboration
+        // accepts the same ownership to let the original owner retry the stop, so
+        // connection settings must stay locked until a new bridge or a confirmed stop
+        // releases it.
+        internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;
+
         public static async void StartCollaboration()
         {
             if (_workflowRunning || State == TeamForgeHostFlowState.Ready)
