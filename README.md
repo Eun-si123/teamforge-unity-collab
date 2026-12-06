@@ -121,7 +121,14 @@ npm test
 
 `npm run validate` is the **public-source validator** and does not require generated Runtime/Launcher/release-audit files. `npm run validate:release` is the stronger **staged release-candidate validator** and is expected to fail in a normal source checkout where those generated artifacts are intentionally absent.
 
-For named validation scenarios, use **[Test Lab](docs/TEST_LAB.md)**. For example, `npm run testlab -- plan all-local` shows what an ordinary local validation scenario contains without pretending Unity or physical field evidence ran.
+For source, Server, and Project Peer checks together, install the dependencies above, then use **[Test Lab](docs/TEST_LAB.md)**:
+
+```powershell
+npm run testlab -- doctor source core
+npm run testlab -- run source core --keep-going
+```
+
+`doctor` only checks readiness. `run` executes the batch and writes a `summary.json` with the observed checkout and each result. A local batch does not replace required PR checks, Unity, or field validation. Use `npm run testlab -- plan all-local` to preview broader local checks.
 
 ### Automated checks
 
