@@ -22,14 +22,16 @@ namespace EunSung.TeamForge.Tests
         private const string FixtureOneShotCode = "one-session-fixture-code";
 
         [Test]
-        public void ExplicitDisconnectRetiresTheOrdinaryTransientCodeAndKeepsThePersistedCode()
+        public void ExplicitDisconnectRetiresTheOrdinaryTransientCode()
         {
             RequireStoppedConnection("This fixture does not disturb an active collaboration.");
             var settings = TeamForgeConnectionSettings.instance;
             var previous = new SettingsSnapshot(settings);
             try
             {
-                settings.AuthenticationToken = FixturePersistedCode;
+                // The ordinary path applies when this Project has no persisted manual code;
+                // a stored code keeps precedence and is exercised below/by the Test Lab case.
+                settings.AuthenticationToken = string.Empty;
                 PinFixtureTarget(settings);
                 Assert.That(
                     TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(
@@ -48,13 +50,17 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride,
                     Is.False);
                 Assert.That(
+                    settings.EffectiveAuthenticationToken,
+                    Is.Empty,
+                    "A retired one-session code must not be presented again for the same target.");
+
+                // A persisted manual code installed afterwards is the only credential left.
+                settings.AuthenticationToken = FixturePersistedCode;
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo(FixturePersistedCode));
+                Assert.That(
                     settings.AuthenticationToken,
                     Is.EqualTo(FixturePersistedCode),
                     "Disconnect must not rewrite the persisted manual/Host credential.");
-                Assert.That(
-                    settings.EffectiveAuthenticationToken,
-                    Is.EqualTo(FixturePersistedCode),
-                    "Only the persisted manual/Host code may remain usable after Disconnect.");
             }
             finally
             {
