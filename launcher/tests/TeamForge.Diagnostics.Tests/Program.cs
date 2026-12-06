@@ -126,6 +126,43 @@ try
         }
     }
 
+    // Model an invalid directory at the save path, not a collision with the ZIP name.
+    var blockedParent = Path.Combine(root, "blocked-parent-fixture");
+    var blockedOutput = Path.Combine(blockedParent, "failed-bundle-fixture.zip");
+    var parentBytes = Encoding.UTF8.GetBytes("ordinary file occupies the parent path");
+    File.WriteAllBytes(blockedParent, parentBytes);
+    try
+    {
+        DiagnosticSupportBundle.Create(blockedOutput, context, history, secret);
+        throw new InvalidOperationException("The non-directory diagnostics parent was not refused.");
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        var presentation = DiagnosticSupportBundle.PresentSaveFailure(exception);
+        foreach (var fragment in new[] { blockedParent, blockedOutput, Path.GetFileName(blockedParent), Path.GetFileName(blockedOutput) })
+        {
+            NotContains(presentation.StatusText, fragment, "save-path failure status omits the fixture paths");
+            NotContains(presentation.DiagnosticCode, fragment, "save-path failure code omits the fixture paths");
+        }
+        True(File.ReadAllBytes(blockedParent).SequenceEqual(parentBytes), "save-path failure preserves the parent file");
+        False(File.Exists(blockedOutput), "save-path failure does not create an archive");
+        // Native error classification differs across operating systems.
+        if (OperatingSystem.IsLinux())
+        {
+            Equal("diagnostics_bundle_save_failed", presentation.DiagnosticCode, "Linux non-directory parent has a generic save failure");
+            True(presentation.StatusText.Contains("could not be saved safely", StringComparison.Ordinal),
+                "Linux non-directory parent has safe failure guidance");
+        }
+    }
+
+    var recoveredOutput = Path.Combine(root, "recovered-diagnostics-fixture.zip");
+    DiagnosticSupportBundle.Create(recoveredOutput, context, history, secret);
+    using (var recoveredArchive = ZipFile.OpenRead(recoveredOutput))
+    {
+        True(recoveredArchive.GetEntry("manifest.json") is not null, "valid retry produces a readable diagnostics bundle");
+    }
+    True(File.ReadAllBytes(blockedParent).SequenceEqual(parentBytes), "valid retry leaves the blocked parent unchanged");
+
     const string privateNativeDetail = "private-destination-from-native-exception";
     foreach (var (failure, expectedCode, guidance) in new (Exception, string, string)[]
     {
