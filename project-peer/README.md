@@ -169,6 +169,21 @@ Transport success is not the same as activation success. Received content must p
 
 When every eligible Seed is exhausted for a chunk, the download cancels sibling HTTP requests and pacing/cooldown waits, settles all workers, and reports the original terminal failure. Caller pause/cancel still reaches the same worker group. A recoverable Seed failure continues through the bounded retry/failover path; already verified stored chunks remain available for resume.
 
+The Guest reads Seed membership from its own live Coordinator registry, not from
+the snapshot it selected, and stays bound to that snapshot's exact Project,
+Baseline and signed publication; a Peer that joined, grew its verified
+inventory or left is used only when it still matches that publication. A Seed
+can leave or fail a moment before its replacement is announced, so when the
+selected Baseline has no eligible Seed, or when a direct-transfer attempt fails
+with no registry change yet, the Guest waits a bounded window for the next
+validated registry change instead of failing on an already stale view
+(`seedRegistryWaitMilliseconds`, 2 s by default, at most two follow-up
+attempts). The wait ends early on a qualifying change, a Baseline change
+(`project_update_stale`), Coordinator loss or caller cancel; a static snapshot
+without a Coordinator never waits. Each follow-up round reuses verified cached
+chunks and reads fresh Seed inventories, so it is not a per-chunk poll and no
+full inventory is read per chunk.
+
 Retry budgets and exhaustion belong to each source instance, even if two sources
 share a display label. Duplicate labels cannot hide a healthy fallback or turn
 exhausted discovery into an internal error. Inventory-health replica counts and
