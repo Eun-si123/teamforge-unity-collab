@@ -921,6 +921,15 @@ test("Test Lab batch keeps external and manual evidence incomplete; doctor never
   const report = JSON.parse(doctor.stdout);
   assert.deepEqual(report.scenarios, ["local", "external", "manual"]);
   assert.equal(report.testsExecuted, false);
+  assert.deepEqual(report.scenarioReadiness, [
+    { id: "local", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "external", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+    { id: "manual", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+  ]);
+  const human = executeFixture(scenarios, "doctor", ["local", "manual"], { onResult: noFixtureEvidence });
+  assert.equal(human.status, 2);
+  assert.match(human.stdout, /\[READY\] local/u);
+  assert.match(human.stdout, /\[INCOMPLETE\] manual: 1 external\/manual/u);
   assert.deepEqual(report.external.map(({ id, status }) => [id, status]), [
     ["external", "not-run"], ["manual", "not-run"],
   ]);
