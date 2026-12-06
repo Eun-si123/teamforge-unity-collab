@@ -74,6 +74,8 @@ internal static class ExecutionAliasMarkerTests
 
     public static async Task RootPublicationFailureAndCompetitionAsync()
     {
+        await CanonicalWithoutUsableAliasRootAsync();
+
         // A refusal before any root is staged should name the failing side,
         // including mixed-volume cases that Linux cannot create natively.
         var aliasUnsupported = new ExecutionAliasUnavailableException(true, false).Message;
@@ -152,6 +154,51 @@ internal static class ExecutionAliasMarkerTests
         finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
 
         AliasSidecarStagingFailureAndCompetition();
+    }
+
+    private static async Task CanonicalWithoutUsableAliasRootAsync()
+    {
+        const string uuid = "123e4567-e89b-42d3-a456-426614174000";
+        const string version = "6000.0.65f1";
+        const string relativeAliasRoot = "relative-alias-fixture";
+        var root = Directory.CreateTempSubdirectory("tf").FullName;
+        try
+        {
+            var active = Directory.CreateDirectory(Path.Combine(root, "A")).FullName;
+            Require(!PathBudgetAnalyzer.AssessActivePath(active).HighRisk, "Fixture requires a canonical path.");
+            var manifest = new string('a', 64);
+            var received = new VerifiedActiveProject(root, active, version, Path.Combine(root, "handoff.json"), manifest,
+                launcherStateRoot: root, projectUuid: uuid, baselineRevision: 3, manifestSha256: manifest);
+            var reopened = new VerifiedExistingProject(root, active, version, uuid, 3, manifest);
+            var unusedAliasRoot = Path.Combine(root, "unused-alias");
+            var withCacheHint = await UnityPathStrategy.PrepareAsync(reopened, unusedAliasRoot);
+            Require(withCacheHint.CacheRoot == Path.Combine(unusedAliasRoot, "cache"),
+                "An ordinary canonical result no longer retains the configured cache hint.");
+
+            foreach (var prepared in new[]
+            {
+                await UnityPathStrategy.PrepareAsync(received, relativeAliasRoot),
+                await UnityPathStrategy.PrepareAsync(reopened, Path.GetPathRoot(root)),
+            })
+            {
+                Require(prepared.Strategy == PathStrategy.Canonical && prepared.UnityVisiblePath == active &&
+                    prepared.Alias is null && prepared.CacheRoot.Length == 0,
+                    "An unused invalid alias must not prevent a normal canonical launch or set a cache override.");
+                prepared.VerifyImmediatelyBeforeLaunch();
+            }
+            Require(!Directory.Exists(unusedAliasRoot), "Canonical preparation created an unused cache root.");
+
+            var longPath = Directory.CreateDirectory(Path.Combine(root, new string('d', 112))).FullName;
+            Require(PathBudgetAnalyzer.AssessActivePath(longPath).HighRisk, "Fixture requires a HighRisk path.");
+            var needsAlias = new VerifiedExistingProject(root, longPath, version, uuid, 3, manifest);
+            try
+            {
+                await UnityPathStrategy.PrepareAsync(needsAlias, relativeAliasRoot);
+                throw new InvalidOperationException("A project requiring an alias accepted an invalid alias root.");
+            }
+            catch (InvalidDataException error) when (error.Message == "Execution alias root must be an absolute path.") { }
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     private static void AliasSidecarStagingFailureAndCompetition()
