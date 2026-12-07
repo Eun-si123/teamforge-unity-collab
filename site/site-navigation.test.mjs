@@ -12,7 +12,14 @@ function fixture(initialDesktop) {
     matches: initialDesktop,
     addEventListener(name, handler) { (changes[name] ??= []).push(handler); },
   };
+  const heading = {
+    focus(options) {
+      this.focusOptions = options;
+      doc.activeElement = this;
+    },
+  };
   const doc = {
+    getElementById(id) { return id === '빠른-시작' ? heading : null; },
     activeElement: null,
     addEventListener(name, handler) { keys[name] = handler; },
     querySelectorAll(selector) {
@@ -24,11 +31,13 @@ function fixture(initialDesktop) {
     querySelector(selector) { return selector === '.doc-toc' ? toc : null; },
   };
   function disclosure(name) {
+    const events = {};
     const panel = {
+      events,
       open: true,
       classList: { contains: value => value === name },
       style: { removeProperty() {} },
-      addEventListener() {},
+      addEventListener(name, listener) { events[name] = listener; },
       contains(el) { return el?.owner === panel; },
       querySelector(selector) { return selector === 'summary' ? panel.summary : null; },
     };
@@ -52,7 +61,15 @@ function fixture(initialDesktop) {
     getComputedStyle: () => ({ position: 'static' }),
   });
   return {
-    nav, toc, language, content,
+    nav, toc, language, content, heading,
+    clickToc(overrides = {}, hash = '#' + encodeURIComponent('빠른-시작')) {
+      const link = { hash };
+      toc.events.click({
+        target: { closest: selector => selector === 'a' ? link : null },
+        button: 0, preventDefault() { assert.fail('native fragment navigation should remain enabled'); },
+        ...overrides,
+      });
+    },
     active: () => doc.activeElement,
     moveFocus(target) {
       doc.activeElement = target;
@@ -117,5 +134,38 @@ test('leaving the language picker closes it without moving focus or collapsing o
     assert.equal(page.nav.open, true);
     assert.equal(page.toc.open, true);
     assert.equal(page.content.open, true);
+  }
+});
+
+test('mobile contents preserve focus and disclosure on modified or canceled activation', () => {
+  for (const flags of [{ctrlKey: true}, {metaKey: true}, {shiftKey: true},
+    {altKey: true}, {button: 1}, {defaultPrevented: true}]) {
+    const page = fixture(false);
+    page.toc.open = true;
+    page.toc.link.focus();
+    page.clickToc(flags);
+    assert.equal(page.toc.open, true);
+    assert.equal(page.active(), page.toc.link);
+  }
+});
+
+test('ordinary mobile contents activation focuses the decoded heading and leaves native scrolling enabled', () => {
+  const page = fixture(false);
+  page.toc.open = true;
+  page.clickToc();
+  assert.equal(page.toc.open, false);
+  assert.equal(page.active(), page.heading);
+  assert.equal(page.heading.focusOptions.preventScroll, true);
+  assert.equal(page.heading.tabIndex, -1);
+});
+
+test('mobile contents leave a missing or malformed target to native navigation', () => {
+  for (const hash of ['#removed', '#%']) {
+    const page = fixture(false);
+    page.toc.open = true;
+    page.toc.link.focus();
+    page.clickToc({}, hash);
+    assert.equal(page.toc.open, true);
+    assert.equal(page.active(), page.toc.link);
   }
 });
