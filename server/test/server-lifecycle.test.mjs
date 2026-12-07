@@ -147,7 +147,7 @@ test("synchronous listen errors release startup listeners", async (t) => {
   controlled.assertReleased();
 });
 
-async function controlledLifecycleChild(t, { failListen = false } = {}) {
+async function controlledLifecycleChild(t, { failListen = false, standalone = false } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "teamforge-late-listen-"));
   const loader = path.join(temporary, "controlled-http.mjs");
   // Keep the actual lifecycle child, HTTP server and IPC boundary. Only delay
@@ -191,7 +191,7 @@ syncBuiltinESMExports();
   const token = "test-lifecycle-token-00000000000000000000";
   let child;
   try {
-    child = fork(fileURLToPath(new URL("../src/lifecycle-child.mjs", import.meta.url)), [], {
+    child = fork(fileURLToPath(new URL(standalone ? "../src/index.mjs" : "../src/lifecycle-child.mjs", import.meta.url)), [], {
       execArgv: ["--import", pathToFileURL(loader).href],
       env: {
         ...process.env,
@@ -200,19 +200,30 @@ syncBuiltinESMExports();
         TEAMFORGE_LIFECYCLE_INSTANCE_ID: instanceId,
         TEAMFORGE_LIFECYCLE_TOKEN: token,
       },
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      stdio: ["ignore", "pipe", "ignore", "ipc"],
     });
     const messages = [];
+    let output = "";
+    const shutdown = Promise.withResolvers();
+    child.stdout.on("data", (bytes) => {
+      output += bytes;
+      if (output.includes("Received SIGTERM;")) shutdown.resolve(true);
+    });
     child.on("message", (message) => messages.push(message));
     const closed = once(child, "close", { signal: t.signal });
     closed.catch(() => {});
     const nextMessage = once(child, "message", { signal: t.signal });
     assert.equal((await nextMessage)[0].transport, "listen_pending");
-    if (!failListen) {
+    if (standalone) {
+      child.kill("SIGTERM");
+      const ownsShutdown = await Promise.race([shutdown.promise, closed.then(() => false)]);
+      if (!ownsShutdown) return { messages, output, exit: await closed };
+    } else if (!failListen) {
       child.send({ channel: "teamforge-lifecycle-v1", type: "stop", instanceId, token, requestId: "test-stop" });
     }
     child.send({ transport: failListen ? "fail_listen" : "release_listen" });
-    return { messages, instanceId, exit: await closed };
+    const exit = await closed;
+    return { messages, instanceId, output, exit };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "close");
@@ -240,4 +251,15 @@ test("lifecycle child bind failure keeps its failure exit status through disconn
     channel: "teamforge-lifecycle-v1", type: "failure", kind: "coordinator", instanceId,
     code: "EADDRINUSE",
   }]);
+});
+
+test("standalone SIGTERM during startup closes the listener without publishing readiness", {
+  timeout: 5_000,
+  skip: process.platform === "win32" && "Windows does not deliver a POSIX SIGTERM to a child",
+}, async (t) => {
+  const { messages, output, exit } = await controlledLifecycleChild(t, { standalone: true });
+  assert.deepEqual(exit, [0, null]);
+  assert.equal(messages.filter((message) => message.transport === "closed").length, 1);
+  assert.match(output, /Received SIGTERM/u);
+  assert.doesNotMatch(output, /Health:|WebSocket:/u);
 });

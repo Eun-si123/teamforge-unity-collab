@@ -7,18 +7,6 @@ import { createTeamForgeServer } from "./teamforge-server.mjs";
 const config = configFromEnv(process.env);
 const server = createTeamForgeServer({ ...config, logger: console });
 
-try {
-  const endpoint = await server.start();
-  console.info(`Health: http://${endpoint.host}:${endpoint.port}${endpoint.healthPath}`);
-  console.info(`WebSocket: ws://${endpoint.host}:${endpoint.port}${endpoint.wsPath}`);
-  if (!config.authToken) {
-    console.warn("Authentication is disabled. Do not expose this MVP directly to the public internet.");
-  }
-} catch (error) {
-  console.error(error);
-  process.exitCode = 1;
-}
-
 let shuttingDown = false;
 async function shutdown(signal) {
   if (shuttingDown) {
@@ -39,3 +27,20 @@ async function shutdown(signal) {
 
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
+try {
+  const endpoint = await server.start();
+  if (!shuttingDown) {
+    console.info(`Health: http://${endpoint.host}:${endpoint.port}${endpoint.healthPath}`);
+    console.info(`WebSocket: ws://${endpoint.host}:${endpoint.port}${endpoint.wsPath}`);
+    if (!config.authToken) {
+      console.warn("Authentication is disabled. Do not expose this MVP directly to the public internet.");
+    }
+  }
+} catch (error) {
+  // A signal during startup intentionally cancels readiness; shutdown's
+  // own handler still reports any actual cleanup error.
+  if (!shuttingDown || error.code !== "server_stopping") {
+    console.error(error);
+    process.exitCode = 1;
+  }
+}
