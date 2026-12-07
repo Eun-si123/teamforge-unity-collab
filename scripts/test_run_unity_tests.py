@@ -13,7 +13,11 @@ import unittest
 HELPER = Path(__file__).with_name("run-unity-tests.sh")
 PASSING_XML = (
     '<test-run result="Passed" total="3" passed="2" failed="0" '
-    'skipped="1" inconclusive="0"><test-suite /></test-run>'
+    'skipped="1" inconclusive="0"><test-suite>'
+    '<test-case fullname="Suite.First" result="Passed" />'
+    '<test-case fullname="Suite.Second" result="Passed" />'
+    '<test-case fullname="Suite.Optional" result="Skipped" label="Ignored" />'
+    '</test-suite></test-run>'
 )
 
 
@@ -164,8 +168,29 @@ class UnityShellTests(unittest.TestCase):
         self.assertNotEqual(results, self.results)
 
     def test_all_passed_run_succeeds(self):
-        result = self.run_helper(PASSING_XML.replace('total="3"', 'total="2"').replace('skipped="1"', 'skipped="0"'))
+        xml = PASSING_XML.replace('total="3"', 'total="2"').replace('skipped="1"', 'skipped="0"')
+        result = self.run_helper(xml.replace('<test-case fullname="Suite.Optional" result="Skipped" label="Ignored" />', ''))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ignored_root_summary_can_include_executed_passing_cases(self):
+        result = self.run_helper(PASSING_XML.replace('test-run result="Passed"', 'test-run result="Skipped:Ignored"'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.result_file(result)
+
+    def test_missing_or_conflicting_case_evidence_is_not_a_pass(self):
+        without_cases = PASSING_XML.split("<test-suite>", 1)[0] + "<test-suite /></test-run>"
+        failed_case = PASSING_XML.replace('fullname="Suite.Second" result="Passed"', 'fullname="Suite.Second" result="Failed"')
+        wrong_skip = PASSING_XML.replace('test-run result="Passed"', 'test-run result="Skipped:Other"')
+        ignored_root = PASSING_XML.replace('test-run result="Passed"', 'test-run result="Skipped:Ignored"')
+        no_ignored_case = ignored_root.replace('label="Ignored"', 'label="Other"')
+        only_ignored = (ignored_root.replace('passed="2"', 'passed="0"').replace('skipped="1"', 'skipped="3"')
+                        .replace('result="Passed" />', 'result="Skipped" label="Ignored" />'))
+        for name, xml in {
+            "empty suite": without_cases, "failed case": failed_case, "unexpected root": wrong_skip,
+            "ignored root without ignored case": no_ignored_case, "ignored cases only": only_ignored,
+        }.items():
+            with self.subTest(name=name):
+                self.assert_rejected(self.run_helper(xml))
 
     def test_nonzero_editor_exit_is_preserved_even_with_passing_xml(self):
         result = self.run_helper(PASSING_XML, editor_exit=7)
