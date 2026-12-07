@@ -1625,6 +1625,11 @@ namespace EunSung.TeamForge
 
         private static void BeforeAssemblyReload()
         {
+            // The Editor domain is ending, but an owned Host runtime does not have
+            // to end with it. Ask the Host flow to detach the bridge and record the
+            // exact runtime it will reattach; the connection intent below stays
+            // separate because the Host flow resumes its own Editor connection.
+            TeamForgeHostFlow.PrepareOwnedHostAcrossAssemblyReload();
             Settings.ResumeAfterAssemblyReload =
                 _connectionDesired && ResolvedProfile.Connection.AutoReconnect &&
                 !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride &&
@@ -1650,6 +1655,26 @@ namespace EunSung.TeamForge
             _resumeAfterAssemblyReloadPending = false;
             TeamForgeDiagnostics.Info("Restoring the requested connection after Assembly Reload.");
             Connect();
+        }
+
+        // Called only after a retained owned Host runtime proved its recorded
+        // control identity and its local route was registered again.
+        internal static void ResumeAfterRetainedHostReattach()
+        {
+            if (_editorIsShuttingDown) return;
+            _resumeAfterAssemblyReloadPending = false;
+            Settings.ResumeAfterAssemblyReload = false;
+            Connect();
+        }
+
+        // A retained runtime that could not be reattached must not make this
+        // Editor connect to a stale address or a different listener.
+        internal static void CancelResumeAfterRetainedHostReattach()
+        {
+            _resumeAfterAssemblyReloadPending = false;
+            if (!Settings.ResumeAfterAssemblyReload) return;
+            Settings.ResumeAfterAssemblyReload = false;
+            Settings.SaveSettings();
         }
 
         private static void OnEditorQuitting()
