@@ -348,6 +348,16 @@ node project-peer/src/cli.mjs sync --invite <signed-project-invite-file>
 
 Publishing remains an explicit action. Secrets/private keys/access codes should not be embedded into public Collaboration Invite/launch-setting data or logs.
 
+Publisher approval and revision review are separate decisions. Source
+`sync` with `--approve-publisher` approves the matching Publisher for that
+invocation; the flag does not select a particular Manifest or revision.
+In a non-interactive receive that requires approval, omitting the flag can
+leave the verified download in `AwaitingTrust` (exit code 3), without
+replacing the current Active Project. Reusing the Publisher flag in a script
+can activate a later verified revision from the same Publisher without a
+separate review of its changes. Use the Guest Launcher for an explicit review
+of the signed update before replacing an existing Active Project.
+
 ## Runtime-only package boundary
 
 Generated bundled Runtime content is a release artifact and is intentionally absent from a normal public source checkout.
