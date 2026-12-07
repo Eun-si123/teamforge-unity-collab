@@ -267,17 +267,18 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [Test]
-        public void RefusedNativeCubeShareWaitsForAnExplicitRetry()
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void RefusedNativeShareStaysBlockedAfterAFailedExplicitRetry(PrimitiveType primitiveType)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
-                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                if (cube.scene != scenario.SecondRoot.scene)
-                    SceneManager.MoveGameObjectToScene(cube, scenario.SecondRoot.scene);
+                var shape = GameObject.CreatePrimitive(primitiveType);
+                if (shape.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(shape, scenario.SecondRoot.scene);
                 Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                 scenario.Update();
-                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(cube, out var objectId), Is.True,
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(shape, out var objectId), Is.True,
                     "The ordinary capture must bind the session identity the retry reuses.");
 
                 scenario.NativeShares.Refuse(scenario.SecondSceneId, objectId, "authority_epoch_stale");
@@ -296,14 +297,23 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo("quiet scan"),
                     "The same refusal must not be reported again on the next scan.");
 
-                scenario.NativeShares.Forget(scenario.SecondSceneId, objectId);
-                scenario.SetStatus("explicit retry");
-                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
-                scenario.Update();
-
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Cube and Sphere"),
-                    "An explicit retry must attempt the share again instead of staying blocked by the old refusal.");
-                Assert.That(cube.GetComponent<BoxCollider>(), Is.Not.Null);
+                var previousSelection = Selection.objects;
+                try
+                {
+                    Selection.activeGameObject = shape;
+                    Assert.That(TeamForgeHierarchySyncService.ShareSelectedLocalPrimitive(out var error), Is.False);
+                    Assert.That(error, Does.Contain("Cube and Sphere"),
+                        "A retry must report the current capability precondition, not the old refusal.");
+                    Assert.That(scenario.NativeShares.TryGetRefusal(scenario.SecondSceneId, objectId, out var refusal), Is.True,
+                        "A failed retry did not queue a request and must not lift automatic retry suppression.");
+                    Assert.That(refusal, Is.EqualTo("authority_epoch_stale"));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(shape.GetComponent<Collider>(), Is.Not.Null);
+                }
+                finally
+                {
+                    Selection.objects = previousSelection;
+                }
             }
         }
 

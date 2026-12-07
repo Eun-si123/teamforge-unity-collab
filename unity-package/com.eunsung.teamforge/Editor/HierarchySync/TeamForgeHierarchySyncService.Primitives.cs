@@ -113,7 +113,6 @@ namespace EunSung.TeamForge
                 !TryResolveLocalPrimitiveIdentity(target, out objectId) ||
                 Authoritative.Contains(sceneId, objectId))
             { error = "The selected object is already part of the shared Scene."; return false; }
-            _nativePrimitiveShares.Forget(sceneId, objectId);
             var state = new TeamForgeHierarchyState
             {
                 SceneId = sceneId, ObjectId = objectId, Name = target.name,
@@ -121,11 +120,13 @@ namespace EunSung.TeamForge
                 Transform = TeamForgeTransformState.Capture(target.transform),
                 CreatedRevision = 0, HierarchyRevision = Authority.SessionRevision,
             };
-            if (!TryShareNativePrimitive(state, target, out error))
+            if (!TryShareNativePrimitive(state, target, out error, retryRefusedShare: true))
             {
                 if (string.IsNullOrEmpty(error)) error = "The selected object could not be shared right now.";
                 return false;
             }
+            // A failed retry still preserves the refusal. Only a queued create supersedes it.
+            _nativePrimitiveShares.Forget(sceneId, objectId);
             return true;
         }
 
@@ -142,7 +143,8 @@ namespace EunSung.TeamForge
         // user's native GameObject and Undo history before server acceptance.
         // The M2 topology transaction adopts its exact native Collider only
         // after the authenticated M3 acknowledgement and catalog agree.
-        private static bool TryShareNativePrimitive(TeamForgeHierarchyState state, GameObject target, out string error)
+        private static bool TryShareNativePrimitive(TeamForgeHierarchyState state, GameObject target, out string error,
+            bool retryRefusedShare = false)
         {
             error = string.Empty;
             if (target == null || state == null ||
@@ -152,7 +154,7 @@ namespace EunSung.TeamForge
             // object under a new operation ID on every scan would repeat that
             // answer without the user learning anything, so the preserved object
             // waits for an explicit retry or a new connection.
-            if (_nativePrimitiveShares.TryGetRefusal(state.SceneId, state.ObjectId, out var refused))
+            if (!retryRefusedShare && _nativePrimitiveShares.TryGetRefusal(state.SceneId, state.ObjectId, out var refused))
             { error = refused; return false; }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error) ||
                 sceneId != state.SceneId || !string.IsNullOrEmpty(state.ParentObjectId) ||
