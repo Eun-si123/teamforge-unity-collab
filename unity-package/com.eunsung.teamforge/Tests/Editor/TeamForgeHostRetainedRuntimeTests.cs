@@ -131,7 +131,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ControlClientRefusesAWrongSecretAndAdmitsTheRecordedOne()
+        public async Task ControlClientRefusesAWrongSecretAndAdmitsTheRecordedOne()
         {
             if (!Application.isBatchMode) Assert.Ignore("This loopback fixture only runs in the batch Editor.");
             using (var fixture = new ControlFixture(Secret))
@@ -140,16 +140,14 @@ namespace EunSung.TeamForge.Tests
                     await TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, "wrong-secret", 5000));
                 Assert.That(refused.Code, Is.EqualTo("host_control_unauthorized"));
 
-                var client = TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, Secret, 5000)
-                    .GetAwaiter().GetResult();
+                var client = await TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, Secret, 5000);
                 try
                 {
                     Assert.That(client.BridgePid, Is.EqualTo(fixture.BridgePid));
                     Assert.That(client.BridgeStartedAtUnixMs, Is.EqualTo(fixture.BridgeStartedAtUnixMs));
                     Assert.That(client.WorkspaceRootHash, Is.EqualTo(fixture.WorkspaceRootHash));
-                    var line = client.RequestAsync("r1",
-                        "{\"requestId\":\"r1\",\"operation\":\"snapshot\",\"arguments\":{}}", 5000)
-                        .GetAwaiter().GetResult();
+                    var line = await client.RequestAsync("r1",
+                        "{\"requestId\":\"r1\",\"operation\":\"snapshot\",\"arguments\":{}}", 5000);
                     Assert.That(line, Does.Contain("\"state\":\"host_ready\""));
                 }
                 finally
