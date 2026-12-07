@@ -135,13 +135,12 @@ if (live) {
   assert.equal(latest.tag_name, candidate.tag,
     `Published-candidate drift: builds/published-candidate.json records ${candidate.tag}, but the newest packaged GitHub pre-release is ${latest.tag_name}.`);
 
-  let liveSourceCommit = String(latest.target_commitish || "").toLowerCase();
-  if (!/^[0-9a-f]{40}$/u.test(liveSourceCommit)) {
-    const resolved = await githubApi(`/repos/${repository}/commits/${encodeURIComponent(String(latest.target_commitish || ""))}`);
-    liveSourceCommit = String(resolved.sha || "").toLowerCase();
-  }
+  // target_commitish is a release-creation hint. An existing tag can point
+  // elsewhere, and a branch supplied as the hint may advance after release.
+  const tagged = await githubApi(`/repos/${repository}/commits/${encodeURIComponent(`tags/${latest.tag_name}`)}`);
+  const liveSourceCommit = String(tagged.sha || "").toLowerCase();
   assert.equal(liveSourceCommit, candidate.sourceCommit,
-    `Published-candidate drift: ${candidate.tag} targets ${liveSourceCommit}, but builds/published-candidate.json records ${candidate.sourceCommit}.`);
+    `Published-candidate drift: ${candidate.tag} tag resolves to ${liveSourceCommit}, but builds/published-candidate.json records ${candidate.sourceCommit}.`);
 
   const zipAsset = latest.assets.find((asset) => asset.name === candidate.filename);
   assert(zipAsset,
