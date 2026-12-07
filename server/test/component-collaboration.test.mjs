@@ -828,6 +828,8 @@ test("M5 signed baseline rotation requires an explicit retirement receipt; stale
   const accepted = await f.snapshot(a, initial);
   assert.equal(accepted.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger").value,true);
   assert.equal(accepted.source.baselineRevision,1);
+  const peer = await f.connect("editor-b");
+  assertSnapshot(await f.join(peer,accepted.serverRevision));
 
   // The next signed Scene saves a different Box size and does NOT contain the
   // accepted runtime trigger edit.
@@ -873,6 +875,14 @@ test("M5 signed baseline rotation requires an explicit retirement receipt; stale
   assert.equal(retired.serverCommitted,true);
   assert.equal(retired.editorApplyVerified,false);
   assert.equal(retired.diskSaved,false);
+
+  // The other joined Editor receives the same receipt and loses edit authority.
+  const peerReceipt = await peer.next(message=>message.type==="component_ledger_retired");
+  assert.equal(peerReceipt.requestId,"");
+  assert.equal(peerReceipt.epoch,retired.epoch);
+  assert.equal(peerReceipt.snapshotHash,retired.snapshotHash);
+  assert.equal(peerReceipt.status,"checkpoint_handoff");
+  assertRejected(await peer.request({...f.set(accepted),requestId:`peer-op-${++sequence}`}),/join|epoch/);
 
   // The released epoch can no longer mutate anything.
   const staleOperation = await a.request({...f.set(accepted),requestId:`retired-op-${++sequence}`});
