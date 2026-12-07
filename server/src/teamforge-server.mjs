@@ -346,6 +346,20 @@ export function createTeamForgeServer(options = {}) {
     });
   }
 
+  // The one projection from a Component rejection to the wire (#751). Domain
+  // modules keep their own result shapes; only the socket envelope, its bounded
+  // identity echoes and the default repair directive are shared here. Consumers
+  // must pass the exact error/reason/repair they own: a domain directive such as
+  // "none" is preserved, and only a missing one becomes "resnapshot_required".
+  function componentRejectedMessage(state, message, {error, reason, repair, epoch}) {
+    return {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
+      requestId:typeof message.requestId === "string" ? message.requestId : "",
+      operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
+      sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
+      epoch:epoch ?? "",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
+      error,reason,repair:repair ?? "resnapshot_required"};
+  }
+
   function admitRealtimeRequest(socket, state, message) {
     if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
         (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
@@ -358,13 +372,9 @@ export function createTeamForgeServer(options = {}) {
     if (!blocked) return true;
     const requestId = typeof message.requestId === "string" ? message.requestId : "";
     safeSend(socket, message.type.startsWith("component_")
-      ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
-        operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-        sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-        epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
-        error:"project_sync_required",
+      ? componentRejectedMessage(state, message, {error:"project_sync_required",
         reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
-        repair:"resnapshot_required"}
+        repair:"resnapshot_required"})
       : errorMessage("project_sync_required",
         `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
     return false;
@@ -1031,14 +1041,9 @@ export function createTeamForgeServer(options = {}) {
 
       if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
         const rejectComponent = result => {
-          const live = authority.activeSession(state)?.session;
-          const ledger = live && componentCollaboration?.ledgers.get(live);
-          safeSend(socket, {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
-            requestId:typeof message.requestId === "string" ? message.requestId : "",
-            operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-            sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-            epoch:ledger?.epoch ?? "",serverRevision:live?.revision ?? 0,
-            error:result.error,reason:result.reason,repair:result.repair ?? "resnapshot_required"});
+          const ledger = componentCollaboration?.ledgers.get(authority.activeSession(state)?.session);
+          safeSend(socket, componentRejectedMessage(state, message, {error:result.error,
+            reason:result.reason,repair:result.repair,epoch:ledger?.epoch ?? ""}));
         };
         if (!componentCollaboration || !state.supportsComponentPropertySync) {
           rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
