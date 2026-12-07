@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCliEntry } from "./cli-entry.mjs";
 import { normalizeOrchestratorFailure } from "./orchestrator-contract.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 
@@ -99,6 +100,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntry(import.meta.url)) {
   await main();
 }
