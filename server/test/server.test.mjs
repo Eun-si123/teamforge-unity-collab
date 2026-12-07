@@ -1791,46 +1791,72 @@ test("connections that omit Hello release their capacity after the configured ti
   }
 });
 
-test("WebSocket heartbeat terminates a non-pong client and releases its lock", async () => {
+test("WebSocket heartbeat removes a non-pong editor and lets a healthy editor acquire its lock", async () => {
   const heartbeatServer = createTeamForgeServer({
     host: "127.0.0.1",
     port: 0,
-    helloTimeoutMilliseconds: 1_000,
-    heartbeatIntervalMilliseconds: 20,
-    heartbeatTimeoutMilliseconds: 70,
+    helloTimeoutMilliseconds: 2_000,
+    heartbeatIntervalMilliseconds: 25,
+    heartbeatTimeoutMilliseconds: 350,
     logger: silentLogger,
   });
   const heartbeatEndpoint = await heartbeatServer.start();
-  const socket = await openWebSocket(
-    `ws://127.0.0.1:${heartbeatEndpoint.port}${heartbeatEndpoint.wsPath}`,
-    { autoPong: false },
-  );
-  const inbox = createJsonInbox(socket);
+  const url = `ws://127.0.0.1:${heartbeatEndpoint.port}${heartbeatEndpoint.wsPath}`;
+  const sessionId = "heartbeat-session";
+  let healthy;
+  let stalled;
+  let healthyInbox;
+  let stalledInbox;
 
   try {
-    socket.send(JSON.stringify(transformHello({ requestId: "heartbeat-hello", sessionId: "heartbeat-session" })));
-    assert.equal((await inbox.next()).type, "hello_ack");
-    assert.equal((await inbox.next()).type, "presence_snapshot");
-    assert.equal((await inbox.next()).type, "transform_snapshot");
-    socket.send(JSON.stringify(lockRequest({ requestId: "heartbeat-lock" })));
-    assert.equal((await inbox.next()).type, "lock_granted");
-    assert.equal(heartbeatServer.activeLockCount, 1);
+    healthy = await openWebSocket(url);
+    healthyInbox = createJsonInbox(healthy);
+    healthy.send(JSON.stringify(transformHello({ requestId: "healthy-heartbeat", sessionId,
+      userId: "editor-b", userName: "Editor B" })));
+    assert.equal((await healthyInbox.next()).type, "hello_ack");
+    assert.equal((await healthyInbox.next()).type, "presence_snapshot");
+    assert.equal((await healthyInbox.next()).type, "transform_snapshot");
 
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Heartbeat timeout did not close the socket.")), 500);
-      socket.once("close", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    stalled = await openWebSocket(url, { autoPong: false });
+    stalledInbox = createJsonInbox(stalled);
+    const pong = (data) => stalled.pong(data);
+    stalled.on("ping", pong);
+    const closed = once(stalled, "close", { signal: AbortSignal.timeout(2_000) });
+    // Observe rejection even if setup fails before the closure can be awaited.
+    void closed.catch(() => {});
+    stalled.send(JSON.stringify(transformHello({ requestId: "stalled-heartbeat", sessionId })));
+    assert.equal((await stalledInbox.next()).type, "hello_ack");
+    assert.equal((await stalledInbox.next()).type, "presence_snapshot");
+    assert.equal((await stalledInbox.next()).type, "transform_snapshot");
+    assert.equal((await healthyInbox.next()).type, "user_joined");
+
+    const request = lockRequest({ requestId: "heartbeat-lock" });
+    stalled.send(JSON.stringify(request));
+    assert.equal((await stalledInbox.next()).type, "lock_granted");
+    assert.equal((await healthyInbox.next()).type, "lock_state_changed");
+    assert.equal(heartbeatServer.activeLockCount, 1);
+    stalled.off("ping", pong);
+
+    await closed;
+    const released = await healthyInbox.next();
+    assert.equal(released.type, "lock_released");
+    assert.equal(released.reason, "connection_closed");
+    assert.equal(released.objectId, request.objectId);
+    const left = await healthyInbox.next();
+    assert.equal(left.type, "user_left");
+    assert.equal(left.userId, "editor-a");
     assert.equal(heartbeatServer.activeLockCount, 0);
+
+    healthy.send(JSON.stringify(lockRequest({ requestId: "after-heartbeat", userId: "editor-b" })));
+    assert.equal((await healthyInbox.next()).type, "lock_granted");
   } finally {
-    inbox.dispose();
-    if (socket.readyState !== WebSocket.CLOSED) {
-      socket.terminate();
+    healthyInbox?.dispose();
+    stalledInbox?.dispose();
+    try {
+      await Promise.all([healthy, stalled].filter(Boolean).map(closeWebSocket));
+    } finally {
+      await heartbeatServer.stop();
     }
-    await heartbeatServer.stop();
   }
 });
 test("Hierarchy parent/subtree locks fail closed and delete clears stale Presence selection", async () => {
