@@ -146,7 +146,16 @@ recover those commits until M4. Current Unity/package/field evidence is in
 [STATUS](../docs/STATUS.md); Node peer tests are not two-Unity proof.
 While a Project retains an M1 ledger, publishing a different baseline is refused
 with `component_checkpoint_required` and existing shared edits remain available.
-An explicit Project checkpoint/refresh transition belongs to M5.
+A Session whose ledger no longer matches the signed baseline or its admitted
+Scene is also refused with the exact ledger identity rather than having its work
+dropped. An embedding application may opt in to the explicit
+`component_ledger_retire` request (`enableComponentLedgerRetirement`, off by
+default; no environment switch and no Unity Editor sender yet): it requires the
+exact `sceneId`/`epoch`/`serverRevision`/`snapshotHash` and the `retire_ledger`
+confirmation, returns a bounded preservation receipt and only then releases the
+ledger and its capacity slot. Durable Sessions and any different signed baseline
+stay fail-closed. See
+[M5 Collider ledger retirement](../docs/work-state/M5_COLLIDER_LEDGER_RETIREMENT_2026-12-07.md).
 
 ## M2 shared Collider add and remove
 
