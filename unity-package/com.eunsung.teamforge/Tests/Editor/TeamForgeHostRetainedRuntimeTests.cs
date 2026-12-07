@@ -44,8 +44,9 @@ namespace EunSung.TeamForge.Tests
                 {
                     Assert.That(TeamForgeHostRuntimeRecordStore.TryRead(otherRoot, out _, out var foreignError), Is.False);
                     Assert.That(foreignError, Is.Empty, "A missing record is not an error.");
-                    File.Copy(TeamForgeHostRuntimeRecordStore.RecordPath(root),
-                        TeamForgeHostRuntimeRecordStore.RecordPath(otherRoot));
+                    var foreignPath = TeamForgeHostRuntimeRecordStore.RecordPath(otherRoot);
+                    Directory.CreateDirectory(Path.GetDirectoryName(foreignPath));
+                    File.Copy(TeamForgeHostRuntimeRecordStore.RecordPath(root), foreignPath);
                     Assert.That(TeamForgeHostRuntimeRecordStore.TryRead(otherRoot, out _, out var adoptedError), Is.False);
                     Assert.That(adoptedError, Does.Contain("different Project"));
                 }
