@@ -111,6 +111,12 @@ Do not hand-copy individual generated binaries, manifests or Runtime pins betwee
 
 If the update changes Project/Publisher identity or a trust-boundary contract, require the explicit review path rather than silently preserving an incompatible binding.
 
+### Changing the Unity Editor version
+
+Changing the Editor is separate from updating TeamForge. In current source, an already-shared Project remains bound to the exact Editor version recorded in its verified descriptor. Opening the Host source in a different Editor patch can change `ProjectSettings/ProjectVersion.txt`; TeamForge then refuses to prepare a new publication while that version differs from the descriptor. It does not migrate the existing share. The descriptor repair command restores approved metadata for the same version; it is not an Editor migration tool.
+
+Before changing Editors, stop collaboration cleanly and keep a complete private backup of the original Project and any local recovery records. Keep the existing shared Project on its original Editor. To evaluate a different Editor, create a fresh disposable Unity Project in that Editor and validate it as a new share with its own trust review. Do not copy the existing Project identity or its recovery records into the test Project. Do not edit the version marker or signed metadata to make an in-place upgrade pass. This procedure does not carry pending edits or trust into a new Project, and is not evidence for any particular packaged candidate.
+
 ## Rollback
 
 Rollback only to a **complete previously verified artifact set**.
