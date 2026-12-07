@@ -196,21 +196,24 @@ test("preflight keeps explicit-port precedence and defaults when no launch port 
   }
 });
 
-test("unified inspect enforces the security-patched Node 22 and 24 floors", async () => {
+test("unified inspect requires stable Node 22 and 24 releases at the supported floors", async () => {
   const root = await createWorkspace();
   try {
     const fixture = await createLaunchFixture(root);
-    for (const nodeVersion of ["22.23.1", "24.18.0"]) {
+    for (const nodeVersion of [
+      "22.23.1", "24.18.0", "22.23.2-rc.1", "24.19.0-nightly.1", "24.18.1+", "24.18.1\n",
+    ]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
         launchSettingsPath: fixture.launchPath,
       });
       const runtimeCheck = result.checks.find((item) => item.id === "runtime.node");
-      assert.equal(runtimeCheck.status, "fail");
+      assert.equal(result.state, "needs_action", JSON.stringify(nodeVersion));
+      assert.equal(runtimeCheck.status, "fail", JSON.stringify(nodeVersion));
       assert.equal(runtimeCheck.failure.rawCode, "unsupported_node_version");
     }
-    for (const nodeVersion of ["22.23.2", "24.18.1"]) {
+    for (const nodeVersion of ["22.23.2", "24.18.1", "24.18.1+local.1"]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
