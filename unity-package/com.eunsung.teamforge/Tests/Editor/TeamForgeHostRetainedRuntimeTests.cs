@@ -136,8 +136,9 @@ namespace EunSung.TeamForge.Tests
             if (!Application.isBatchMode) Assert.Ignore("This loopback fixture only runs in the batch Editor.");
             using (var fixture = new ControlFixture(Secret))
             {
-                var refused = Assert.ThrowsAsync<TeamForgeRuntimeException>(async () =>
-                    await TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, "wrong-secret", 5000));
+                var refused = await CatchRuntimeFailureAsync(() =>
+                    TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, "wrong-secret", 5000));
+                Assert.That(refused, Is.Not.Null, "A wrong control secret must be refused.");
                 Assert.That(refused.Code, Is.EqualTo("host_control_unauthorized"));
 
                 var client = await TeamForgeHostControlClient.AttachAsync("127.0.0.1", fixture.Port, Secret, 5000);
@@ -206,8 +207,9 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(bridge.HasExited, Is.False,
                             "A retained runtime must not stop just because the Editor pipe closed.");
 
-                        var refused = Assert.ThrowsAsync<TeamForgeRuntimeException>(async () =>
-                            await TeamForgeHostControlClient.AttachAsync("127.0.0.1", port, "wrong-secret", 5000));
+                        var refused = await CatchRuntimeFailureAsync(() =>
+                            TeamForgeHostControlClient.AttachAsync("127.0.0.1", port, "wrong-secret", 5000));
+                        Assert.That(refused, Is.Not.Null, "A wrong control secret must be refused.");
                         Assert.That(refused.Code, Is.EqualTo("host_control_unauthorized"));
 
                         var client = await TeamForgeHostControlClient.AttachAsync("127.0.0.1", port, Secret, 5000);
@@ -248,6 +250,21 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 DeleteRoot(root);
+            }
+        }
+
+        // NUnit's Assert.ThrowsAsync blocks the Unity Editor thread, which cannot
+        // resume a socket continuation. Await the failure explicitly instead.
+        private static async Task<TeamForgeRuntimeException> CatchRuntimeFailureAsync(Func<Task> action)
+        {
+            try
+            {
+                await action();
+                return null;
+            }
+            catch (TeamForgeRuntimeException exception)
+            {
+                return exception;
             }
         }
 
