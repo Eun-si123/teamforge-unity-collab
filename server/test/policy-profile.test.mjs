@@ -44,6 +44,21 @@ test("whitespace-only port configuration fails instead of selecting an ephemeral
   assert.equal(configFromEnv({ TEAMFORGE_PORT: " 5099 " }).port, 5099);
 });
 
+test("server numeric settings reject fractions rounded to otherwise valid integers", () => {
+  for (const [setting, text] of [
+    ["TEAMFORGE_PORT", "1e-400"],
+    ["TEAMFORGE_PORT", "5099.0000000000001"],
+    ["TEAMFORGE_MAX_MESSAGE_BYTES", "1048576.0000000000000001"],
+  ]) {
+    assert.throws(() => configFromEnv({ [setting]: text }), new RegExp(setting + " must be an integer"), text);
+  }
+  for (const [text, expected] of [
+    ["0", 0], ["0e-400", 0], ["5000.000", 5000], ["5.099e3", 5099], ["0x13eb", 5099],
+  ]) {
+    assert.equal(configFromEnv({ TEAMFORGE_PORT: text }).port, expected, text);
+  }
+});
+
 test("server endpoint configuration rejects paths rewritten by its request router", () => {
   for (const value of [
     "/a/../ws", "/a/./ws", "/a/%2E%2E/ws", "/a/%2e/ws",

@@ -25,6 +25,20 @@ function parseInteger(name, rawValue, fallback, minimum, maximum, maximumHint) {
     throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`);
   }
 
+  // Preserve accepted exact decimal, exponent and radix spellings, but
+  // reject fractional text that Number rounded to an in-range integer.
+  const decimal = typeof rawValue === "string"
+    ? /^[+-]?([0-9]*)(?:\.([0-9]*))?(?:e([+-]?[0-9]+))?$/iu.exec(rawValue.trim())
+    : null;
+  if (decimal) {
+    const digits = decimal[1] + (decimal[2] ?? "");
+    let significantLength = digits.length;
+    while (significantLength > 0 && digits[significantLength - 1] === "0") significantLength -= 1;
+    const integerLength = decimal[1].length + Number(decimal[3] ?? "0");
+    if (significantLength > 0 && significantLength > integerLength) {
+      throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`);
+    }
+  }
   return value;
 }
 
