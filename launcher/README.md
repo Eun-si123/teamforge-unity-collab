@@ -114,7 +114,15 @@ short list of changed paths from the signed manifests. Choose **Receive revision
 to fetch the missing verified chunks and activate the new revision. Choose
 **Keep current revision** to leave the current revision active. The earlier
 Project folder and its local edits stay available after an update. Reopen the
-new revision using the Launcher when it is ready.
+new revision using the Launcher when it is ready. Verification describes the
+received revision at activation. Once you work in its Active folder it is a
+local working copy; a new revision does not merge your unsent local edits.
+
+**Unity starting is not the same as joining the session.** Wait for Unity to
+finish resolving any required packages, importing assets and compiling scripts.
+If Unity is still loading or reports a package or compile error, check the
+Editor first instead of downloading again. Once it has loaded, check the
+collaboration connection in **TeamForge Home**.
 
 Receive feedback distinguishes transferred bytes from file verification and
 Project preparation. Verification remains visibly busy after all bytes arrive;
