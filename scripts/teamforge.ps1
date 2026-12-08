@@ -158,28 +158,51 @@ function Invoke-UnityEditModeTests {
     if (-not (Test-Path -LiteralPath $results -PathType Leaf)) {
         throw "Unity exited successfully without producing EditMode results: $results"
     }
+    Assert-UnityEditModeResult $results
+}
+
+function Assert-UnityEditModeResult([string]$results) {
     [xml]$resultXml = Get-Content -LiteralPath $results -Raw -Encoding UTF8
-    $testRun = $resultXml.'test-run'
+    $testRun = $resultXml.SelectSingleNode('/test-run')
     if ($null -eq $testRun -or -not $testRun.HasAttribute('result')) {
         throw "Unity EditMode results do not contain a valid test-run root: $results"
     }
+    $summary = @{}
     foreach ($attribute in @('total', 'passed', 'failed', 'skipped', 'inconclusive')) {
-        if (-not $testRun.HasAttribute($attribute)) {
-            throw "Unity EditMode results are missing the '$attribute' count: $results"
+        $text = $testRun.GetAttribute($attribute)
+        $value = 0
+        if ($text -cnotmatch '\A[0-9]+\z' -or -not [int]::TryParse($text, [ref]$value)) {
+            throw "Unity EditMode results contain an invalid or missing '$attribute' count: $results"
+        }
+        $summary[$attribute] = $value
+    }
+    if ($summary.total -ne ([long]$summary.passed + $summary.failed + $summary.skipped + $summary.inconclusive)) {
+        throw "Unity EditMode results contain inconsistent test counts."
+    }
+    $observed = @{ Passed = 0; Failed = 0; Skipped = 0; Inconclusive = 0 }
+    $hasIgnoredCase = $false
+    foreach ($case in $testRun.SelectNodes('.//test-case')) {
+        $outcome = $case.GetAttribute('result')
+        if ($outcome -cnotin @('Passed', 'Failed', 'Skipped', 'Inconclusive')) {
+            throw "Unity EditMode results contain an unknown NUnit case outcome."
+        }
+        $observed[$outcome]++
+        if ($outcome -ceq 'Skipped' -and $case.GetAttribute('label') -ceq 'Ignored') {
+            $hasIgnoredCase = $true
         }
     }
-    $total = [int]$testRun.total
-    $passed = [int]$testRun.passed
-    $failed = [int]$testRun.failed
-    $skipped = [int]$testRun.skipped
-    $inconclusive = [int]$testRun.inconclusive
-    Write-Host "EditMode result: $($testRun.result) - total $total, passed $passed, failed $failed, skipped $skipped, inconclusive $inconclusive"
-    if ($total -le 0 -or $total -ne ($passed + $failed + $skipped + $inconclusive)) {
-        throw "Unity EditMode results contain invalid test counts."
+    foreach ($attribute in @('passed', 'failed', 'skipped', 'inconclusive')) {
+        if ($summary[$attribute] -ne $observed[$attribute]) {
+            throw "Unity EditMode summary differs from the actual NUnit cases."
+        }
     }
-    if ($testRun.result -ne 'Passed' -or $failed -ne 0) {
-        throw "Unity EditMode results did not pass ($failed failed test(s), result '$($testRun.result)')."
+    $result = $testRun.GetAttribute('result')
+    # Optional ignored cases can label the whole run Skipped:Ignored.
+    if (($result -cne 'Passed' -and -not ($result -ceq 'Skipped:Ignored' -and $hasIgnoredCase)) -or
+        $summary.passed -eq 0 -or $summary.failed -ne 0 -or $summary.inconclusive -ne 0) {
+        throw "Unity EditMode results did not contain passing tests without failures or inconclusive cases (result '$result')."
     }
+    Write-Host "EditMode result: $result - total $($summary.total), passed $($summary.passed), failed $($summary.failed), skipped $($summary.skipped), inconclusive $($summary.inconclusive)"
 }
 
 function Invoke-DeveloperDoctor {
