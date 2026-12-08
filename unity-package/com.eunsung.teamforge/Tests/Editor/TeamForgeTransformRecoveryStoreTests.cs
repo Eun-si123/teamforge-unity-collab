@@ -52,7 +52,12 @@ namespace EunSung.TeamForge.Tests
             File.WriteAllText(recoveryPath, existing);
             var store = new TeamForgeTransformRecoveryStore(recoveryPath);
             Assert.That(store.Load(out _), Is.False);
-            Assert.That(store.Put(NewRow(), out _), Is.False);
+            var row = NewRow();
+            Assert.That(store.Put(row, out var putError), Is.False);
+            Assert.That(putError, Does.Contain("requires repair or export"));
+            Assert.That(store.Remove(row.Key, out var removeError), Is.False);
+            Assert.That(removeError, Is.EqualTo(putError));
+            Assert.That(store.Rows(), Is.Empty);
             Assert.That(File.ReadAllText(recoveryPath), Is.EqualTo(existing));
         }
 
