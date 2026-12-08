@@ -414,3 +414,33 @@ for (const extension of ["bin", "json"]) {
     } finally { await cleanup(f.root); }
   });
 }
+
+test("Publish rejects a guaranteed oversized Manifest before hashing content (#674)", async () => {
+  const f = await fixture("Assets/큰 파일.bin", "");
+  try {
+    const { ProjectPeerEngine } = await import("../src/project-peer.mjs");
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(f.root, "managed") });
+    let contentOpens = 0;
+    await withOperations({
+      // Simulate the discovered size of a large regular Asset without
+      // reserving disk space on Windows or depending on sparse-file support.
+      lstat: async (original, candidate, ...rest) => {
+        const info = await original(candidate, ...rest);
+        if (candidate === f.target && typeof info.size === "bigint") info.size = 2n * 1024n * 1024n * 1024n;
+        return info;
+      },
+      open: async (original, candidate, ...rest) => {
+        if (candidate === f.target) {
+          contentOpens++;
+          throw new Error("A stat-only check must refuse before hashing this file.");
+        }
+        return original(candidate, ...rest);
+      },
+    }, async () => {
+      await assert.rejects(engine.preparePublication({
+        projectRoot: f.project, projectId: "local-budget-fixture", baselineRevision: 1, chunkSize: 65_536,
+      }), error => error.code === "metadata_too_large" && /Manifest needs at least/.test(error.message));
+    });
+    assert.equal(contentOpens, 0);
+  } finally { await cleanup(f.root); }
+});
