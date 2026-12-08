@@ -329,14 +329,14 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
     const slice = buffer.subarray(0, Math.max(0, remaining));
     if (slice.length > 0) {
       writer.write(slice);
-      target.write(slice);
+      if (target.writable) target.write(slice);
       writtenBytes += slice.length;
     }
     if (slice.length < buffer.length) {
       truncated = true;
       const marker = "\n[TeamForge Test Lab: log truncated at 2 MiB]\n";
       writer.write(marker);
-      target.write(marker);
+      if (target.writable) target.write(marker);
     }
   }
 
@@ -695,6 +695,11 @@ if (command === "validate") {
     }
     const keepGoing = options.includes("--keep-going");
     if (keepGoing && selection.scenarioIds.length < 2) fail("--keep-going requires two distinct Test Lab scenarios.");
+    // Terminal output mirrors the step log. A closed pipe or failed redirect
+    // must not abandon an owned command or prevent the on-disk result.
+    for (const stream of [process.stdout, process.stderr]) {
+      stream.on("error", () => { /* Stream failure does not invalidate the evidence file. */ });
+    }
     await runScenario(selection, options.includes("--keep-logs"), keepGoing);
   }
 } else {
