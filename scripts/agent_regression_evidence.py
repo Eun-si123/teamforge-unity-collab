@@ -35,6 +35,8 @@ def select_report(features, changed):
 
 # Observed process outcomes, not a diagnosis of the underlying product defect.
 RECOVERY_HINTS = {
+    "no-passing-tests": "Inspect test discovery, skip and TODO conditions before recording behavioral evidence.",
+    "invalid-test-summary": "Inspect the Node reporter output before recording behavioral evidence.",
     "nonzero-exit": "Inspect the failing command and exact-source diagnostics before changing code or retrying.",
     "signal-termination": "Inspect cancellation, resource pressure and supervisor evidence before rerunning.",
     "timeout": "Inspect hangs, resource pressure and configured deadline; do not blindly increase the timeout.",
@@ -49,18 +51,36 @@ def failure_fields(kind):
 
 def run_one(path, timeout=120, executor=subprocess.run):
     # Test filenames come from validated relative repository paths, not shell.
-    argv = ["node", "--test", "--test-reporter=spec", path]
+    argv = ["node", "--test", "--test-reporter=./scripts/agent-node-test-summary.mjs", path]
     began = time.monotonic()
     try:
         completed = executor(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              check=False, timeout=timeout)
         stdout, stderr = completed.stdout or b"", completed.stderr or b""
+        failure = ("signal-termination" if completed.returncode < 0
+                   else "nonzero-exit" if completed.returncode else None)
+        counts = None
+        if failure is None:
+            keys = {"passed", "failed", "cancelled", "skipped", "todo"}
+            try:
+                summary = json.loads(stdout)
+                valid = (isinstance(summary, dict) and set(summary) == keys
+                         and all(type(value) is int and value >= 0 for value in summary.values())
+                         and summary["failed"] == summary["cancelled"] == 0)
+                if valid:
+                    counts = summary
+                    if counts["passed"] == 0:
+                        failure = "no-passing-tests"
+                else:
+                    failure = "invalid-test-summary"
+            except ValueError:
+                failure = "invalid-test-summary"
         return {"testFile": path, "argv": argv,
-                "status": "passed" if completed.returncode == 0 else "failed",
+                "status": "failed" if failure else "passed",
                 "exitCode": completed.returncode,
-                **failure_fields("signal-termination" if completed.returncode < 0
-                                 else "nonzero-exit" if completed.returncode else None),
+                **({"counts": counts} if counts is not None else {}),
+                **failure_fields(failure),
                 "stdoutSha256": sha256(stdout).hexdigest(),
                 "stderrSha256": sha256(stderr).hexdigest(),
                 # Only hashes and exit status are retained; no test output or
