@@ -10,12 +10,13 @@ import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-async function activeFixture(root) {
+async function activeFixture(root, versionMarker) {
   const source = path.join(root, "source");
   const projectUuid = randomUUID().toLowerCase();
   await createUnityProject(source, {
     dependencies: { "com.eunsung.teamforge": "file:com.eunsung.teamforge" },
   });
+  if (versionMarker) await writeFile(path.join(source, "ProjectSettings", "ProjectVersion.txt"), versionMarker);
   const packageRoot = path.join(source, "Packages", "com.eunsung.teamforge");
   await mkdir(packageRoot, { recursive: true });
   await writeFile(path.join(packageRoot, "package.json"), `${JSON.stringify({
@@ -143,4 +144,15 @@ test("validated Active resolver rejects an intermediate redirected managed-root 
   } finally {
     await cleanup(root);
   }
+});
+
+test("verified Guest launch readiness accepts an exact BOM-prefixed Unity marker", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const bytes = Buffer.from("\uFEFFm_EditorVersion: 6000.3.21f1\r\n");
+  const { managed, activated, descriptor, manifest } = await activeFixture(root, bytes);
+  const active = await managed.activate({ descriptor, manifest, requireLaunchableProject: true });
+  assert.equal(active.alreadyActive, true);
+  assert.deepEqual(await readFile(path.join(activated.activePath, "ProjectSettings", "ProjectVersion.txt")), bytes);
+  assert.equal((await managed.validatedCurrent()).unityVersion, descriptor.unityVersion);
 });

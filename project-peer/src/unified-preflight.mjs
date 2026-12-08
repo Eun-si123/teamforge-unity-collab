@@ -12,7 +12,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { loadLaunchSettings } from "./launch-settings.mjs";
-import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
+import { classifyUnityProjectVersion, parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
@@ -381,7 +381,7 @@ async function inspectUnityProject(projectRoot) {
       { projectRoot: root, path: versionPath },
     );
   }
-  const version = source.match(/^m_EditorVersion:\s*([^\s]+)$/mu)?.[1];
+  const version = parseUnityProjectVersionMarker(source);
   const compatibility = classifyUnityProjectVersion(version);
   if (!compatibility) {
     return failureCheck(
