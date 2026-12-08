@@ -149,6 +149,21 @@ function sshGuest(config,frame) {
     }
   });
 }
+function verifyGuestReceipt(result, {head, hostName, manifest}) {
+  if (result?.ok !== true || typeof result.guestName !== "string" ||
+      !result.guestName.trim() || result.guestName.length > 255 ||
+      /[\u0000-\u001f\u007f]/u.test(result.guestName)) reject("invalid_guest_result");
+  if (result.head !== head || result.hostName !== hostName ||
+      result.guestName.trim().toLowerCase() === hostName.trim().toLowerCase()) {
+    reject("field_peer_identity_mismatch");
+  }
+  const chunks = uniqueManifestChunks(manifest);
+  const expectedBytes = chunks.reduce((bytes, chunk) => bytes + chunk.size, 0);
+  if (expectedBytes <= 0 || result.verifiedChunks !== chunks.length ||
+      result.transferredBytes !== expectedBytes || result.resumedBytes !== expectedBytes ||
+      !Number.isSafeInteger(result.elapsedMs) || result.elapsedMs < 0) reject("invalid_guest_result");
+}
+
 async function runField(config) {
   if(process.platform!=="win32") reject("windows_host_required");
   const head=gitHead(), data=await fixture(config.size);
@@ -166,12 +181,11 @@ async function runField(config) {
       projectUuid:data.projectUuid,manifestHash:data.manifest.manifestHash,ownerKeyId:data.owner.keyId,
     };
     const result=await sshGuest(config,frame);
-    assert.equal(result.head,head);
-    assert.notEqual(result.guestName.toLowerCase(),hostname().toLowerCase());
+    verifyGuestReceipt(result, {head, hostName:frame.hostName, manifest:data.manifest});
     return {
       schemaVersion:1,scenario:"field-two-pc",status:"passed",sourceHead:head,
       fieldGateComplete:false,scope:"real two-PC source-level direct Peer transfer, integrity, auth and cache resume",
-      host:{name:hostname(),ipv4:config.address,port:bound.port},
+      host:{name:frame.hostName,ipv4:config.address,port:bound.port},
       guest:{name:result.guestName,sshTarget:config.guest},
       transferredBytes:result.transferredBytes,resumedBytes:result.resumedBytes,
       verifiedChunks:result.verifiedChunks,elapsedMs:result.elapsedMs,
@@ -205,4 +219,4 @@ async function main(){
   console.log("Packaged Launcher / actual Unity collaboration field gate: NOT RUN");
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();
-export {configFromEnv,fixture};
+export {configFromEnv,fixture,verifyGuestReceipt};

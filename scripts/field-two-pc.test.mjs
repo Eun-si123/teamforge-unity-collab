@@ -1,9 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { networkInterfaces } from "node:os";
-import { rm } from "node:fs/promises";
-import { configFromEnv, fixture } from "./field-two-pc.mjs";
+import { networkInterfaces, tmpdir } from "node:os";
+import path from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { configFromEnv, fixture, verifyGuestReceipt } from "./field-two-pc.mjs";
+
+import { uniqueManifestChunks } from "../project-peer/src/manifest.mjs";
+import { ChunkStore } from "../project-peer/src/content-store.mjs";
+import { DirectTransferClient } from "../project-peer/src/direct-transfer-client.mjs";
+import { DirectTransferServer, createTransferToken } from "../project-peer/src/direct-transfer-server.mjs";
+import { SwarmDownloader } from "../project-peer/src/swarm-downloader.mjs";
 
 const valid={TEAMFORGE_FIELD_GUEST_SSH:"tester@guest-pc",
   TEAMFORGE_FIELD_HOST_IPV4:"192.168.219.5",
@@ -44,4 +51,61 @@ test("invalid remote frame does not produce a passing field result",()=>{
   const line=result.stdout.split(/\r?\n/u).find(s=>s.startsWith("TF_FIELD_RESULT "));
   assert.ok(line);
   assert.equal(JSON.parse(line.slice("TF_FIELD_RESULT ".length)).ok,false);
+});
+
+
+test("a passing Guest receipt must account for the Host fixture's verified transfer and cache replay",async()=>{
+  const data=await fixture(1);
+  try{
+    const context={head:"a".repeat(40),hostName:"Host-PC",manifest:data.manifest};
+    const chunks=uniqueManifestChunks(data.manifest);
+    const bytes=chunks.reduce((sum,chunk)=>sum+chunk.size,0);
+    const exact={
+      ok:true,head:context.head,hostName:context.hostName,guestName:"Guest-PC",
+      verifiedChunks:chunks.length,transferredBytes:bytes,resumedBytes:bytes,elapsedMs:0,
+    };
+    assert.doesNotThrow(()=>verifyGuestReceipt(exact,context));
+    for(const delta of [
+      {verifiedChunks:undefined},{verifiedChunks:chunks.length-1},{transferredBytes:0},
+      {transferredBytes:String(bytes)},{resumedBytes:bytes-1},{elapsedMs:-1},{elapsedMs:1.5},
+      {guestName:""},{ok:false},
+    ]) assert.throws(()=>verifyGuestReceipt({...exact,...delta},context),{code:"invalid_guest_result"});
+    for(const delta of [{head:"b".repeat(40)},{hostName:"different-PC"},{guestName:"host-pc"}]) {
+      assert.throws(()=>verifyGuestReceipt({...exact,...delta},context),{code:"field_peer_identity_mismatch"});
+    }
+  }finally{await rm(data.dir,{recursive:true,force:true});}
+});
+
+
+test("actual loopback transfer and cache replay satisfy the field receipt accounting", {timeout: 20_000},async()=>{
+  const data=await fixture(1);
+  const dir=await mkdtemp(path.join(tmpdir(),"tf-field-receipt-"));
+  const transferToken=createTransferToken(),sessionId="field-receipt-loopback";
+  const server=new DirectTransferServer({
+    host:"127.0.0.1",port:0,sessionId,transferToken,
+    projectUuid:data.projectUuid,manifest:data.manifest,descriptor:data.descriptor,store:data.store,
+  });
+  try{
+    const bound=await server.start();
+    const client=new DirectTransferClient({
+      endpoint:"http://127.0.0.1:"+bound.port+bound.basePath,sessionId,transferToken,
+      projectUuid:data.projectUuid,manifestHash:data.manifest.manifestHash,
+    });
+    const signal=AbortSignal.timeout(15_000);
+    const store=new ChunkStore(path.join(dir,"chunks"));
+    const manifest=await client.manifest(signal);
+    const args={manifest,seeds:[{id:"host",client}],sessionId,signal};
+    const initial=await new SwarmDownloader({store}).download(args);
+    const replay=await new SwarmDownloader({store}).download(args);
+    assert.equal(replay.transferredBytes,0);
+    const head="a".repeat(40),hostName="Host-fixture";
+    assert.doesNotThrow(()=>verifyGuestReceipt({
+      ok:true,head,hostName,guestName:"Guest-fixture",elapsedMs:0,
+      verifiedChunks:initial.completedChunks,transferredBytes:initial.transferredBytes,resumedBytes:replay.resumedBytes,
+    },{head,hostName,manifest:data.manifest}));
+  }finally{
+    try{await server.stop();}finally{
+      await Promise.all([rm(dir,{recursive:true,force:true}),rm(data.dir,{recursive:true,force:true})]);
+    }
+  }
 });
