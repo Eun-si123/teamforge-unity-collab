@@ -4,6 +4,7 @@ import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 
 export const GUEST_TRUST_FORMAT = "teamforge-guest-trust-v1";
@@ -18,13 +19,8 @@ const TRUST_KEYS = Object.freeze([
 ]);
 const MAXIMUM_TRUST_BYTES = 16_384;
 
-function exactKeys(value) {
-  return value && typeof value === "object" && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...TRUST_KEYS].sort());
-}
-
 export function validateGuestTrustPin(value) {
-  if (!exactKeys(value) || value.schemaVersion !== 1 || value.format !== GUEST_TRUST_FORMAT ||
+  if (!hasExactOwnKeys(value, TRUST_KEYS) || value.schemaVersion !== 1 || value.format !== GUEST_TRUST_FORMAT ||
       !UUID_PATTERN.test(value.projectUuid ?? "") || value.projectUuid !== value.projectUuid.toLowerCase() ||
       !SHA256_PATTERN.test(value.ownerKeyId ?? "") || !SHA256_PATTERN.test(value.publisherKeyId ?? "") ||
       !Number.isSafeInteger(value.approvedAtUnixMs) || value.approvedAtUnixMs < 1) {
