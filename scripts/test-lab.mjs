@@ -641,6 +641,32 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   process.exitCode = status === "passed" ? 0 : status === "failed" ? 1 : 2;
 }
 
+function parseScenarioArguments(command, args) {
+  const scenarioIds = [];
+  const unityRoots = [];
+  const flags = new Set();
+  let editor;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("-")) {
+      scenarioIds.push(arg);
+    } else if (command === "doctor" && (arg === "--unity-root" || arg === "--editor")) {
+      const value = args[++index];
+      if (!value || value.startsWith("--")) fail(`${arg} requires a path.`);
+      if (arg === "--editor") editor = value;
+      else unityRoots.push(path.resolve(value));
+    } else if ((command === "doctor" && arg === "--json") ||
+               (command === "run" && (arg === "--keep-logs" || arg === "--keep-going"))) {
+      flags.add(arg);
+    } else {
+      fail(`Unknown Test Lab option for ${command}: ${arg}`);
+    }
+  }
+  if (scenarioIds.length === 0) fail(`${command} requires a scenario id.`);
+  return { scenarioIds, unityRoots, editor, flags };
+}
+
 function usage() {
   console.log("TeamForge Test Lab");
   console.log("");
@@ -650,6 +676,7 @@ function usage() {
   console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
   console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs] [--keep-going]");
   console.log("  node scripts/test-lab.mjs validate");
+  console.log("Options may appear before, between, or after scenario names.");
 }
 
 const config = loadConfig();
@@ -663,38 +690,22 @@ if (command === "validate") {
     console.log(`${id.padEnd(18)} ${scenario.description}`);
   }
 } else if (["plan", "doctor", "run"].includes(command)) {
-  const firstOption = arguments_.findIndex(arg => arg.startsWith("-"));
-  const scenarioIds = firstOption < 0 ? arguments_ : arguments_.slice(0, firstOption);
-  const options = firstOption < 0 ? [] : arguments_.slice(firstOption);
-  if (scenarioIds.length === 0) fail(`${command} requires a scenario id.`);
+  const { scenarioIds, unityRoots, editor, flags } = parseScenarioArguments(command, arguments_);
   const selection = selectScenarios(config, scenarioIds);
   const batch = selection.scenarioId === null;
   const requirements = selectedRequirements(config, selection.scenarioIds);
   const physical = requirements.includes("physical-field");
 
   if (command === "plan") {
-    if (options.length > 0) fail(`Unknown Test Lab plan option(s): ${options.join(", ")}`);
     printPlan(selection, physical);
   } else if (command === "doctor") {
-    const unityRoots = [];
-    let editor;
-    let json = false;
-    for (let index = 0; index < options.length; index += 1) {
-      const option = options[index];
-      if (option === "--json") { json = true; continue; }
-      if (option !== "--unity-root" && option !== "--editor") fail(`Unknown Test Lab doctor option: ${option}`);
-      const value = options[++index];
-      if (!value || value.startsWith("--")) fail(`${option} requires a path.`);
-      if (option === "--editor") editor = value;
-      else unityRoots.push(path.resolve(value));
-    }
     const report = inspectEnvironment({
       repoRoot, scenario: selection.scenarioId, steps: selection.steps, requirements,
       selections: batch ? selection.scenarioIds.map(id => ({ id, requirements: selectedRequirements(config, [id]) })) : undefined,
       unityRoots: unityRoots.length ? unityRoots : undefined, editor,
     });
     if (batch) report.scenarios = selection.scenarioIds;
-    if (json) console.log(JSON.stringify(report, null, 2));
+    if (flags.has("--json")) console.log(JSON.stringify(report, null, 2));
     else {
       const label = batch ? selection.scenarioIds.join(", ") : selection.scenarioId;
       console.log(`Test Lab preflight: ${report.status.toUpperCase()} (${label}; tests NOT RUN)`);
@@ -710,19 +721,17 @@ if (command === "validate") {
     }
     process.exitCode = report.status === "ready" ? 0 : 2;
   } else {
-    const unknown = options.filter(arg => !["--keep-logs", "--keep-going"].includes(arg));
-    if (unknown.length > 0) fail(`Unknown Test Lab option(s): ${unknown.join(", ")}`);
     if (batch && physical) {
       fail("Test Lab batch run cannot include physical-field scenarios. Plan the batch or run a field scenario separately.");
     }
-    const keepGoing = options.includes("--keep-going");
+    const keepGoing = flags.has("--keep-going");
     if (keepGoing && selection.scenarioIds.length < 2) fail("--keep-going requires two distinct Test Lab scenarios.");
     // Terminal output mirrors the step log. A closed pipe or failed redirect
     // must not abandon an owned command or prevent the on-disk result.
     for (const stream of [process.stdout, process.stderr]) {
       stream.on("error", () => { /* Stream failure does not invalidate the evidence file. */ });
     }
-    await runScenario(selection, options.includes("--keep-logs"), keepGoing);
+    await runScenario(selection, flags.has("--keep-logs"), keepGoing);
   }
 } else {
   usage();
