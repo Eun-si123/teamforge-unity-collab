@@ -187,6 +187,8 @@ export function openDurableSessionStore(options = {}) {
   const maxSessions = integer(options.maxSessions ?? 128, 'session limit', 1, 4096);
   let db;
   let closed = false;
+  let lastCheckpoint;
+  let priorCheckpoint;
   try {
     checkPath(filePath);
     let fresh = false;
@@ -252,8 +254,16 @@ export function openDurableSessionStore(options = {}) {
       if (typeof row.checkpoint_json !== 'string' || row.bytes > maxCheckpointBytes)
         refuse('INTEGRITY_ERROR', 'Stored checkpoint exceeds its byte limit.');
       const checkpoint = JSON.parse(row.checkpoint_json);
-      if (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
-          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum)
+      // Still read SQLite; reuse verification only for the exact canonical bytes
+      // and all receipt fields of a commit completed by this store instance.
+      const matches = (receipt) => receipt &&
+        row.project_id === receipt.projectId && row.session_id === receipt.sessionId &&
+        row.project_uuid === receipt.projectUuid && row.epoch === receipt.epoch &&
+        row.revision === receipt.revision && row.checksum === receipt.checksum &&
+        row.checkpoint_json === receipt.json;
+      const sameReceipt = matches(lastCheckpoint) || matches(priorCheckpoint);
+      if (!sameReceipt && (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
+          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum))
         refuse('INTEGRITY_ERROR', 'Stored checkpoint checksum validation failed.');
       return { scope, epoch: row.epoch, revision: row.revision, checkpoint, checksum: row.checksum };
     } catch (error) {
@@ -400,6 +410,16 @@ export function openDurableSessionStore(options = {}) {
             nextOperation.fingerprint, baseRevision, revision, nextOperation.result_json, checksum,
             nextOperation.checksum);
           db.exec('COMMIT;'); transaction = false;
+          // Up to two receipts, bounded together to 512 KiB of UTF-8 JSON.
+          // Keep the latest other scope if it fits, not two copies of one scope.
+          const bytes = Buffer.byteLength(checkpointJson);
+          const sameScope = (receipt) => receipt &&
+            scope.projectId === receipt.projectId && scope.sessionId === receipt.sessionId &&
+            scope.projectUuid === receipt.projectUuid;
+          const other = sameScope(lastCheckpoint) ? priorCheckpoint : lastCheckpoint;
+          priorCheckpoint = other && bytes + other.bytes <= 512 * 1024 ? other : undefined;
+          lastCheckpoint = bytes <= 512 * 1024
+            ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
           return { scope, epoch, revision, checkpoint: JSON.parse(checkpointJson), checksum, replayed: false };
         } catch (error) {
           if (transaction) {
@@ -418,7 +438,7 @@ export function openDurableSessionStore(options = {}) {
     },
     close() {
       if (closed) return;
-      try { db.close(); closed = true; }
+      try { db.close(); closed = true; lastCheckpoint = priorCheckpoint = undefined; }
       catch (error) { throw new DurableSessionStoreError('STORAGE_ERROR', 'Unable to close the durable database.', error); }
     },
   };
