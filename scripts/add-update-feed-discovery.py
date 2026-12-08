@@ -29,6 +29,31 @@ def remove_marker_block(text: str, start: str, end: str) -> str:
     return text
 
 
+def advertise_homepage(homepage: str) -> str:
+    homepage = remove_marker_block(homepage, HEAD_START, HEAD_END + "\n")
+    if "</head>" not in homepage:
+        raise SystemExit("generated homepage is missing </head>")
+
+    head_block = f'''{HEAD_START}
+  <link rel="alternate" type="application/atom+xml" href="{BASE_URL}feed.atom" title="TeamForge project updates (Atom)">
+  <link rel="alternate" type="application/rss+xml" href="{BASE_URL}feed.xml" title="TeamForge project updates (RSS)">
+{HEAD_END}'''
+    homepage = homepage.replace("</head>", head_block + "\n</head>", 1)
+
+    # The generated project-facts section already has a machine-readable action
+    # row. Add one visible feed entry there without introducing another section.
+    action_anchor = f'<a class="btn" href="{BASE_URL}llms-full.txt">Full AI context</a>'
+    feed_action = f'\n          <a class="btn" href="{BASE_URL}feed.atom">Update feed</a>'
+    if action_anchor not in homepage:
+        raise SystemExit("generated homepage feed action anchor changed unexpectedly")
+    before, after = homepage.split(action_anchor, 1)
+    # Remove only the generated links directly attached to this anchor, not
+    # links to the same feed elsewhere. This also repairs earlier duplicate runs.
+    while after.startswith(feed_action):
+        after = after[len(feed_action):]
+    return before + action_anchor + feed_action + after
+
+
 def main() -> None:
     args = parse_args()
     site_root = args.site_root.resolve()
@@ -42,27 +67,7 @@ def main() -> None:
         if not target.is_file() or target.stat().st_size == 0:
             raise SystemExit(f"update-feed discovery requires generated output: {target.name}")
 
-    homepage = index_path.read_text(encoding="utf-8")
-    homepage = remove_marker_block(homepage, HEAD_START, HEAD_END)
-    if "</head>" not in homepage:
-        raise SystemExit("generated homepage is missing </head>")
-
-    head_block = f'''{HEAD_START}
-  <link rel="alternate" type="application/atom+xml" href="{BASE_URL}feed.atom" title="TeamForge project updates (Atom)">
-  <link rel="alternate" type="application/rss+xml" href="{BASE_URL}feed.xml" title="TeamForge project updates (RSS)">
-{HEAD_END}'''
-    homepage = homepage.replace("</head>", head_block + "\n</head>", 1)
-
-    # The generated project-facts section already has a machine-readable action
-    # row. Add one visible feed entry there without introducing another section.
-    action_anchor = f'<a class="btn" href="{BASE_URL}llms-full.txt">Full AI context</a>'
-    feed_action = (
-        action_anchor
-        + f'\n          <a class="btn" href="{BASE_URL}feed.atom">Update feed</a>'
-    )
-    if action_anchor not in homepage:
-        raise SystemExit("generated homepage feed action anchor changed unexpectedly")
-    homepage = homepage.replace(action_anchor, feed_action, 1)
+    homepage = advertise_homepage(index_path.read_text(encoding="utf-8"))
     index_path.write_text(homepage, encoding="utf-8")
 
     sitemap = sitemap_path.read_text(encoding="utf-8")
