@@ -35,13 +35,17 @@ $cases = @(
 # evidence and validate the freshly produced XML.
 function Resolve-UnityProjectPath { return $Root }
 function Resolve-UnityEditorPath($Project) { return 'fixture-editor' }
+$fixtureExitCode = 0
+$writeFixtureResults = $true
 function Start-Process($FilePath, $ArgumentList, [switch]$PassThru, $WindowStyle) {
     $resultsArg = [array]::IndexOf($ArgumentList, '-testResults')
     if ($resultsArg -lt 0) { throw 'Missing results argument' }
     $resultsPath = $ArgumentList[$resultsArg + 1].Trim('"')
     if (Test-Path -LiteralPath $resultsPath) { throw 'Old results were not removed' }
-    Copy-Item -LiteralPath $fixture -Destination $resultsPath
-    $process = [pscustomobject]@{ ExitCode = 0 }
+    if ($writeFixtureResults) {
+        Copy-Item -LiteralPath $fixture -Destination $resultsPath
+    }
+    $process = [pscustomobject]@{ ExitCode = $fixtureExitCode }
     $process | Add-Member ScriptMethod WaitForExit {}
     $process | Add-Member ScriptMethod Dispose {}
     return $process
@@ -62,6 +66,27 @@ try {
     Set-Content -LiteralPath $fixture -Value $ignored
     Invoke-UnityEditModeTests
     Write-Host 'PASS fresh evidence through the actual entrypoint'
+    $resultsPath = Join-Path $resultsDir 'unity-editmode-results.xml'
+    Set-Content -LiteralPath $fixture -Value $passing
+    $fixtureExitCode = 13
+    $failure = $null
+    try { Invoke-UnityEditModeTests } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*exit code 13*' -or
+        (Get-Content -LiteralPath $resultsPath -Raw).Trim() -cne $passing) {
+        throw "A fresh passing XML must not mask Editor failure: $failure"
+    }
+    Write-Host 'PASS Editor exit failure despite fresh passing evidence'
+
+    $fixtureExitCode = 0
+    $writeFixtureResults = $false
+    $failure = $null
+    try { Invoke-UnityEditModeTests } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*without producing EditMode results*' -or
+        (Test-Path -LiteralPath $resultsPath)) {
+        throw "Stale passing XML must not mask missing fresh evidence: $failure"
+    }
+    Write-Host 'PASS missing fresh evidence despite an earlier passing file'
+
     foreach ($artifact in $NUnitArtifacts) { Assert-UnityEditModeResult $artifact }
 } finally {
     Remove-Item -LiteralPath $Root -Recurse -Force
