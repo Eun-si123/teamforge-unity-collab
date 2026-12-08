@@ -121,6 +121,67 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
   }
 }
 
+test("a Test Lab step log write failure stops the batch and leaves an honest summary", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    const open = fs.createWriteStream;
+    const writeSync = fs.writeSync;
+    fs.writeSync = (fd, message, ...options) => {
+      if (fd === 2 && String(message).includes("could not write step evidence"))
+        throw Object.assign(new Error("secondary synthetic write error"), {code:"ENOSPC"});
+      return writeSync(fd, message, ...options);
+    };
+    fs.createWriteStream = function(file, ...options) {
+      if (!String(file).endsWith("first.log") && !String(file).endsWith("1-first.log"))
+        return open.call(this, file, ...options);
+      return new Writable({write(_data, _encoding, done) {
+        done(Object.assign(new Error("synthetic storage error"), {code:"ENOSPC"}));
+      }});
+    };
+  `;
+  const scenarios = {
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('owned mark'); setTimeout(()=>{},750)"]},
+    ]},
+    second: {description: "Independent command", steps: [
+      {id:"second", kind:"command", command:"node", args:["-e","console.log('should remain unrun')"]},
+    ]},
+  };
+  const result = executeFixture(scenarios, "run", ["first", "second", "--keep-going"], { preload });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].logWriteError, "ENOSPC");
+  assert.equal(result.summary.steps[0].logRetained, false);
+  assert.equal(result.summary.steps[0].logFile, null);
+  if (process.platform !== "win32") {
+    assert.equal(result.summary.steps[0].signal, "SIGKILL", "Owned child must be stopped rather than allowed to exit normally.");
+  }
+  assert.equal(result.summary.steps[1].status, "not-run");
+  assert.doesNotMatch(result.stderr, /Unhandled 'error'/u);
+});
+
+test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    fs.createWriteStream = () => new Writable({
+      write(_data, _encoding, done) { done(); },
+      final(done) { done(Object.assign(new Error("synthetic flush error"), {code:"EIO"})); },
+    });
+  `;
+  const result = executeFixture({
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('completed work')"]},
+    ]},
+  }, "run", "first", { preload, keepLogs:true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].exitCode, 0);
+  assert.equal(result.summary.steps[0].logWriteError, "EIO");
+  assert.equal(result.summary.steps[0].logFile, null);
+});
+
 test("fixture subprocess timeout is not masked by a missing summary", () => {
   const preload = `
     import { mkdirSync } from 'node:fs';

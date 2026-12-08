@@ -321,9 +321,20 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   const writer = fs.createWriteStream(logPath, { encoding: "utf8", flags: "wx" });
   let writtenBytes = 0;
   let truncated = false;
+  let logWriteError = null;
+  let stopAfterLogError = () => {};
+  const logClosed = new Promise(resolve => writer.once("close", resolve));
+  const bestEffortStderr = message => {
+    try { fs.writeSync(2, message); } catch { /* Keep cleanup independent of a failing output sink. */ }
+  };
+  writer.once("error", (error) => {
+    logWriteError = typeof error?.code === "string" ? error.code : "EIO";
+    stopAfterLogError();
+    bestEffortStderr("\n[Test Lab could not write step evidence]\n");
+  });
 
   function record(chunk, target) {
-    if (truncated) return;
+    if (truncated || logWriteError) return;
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     const remaining = maxLogBytes - writtenBytes;
     const slice = buffer.subarray(0, Math.max(0, remaining));
@@ -363,7 +374,9 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
       if (onSigint) process.off("SIGINT", onSigint);
       if (onSigterm) process.off("SIGTERM", onSigterm);
       if (onSighup) process.off("SIGHUP", onSighup);
-      writer.end(() => resolve({ code, signal, spawnError, timedOut, interruptedSignal }));
+      if (!writer.destroyed) writer.end();
+      // Include errors reported during final flush; never mark a lost log as retained.
+      void logClosed.then(() => resolve({ code, signal, spawnError, timedOut, interruptedSignal, logWriteError }));
     };
     const recordSpawnError = (error) => {
       spawnError = error;
@@ -403,12 +416,19 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
       }, process.platform === "win32" ? windowsTimeoutCleanupGraceMs : timeoutCleanupGraceMs);
       if (process.platform === "win32") {
         stopWindowsCommandTree(child.pid, launchedAtMs, commandExitedAtMs, () => {
-          if (!settled) record(Buffer.from("\n[Test Lab Windows " + errorLabel + " cleanup could not be verified]\n"), process.stderr);
+          if (settled) return;
+          const warning = "\n[Test Lab Windows " + errorLabel + " cleanup could not be verified]\n";
+          if (logWriteError) bestEffortStderr(warning);
+          else record(Buffer.from(warning), process.stderr);
         });
       } else {
         try { process.kill(-child.pid, "SIGKILL"); }
         catch { try { child.kill("SIGKILL"); } catch {} }
       }
+    };
+    stopAfterLogError = () => {
+      clearTimeout(deadline);
+      beginCleanup("LOG_WRITE_ERROR", "log-write");
     };
     const interrupt = (signal) => {
       if (settled || interruptedSignal) return;
@@ -434,7 +454,8 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   });
 
   const endedAt = new Date();
-  const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError && result.code === 0;
+  const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError &&
+    !result.logWriteError && result.code === 0;
   if (passed && !keepLogs) {
     fs.rmSync(logPath, { force: true });
   }
@@ -454,8 +475,9 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
     durationMs: endedAt.getTime() - startedAt.getTime(),
-    logRetained: !passed || keepLogs,
-    logFile: !passed || keepLogs ? path.basename(logPath) : null,
+    ...(result.logWriteError ? { logWriteError: result.logWriteError } : {}),
+    logRetained: !result.logWriteError && (!passed || keepLogs),
+    logFile: !result.logWriteError && (!passed || keepLogs) ? path.basename(logPath) : null,
     logTruncated: truncated,
   };
 }
@@ -558,7 +580,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
         blockedSteps.add(step);
         // After timeout, interruption or an abnormal process exit, leave remaining checks unrun.
         stopBatch = !keepGoing || result.timedOut || Boolean(
-          result.interruptedSignal || result.signal || result.spawnError || result.exitCode === null
+          result.interruptedSignal || result.signal || result.spawnError || result.logWriteError || result.exitCode === null
         );
       }
       continue;
