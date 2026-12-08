@@ -136,10 +136,12 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     if(done)return;
     done=true;
     if(!ready)readyReject(failObject("guest_exited_before_ready"));
-    if(code!==0||!final?.complete)return exitReject(failObject(final?.code??"guest_peer_failed"));
-    if(!machine||machine.head!==frame.head||!scenarios[mode].required.every(k=>events.has(k))||
-      !scenarios[mode].required.every(k=>final.evidenceFiles?.includes(k))||
-      events.has("unexpected-unity-transform-during-peer-lock.json")){
+    if(code!==0||final?.complete!==true)return exitReject(failObject(final?.code??"guest_peer_failed"));
+    const unexpected="unexpected-unity-transform-during-peer-lock.json";
+    const files=final.evidenceFiles;
+    if(!machine||machine.head!==frame.head||final.mode!==mode||!Array.isArray(files)||
+      !scenarios[mode].required.every(k=>events.has(k)&&files.includes(k))||
+      events.has(unexpected)||files.includes(unexpected)){
       exitReject(failObject("guest_evidence_incomplete"));return;
     }
     exitResolve({name:machine.name,events:[...events].sort()});
