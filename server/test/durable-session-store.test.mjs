@@ -183,17 +183,20 @@ test("warm checkpoint validation still reads SQLite and isolates caller objects"
 
     // Use the fixture's exclusive owner for controlled on-disk corruption;
     // an independent SQLite handle cannot write while the store is open.
-    const query = connection.prepare("SELECT checkpoint_json AS json, checksum FROM session_checkpoints");
-    const actual = query.get();
-    const update = connection.prepare("UPDATE session_checkpoints SET checkpoint_json = ?, checksum = ?");
-    update.run(actual.json.replace("Cube 1", "Cube 9"), actual.checksum);
+    const otherScope = { ...scope, sessionId: "another-durable-session" };
+    store.commit(intent(1, { scope: otherScope }));
+    const query = connection.prepare("SELECT checkpoint_json AS json, checksum FROM session_checkpoints WHERE session_id = ?");
+    const actual = query.get(scope.sessionId);
+    const update = connection.prepare("UPDATE session_checkpoints SET checkpoint_json = ?, checksum = ? WHERE session_id = ?");
+    update.run(actual.json.replace("Cube 1", "Cube 9"), actual.checksum, scope.sessionId);
     expectStoreError(() => store.load(scope), "INTEGRITY_ERROR");
     expectStoreError(() => store.commit(intent(2)), "INTEGRITY_ERROR");
-    update.run(actual.json, "0".repeat(64));
+    update.run(actual.json, "0".repeat(64), scope.sessionId);
     expectStoreError(() => store.load(scope), "INTEGRITY_ERROR");
-    update.run(actual.json, actual.checksum);
+    update.run(actual.json, actual.checksum, scope.sessionId);
     assert.equal(store.load(scope).checkpoint.hierarchy[0].name, "Cube 1");
     assert.equal(store.commit(intent(2)).revision, 2);
+    assert.equal(store.load(otherScope).revision, 1);
   } finally {
     store.close();
   }
