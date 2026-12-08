@@ -22,6 +22,25 @@ namespace EunSung.TeamForge.Tests
         public void TearDown() { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
 
         [Test]
+        public void MissingCheckpointIsEmptyButDirectoryAtCheckpointRequiresRepair()
+        {
+            var empty = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(empty.Load(out var error), Is.True, error);
+            Assert.That(empty.Rows(), Is.Empty);
+
+            Directory.CreateDirectory(recoveryPath);
+            var retained = Path.Combine(recoveryPath, "keep.txt");
+            File.WriteAllText(retained, "retained data");
+            var blocked = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(blocked.Load(out error), Is.False);
+            Assert.That(error, Does.Contain("could not be verified"));
+            Assert.That(blocked.Put(NewRow(), out _), Is.False);
+            Assert.That(blocked.Rows(), Is.Empty);
+            Assert.That(File.ReadAllText(retained), Is.EqualTo("retained data"));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
+
+        [Test]
         public void ReloadPreservesDesiredPoseAndRequiresReviewOfRetiredRequest()
         {
             var row = NewRow();
