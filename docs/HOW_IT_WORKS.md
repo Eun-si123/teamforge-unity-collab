@@ -122,16 +122,18 @@ Build in staging
         ↓
 Verify complete candidate project
         ↓
-Create immutable Active revision
+Create a verified Active revision in a separate directory
         ↓
 Move the small current-project pointer
         ↓
 Validate required Unity executable and final handoff
         ↓
-Open the verified project in Unity
+Start Unity with the verified project
 ```
 
-TeamForge intentionally avoids treating an arbitrary partially downloaded directory as the current project. The previous verified Active revision can remain available while a newer revision is being received or if activation fails.
+TeamForge does not make a partially downloaded directory the current project. Verification applies to the received revision at activation. Once you work in that Active folder, it is a local working copy and may differ from the signed Baseline. Receiving a newer approved revision uses a separate directory; it does not merge unsent local edits into the new copy. The earlier revision and its local edits remain available.
+
+**Starting Unity is not the same as joining the session.** Unity still needs to resolve any required packages, import assets and compile scripts. If Unity is still loading or reports a package or compile error, check the Editor first instead of downloading again. After the Editor has loaded, check the collaboration connection in **TeamForge Home** before assuming that changes are being shared.
 
 ### Resume is verification-aware
 

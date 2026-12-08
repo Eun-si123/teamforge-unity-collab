@@ -122,16 +122,18 @@ Staging에 Project 구성
         ↓
 완성된 Candidate Project 전체 검증
         ↓
-Immutable Active Revision 생성
+별도 폴더에 검증된 Active Revision 생성
         ↓
 작은 current-project pointer만 이동
         ↓
 필요한 Unity executable과 최종 handoff 검증
         ↓
-검증된 Project를 Unity에서 열기
+검증된 프로젝트로 Unity 실행
 ```
 
-TeamForge는 다운로드 중인 임의의 디렉터리를 곧바로 현재 프로젝트로 취급하지 않는다. 새 revision을 받는 중이거나 activation이 실패해도 이전에 검증된 Active revision을 보존할 수 있다.
+TeamForge는 다운로드가 끝나지 않은 폴더를 현재 프로젝트로 지정하지 않는다. 검증은 받은 리비전을 활성화할 때의 내용을 기준으로 한다. 이후 Active 폴더에서 작업하면 서명된 기준본(Baseline)과 달라질 수 있는 로컬 작업 사본이 된다. 승인된 새 리비전은 별도 폴더에 받으며, 아직 공유하지 않은 로컬 변경 사항을 새 사본에 자동으로 합치지 않는다. 이전 리비전과 그 안의 로컬 변경 사항은 그대로 남는다.
+
+**Unity 실행과 협업 세션 참가는 별개다.** Unity가 필요한 패키지를 확인하고 에셋을 가져오고 스크립트를 컴파일하는 단계가 남아 있다. Unity가 아직 로딩 중이거나 패키지·컴파일 오류를 표시하면, 프로젝트를 다시 받기 전에 에디터에서 원인을 먼저 확인한다. 에디터 로딩 후에는 **TeamForge Home**에서 협업 연결 상태를 확인한 뒤 변경 사항을 공유한다.
 
 ### Resume도 검증을 우회하지 않는다
 
