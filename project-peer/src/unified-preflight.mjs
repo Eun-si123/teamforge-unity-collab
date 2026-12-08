@@ -418,6 +418,9 @@ async function nearestExistingDirectory(candidate) {
 }
 
 async function inspectManagedRoot(managedRoot) {
+  // A POSIX directory needs search permission as well as write permission
+  // to create an entry. Windows access() does not check an execute bit.
+  const directoryAccess = fsConstants.W_OK | (process.platform === "win32" ? 0 : fsConstants.X_OK);
   if (!managedRoot) {
     return check("managed_root", PREFLIGHT_CHECK_STATUS.notRequested, "No managed root was requested.");
   }
@@ -432,7 +435,7 @@ async function inspectManagedRoot(managedRoot) {
         { path: root },
       );
     }
-    await access(root, fsConstants.W_OK);
+    await access(root, directoryAccess);
     return check("managed_root", PREFLIGHT_CHECK_STATUS.pass, "Managed root is writable by the current process.", {
       path: root,
       state: "existing_writable",
@@ -457,7 +460,7 @@ async function inspectManagedRoot(managedRoot) {
     );
   }
   try {
-    await access(ancestor, fsConstants.W_OK);
+    await access(ancestor, directoryAccess);
     return check(
       "managed_root",
       PREFLIGHT_CHECK_STATUS.pass,
