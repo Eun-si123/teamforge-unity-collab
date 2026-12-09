@@ -91,13 +91,14 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
   const moduleUrl=new URL("./field-realtime-guest.mjs",import.meta.url).href;
   const stamp="2026-12-09T03:00:00.000Z";
   const event=serverRevision=>({observedAt:stamp,operationId:"dry-fixture",serverRevision});
+  const unity=serverRevision=>({...event(serverRevision),userId:"unity",sceneId:"scene",objectId:"object"});
   const records={
    authority:{"peer-ready.json":{readyAt:stamp,userId:"peer",sessionId:"session"},
    "peer-target.json":{observedAt:stamp,sceneId:"scene",objectId:"object"},
    "peer-saw-unity.json":{observedAt:stamp,userId:"unity"},
-   "peer-saw-unity-transform-before-takeover.json":event(1),
+   "peer-saw-unity-transform-before-takeover.json":unity(1),
    "peer-applied-transform.json":event(3),
-   "peer-saw-unity-transform-after-takeover.json":event(6)},
+   "peer-saw-unity-transform-after-takeover.json":unity(6)},
    contention:{"peer-ready.json":{readyAt:stamp,userId:"peer",sessionId:"session"},
    "peer-target.json":{observedAt:stamp,sceneId:"scene",objectId:"object"},
    "peer-authoritative-transform.json":event(2),
@@ -115,9 +116,11 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
    process.env.TF_GUEST_SCRIPT=guestFile;
    for(const mode of ["authority","contention"]){
     const finalName=Object.keys(records[mode]).at(-1);
-    for(const invalid of [false,true]){
+    for(const invalid of ["", "peer_evidence_revision_order_invalid",
+      ...(mode==="authority"?["peer_evidence_target_mismatch"]:[])]){
      const fixture=structuredClone(records[mode]);
-     if(invalid)fixture[finalName].serverRevision=1;
+     if(invalid==="peer_evidence_revision_order_invalid")fixture[finalName].serverRevision=1;
+     if(invalid==="peer_evidence_target_mismatch")fixture[finalName].objectId="other-object";
      writeFileSync(guestFile,
       'import fs from "node:fs";import path from "node:path";'
       +'import {runFieldGuest} from '+JSON.stringify(moduleUrl)+';'
@@ -134,7 +137,7 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
      try{
       await s.ready;
       if(invalid){
-       await assert.rejects(s.finish(),{code:"peer_evidence_revision_order_invalid"});
+       await assert.rejects(s.finish(),{code:invalid});
        assert.equal(s.child.exitCode,1);
       }else{
        assert.deepEqual((await s.finish()).events,Object.keys(fixture).sort());
