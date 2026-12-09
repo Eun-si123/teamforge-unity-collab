@@ -8,6 +8,7 @@ The workflow can also require an exact NUnit method outside WP6.
 Do not consume stale artifacts, a clone-only filtered XML, or Unity logs.
 """
 import argparse
+from collections import Counter
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -89,6 +90,14 @@ def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False
     all_cases = list(root.iter("test-case"))
     if len(all_cases) != counts["total"]:
         raise ValueError("Unity result summary differs from actual NUnit test-case count")
+    # A correct total is not sufficient: each summary bucket must agree
+    # with the actual cases, including cases outside the named WP6 cohort.
+    observed = Counter(case.get("result", "") for case in all_cases)
+    expected_counts = {label.capitalize(): counts[label] for label in (
+        "passed", "failed", "skipped", "inconclusive"
+    ) if counts[label]}
+    if observed != expected_counts:
+        raise ValueError("Unity result summary differs from actual NUnit case outcomes")
     actual = {}
     for case in all_cases:
         name = case.get("fullname", "")
