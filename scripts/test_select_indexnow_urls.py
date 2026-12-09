@@ -47,6 +47,18 @@ class IndexNowSelectionTests(unittest.TestCase):
         self.assertNotIn(BASE + "ja/", urls)
         self.assertFalse(any(not x.endswith("/") for x in urls))
 
+    def test_homepage_capture_changes_reach_only_indexable_homepages(self):
+        for path in (
+            "site/homepage-capture.js",
+            "site/assets/teamforge-demo.mp4",
+            "site/assets/teamforge-demo.webm",
+            "site/assets/teamforge-demo-stacked.mp4",
+            "site/assets/teamforge-demo-stacked.webm",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.urls(path), [BASE, BASE + "ko/"])
+        self.assertEqual(self.urls("site/assets/unrelated-video.mp4"), [])
+
     def test_localized_hub_change_is_scoped(self):
         self.assertEqual(self.urls("site/i18n/docs-hub.ko.json"), [BASE + "ko/docs/"])
         self.assertEqual(self.urls("site/i18n/docs-hub.ja.json"), [])
