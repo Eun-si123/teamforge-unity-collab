@@ -266,6 +266,48 @@ namespace EunSung.TeamForge.Tests
             finally { Cleanup(scene, scenePath); }
         }
 
+        [Test]
+        public void SavedIdentityConfirmationRefusesEqualReplacementCollider()
+        {
+            var scenePath = PathForTest();
+            Scene scene = default;
+            try
+            {
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var owner = new GameObject("equal replacement owner");
+                SceneManager.MoveGameObjectToScene(owner, scene);
+                Save(scene, scenePath);
+                var preview = Begin(scenePath, 70);
+                var intent = Intent("add_component", owner, LogicalId, "UnityEngine.SphereCollider", 70);
+                Assert.That(TeamForgeWp6LocalStructureApply.TryApplyForLocalTest(
+                    preview, intent, out var applied, out var error), Is.True, error);
+                var added = owner.GetComponent<SphereCollider>();
+                Assert.That(added, Is.Not.Null);
+                Save(scene, scenePath);
+
+                var replacement = owner.AddComponent<SphereCollider>();
+                replacement.center = added.center;
+                replacement.radius = added.radius;
+                replacement.isTrigger = added.isTrigger;
+                var radius = replacement.radius;
+                Undo.DestroyObjectImmediate(added);
+                EditorSceneManager.MarkSceneDirty(scene);
+                Save(scene, scenePath);
+                var replacementId = GlobalObjectId.GetGlobalObjectIdSlow(replacement).ToString();
+                Assert.That(replacementId, Does.StartWith("GlobalObjectId_V1-2-"));
+
+                Assert.That(TeamForgeWp6LocalStructureApply.TryConfirmSavedForLocalTest(
+                    preview, intent, applied, out var rejected, out error), Is.False);
+                Assert.That(rejected, Is.Null);
+                Assert.That(error, Does.Contain("unique exact saved ID"));
+                Assert.That(owner.GetComponents<SphereCollider>(), Has.Length.EqualTo(1));
+                Assert.That(owner.GetComponent<SphereCollider>(), Is.SameAs(replacement));
+                Assert.That(replacement.radius, Is.EqualTo(radius));
+                Assert.That(scene.isDirty, Is.False);
+            }
+            finally { Cleanup(scene, scenePath); }
+        }
+
         private static TeamForgeWp6LocalStructureApply.Preview Begin(string path, long revision)
         {
             Assert.That(TeamForgeBaselineFingerprint.TryCaptureActiveScene(
