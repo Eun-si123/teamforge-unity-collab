@@ -569,6 +569,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       trustPending: null,
       projectUpdatePending: null,
       reviewProjectUpdate,
+      initialDiagnosticsPublished: false,
       state: "starting",
     };
     this.active = active;
@@ -635,6 +636,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         unityVersion: priorCurrent?.unityVersion ?? "",
         previousVerifiedActiveAvailable: Boolean(priorCurrent),
       });
+      active.initialDiagnosticsPublished = true;
       this.#event(active, { event: "state", state: "ImportingInvite" });
       // Event listeners run synchronously and may accept pause/cancel here.
       // Do not begin a persistent import after that interruption.
@@ -695,9 +697,11 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         }
       }
     } catch (error) {
-      // The control acknowledgement is not terminal. Report cancellation
-      // only when the active receive actually ends with that outcome.
-      if (this.active === active && active.cancelled && error?.code === "guest_cancelled") {
+      // The control acknowledgement is not terminal. Early cancellation
+      // must leave unpublished local metadata alone; after the initial
+      // snapshot, only the active receive's terminal result updates it.
+      if (this.active === active && active.initialDiagnosticsPublished && active.cancelled &&
+          error?.code === "guest_cancelled") {
         this.lastDiagnosticState = Object.freeze({
           ...this.lastDiagnosticState,
           operation: "guest_receive",
