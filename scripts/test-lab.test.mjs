@@ -956,6 +956,35 @@ test("Test Lab keep-going requires two distinct scenario names", () => {
   assert.match(result.stderr, /two distinct/i);
 });
 
+test("Test Lab doctor rejects multiple explicit Editor choices before discovery", () => {
+  const scenarios = {
+    unity: {
+      description: "Editor discovery fixture",
+      requires: ["unity-editor"],
+      steps: [{ id: "editor-ci", kind: "external", reference: "field-evidence.md", reason: "Requires an Editor." }],
+    },
+  };
+  const firstEditor = path.join(os.tmpdir(), "missing Workspace Editor");
+  const secondEditor = process.execPath;
+  for (const choices of [[firstEditor, secondEditor], [secondEditor, firstEditor], [secondEditor, secondEditor]]) {
+    const result = executeFixture(scenarios, "doctor", ["unity", "--editor", choices[0], "--editor", choices[1], "--json"], {
+      onResult: noFixtureEvidence,
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /--editor may only be specified once/u);
+    assert.equal(result.stdout, "");
+  }
+
+  const control = executeFixture(scenarios, "doctor",
+    ["unity", "--unity-root", "missing root one", "--unity-root", "missing root two", "--editor", secondEditor, "--json"],
+    { onResult: noFixtureEvidence });
+  assert.equal(control.status, 2);
+  const report = JSON.parse(control.stdout);
+  assert.equal(report.status, "incomplete");
+  assert.equal(report.testsExecuted, false);
+  assert.ok(report.unity.editors.some(entry => entry.path === secondEditor && entry.source === "explicit"));
+});
+
 test("Test Lab batch keeps external and manual evidence incomplete; doctor never runs steps", () => {
   const scenarios = {
     local: batchScenario("local", [batchCommand("check")]),

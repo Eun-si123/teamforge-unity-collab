@@ -654,8 +654,10 @@ function parseScenarioArguments(command, args) {
     } else if (command === "doctor" && (arg === "--unity-root" || arg === "--editor")) {
       const value = args[++index];
       if (!value || value.startsWith("--")) fail(`${arg} requires a path.`);
-      if (arg === "--editor") editor = value;
-      else unityRoots.push(path.resolve(value));
+      if (arg === "--editor") {
+        if (editor !== undefined) fail("--editor may only be specified once.");
+        editor = value;
+      } else unityRoots.push(path.resolve(value));
     } else if ((command === "doctor" && arg === "--json") ||
                (command === "run" && (arg === "--keep-logs" || arg === "--keep-going"))) {
       flags.add(arg);
