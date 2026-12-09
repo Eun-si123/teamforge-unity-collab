@@ -64,6 +64,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
+    ("bounded diagnostics preserve complete Unicode characters", TestDiagnosticUnicodeBoundaryAsync),
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
     ("WP5 existing verified Active opens without session bypass", TestWp5ExistingActiveAsync),
     ("WP5.1 risky existing verified Active opens through short alias", TestRiskyExistingActiveLaunchPreparationAsync),
@@ -1093,6 +1094,27 @@ static Task TestWp5DiagnosticRedactionAsync()
     coalesced.Add("receive", "path_budget_risk_detected", "same");
     Equal(1, coalesced.Entries.Count);
     True(coalesced.Entries[0].Detail.EndsWith("(x2)", StringComparison.Ordinal));
+    return Task.CompletedTask;
+}
+
+static Task TestDiagnosticUnicodeBoundaryAsync()
+{
+    // A project name can contain supplementary characters (for example, emoji).
+    const string emoji = "😀";
+    var strictUtf8 = new UTF8Encoding(false, true);
+    var splitsPair = new string('a', 2047) + emoji + " then more detail";
+    var fitsPair = new string('b', 2046) + emoji + " then more detail";
+    var history = new DiagnosticHistory();
+    history.Add("receive", "fixture_error", splitsPair);
+
+    _ = strictUtf8.GetBytes(history.Entries[0].Detail);
+    Equal(new string('a', 2047) + "…", history.Entries[0].Detail);
+    Equal(new string('b', 2046) + emoji + "…", DiagnosticHistory.Redact(fitsPair));
+
+    var bundle = history.BuildCopyBundle(new DiagnosticContext { DetailedErrorMessage = fitsPair });
+    _ = strictUtf8.GetBytes(bundle);
+    True(bundle.Contains(emoji + "…", StringComparison.Ordinal));
+    False(bundle.Contains("then more detail", StringComparison.Ordinal));
     return Task.CompletedTask;
 }
 
