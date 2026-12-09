@@ -208,6 +208,25 @@ first. The catalog also supports removing an individual Collider without
 deleting the visual object. Shared primitive templates use Unity's built-in
 references. Current verification and package status are in [STATUS](../docs/STATUS.md).
 
+### Ordinary Unity Cube and Sphere creation
+
+In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
+through the same signed operation as the TeamForge menu above when the object is an
+unmodified built-in primitive at the Scene root and every participating Editor has
+negotiated the shared primitive capability. The local object, its built-in Mesh,
+material, Collider and Undo state stay in place while the Coordinator approves the
+Scene identity and Component catalog. Anything else (another 3D Object primitive,
+a modified Cube, a child or a Prefab instance) is never guessed from its name: the
+Editor reports why it was not shared in the TeamForge status and preserves the
+local object, including every Component.
+
+A Cube or Sphere that was preserved locally can be retried without deleting and
+recreating it. Select it and use **GameObject → TeamForge → Share Selected Local
+Primitive** once the reported cause is fixed, or reconnect to try again in the new
+session. A request the Coordinator refused is not resubmitted automatically under
+a new operation ID; the exact reason stays visible until an explicit retry or a
+reconnect.
+
 ## M4 Coordinator restart recovery
 
 Set `TEAMFORGE_DURABLE_SESSION_DB` to an absolute path on the Coordinator's

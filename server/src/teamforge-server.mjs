@@ -22,7 +22,15 @@ import {
   createSessionAuthority,
   makeSessionKey,
 } from "./session-authority.mjs";
-import { assertEditorReceivableBudgets } from "./policy-profile.mjs";
+import {
+  MAX_INBOUND_MESSAGE_BYTES,
+  UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+  assertEditorReceivableBudgets,
+  budgetAlignmentWarnings,
+  clientReceiveBudget,
+  effectiveSnapshotBudget,
+  inboundMessageBudget,
+} from "./policy-profile.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import {
@@ -36,13 +44,17 @@ const NOOP_LOGGER = Object.freeze({
   error() {},
 });
 const MAX_BUFFERED_BYTES = Symbol("teamForgeMaxBufferedBytes");
+const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
-// Requests that would change shared realtime state or acquire edit authority.
-// lock_release, snapshots and reports stay allowed so an outdated Editor can
-// always let go of its locks and recover.
+// Requests that would change shared realtime state, acquire edit authority or
+// seed a signed Scene into the local ledger. A connection whose announced
+// signed Project Baseline is not the published one is refused these while it
+// still keeps its local work (#652). lock_release, snapshots, reports and
+// presence stay allowed so an outdated Editor can always let go of its locks
+// and see how to recover.
 const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request",
-  "component_property_set", "component_structure_set"]);
+  "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
   PENDING: "pending/unidentified",
@@ -147,13 +159,50 @@ function safeSend(socket, message, lazyPayload) {
     return false;
   }
 
+  let payload;
   try {
-    socket.send(lazyPayload === undefined ? serializeOutboundMessage(message) : lazyPayload());
+    payload = lazyPayload === undefined ? serializeOutboundMessage(message) : lazyPayload();
+  } catch {
+    socket.terminate();
+    return false;
+  }
+  // One frame that a client cannot receive is a delayed, opaque disconnect on
+  // that client. Refuse it here with the byte counts and the remedy instead
+  // (#658). Admission normally prevents this; this is the last boundary.
+  const maximumOutboundBytes = socket[MAX_OUTBOUND_BYTES];
+  const payloadBytes = Buffer.byteLength(payload, "utf8");
+  if (Number.isSafeInteger(maximumOutboundBytes) && payloadBytes > maximumOutboundBytes) {
+    refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes);
+    return false;
+  }
+
+  try {
+    socket.send(payload);
     return true;
   } catch {
     socket.terminate();
     return false;
   }
+}
+
+function refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes) {
+  const refusal = JSON.stringify({
+    type: "error",
+    protocolVersion: PROTOCOL_VERSION,
+    requestId: "",
+    code: "outbound_message_budget_exceeded",
+    message: `A ${payloadBytes}-byte message exceeds this connection's ${maximumOutboundBytes}-byte ` +
+      "outbound budget, so it was not sent. Lower the server's message/snapshot budgets or " +
+      `reconnect with a client that can receive at least ${payloadBytes} bytes per message.`,
+  });
+  try {
+    if (socket.readyState === WebSocket.OPEN && Buffer.byteLength(refusal, "utf8") <= maximumOutboundBytes) {
+      socket.send(refusal);
+    }
+  } catch {
+    // The connection is closed below either way.
+  }
+  socket.close(1009, "outbound_message_budget_exceeded");
 }
 
 function closeWithProtocolError(socket, code, message, requestId = "") {
@@ -218,6 +267,9 @@ export function createTeamForgeServer(options = {}) {
   delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
+  // A snapshot budget wider than the wire message budget still runs, but the
+  // smaller value is what applies; say so at startup instead of failing later.
+  for (const warning of budgetAlignmentWarnings(config)) logger.warn(warning);
   if (config.wsPath === config.healthPath) {
     throw new Error("WebSocket and health paths must be different.");
   }
@@ -549,7 +601,36 @@ export function createTeamForgeServer(options = {}) {
     });
     if (!result.error) {
       identifyClientRole(state, CLIENT_ROLE.PROJECT_PEER);
+      // An announce can itself leave this connection on a signed Baseline the
+      // Server does not admit. It must not keep edit authority it held before.
+      if (coordinator.realtimeWriteBlockReason(state))
+        revokeLocksForFrozenWriters([state.connectionId], "project_baseline_mismatch");
     }
+  }
+
+  // Release edit authority held by connections the Coordinator already reports
+  // as not-admitted, so a Server refusal and the Session's authority agree
+  // (#652). The connection itself stays connected and keeps its local work; it
+  // recovers by announcing the current signed Baseline. No lock release is
+  // invented for a connection that is still admitted.
+  function revokeLocksForFrozenWriters(connectionIds, reason) {
+    if (!connectionIds || connectionIds.length === 0) return;
+    executeAuthorityCommand({
+      type: "revoke_locks",
+      connectionIds,
+      reason,
+      nowUnixMs: Date.now(),
+    });
+  }
+
+  function frozenWriterConnectionIds(projectId) {
+    const connectionIds = [];
+    for (const target of clientsByConnectionId.values()) {
+      const state = target?.state;
+      if (!state || state.projectId !== projectId) continue;
+      if (coordinator.realtimeWriteBlockReason(state)) connectionIds.push(state.connectionId);
+    }
+    return connectionIds;
   }
 
   function handleProjectBaselinePublish(socket, state, message) {
@@ -563,12 +644,19 @@ export function createTeamForgeServer(options = {}) {
       safeSend(socket,errorMessage(transition.error,transition.reason,message.requestId ?? ""));
       return;
     }
+    const publishedBefore = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
     executeCoordinatorCommand({
       type: "baseline_publish",
       connection: state,
       message,
       nowUnixMs: Date.now(),
     });
+    const publishedAfter = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
+    // A published signed Baseline change freezes every already-announced
+    // connection that no longer matches it, in the same turn as the change, so
+    // no request queued behind this publication can inherit stale authority.
+    if (publishedAfter !== publishedBefore)
+      revokeLocksForFrozenWriters(frozenWriterConnectionIds(state.projectId), "project_baseline_changed");
   }
   function sweepExpiredLocks() {
     if (stopping) {
@@ -719,7 +807,7 @@ export function createTeamForgeServer(options = {}) {
   const webSocketServer = new WebSocketServer({
     noServer: true,
     clientTracking: false,
-    maxPayload: config.maxMessageBytes,
+    maxPayload: inboundMessageBudget(config),
     perMessageDeflate: false,
   });
 
@@ -774,6 +862,10 @@ export function createTeamForgeServer(options = {}) {
     };
 
     socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes;
+    // Every outbound frame must fit what this connection can receive. Until a
+    // Hello announces a receive budget, the Editor limit is the conservative
+    // bound that all current clients honour (#658).
+    socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES);
     socket[CLIENT_STATE] = state;
     clients.add(socket);
     clientsByConnectionId.set(state.connectionId, { socket, state });
@@ -897,7 +989,16 @@ export function createTeamForgeServer(options = {}) {
             ? "Read-only Component preview requires Hierarchy Sync capability."
             : null) ??
           (wantsPresence || wantsProjectTransfer ? validateText(message.userId, "userId", 128) : null) ??
-          (wantsPresence ? validateHtmlColor(message.userColor) : null);
+          (wantsPresence ? validateHtmlColor(message.userColor) : null) ??
+          // Optional #658 capability: the largest single message this client
+          // can receive. Absent keeps the Editor limit that current clients
+          // honour. It may not exceed the server's inbound read budget.
+          (message.maxReceivedMessageBytes === undefined ||
+           (Number.isSafeInteger(message.maxReceivedMessageBytes) &&
+            message.maxReceivedMessageBytes >= 1_024 &&
+            message.maxReceivedMessageBytes <= MAX_INBOUND_MESSAGE_BYTES)
+            ? null
+            : `maxReceivedMessageBytes must be an integer between 1024 and ${MAX_INBOUND_MESSAGE_BYTES}.`);
 
         if (validationError) {
           safeSend(socket, errorMessage("invalid_hello", validationError, message.requestId ?? ""));
@@ -905,6 +1006,9 @@ export function createTeamForgeServer(options = {}) {
         }
 
         state.helloAccepted = true;
+        // Never send a frame larger than this client announced it can receive.
+        socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
+          clientReceiveBudget(message.maxReceivedMessageBytes));
         state.lastPongAt = Date.now();
         state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
         state.supportsPresence = wantsPresence;
@@ -957,6 +1061,12 @@ export function createTeamForgeServer(options = {}) {
           connectionId: state.connectionId,
           serverVersion: SERVER_VERSION,
           serverTimestampUnixMs: Date.now(),
+          // Effective #658 budgets: the client can plan without guessing, and
+          // none of them can exceed what a Unity Editor receives in one frame.
+          maxInboundMessageBytes: inboundMessageBudget(config),
+          maxOutboundMessageBytes: socket[MAX_OUTBOUND_BYTES],
+          maxHierarchySnapshotBytes: effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"),
+          maxSnapshotBytes: effectiveSnapshotBudget(config, "maxSnapshotBytes"),
           presenceEnabled: state.supportsPresence,
           transformSyncEnabled: state.supportsTransformSync,
           hierarchySyncEnabled: state.supportsHierarchySync,
