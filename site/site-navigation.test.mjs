@@ -58,9 +58,11 @@ function fixture(initialDesktop) {
       doc.activeElement = target;
       keys.focusin?.({ target });
     },
-    pressEscape(target, defaultPrevented = false) {
+    pressEscape(target, defaultPrevented = false, isComposing = false) {
       doc.activeElement = target;
-      keys.keydown({ key: 'Escape', target, defaultPrevented, preventDefault() {} });
+      let prevented = defaultPrevented;
+      keys.keydown({ key: 'Escape', target, defaultPrevented, isComposing, preventDefault() { prevented = true; } });
+      return prevented;
     },
     resize(matches) {
       desktop.matches = matches;
@@ -118,4 +120,16 @@ test('leaving the language picker closes it without moving focus or collapsing o
     assert.equal(page.toc.open, true);
     assert.equal(page.content.open, true);
   }
+});
+
+
+test('Escape while composing leaves the language picker and IME default action intact', () => {
+  const page = fixture(false);
+  assert.equal(page.pressEscape(page.language.link, false, true), false);
+  assert.equal(page.language.open, true);
+  assert.equal(page.active(), page.language.link);
+
+  assert.equal(page.pressEscape(page.language.link), true);
+  assert.equal(page.language.open, false);
+  assert.equal(page.active(), page.language.summary);
 });
