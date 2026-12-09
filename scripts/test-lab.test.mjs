@@ -187,6 +187,26 @@ test("Test Lab retains completed evidence when only successful-log cleanup fails
   assert.match(result.stderr, /could not remove an optional passed log \(EBUSY\)/u);
   assert.equal(second.status, "passed");
   assert.equal(second.logRetained, false);
+  const warningSinkClosed = executeFixture({
+    first: {description:"Warning sink unavailable", steps:[command("first", "completed evidence")]},
+    second: {description:"Remaining independent check", steps:[command("second", "next check")]},
+  }, "run", ["first", "second"], { preload: preload + `
+    const warn = console.warn;
+    console.warn = (...args) => {
+      if (String(args[0]).includes("could not remove an optional passed log"))
+        throw Object.assign(new Error("synthetic warning output error"), {code:"EIO"});
+      return warn(...args);
+    };
+    const writeSync = fs.writeSync;
+    fs.writeSync = (fd, message, ...options) => {
+      if (fd === 2 && String(message).includes("could not remove an optional passed log"))
+        throw Object.assign(new Error("synthetic warning output error"), {code:"EIO"});
+      return writeSync(fd, message, ...options);
+    };
+  ` });
+  assert.equal(warningSinkClosed.status, 0);
+  assert.equal(warningSinkClosed.summary.steps[0].logCleanupError, "EBUSY");
+  assert.equal(warningSinkClosed.summary.steps[1].status, "passed");
 });
 
 test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {

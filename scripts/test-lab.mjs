@@ -465,7 +465,7 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
       logCleanupError = typeof error?.code === "string" && /^E[A-Z0-9_]{1,31}$/u.test(error.code)
         ? error.code : "UNKNOWN";
       retainedAfterCleanupFailure = fs.existsSync(logPath);
-      console.warn(`Test Lab could not remove an optional passed log (${logCleanupError}). Check the evidence folder.`);
+      bestEffortStderr(`Test Lab could not remove an optional passed log (${logCleanupError}). Check the evidence folder.\n`);
     }
   }
   const logRetained = !result.logWriteError && (!passed || keepLogs || retainedAfterCleanupFailure);
