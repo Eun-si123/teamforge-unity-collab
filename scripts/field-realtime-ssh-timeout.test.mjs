@@ -97,12 +97,18 @@ test('SSH Guest final evidence must be a complete receipt for the requested scen
       [{...good,mode:'contention'},'guest_evidence_incomplete'],
       [{...good,evidenceFiles:[...files,unexpected]},'guest_evidence_incomplete'],
     ];
+    cases.push(
+      [good,'guest_evidence_incomplete',files.slice(0,-1)],
+      [{...good,evidenceFiles:files.slice(0,-1)},'guest_evidence_incomplete'],
+      [good,'guest_event_after_final',files.slice(0,-1),files.at(-1)],
+    );
     try{
       process.env.PATH=dir+path.delimiter+originalPath;
-      for(const [receipt,errorCode] of cases){
+      for(const [receipt,errorCode,events=files,lateEvent] of cases){
         const machine=JSON.stringify({name:'guest-pc',head,mode});
-        const lines=['TF_FIELD_MACHINE '+machine,...files.map(file=>'TF_FIELD_EVENT '+file),
+        const lines=['TF_FIELD_MACHINE '+machine,...events.map(file=>'TF_FIELD_EVENT '+file),
           'TF_FIELD_FINAL '+JSON.stringify(receipt)];
+        if(lateEvent)lines.push('TF_FIELD_EVENT '+lateEvent);
         fs.writeFileSync(path.join(dir,'ssh'),
           "#!/bin/sh\ncat <<'TF_END'\n"+lines.join('\n')+'\nTF_END\n',{mode:0o700});
         const guest=session({ssh:'test@localhost',script:'unused'},mode,{head,hostName:'host'},2000);
