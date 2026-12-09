@@ -36,6 +36,36 @@ These commands are for source development and advanced diagnostics. Normal packa
 
 Exact supported Node/npm/dependency selections belong to [`../release-contract.json`](../release-contract.json).
 
+## Owner-key backup and verified recovery (source CLI)
+
+Back up the existing Owner key of a managed Project to a new file in private
+storage, outside the Unity Project and any shared folder:
+
+~~~text
+node project-peer/src/cli.mjs owner-key backup --managed-root MANAGED_ROOT --project-id PROJECT_ID --output PRIVATE_BACKUP_FILE
+~~~
+
+The backup contains the private signing key. Do not commit it, share it, or
+include it in diagnostics. Keep the existing managed Project state and
+approved signed metadata as well; the key file alone is not a Project backup.
+
+If the managed Owner key is missing, but the original Project and verified
+Owner identity remain available, use that matching backup on the next
+intended publication:
+
+~~~text
+node project-peer/src/cli.mjs publish --project-root SOURCE_PROJECT --project-id PROJECT_ID --session SESSION_ID --server COORDINATOR_URL --managed-root MANAGED_ROOT --owner-key PRIVATE_BACKUP_FILE
+~~~
+
+Use the original Project, managed root, session and Coordinator, and the same
+connection options as usual. Project Peer checks the backup against the
+existing trusted Owner fingerprint before restoring the key locally. It can
+restore the key before the normal publish confirmation; no new revision is
+published until you approve the review. Declining publication does not undo an
+already completed local key restore. This is not a restore-only command. Stop if the fingerprint does not
+match; do not generate a replacement key for an existing share. This does not
+rotate the Owner, replace Publisher keys, or recover a lost managed store.
+
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
 
 After Project Peer completes a signed Active revision, this local-only
@@ -168,6 +198,21 @@ Important source areas:
 Transport success is not the same as activation success. Received content must pass the complete verification/trust/activation policy before becoming the current Active Project.
 
 When every eligible Seed is exhausted for a chunk, the download cancels sibling HTTP requests and pacing/cooldown waits, settles all workers, and reports the original terminal failure. Caller pause/cancel still reaches the same worker group. A recoverable Seed failure continues through the bounded retry/failover path; already verified stored chunks remain available for resume.
+
+The Guest reads Seed membership from its own live Coordinator registry, not from
+the snapshot it selected, and stays bound to that snapshot's exact Project,
+Baseline and signed publication; a Peer that joined, grew its verified
+inventory or left is used only when it still matches that publication. A Seed
+can leave or fail a moment before its replacement is announced, so when the
+selected Baseline has no eligible Seed, or when a direct-transfer attempt fails
+with no registry change yet, the Guest waits a bounded window for the next
+validated registry change instead of failing on an already stale view
+(`seedRegistryWaitMilliseconds`, 2 s by default, at most two follow-up
+attempts). The wait ends early on a qualifying change, a Baseline change
+(`project_update_stale`), Coordinator loss or caller cancel; a static snapshot
+without a Coordinator never waits. Each follow-up round reuses verified cached
+chunks and reads fresh Seed inventories, so it is not a per-chunk poll and no
+full inventory is read per chunk.
 
 Retry budgets and exhaustion belong to each source instance, even if two sources
 share a display label. Duplicate labels cannot hide a healthy fallback or turn
@@ -347,6 +392,16 @@ node project-peer/src/cli.mjs sync --invite <signed-project-invite-file>
 ```
 
 Publishing remains an explicit action. Secrets/private keys/access codes should not be embedded into public Collaboration Invite/launch-setting data or logs.
+
+Publisher approval and revision review are separate decisions. Source
+`sync` with `--approve-publisher` approves the matching Publisher for that
+invocation; the flag does not select a particular Manifest or revision.
+In a non-interactive receive that requires approval, omitting the flag can
+leave the verified download in `AwaitingTrust` (exit code 3), without
+replacing the current Active Project. Reusing the Publisher flag in a script
+can activate a later verified revision from the same Publisher without a
+separate review of its changes. Use the Guest Launcher for an explicit review
+of the signed update before replacing an existing Active Project.
 
 ## Runtime-only package boundary
 

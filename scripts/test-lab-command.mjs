@@ -15,6 +15,9 @@ function readableNpmCli(candidate) {
 export function resolveTestLabCommand(command, args, {
   platform = process.platform, env = process.env, nodeExecutable = process.execPath,
 } = {}) {
+  // Doctor checks the Node process running Test Lab. Use that same executable
+  // for built-in Node steps rather than resolving another runtime from PATH.
+  if (command === "node") return { command: nodeExecutable, args };
   if (platform !== "win32" || !/^npm(?:\.cmd)?$/i.test(command)) return { command, args };
 
   const directories = [path.dirname(nodeExecutable),

@@ -52,7 +52,7 @@ import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs
 import { requireSha256 } from "./hash.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { withProjectIdentityLock } from "./project-identity-lock.mjs";
-import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
+import { classifyUnityProjectVersion, parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import {
   LEGACY_CONNECTION_DEFAULTS,
   LEGACY_TRANSFER_DEFAULTS,
@@ -129,6 +129,11 @@ async function writeJsonAtomic(destination, value) {
 }
 
 const MAXIMUM_UNITY_VERSION_BYTES = 65_536;
+// A Guest may wait once per Seed attempt for the next validated live registry
+// change, and a bounded number of attempts may follow such a change.
+const LIVE_SEED_WAIT_DEFAULT_MILLISECONDS = 2_000;
+const LIVE_SEED_WAIT_MAXIMUM_MILLISECONDS = 60_000;
+const LIVE_SEED_ATTEMPT_ROUNDS = 3;
 
 async function readUnityVersion(projectRoot) {
   const destination = path.join(path.resolve(projectRoot), "ProjectSettings", "ProjectVersion.txt");
@@ -189,7 +194,7 @@ async function readUnityVersion(projectRoot) {
   } finally {
     await handle.close();
   }
-  const version = source.match(/^m_EditorVersion:\s*([^\s]+)$/m)?.[1];
+  const version = parseUnityProjectVersionMarker(source);
   if (!classifyUnityProjectVersion(version)) {
     fail("unsupported_unity_version", "Project must record a stable Unity 6000.3 or experimental 6000.6 Editor version.");
   }
@@ -988,6 +993,7 @@ export class ProjectPeerEngine {
     retryBaseMilliseconds = LEGACY_TRANSFER_DEFAULTS.retryBaseMilliseconds,
     retryMaximumMilliseconds = LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds,
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
+    seedRegistryWaitMilliseconds = LIVE_SEED_WAIT_DEFAULT_MILLISECONDS,
     onProgress = () => {},
     onDiagnostic = () => {},
     onActivationCommitStart = undefined,
@@ -995,6 +1001,10 @@ export class ProjectPeerEngine {
     signal = undefined,
   }) {
     throwIfDownloadCancelled(signal);
+    if (!Number.isInteger(seedRegistryWaitMilliseconds) || seedRegistryWaitMilliseconds < 0 ||
+        seedRegistryWaitMilliseconds > LIVE_SEED_WAIT_MAXIMUM_MILLISECONDS) {
+      fail("invalid_download_limits", "Seed registry wait limit is invalid.");
+    }
     if (!snapshot?.baseline || !Array.isArray(snapshot.peers)) {
       throw new TeamForgePeerError("baseline_unavailable", "Coordinator has no published baseline or direct peer.");
     }
@@ -1030,28 +1040,102 @@ export class ProjectPeerEngine {
         .sort((left, right) => left.seedRank - right.seedRank ||
           String(left.connectionId).localeCompare(String(right.connectionId)));
     };
-    const withLiveSeedRetry = async operation => {
-      const seeds = availableSeeds();
-      if (seeds.length === 0) {
-        fail("baseline_unavailable", "Published baseline has no direct Project Peer.");
+    // A Seed can fail or leave just before its replacement is announced on the
+    // Guest's existing connection. Waiting once for the next validated registry
+    // change keeps a bounded race from looking like an exhausted publication.
+    const seedViewChanged = (previous, latest) => latest.some((peer) => {
+      const old = previous.get(peer.connectionId);
+      return !old || old.endpoint !== peer.endpoint || old.transferToken !== peer.transferToken ||
+        peer.availableChunkCount > old.availableChunkCount || (peer.completeBaseline && !old.completeBaseline);
+    });
+    let registryWaitDiagnosed = false;
+    const awaitLiveSeedChange = (previous, timeoutMilliseconds) => new Promise((resolve) => {
+      // A static snapshot, or a Coordinator stand-in without an event stream,
+      // has no in-flight source of change, so the attempt fails now.
+      if (!coordinator || timeoutMilliseconds <= 0 ||
+          typeof coordinator.on !== "function" || typeof coordinator.off !== "function") {
+        resolve({ changed: false });
+        return;
       }
-      try {
-        return await operation(seeds);
-      } catch (error) {
-        if (!coordinator || error?.code !== "direct_transfer_unavailable") throw error;
-        throwIfDownloadCancelled(signal);
-        const latest = availableSeeds();
-        // Retry one bounded round only when the exact publication has a new
-        // source or a Seed announced more data. The downloader reuses its
-        // verified cache and obtains fresh inventories for this round.
-        const previous = new Map(seeds.map(peer => [peer.connectionId, peer]));
-        const changed = latest.some(peer => {
-          const old = previous.get(peer.connectionId);
-          return !old || old.endpoint !== peer.endpoint || old.transferToken !== peer.transferToken ||
-            peer.availableChunkCount > old.availableChunkCount || (peer.completeBaseline && !old.completeBaseline);
-        });
-        if (!changed) throw error;
-        return operation(latest);
+      const liveRegistryEvents = [
+        "snapshot", "project_peer_joined", "project_peer_updated", "project_peer_left",
+        "project_baseline_changed",
+      ];
+      let settled = false;
+      let timer = null;
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        for (const name of liveRegistryEvents) coordinator.off(name, inspect);
+        coordinator.off("close", closed);
+        signal?.removeEventListener("abort", cancelled);
+        resolve(outcome);
+      };
+      const cancelled = () => finish({ cancelled: true });
+      // Losing the live registry says nothing about the selected Baseline, so
+      // the attempt reports its own failure instead of a stale Revision.
+      const closed = () => finish({ changed: false });
+      const inspect = () => {
+        let latest;
+        try {
+          latest = availableSeeds();
+        } catch (error) {
+          // A changed or unreachable Baseline cannot be resolved by waiting.
+          if (error?.code === "project_update_stale") finish({ error });
+          return;
+        }
+        if (seedViewChanged(previous, latest)) finish({ changed: true });
+      };
+      if (signal?.aborted) {
+        resolve({ cancelled: true });
+        return;
+      }
+      for (const name of liveRegistryEvents) coordinator.on(name, inspect);
+      coordinator.on("close", closed);
+      signal?.addEventListener("abort", cancelled, { once: true });
+      timer = setTimeout(() => finish({ changed: false }), timeoutMilliseconds);
+      timer.unref?.();
+      if (!registryWaitDiagnosed) {
+        registryWaitDiagnosed = true;
+        try {
+          Promise.resolve(onDiagnostic({
+            operation: "seed_registry_wait",
+            errorKind: "awaiting_live_seed",
+            retryInMilliseconds: timeoutMilliseconds,
+          })).catch(() => {});
+        } catch { /* Diagnostics must not interrupt live transfers. */ }
+      }
+    });
+    const withLiveSeedRetry = async operation => {
+      // Seeds already offered to this operation. A later round runs only after
+      // the exact publication shows a source or coverage the Guest did not
+      // have, so a departed Seed never returns and no round repeats unchanged.
+      const offered = new Map();
+      for (let round = 0; ; round += 1) {
+        const seeds = availableSeeds();
+        for (const peer of seeds) offered.set(peer.connectionId, peer);
+        let failure;
+        if (seeds.length > 0) {
+          try {
+            return await operation(seeds);
+          } catch (error) {
+            if (!coordinator || error?.code !== "direct_transfer_unavailable") throw error;
+            throwIfDownloadCancelled(signal);
+            failure = error;
+          }
+        } else {
+          failure = new TeamForgePeerError(
+            "baseline_unavailable", "Published baseline has no direct Project Peer.",
+          );
+        }
+        // The downloader reuses its verified cache and obtains fresh
+        // inventories for each round, so only the source set is new here.
+        const waited = await awaitLiveSeedChange(offered,
+          round < LIVE_SEED_ATTEMPT_ROUNDS - 1 ? seedRegistryWaitMilliseconds : 0);
+        if (waited.error) throw waited.error;
+        if (waited.cancelled) throwIfDownloadCancelled(signal);
+        if (!waited.changed) throw failure;
       }
     };
     const metadataRoot = this.metadataRoot(project.projectUuid);

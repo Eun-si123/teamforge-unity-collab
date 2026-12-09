@@ -1507,6 +1507,18 @@ test("a failed receipt read faults closed before another shared mutation (#655)"
   } finally {
     mocked.mock.restore();
   }
+  const { port, healthPath } = await f.server.start();
+  const healthUrl = `http://127.0.0.1:${port}${healthPath}`;
+  const get = await fetch(healthUrl);
+  assert.equal(get.status, 503);
+  assert.deepEqual(await get.json(), { error: "durable_storage_unavailable" });
+  const head = await fetch(healthUrl, { method: "HEAD" });
+  assert.equal(head.status, get.status);
+  for (const name of ["content-type", "cache-control", "content-length", "x-content-type-options"]) {
+    assert.ok(get.headers.get(name), `GET response includes ${name}`);
+    assert.equal(head.headers.get(name), get.headers.get(name));
+  }
+  assert.equal(await head.text(), "");
   await f.stop();
   const stored = openDurableSessionStore({ filePath: f.databasePath });
   try {
@@ -1686,6 +1698,69 @@ test("queued edits and lock acquisition recheck the signed Project after admissi
   }
 });
 
+
+test("a durable Editor frozen by an announced signed Baseline keeps local work but loses lock and writes (#652)", async t => {
+  const f = await fixture(t, { durable: true });
+  const editor = await f.connect("frozen-editor");
+  const baseRevision = await f.bootstrap(editor);
+  const current = f.publication.descriptor;
+  const wire = descriptor => {
+    const { descriptorSchemaVersion: _schema, projectId: _project, ...rest } = descriptor;
+    return rest;
+  };
+  const announce = (client, descriptor, requestId) => envelope("project_peer_announce", {
+    ...wire(descriptor), userId: client.userId, requestId,
+    completeBaseline: false, availableChunkCount: 0, totalChunkCount: 1,
+    endpoint: "http://127.0.0.1:1234", transferToken: "only-a-test-token", ownerProofSignature: "",
+  });
+  assert.equal((await editor.request(announce(editor, current, "frozen-announce-current"))).type,
+    "project_peer_joined");
+  await f.lock(editor);
+
+  // A same-revision signed Baseline whose manifest differs is not the published
+  // one: the Editor is told to sync and its already-held authority is retired.
+  await writeFile(path.join(f.publication.projectRoot, "Assets", "Frozen.txt"), "different source\n");
+  const { manifest } = await buildManifest({ projectRoot: f.publication.projectRoot,
+    projectUuid, baselineRevision: current.baselineRevision, chunkSize: f.publication.manifest.chunkSize,
+    store: f.publication.store });
+  const different = createDescriptor({ projectId, projectUuid, baselineRevision: current.baselineRevision,
+    manifestHash: manifest.manifestHash, unityVersion: current.unityVersion, ownerIdentity: f.publication.owner });
+  const update = announce(editor, different, "frozen-announce-different");
+  const warned = editor.next(frame => frame.type === "project_sync_required" && frame.requestId === update.requestId);
+  editor.send(update);
+  assert.equal((await warned).reason, "manifest_mismatch");
+  const revoked = await editor.next(frame => frame.type === "lock_released" && frame.objectId === gid(10));
+  assert.equal(revoked.reason, "project_baseline_mismatch");
+  assert.equal(revoked.previousOwnerConnectionId, editor.ack.connectionId);
+
+  const editorMove = (baseRevisionValue, x) => envelope("transform_update", {
+    userId: editor.userId, authorityEpoch: editor.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `frozen-move-${++sequence}`, baseRevision: baseRevisionValue,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+  });
+  const refused = await editor.request(editorMove(baseRevision, 4));
+  assert.equal(refused.code, "project_sync_required");
+  assert.match(refused.message, /manifest_mismatch/u);
+  assert.match(refused.message, /Local unconfirmed work is kept/u);
+
+  // A current Editor joins late, announces the published Baseline, takes the
+  // very object the frozen Editor held and commits against it.
+  const peer = await f.connect("current-editor");
+  assert.equal((await peer.request(announce(peer, current, "current-announce"))).type, "project_peer_joined");
+  await f.lock(peer);
+  const applied = await peer.request(envelope("transform_update", {
+    userId: peer.userId, authorityEpoch: peer.ack.authorityEpoch, sceneId, objectId: gid(10),
+    operationId: `current-move-${++sequence}`, baseRevision,
+    localPosition: { x: 5, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+  }));
+  assert.equal(applied.type, "transform_applied");
+  assert.equal(applied.serverRevision, baseRevision + 1);
+
+  // The frozen Editor is admitted again only by announcing the published Baseline.
+  assert.equal((await editor.request(announce(editor, current, "frozen-announce-recovered"))).type,
+    "project_peer_updated");
+  await f.lock(editor, gid(11));
+});
 
 for (const cached of [false, true]) {
   test(`M4 signed Scene admission precedes same-connection edits and release (${cached ? "cached" : "fresh"} approval)`, async t => {
