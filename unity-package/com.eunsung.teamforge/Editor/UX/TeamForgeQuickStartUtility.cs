@@ -193,6 +193,15 @@ namespace EunSung.TeamForge
         public static string FriendlyConnectionError(string error)
         {
             var value = error ?? string.Empty;
+            // The editor may see the protocol error first or only the
+            // WebSocket close reason. Treat either representation alike.
+            if (string.Equals(value, "session_superseded", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(value, "Remote close: 4001 session_superseded", StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith("Server error session_superseded:", StringComparison.OrdinalIgnoreCase))
+            {
+                return "A newer connection with the same TeamForge User ID replaced this one. " +
+                       "Disconnect the other TeamForge connection, then reconnect here.";
+            }
             if (value.IndexOf("hierarchy_object_deleted", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return "An object was deleted while this Editor still had an older local edit. The server kept the deletion and discarded the stale edit.";
