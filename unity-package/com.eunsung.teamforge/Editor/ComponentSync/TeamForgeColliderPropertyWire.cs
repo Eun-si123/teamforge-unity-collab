@@ -130,6 +130,12 @@ namespace EunSung.TeamForge
             return !present || String(fields, name, out value);
         }
 
+        internal static bool TryReadBoundedTopLevelObject(string json, int maximumBytes,
+            out Dictionary<string, string> fields) => TryObject(json, maximumBytes, out fields);
+
+        internal static bool TryReadStringField(Dictionary<string, string> fields, string name, out string value)
+            => String(fields, name, out value);
+
         private static bool TryObject(string json, out Dictionary<string, string> fields) =>
             TryObject(json, MaximumBytes, out fields);
 

@@ -269,7 +269,10 @@ public static class DiagnosticSupportBundle
 
     private static string Bound(string value, int maximumCharacters)
     {
-        return value.Length <= maximumCharacters ? value : value[..maximumCharacters] + "…";
+        if (value.Length <= maximumCharacters) return value;
+        var end = maximumCharacters;
+        if (end > 0 && char.IsSurrogatePair(value[end - 1], value[end])) end--;
+        return value[..end] + "…";
     }
 
     private static void WriteJson(ZipArchive archive, string name, object value)

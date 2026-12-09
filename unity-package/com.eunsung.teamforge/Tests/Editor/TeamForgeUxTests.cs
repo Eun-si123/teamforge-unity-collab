@@ -871,16 +871,48 @@ namespace EunSung.TeamForge.Tests
                 "\"totalFiles\":4,\"totalBytes\":12,\"totalChunks\":4," +
                 "\"addedPreview\":[\"Assets/Added.unity\"],\"changedPreview\":[\"Assets/Changed.unity\"]," +
                 "\"deletedPreview\":[\"Assets/Deleted.unity\"]}}";
-            var review = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline);
+            var review = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var previewState);
+            Assert.That(previewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
             Assert.That(review, Is.Not.Null);
             CollectionAssert.AreEqual(new[] { "Assets/Added.unity" }, review.addedPreview);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"revision\":7", "\"revision\":8"), baseline), Is.Null);
+            var ambiguousReview = response.Replace("\"added\":1", "\"added\":1,\"added\":1");
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(ambiguousReview, baseline), Is.Null);
+            var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
+            Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"totalFiles\":4", "\"totalFiles\":3"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"preview_ready\"", "\"needs_action\""), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response + new string(' ', 65_536), baseline), Is.Null);
+        }
+
+        [TestCase("needs_action", "source_changed", "SourceChanged")]
+        [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
+        [TestCase("needs_action", "unknown", "Failed")]
+        [TestCase("preview_ready", "source_changed", "Failed")]
+        public void HostCheckpointPreviewUsesOnlyKnownFailureCodes(string state, string code, string expected)
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart { revision = 7 };
+            var reply = "{\"state\":\"" + state + "\",\"failure\":{\"rawCode\":\"" + code +
+                "\",\"message\":\"Ignored fixture-specific detail\"}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(reply, baseline, out var previewState), Is.Null);
+            Assert.That(previewState.ToString(), Is.EqualTo(expected));
+        }
+
+        [TestCase("{\"state\":\"needs_action\",\"baseline\":null,\"failure\":{\"rawCode\":\"source_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\",\"rawCode\":\"host_preview_baseline_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"}} trailing")]
+        [TestCase("{\"state\":\"needs_action\"}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"},\"review\":{}}")]
+        [TestCase("not-json")]
+        public void HostCheckpointPreviewMalformedFailureStaysGeneric(string reply)
+        {
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(reply, new TeamForgeHostFlow.BaselinePart(),
+                out var previewState), Is.Null);
+            Assert.That(previewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
         }
 
         [Test]
@@ -965,6 +997,48 @@ namespace EunSung.TeamForge.Tests
                     (host == TeamForgeHostFlowState.Idle || host == TeamForgeHostFlowState.NeedsAction);
                 Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(connection, desired, host, busy),
                     Is.EqualTo(expected), $"{connection}/{host}/{desired}/{busy}");
+            }
+        }
+
+        [Test]
+        public void AdvancedConfigurationEditCannotCommitWhileTheHostMayStillOwnLiveChildren()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var ownedChildren = typeof(TeamForgeHostFlow).GetField("_bridgeMayOwnChildren",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.That(ownedChildren, Is.Not.Null, "Host ownership tracking changed; review this regression fixture.");
+            var field = new TextField { isDelayed = true, value = "saved-address" };
+            var assigned = new System.Collections.Generic.List<string>();
+            var saves = 0;
+            try
+            {
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
+                ownedChildren.SetValue(null, true);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(), Is.False);
+
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => "saved-address", assigned.Add,
+                    () => saves++, "http://192.168.10.25:6021", true);
+                Assert.That(assigned, Is.Empty,
+                    "The Advanced window must not write endpoint settings while its Host may still serve Guests.");
+                Assert.That(saves, Is.Zero);
+                Assert.That(field.value, Is.EqualTo("saved-address"));
+
+                ownedChildren.SetValue(null, false);
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => "saved-address", assigned.Add,
+                    () => saves++, "http://192.168.10.25:6021", true);
+                Assert.That(assigned, Is.EqualTo(new[] { "http://192.168.10.25:6021" }));
+                Assert.That(saves, Is.EqualTo(1));
+            }
+            finally
+            {
+                ownedChildren.SetValue(null, false);
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
             }
         }
 
@@ -1278,6 +1352,21 @@ namespace EunSung.TeamForge.Tests
             Assert.That(port.Title, Does.Contain("already using this port"));
             Assert.That(port.Message, Does.Contain("not terminated"));
             Assert.That(port.Message, Does.Not.Contain("kill").IgnoreCase);
+        }
+
+        [Test]
+        public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
+        {
+            var capacity = TeamForgeRecoveryUx.FromStableCode("project_registry_limit");
+            Assert.That(capacity.Code, Is.EqualTo("project_registry_limit"));
+            Assert.That(capacity.Title, Does.Contain("registry is full"));
+            Assert.That(capacity.Message, Does.Contain("did not register"));
+            Assert.That(capacity.Message, Does.Contain("administrator to review capacity before retrying"));
+            Assert.That(capacity.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+
+            var temporaryFailure = TeamForgeRecoveryUx.FromStableCode("seed_start_timeout");
+            Assert.That(temporaryFailure.Title, Is.EqualTo("TeamForge needs attention"));
+            Assert.That(temporaryFailure.Message, Does.Not.Contain("registry"));
         }
 
         [Test]
