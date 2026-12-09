@@ -127,12 +127,16 @@ export function checkIssue(issue, pulls, comments, nowIso) {
   }
   const row = planQueue([issue], pulls)[0];
   const claimState = evaluateClaims(comments, nowIso);
-  return { ...row, ...claimState,
-    result: row.selection !== "CHECK_CLAIMS_BEFORE_WORK" || claimState.rejectedEvents
-      ? "NOT_READY_OR_UNCERTAIN"
-      : row.activePRs.length || claimState.activeClaims.length
-        ? "CONFLICT_OR_OWNED"
-        : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM",
+  // A matching open PR reference already disqualifies an Issue in the plan.
+  // Surface that observation in the focused check without granting a claim.
+  let result = "NOT_READY_OR_UNCERTAIN";
+  if (!row.metadataConflict && !claimState.rejectedEvents) {
+    if (row.activePRs.length) result = "CONFLICT_OR_OWNED";
+    else if (row.selection === "CHECK_CLAIMS_BEFORE_WORK") {
+      result = claimState.activeClaims.length ? "CONFLICT_OR_OWNED" : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM";
+    }
+  }
+  return { ...row, ...claimState, result,
     warning: "GitHub Issue comments are non-atomic advisory signals. A second agent can race; never infer an exclusive lock." };
 }
 
@@ -228,7 +232,16 @@ export async function runCli(args) {
   const repo = repoName(flag(args, "--repo", "Eun-si123/teamforge-unity-collab"));
   const fixturePath = flag(args, "--fixture", null);
   const fixture = fixturePath ? JSON.parse(await readFile(fixturePath, "utf8")) : null;
-  const issues = fixture ? fixture.issues : await fetchPages(repo, "issues?state=open");
+  let number;
+  if (command === "check") {
+    const raw = flag(args, "--issue", null);
+    number = Number(raw);
+    if (!raw || !Number.isSafeInteger(number) || number < 1) throw Error("check requires --issue <positive integer>.");
+  }
+  // A targeted check still needs all open PRs and every claim comment,
+  // but unrelated issues cannot affect its result.
+  let issues = fixture?.issues;
+  if (!fixture && command !== "check") issues = await fetchPages(repo, "issues?state=open");
   const pulls = fixture ? fixture.pulls : await fetchPages(repo, "pulls?state=open");
   let result;
   if (command === "audit") {
@@ -245,9 +258,6 @@ export async function runCli(args) {
     result = { repository: repo, observed: "live-or-fixture-READ_ONLY", issues: planQueue(issues, pulls),
       warning: "Priority/readiness are metadata, not proof. Run check on any candidate immediately before an explicit claim." };
   } else {
-    const raw = flag(args, "--issue", null);
-    const number = Number(raw);
-    if (!raw || !Number.isSafeInteger(number) || number < 1) throw Error("check requires --issue <positive integer>.");
     const issue = fixture ? issues.find(i => i.number === number) : await fetchJson(repo, "issues/" + number);
     const comments = fixture ? fixture.comments?.[String(number)] :
       await fetchPages(repo, "issues/" + number + "/comments");

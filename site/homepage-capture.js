@@ -18,8 +18,14 @@
   const sources = [...proof.querySelectorAll('source')];
   const hasLandscape = sources.some(source => proof.canPlayType(source.type));
   const originalPoster = proof.poster;
-  const webm = proof.canPlayType('video/webm; codecs="vp9"');
-  const stacked = new URL('assets/teamforge-demo-stacked.' + (webm ? 'webm' : 'mp4'), scriptUrl).href;
+  // Compact playback uses an explicit src, so the native landscape
+  // <source> order cannot retry MP4 for a failed compact WebM.
+  const compactSources = [
+    ['webm', 'video/webm; codecs="vp9"'],
+    ['mp4', 'video/mp4'],
+  ].filter(([, type]) => proof.canPlayType(type))
+    .map(([extension]) => new URL(`assets/teamforge-demo-stacked.${extension}`, scriptUrl).href);
+  let compactIndex = 0;
   const squarePoster = new URL('assets/teamforge-demo-stacked-poster.jpg', scriptUrl).href;
   let inView = false;
   let optedOut = false;
@@ -46,7 +52,7 @@
     proof.load();
   }
 
-  function setCut(compact) {
+  function setCut(compact, sourceIndex = 0) {
     const generation = ++cutGeneration;
     // A superseded load has already cleared currentTime and paused the
     // media. Keep the last available playback state until a cut is ready.
@@ -70,12 +76,14 @@
         updatePlayback();
       }
     }, { once: true });
-    if (compact) proof.src = stacked;
-    else restoreLandscape();
+    if (compact) {
+      compactIndex = sourceIndex;
+      proof.src = compactSources[compactIndex];
+    } else restoreLandscape();
   }
 
   function selectCut() {
-    const compact = NARROW.matches;
+    const compact = NARROW.matches && compactSources.length > 0;
     if (hasLandscape && compact !== (proof.dataset.cut === 'stacked')) setCut(compact);
   }
 
@@ -90,7 +98,9 @@
   proof.addEventListener('play', () => { optedOut = false; });
   proof.addEventListener('error', () => {
     if (proof.dataset.cut !== 'stacked' || !hasLandscape) return;
-    setCut(false);
+    const next = compactIndex + 1;
+    if (next < compactSources.length) setCut(true, next);
+    else setCut(false);
   });
   selectCut();
   NARROW.addEventListener?.('change', selectCut);
