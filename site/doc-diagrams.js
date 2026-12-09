@@ -56,16 +56,16 @@ if (blocks.length) {
     result.hidden=true;result.tabIndex=-1;result.setAttribute('role','region');
     result.setAttribute('aria-label',labels.region(index+1));
     pre.before(button,result,details);details.append(summary,pre);
-    let scheduled = false, displayedTheme = null, activated = false;
-    let restoreFocus = false, renderIdForBlock = '';
+    let scheduled = false, displayedTheme = null, attemptedTheme = null, activated = false;
+    let restoreFocus = false;
     const render = async () => {
-      let theme, focusWasInResult = false;
+      let renderIdForBlock, focusWasInResult = false;
       // The whole task, including the focus and theme reads it starts with,
       // runs inside this try: a throw anywhere before or during Mermaid's work
       // must still reach the handler below, whose finally owns the button's
       // disabled/aria-busy state for this diagram alone.
       try {
-        theme = currentTheme();
+        const theme = attemptedTheme = currentTheme();
         focusWasInResult = document.activeElement === result;
         modulePromise ||= import('https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.esm.min.mjs')
           .catch(error => { modulePromise = undefined; throw error; });
@@ -88,14 +88,18 @@ if (blocks.length) {
         // message is the only error a reader sees. The cleanup is skipped, not
         // retried, when the DOM call it needs is itself what failed.
         try {
-          const leftover=document.getElementById?.(`d${renderIdForBlock}`);
+          const leftover=renderIdForBlock && document.getElementById?.(`d${renderIdForBlock}`);
           if (leftover && leftover.parentElement===document.body) leftover.remove();
         } catch { /* nothing of ours can be reached to remove */ }
-        activated=false;displayedTheme=null;
-        result.textContent=labels.error;result.hidden=false;result.tabIndex=-1;
-        details.open=true;button.hidden=false;status.textContent=labels.error;
-        // Restore focus after the button has been enabled in finally below.
-        restoreFocus = focusWasInResult || (restoreFocus && (focusIs(button) || focusIs(document.body)));
+        // A theme refresh is optional. Keep the existing SVG and focus when
+        // only that repaint failed. Initial loads still offer source and retry.
+        if (displayedTheme===null) {
+          activated=false;attemptedTheme=null;
+          result.textContent=labels.error;result.hidden=false;result.tabIndex=-1;
+          details.open=true;button.hidden=false;status.textContent=labels.error;
+          // Restore focus after the button has been enabled in finally below.
+          restoreFocus = focusWasInResult || (restoreFocus && (focusIs(button) || focusIs(document.body)));
+        }
       } finally {
         scheduled=false;button.disabled=false;button.removeAttribute('aria-busy');
         if (!activated && restoreFocus) button.focus();
@@ -103,10 +107,16 @@ if (blocks.length) {
       }
       // Coalesce theme mutations while queued or rendering. At most one
       // outstanding render per block; all blocks share Mermaid's global config.
-      if (activated && displayedTheme!==currentTheme()) schedule();
+      if (activated) schedule();
     };
     const schedule = () => {
-      if (scheduled || !activated || displayedTheme===currentTheme()) return;
+      if (scheduled || !activated) return;
+      const theme = currentTheme();
+      if (displayedTheme===theme) {
+        attemptedTheme=null;
+        return;
+      }
+      if (attemptedTheme===theme) return; // Don't loop on the failed repaint.
       scheduled=true;button.disabled=true;button.setAttribute('aria-busy','true');
       // A render that fails outside its own handling must not stall the shared
       // queue for every other diagram on the page.

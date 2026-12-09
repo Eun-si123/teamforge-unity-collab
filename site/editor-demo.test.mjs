@@ -291,3 +291,52 @@ test('drag announcements are coalesced until the completed gesture', () => {
   assert.deepEqual(messages,[['Cube Transform mirrored from Editor A',true]]);
   editor.announceTransform('Camera');assert.equal(messages.length,2);
 });
+
+test('3D hierarchy refresh preserves keyboard focus on the same surviving object', () => {
+  const first = { id: 'cube', type: 'primitive', name: 'Cube' };
+  const second = { id: 'camera', type: 'camera', name: 'Camera' };
+  const model = { records: new Map([first, second].map(row => [row.id, row])) };
+  const body = {};
+  const outside = { dataset: { objectId: 'cube' } };
+  const document = { activeElement: body, body };
+  let rows = [];
+  let selection = [];
+  let focusOptions;
+  const hierarchy = {
+    contains: element => rows.includes(element),
+    set innerHTML(markup) {
+      if (rows.includes(document.activeElement)) document.activeElement = body;
+      rows = Array.from(markup.matchAll(/data-object-id="([^"]+)"/g), ([, objectId]) => ({
+        dataset: { objectId },
+        addEventListener(type, callback) { assert.equal(type, 'click'); this.activate = callback; },
+        focus(options) { focusOptions = options; document.activeElement = this; },
+      }));
+    },
+    querySelectorAll: () => rows,
+  };
+  const start = source.indexOf('      renderHierarchy()');
+  const end = source.indexOf('      renderInspector(', start);
+  const { renderHierarchy } = vm.runInNewContext(`({ ${source.slice(start, end)} })`, {
+    model, document, site: { selections: new Map() }, escapeHtml: value => value,
+  });
+  const view = { id: 'a', hierarchy, select(id, announced) {
+    selection.push([id, announced]); this.selectedId = id; renderHierarchy.call(this);
+  }};
+  renderHierarchy.call(view);
+  const original = rows[0];
+  original.focus();
+  original.activate(); // Native buttons dispatch click from Enter and Space.
+  assert.deepEqual(selection, [['cube', true]]);
+  assert.notEqual(document.activeElement, original);
+  assert.equal(document.activeElement, rows[0]);
+  assert.equal(focusOptions.preventScroll, true);
+
+  renderHierarchy.call(view); // Remote selection / lock refresh uses this same renderer.
+  assert.equal(document.activeElement, rows[0]);
+  model.records.delete('cube');
+  renderHierarchy.call(view);
+  assert.equal(document.activeElement, body); // Never change to a different object.
+  document.activeElement = outside;
+  renderHierarchy.call(view);
+  assert.equal(document.activeElement, outside);
+});

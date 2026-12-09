@@ -64,6 +64,7 @@ namespace EunSung.TeamForge
     {
         internal const int MaximumRows = 64;
         private const int MaximumBytes = 256 * 1024;
+        private const string RepairRequired = "The existing recovery file requires repair or export.";
         [Serializable] private sealed class Snapshot { public int version = 1; public TeamForgeTransformRecoveryRow[] rows; }
         [Serializable] private sealed class Envelope { public string payload, checksum; }
         private readonly Dictionary<string, TeamForgeTransformRecoveryRow> rows = new Dictionary<string, TeamForgeTransformRecoveryRow>(StringComparer.Ordinal);
@@ -80,14 +81,15 @@ namespace EunSung.TeamForge
         { if (rows.TryGetValue(key, out var value)) { row = value.Copy(); return true; } row = null; return false; }
         internal bool Put(TeamForgeTransformRecoveryRow row, out string error)
         {
+            if (!readable) { error = RepairRequired; return false; }
             error = "Transform recovery intent is invalid or its bounded inbox is full.";
-            if (!readable || row == null || !row.IsValid || (!rows.ContainsKey(row.Key) && rows.Count >= MaximumRows)) return false;
+            if (row == null || !row.IsValid || (!rows.ContainsKey(row.Key) && rows.Count >= MaximumRows)) return false;
             rows[row.Key] = row.Copy(); return Save(out error);
         }
         internal bool Remove(string key, out string error)
         {
             error = string.Empty;
-            if (!readable) { error = "The existing recovery file requires repair or export."; return false; }
+            if (!readable) { error = RepairRequired; return false; }
             if (!rows.TryGetValue(key, out var previous)) return true;
             rows.Remove(key);
             if (Save(out error)) return true;
@@ -105,11 +107,16 @@ namespace EunSung.TeamForge
         internal bool Load(out string error)
         {
             error = string.Empty;
-            if (!File.Exists(path)) return true;
             try
             {
-                if (!SafeDirectory(Path.GetDirectoryName(path), false) ||
-                    (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                // File.Exists reports false for directories and access errors too.
+                // Only a genuinely missing checkpoint is an empty recovery store.
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(path); }
+                catch (FileNotFoundException) { return true; }
+                catch (DirectoryNotFoundException) { return true; }
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    !SafeDirectory(Path.GetDirectoryName(path), false)) throw new IOException();
                 string json;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
