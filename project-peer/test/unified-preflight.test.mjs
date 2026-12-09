@@ -399,6 +399,45 @@ test("explicit dependency repair runs locked npm ci only for the missing workspa
   }
 });
 
+test("confirmed dependency repair refuses prerelease Node before touching the workspace", async () => {
+  const root = await createWorkspace({ peerInstalled: false });
+  const packagePath = path.join(root, "project-peer", "node_modules", "ws", "package.json");
+  const lockPath = path.join(root, "package-lock.json");
+  try {
+    const before = await readFile(lockPath);
+    const calls = [];
+    const options = {
+      ...runtimeOptions(root),
+      confirmRepair: true,
+      commandRunner: async (executable, args, processOptions = {}) => {
+        calls.push(args.slice(1));
+        if (args.at(-1) === "--version") return runtimeRunner(executable, args);
+        assert.equal(processOptions.cwd, path.join(root, "project-peer"));
+        await writeJson(packagePath, { name: "ws", version: "8.21.3" });
+        return { code: 0, stdout: "" };
+      },
+    };
+    const refused = await repairDependencies({ ...options, nodeVersion: "24.18.1-rc.1" });
+    assert.equal(refused.state, "needs_action");
+    assert.equal(refused.changed, false);
+    assert.equal(refused.mutatesLocalState, false);
+    assert.equal(refused.failures[0].rawCode, "unsupported_node_version");
+    assert.deepEqual(refused.repairs, []);
+    assert.deepEqual(calls, [["--version"]]);
+    await assert.rejects(readFile(packagePath), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(root, ".teamforge-dependency-repair.lock")), { code: "ENOENT" });
+    assert.deepEqual(await readFile(lockPath), before);
+
+    const allowed = await repairDependencies({ ...options, nodeVersion: "24.18.1+local.1" });
+    assert.equal(allowed.state, "idle");
+    assert.equal(allowed.changed, true);
+    assert.equal(calls.filter(args => args[0] === "ci").length, 1);
+    assert.deepEqual(await readFile(lockPath), before);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("dependency repair refuses to mutate while a configured TeamForge port is occupied", async () => {
   const root = await createWorkspace({ peerInstalled: false });
   let installCalled = false;
