@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { hostname } from "node:os";
+import { hostname, tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import { readGuestFrame, validateFieldFrame } from "./field-realtime-guest.mjs";
 
@@ -103,48 +104,108 @@ test("Guest launcher rejects a second SSH chunk after starting the field peer",a
   assert.match(result.stdout,/TF_FIELD_FINAL .*"code":"multiple_guest_frames"/u);
 });
 
-async function runGuestChild({invalidIdentity=false,lateDuplicate=false}={}){
-  const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
-  const head=execFileSync("git",["rev-parse","HEAD"],{
-    cwd:repoRoot,encoding:"utf8",timeout:5000,
-  }).trim();
-  const payload={
-    version:1,mode:"authority",head:invalidIdentity?"0".repeat(40):head,
-    hostName:hostname()+"-other",token:"A".repeat(48),
-    endpoint:"ws://127.0.0.1:5077/ws",
-  };
-  const moduleUrl=new URL("./field-realtime-guest.mjs",import.meta.url).href;
-  const script=
-    'const {runFieldGuest}=await import('+JSON.stringify(moduleUrl)+');'
-    +'const nativePlatform=process.platform;'
-    +'Object.defineProperty(process,"platform",{value:"win32"});'
-    +'const pending=runFieldGuest(process.stdin,process.stdout,()=>new Promise(()=>{}));'
-    +'Object.defineProperty(process,"platform",{value:nativePlatform});'
-    +'await pending;';
-  const child=spawn(process.execPath,["--input-type=module","-e",script],{
-    cwd:repoRoot,stdio:["pipe","pipe","pipe"],windowsHide:true,
-  });
-  let stdout="",stderr="",sentDuplicate=false;
-  child.stdout.on("data",chunk=>{
-    stdout+=chunk.toString();
-    if(lateDuplicate && !sentDuplicate && stdout.includes("TF_FIELD_MACHINE ")){
-      sentDuplicate=true;
-      child.stdin.write('{"unexpected":true}\n');
-    }
-  });
-  child.stderr.on("data",chunk=>{stderr+=chunk.toString();});
-  child.stdin.on("error",()=>{}); // An expected Guest exit may close SSH stdin.
-  const code=await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{
-      child.kill("SIGKILL");
-      reject(new Error("Guest should terminate even while SSH stdin remains open"));
-    },15000);
-    child.once("error",error=>{clearTimeout(timer);reject(error);});
-    child.once("close",exitCode=>{clearTimeout(timer);resolve(exitCode);});
-    child.stdin.write(JSON.stringify(payload)+"\n");
-    // Do not end the host's SSH stdin, as in a real long-lived field session.
-  });
-  return {code,stdout,stderr,sentDuplicate};
+test("Guest launcher rejects tracked, staged, and untracked source edits before peer startup",async(t)=>{
+  for(const state of ["dirty","staged","untracked","unavailable"]){
+    await t.test(state,async()=>{
+      const result=await runGuestChild({state});
+      assert.equal(result.code,1,result.stderr);
+      assert.doesNotMatch(result.stdout,/TF_FIELD_MACHINE /u);
+      const code=state==="unavailable"?"source_head_unavailable":"guest_source_dirty";
+      assert.match(result.stdout,new RegExp('"code":"'+code+'"',"u"));
+    });
+  }
+});
+
+test("Guest launcher refuses to certify source changed during peer execution",async(t)=>{
+  for(const state of ["same","dirty","changed"]){
+    await t.test(state,async()=>{
+      const result=await runGuestChild({stateAfterStartup:state});
+      assert.match(result.stdout,/TF_FIELD_MACHINE /u);
+      assert.equal(result.code,state==="same"?0:1,result.stderr);
+      if(state==="same")assert.match(result.stdout,/TF_FIELD_FINAL .*"complete":true/u);
+      else assert.match(result.stdout,new RegExp('"code":"guest_source_'+state+'"',"u"));
+    });
+  }
+});
+
+async function runGuestChild({invalidIdentity=false,lateDuplicate=false,state="clean",
+  stateAfterStartup=""}={}){
+  const root=mkdtempSync(path.join(tmpdir(),"tf-guest-source-"));
+  const git=(...args)=>execFileSync("git",["-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+    "-c","commit.gpgsign=false","-c","core.hooksPath=.git/no-fixture-hooks",...args],
+    {cwd:root,encoding:"utf8",timeout:5000,windowsHide:true});
+  try{
+    mkdirSync(path.join(root,"scripts"));
+    const guest=path.join(root,"scripts","field-realtime-guest.mjs");
+    copyFileSync(fileURLToPath(new URL("./field-realtime-guest.mjs",import.meta.url)),guest);
+    copyFileSync(fileURLToPath(new URL("./field-guest-source.mjs",import.meta.url)),
+      path.join(root,"scripts","field-guest-source.mjs"));
+    const sample=path.join(root,"sample.txt");
+    writeFileSync(sample,"original");
+    git("init","-q","--object-format=sha1"); git("add","."); git("commit","-qm","fixture");
+    const head=git("rev-parse","HEAD").trim();
+    if(state==="dirty"||state==="staged"){
+      writeFileSync(sample,"changed");
+      if(state==="staged")git("add","sample.txt");
+    }else if(state==="untracked")writeFileSync(path.join(root,"untracked.txt"),"changed");
+    else if(state==="unavailable")rmSync(path.join(root,".git"),{recursive:true,force:true});
+    const payload={
+      version:1,mode:"authority",head:invalidIdentity?"0".repeat(40):head,
+      hostName:hostname()+"-other",token:"A".repeat(48),
+      endpoint:"ws://127.0.0.1:5077/ws",
+    };
+    // The synthetic peer gives the adapter valid-format completion evidence.
+    // No production transfer, SSH, or Unity Editor is used in this fixture.
+    const script='import fs from "node:fs";import path from "node:path";'
+      +'const {runFieldGuest}=await import('+JSON.stringify(pathToFileURL(guest).href)+');'
+      +'const nativePlatform=process.platform;'
+      +'Object.defineProperty(process,"platform",{value:"win32"});'
+      +'const pending=runFieldGuest(process.stdin,process.stdout,()=>{'
+        +'const fields={readyAt:new Date().toISOString(), observedAt:new Date().toISOString(),'
+        +'userId:"fixture",sessionId:"fixture",sceneId:"fixture",objectId:"fixture",operationId:"fixture",serverRevision:1};'
+        +'for(const name of ["peer-ready.json","peer-saw-unity.json","peer-target.json",'
+        +'"peer-saw-unity-transform-before-takeover.json","peer-applied-transform.json",'
+        +'"peer-saw-unity-transform-after-takeover.json"])'
+        +'fs.writeFileSync(path.join(process.env.TEAMFORGE_CI_EVIDENCE_DIR,name),JSON.stringify({...fields,'
+        +'serverRevision:name.includes("after-takeover")?3:name==="peer-applied-transform.json"?2:1}));'
+        +'return new Promise(()=>{});});'
+      +'Object.defineProperty(process,"platform",{value:nativePlatform});'
+      +'await pending;';
+    const child=spawn(process.execPath,["--input-type=module","-e",script],{
+      cwd:root,stdio:["pipe","pipe","pipe"],windowsHide:true,
+    });
+    let stdout="",stderr="",sentDuplicate=false,handledStartup=false;
+    child.stdin.on("error",()=>{});
+    child.stderr.on("data",chunk=>{stderr+=chunk.toString();});
+    const code=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        child.kill("SIGKILL");
+        reject(new Error("Guest did not exit: "+stderr));
+      },15000);
+      child.once("error",error=>{clearTimeout(timer);reject(error);});
+      child.once("close",exitCode=>{clearTimeout(timer);resolve(exitCode);});
+      child.stdout.on("data",chunk=>{
+        stdout+=chunk.toString();
+        if(handledStartup||!stdout.includes("TF_FIELD_MACHINE "))return;
+        handledStartup=true;
+        try{
+          if(lateDuplicate){
+            sentDuplicate=true;
+            child.stdin.write('{"unexpected":true}\n');
+          }else if(stateAfterStartup){
+            if(stateAfterStartup!=="same")writeFileSync(sample,"changed during execution");
+            if(stateAfterStartup==="changed"){git("add","sample.txt");git("commit","-qm","new source");}
+            child.stdin.end();
+          }
+        }catch(error){child.kill();clearTimeout(timer);reject(error);}
+      });
+      child.stdin.write(JSON.stringify(payload)+"\n");
+      // Keep SSH stdin open until the test observes the relevant startup state.
+    });
+    return {code,stdout,stderr,sentDuplicate};
+  }finally{
+    rmSync(root,{recursive:true,force:true});
+  }
 }
 
 test("field evidence rejects placeholder JSON instead of certifying physical success",async()=>{
