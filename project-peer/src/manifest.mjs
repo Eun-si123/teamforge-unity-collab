@@ -8,6 +8,7 @@ import {
   MAXIMUM_CHUNK_SIZE,
   MINIMUM_CHUNK_SIZE,
   SHA256_PATTERN,
+  SIGNED_PUBLICATION_METADATA_LIMIT_BYTES,
   UUID_PATTERN,
 } from "./constants.mjs";
 import { canonicalJson } from "./canonical-json.mjs";
@@ -84,6 +85,40 @@ async function sourceFileIdentity(file, projectRoot, canonicalRoot) {
   return info;
 }
 
+const SHA256_PLACEHOLDER = "0".repeat(64);
+
+function manifestChunk(hash, size, offset) {
+  return { hash, size, offset };
+}
+
+function manifestFile(file, size, fileHash, chunks) {
+  return { path: file.path, size, fileHash, chunks,
+    kind: file.kind, executable: file.executable, script: file.script };
+}
+
+function checkPublicationManifestFloor(files, chunkSize) {
+  // Standalone pretty JSON omits the extra indentation for nested entries.
+  // Ignore the Manifest header, the array separators and extra offset digits.
+  // This intentionally undercounts, so a project near the limit still goes
+  // through the exact post-hash saved-metadata validation.
+  const chunkFloor = BigInt(Buffer.byteLength(JSON.stringify(manifestChunk(SHA256_PLACEHOLDER, 1, 0), null, 2)));
+  const stride = BigInt(chunkSize);
+  const limit = BigInt(SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
+  let floor = 0n;
+  for (const file of files) {
+    const size = file.sourceIdentity.size;
+    if (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER)) {
+      fail("source_changed", "Source file exceeds the supported manifest size.");
+    }
+    floor += BigInt(Buffer.byteLength(JSON.stringify(manifestFile(file, Number(size), SHA256_PLACEHOLDER, []), null, 2))) +
+      ((size + stride - 1n) / stride) * chunkFloor;
+    if (floor > limit) {
+      fail("metadata_too_large", `Project Manifest needs at least ${floor} UTF-8 bytes when saved. ` +
+        `TeamForge supports up to ${limit} bytes per signed metadata file.`);
+    }
+  }
+}
+
 async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
   const discovered = file.sourceIdentity;
   if (discovered.size < 0n || discovered.size > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -131,7 +166,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
       fileHasher.update(buffer);
       const hash = sha256(buffer);
       await store.put(buffer, hash);
-      chunks.push({ hash, size: buffer.length, offset });
+      chunks.push(manifestChunk(hash, buffer.length, offset));
       offset += buffer.length;
     }
     const afterOpen = await handle.stat({ bigint: true }).catch(() => {
@@ -151,15 +186,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
       if (!operationFailed) fail("source_changed", "Source file could not be safely closed after hashing.");
     }
   }
-  return {
-    path: file.path,
-    size,
-    fileHash: fileHasher.digest("hex"),
-    chunks,
-    kind: file.kind,
-    executable: file.executable,
-    script: file.script,
-  };
+  return manifestFile(file, size, fileHasher.digest("hex"), chunks);
 }
 
 export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles) {
@@ -195,6 +222,7 @@ export async function buildManifest({
   baselineRevision,
   chunkSize = DEFAULT_CHUNK_SIZE,
   store,
+  checkPublicationBudget = false,
 }) {
   if (!UUID_PATTERN.test(projectUuid ?? "")) {
     fail("invalid_project_uuid", "projectUuid must be a canonical UUID.");
@@ -210,6 +238,7 @@ export async function buildManifest({
   const discovery = await discoverProjectContent(projectRoot);
   const canonicalRoot = discovery.canonicalRoot;
   assertPortableSourceTree(discovery.files);
+  if (checkPublicationBudget) checkPublicationManifestFloor(discovery.files, chunkSize);
   const files = [];
   for (const file of discovery.files) {
     files.push(await hashFile(file, chunkSize, store, path.resolve(projectRoot), canonicalRoot));
@@ -232,20 +261,35 @@ export async function buildManifest({
   const manifestHash = calculateManifestHash(base);
   const embeddedPackages = discovery.embeddedPackages.map((embedded) => {
     const prefix = `${embedded.path}/`;
-    const packageFiles = files.filter((file) => file.path.startsWith(prefix));
-    if (!packageFiles.some((file) => file.path === `${embedded.path}/package.json`)) {
+    // Files are already sorted by path. Only inspect this contiguous package
+    // range, rather than rescanning unrelated Assets for each package.
+    let low = 0;
+    let high = files.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (files[middle].path < prefix) low = middle + 1;
+      else high = middle;
+    }
+    let fileCount = 0;
+    let totalBytes = 0;
+    let totalChunks = 0;
+    let hasPackageJson = false;
+    const descriptorPath = `${prefix}package.json`;
+    for (let index = low; index < files.length && files[index].path.startsWith(prefix); index += 1) {
+      const file = files[index];
+      fileCount += 1;
+      totalBytes += file.size;
+      totalChunks += file.chunks.length;
+      if (file.path === descriptorPath) hasPackageJson = true;
+    }
+    if (!hasPackageJson) {
       fail(
         "embedded_package_missing_from_manifest",
         `Embedded package ${embedded.name} is missing package.json from the Publish Manifest.`,
         { packageName: embedded.name, packagePath: embedded.path },
       );
     }
-    return {
-      ...embedded,
-      fileCount: packageFiles.length,
-      totalBytes: packageFiles.reduce((sum, file) => sum + file.size, 0),
-      totalChunks: packageFiles.reduce((sum, file) => sum + file.chunks.length, 0),
-    };
+    return { ...embedded, fileCount, totalBytes, totalChunks };
   });
   return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages };
 }

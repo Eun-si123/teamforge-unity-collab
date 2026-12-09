@@ -3,6 +3,7 @@ import { link, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/pr
 import path from "node:path";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import {
   isPathInsideOrEqual as isInside,
   assertNoRedirectedDirectorySegments,
@@ -49,8 +50,7 @@ async function assertRealDirectory(destination, code) {
 
 function validateMarker(value) {
   const keys = ["createdAtUnixMs", "format", "productVersion", "rootId", "schemaVersion"];
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(keys) || value.schemaVersion !== 1 ||
+  if (!hasExactOwnKeys(value, keys) || value.schemaVersion !== 1 ||
       value.format !== GUEST_STATE_FORMAT || value.productVersion !== PRODUCT_VERSION ||
       !UUID_PATTERN.test(value.rootId ?? "") || value.rootId !== value.rootId.toLowerCase() ||
       !Number.isSafeInteger(value.createdAtUnixMs) || value.createdAtUnixMs < 1) {

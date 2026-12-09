@@ -120,6 +120,7 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
           machine=validateGuestMachine(JSON.parse(line.slice(17)),frame,mode);
         }catch{child.kill();failAll(failObject("guest_machine_identity_mismatch"));return;}
       }else if(line.startsWith("TF_FIELD_EVENT ")){
+        if(final!==undefined){child.kill();failAll(failObject("guest_event_after_final"));return;}
         const name=line.slice(15);
         if(/^[a-z0-9-]+\.json$/u.test(name))events.add(name);
         if(machine&&events.has("peer-ready.json")&&!ready){
@@ -128,6 +129,12 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
       }else if(line.startsWith("TF_FIELD_FINAL ")){
         if(final!==undefined){child.kill();failAll(failObject("duplicate_guest_final"));return;}
         try{final=JSON.parse(line.slice(15));}catch{final={complete:false,code:"invalid_guest_final"};}
+        // If the Guest could not verify its source, no ready frame will
+        // arrive. Relay only known source diagnostics from this startup path.
+        if(!ready&&final?.complete===false&&
+          ["source_head_unavailable","guest_source_dirty","guest_source_changed"].includes(final.code)){
+          child.kill();failAll(failObject(final.code));return;
+        }
       }
     }
   });
@@ -136,10 +143,12 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     if(done)return;
     done=true;
     if(!ready)readyReject(failObject("guest_exited_before_ready"));
-    if(code!==0||!final?.complete)return exitReject(failObject(final?.code??"guest_peer_failed"));
-    if(!machine||machine.head!==frame.head||!scenarios[mode].required.every(k=>events.has(k))||
-      !scenarios[mode].required.every(k=>final.evidenceFiles?.includes(k))||
-      events.has("unexpected-unity-transform-during-peer-lock.json")){
+    if(code!==0||final?.complete!==true)return exitReject(failObject(final?.code??"guest_peer_failed"));
+    const unexpected="unexpected-unity-transform-during-peer-lock.json";
+    const files=final.evidenceFiles;
+    if(!machine||machine.head!==frame.head||final.mode!==mode||!Array.isArray(files)||
+      !scenarios[mode].required.every(k=>events.has(k)&&files.includes(k))||
+      events.has(unexpected)||files.includes(unexpected)){
       exitReject(failObject("guest_evidence_incomplete"));return;
     }
     exitResolve({name:machine.name,events:[...events].sort()});

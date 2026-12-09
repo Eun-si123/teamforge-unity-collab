@@ -1,14 +1,10 @@
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { fail, TeamForgePeerError } from "./errors.mjs";
+import { sha256 } from "./hash.mjs";
 
-function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function sortedPreview(values) {
-  return Object.freeze([...values].sort().slice(0, 20));
+function sortedPreview(values, isEligible) {
+  return Object.freeze((isEligible ? values.filter(isEligible) : [...values]).sort().slice(0, 20));
 }
 
 // The Publish fingerprint must not hash an unbounded or swapped file after
@@ -61,7 +57,10 @@ export async function launchSettingsDigest(filePath) {
   }
 }
 
-export function publicPublishReview(review) {
+export function publicPublishReview(review, { isPreviewPathEligible } = {}) {
+  const addedPreview = sortedPreview(review.added, isPreviewPathEligible);
+  const changedPreview = sortedPreview(review.changed, isPreviewPathEligible);
+  const deletedPreview = sortedPreview(review.deleted, isPreviewPathEligible);
   return Object.freeze({
     firstPublish: review.firstPublish,
     reuseExistingBaseline: review.reuseExistingBaseline === true,
@@ -73,10 +72,11 @@ export function publicPublishReview(review) {
     totalBytes: review.totalBytes,
     totalChunks: review.totalChunks,
     embeddedPackages: Object.freeze(review.embeddedPackages.map((item) => Object.freeze({ ...item }))),
-    addedPreview: sortedPreview(review.added),
-    changedPreview: sortedPreview(review.changed),
-    deletedPreview: sortedPreview(review.deleted),
-    previewTruncated: review.added.length > 20 || review.changed.length > 20 || review.deleted.length > 20,
+    addedPreview,
+    changedPreview,
+    deletedPreview,
+    previewTruncated: addedPreview.length < review.added.length ||
+      changedPreview.length < review.changed.length || deletedPreview.length < review.deleted.length,
   });
 }
 
