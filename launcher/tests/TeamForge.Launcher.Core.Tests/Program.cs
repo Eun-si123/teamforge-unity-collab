@@ -894,6 +894,27 @@ static Task TestReceiveProgressAsync()
     Equal<double?>(0, Read("""{"percent":-10}""").Percent);
     Equal("explicit feedback", Read("""{"state":"Verifying","message":"explicit feedback"}""").StatusText);
     Equal("legacy stage", Read("""{"stage":"legacy stage"}""").StatusText);
+    var downloadingWithChunks = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3}""");
+    Equal("Receiving project data… 2 of 3 chunks verified.", downloadingWithChunks.StatusText);
+    Equal<double?>(25, downloadingWithChunks.Percent);  // unequal chunk sizes: bytes still drive the bar
+    Equal("Receiving project data… 0 of 3 chunks verified.", Read("""{"state":"Downloading","completedChunks":0,"totalChunks":3}""").StatusText);
+    var allChunksWithoutBytes = Read("""{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
+    Equal("Receiving project data… 3 of 3 chunks verified.", allChunksWithoutBytes.StatusText);
+    Equal("downloading", allChunksWithoutBytes.TransferState);
+    True(allChunksWithoutBytes.IsIndeterminate);
+    var maximumExactCounters = Read("""{"state":"Downloading","completedBytes":1,"totalBytes":2,"completedChunks":9007199254740990,"totalChunks":9007199254740991}""");
+    Equal($"Receiving project data… {9007199254740990L:N0} of {9007199254740991L:N0} chunks verified.", maximumExactCounters.StatusText);
+    Equal<double?>(50, maximumExactCounters.Percent);
+    Equal("custom progress", Read("""{"state":"Downloading","completedChunks":2,"totalChunks":3,"message":"custom progress"}""").StatusText);
+    Equal("Project data received. Verifying files before opening Unity…", Read("""{"state":"Verifying","completedChunks":2,"totalChunks":3}""").StatusText);
+    foreach (var counters in new[] { """{"completedChunks":4,"totalChunks":3}""", """{"completedChunks":0,"totalChunks":0}""",
+        """{"completedChunks":-1,"totalChunks":3}""", """{"completedChunks":1.5,"totalChunks":3}""",
+        """{"completedChunks":"1","totalChunks":3}""", """{"completedChunks":1,"totalChunks":9007199254740992}""",
+        """{"completedChunks":1}""" })
+    {
+        var json = counters.Insert(1, "\"state\":\"Downloading\",");
+        Equal("Receiving project data…", Read(json).StatusText);
+    }
     var unsafeStatus = Read(JsonSerializer.Serialize(new { state = "Downloading", message = "ok\r\nFAKE ERROR\t" + new string('x', 1000) }));
     True(unsafeStatus.StatusText.StartsWith("okFAKE ERROR", StringComparison.Ordinal));
     Equal(240, unsafeStatus.StatusText.Length);
