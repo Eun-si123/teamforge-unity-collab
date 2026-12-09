@@ -25,6 +25,25 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
         }
 
+        [TestCase("session_superseded")]
+        [TestCase("Remote close: 4001 session_superseded")]
+        [TestCase("Server error session_superseded: A newer connection replaced this editor presence.")]
+        public void SupersededSessionExplainsHowToReconnectWithoutReplacingAnotherEditor(string error)
+        {
+            var guidance = TeamForgeQuickStartUtility.FriendlyConnectionError(error);
+            Assert.That(guidance, Does.Contain("same TeamForge User ID"));
+            Assert.That(guidance, Does.Contain("Disconnect the other TeamForge connection, then reconnect here"));
+        }
+
+        [TestCase("Could not open Assets/session_superseded.unity.")]
+        [TestCase("Remote close: 4001 other_reason")]
+        [TestCase("Remote close: 1000 session_superseded")]
+        [TestCase("Server error unrelated_session_superseded: Project data not available.")]
+        public void DoesNotTurnUnrelatedDetailsIntoSupersededSessions(string error)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
+        }
+
         [Test]
         public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
         {

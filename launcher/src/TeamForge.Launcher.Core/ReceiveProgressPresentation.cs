@@ -8,6 +8,8 @@ namespace TeamForge.Launcher.Core;
 /// <summary>Receive feedback only; progress never authorizes activation or Unity launch.</summary>
 public sealed record ReceiveProgressPresentation(string TransferState, string StatusText, double? Percent)
 {
+    private const long MaximumBridgeCounter = 9_007_199_254_740_991; // JavaScript safe integer
+
     public bool IsIndeterminate => Percent is null;
 
     public static ReceiveProgressPresentation FromMessage(JsonElement message)
@@ -55,6 +57,16 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
                 }
             }
             if (percent is not null) percent = Math.Clamp(percent.Value, 0, 100);
+        }
+
+        if (state == "downloading" &&
+            ReadChunkCount(message, "completedChunks") is long completedChunks &&
+            ReadChunkCount(message, "totalChunks") is long totalChunks &&
+            totalChunks > 0 && completedChunks <= totalChunks)
+        {
+            // Progress is based on verified bytes; chunk sizes can differ.
+            // This is an additional textual cue, not a readiness signal.
+            explanation = $"{explanation} {completedChunks:N0} of {totalChunks:N0} chunks verified.";
         }
 
         var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";
@@ -106,6 +118,11 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         return message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var property) &&
             property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out count);
     }
+
+    private static long? ReadChunkCount(JsonElement message, string name) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var property) &&
+        property.ValueKind == JsonValueKind.Number && property.TryGetInt64(out var count) &&
+        count is >= 0 and <= MaximumBridgeCounter ? count : null;
 
     private static double? ReadFiniteNumber(JsonElement message, string name)
     {

@@ -129,3 +129,16 @@ test("failure normalization stays bounded for malformed error codes and null err
   assert.equal(normalizeOrchestratorFailure({ code: "A".repeat(65) }).rawCode, "unexpected_error");
   assert.equal(normalizeOrchestratorFailure({ code: "EADDRINUSE" }).rawCode, "EADDRINUSE");
 });
+
+test("Project registry capacity tells the Host who to contact without altering retry policy", () => {
+  const message = "Publishing Seed failed before readiness.";
+  const full = normalizeOrchestratorFailure({ code: "project_registry_limit", message });
+  assert.equal(full.rawCode, "project_registry_limit");
+  assert.equal(full.recoverable, false);
+  assert.equal(full.action, "export_diagnostics");
+  assert.match(full.message, /did not register this Project/u);
+  assert.match(full.message, /Coordinator administrator to review capacity before retrying/u);
+  assert.doesNotMatch(full.message, /restart|disable|raise the limit/u);
+  const unrelated = normalizeOrchestratorFailure({ code: "seed_start_timeout", message });
+  assert.equal(unrelated.message, message);
+});
