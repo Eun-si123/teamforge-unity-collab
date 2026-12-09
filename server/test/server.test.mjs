@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { WebSocket } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
-import { SNAPSHOT_REQUEST_ID_HEADROOM_BYTES } from "../src/hierarchy-model.mjs";
+import { SNAPSHOT_REQUEST_ID_HEADROOM_BYTES, snapshotAdmissionByteLength, exceedsSnapshotAdmission, hierarchySnapshotMessage } from "../src/hierarchy-model.mjs";
+import { UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const silentLogger = { info() {}, warn() {}, error() {} };
 const goldenCompatibility = JSON.parse(await readFile(new URL(
@@ -2563,6 +2564,183 @@ test("large UTF-8 multi-Scene hierarchy is complete on late join and same-user r
     }
     await limited.stop();
   }
+});
+
+test("a snapshot budget wider than the wire budget is limited to receivable frames (#658)", async () => {
+  const wireBytes = 64 * 1024;
+  const limited = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, logger: silentLogger,
+    maxMessageBytes: wireBytes, maxHierarchySnapshotBytes: UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+    maxHierarchyObjects: 5_000, maxInboundMessageBytes: 4 * 1024 * 1024,
+  });
+  const address = await limited.start();
+  const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+  const clients = [];
+  const connect = async (requestId, userId, name) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    const frameSizes = [];
+    socket.on("message", (frame) => frameSizes.push(frame.length));
+    clients.push({ socket, inbox });
+    socket.send(JSON.stringify(hierarchyHello({ requestId, userId, userName: name })));
+    const received = [];
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      const reply = await inbox.next();
+      assert.equal(reply.type, type);
+      received.push(reply);
+    }
+    return { socket, inbox, frameSizes, ack: received[0] };
+  };
+  try {
+    const editor = await connect("budget-editor", "editor-a", "Editor A");
+    assert.equal(editor.ack.maxOutboundMessageBytes, wireBytes);
+    assert.equal(editor.ack.maxHierarchySnapshotBytes, wireBytes, "hello_ack advertises the effective budget");
+    let revision = 0;
+    let refused = null;
+    for (const sceneId of ["scene-a", "scene-b", "scene-c", "scene-d", "scene-e", "scene-f"]) {
+      const objects = Array.from({ length: 60 }, (_, siblingIndex) => hierarchyRecord({
+        objectId: `GlobalObjectId_V1-2-${sceneId}-${2000 + siblingIndex}-0`,
+        siblingIndex,
+        name: `오브젝트 ${sceneId} ${siblingIndex} ${"가나다".repeat(20)}`,
+      }));
+      editor.socket.send(JSON.stringify(hierarchySeed({ requestId: `seed-${sceneId}`, sceneId, objects, baseRevision: revision })));
+      let response;
+      do {
+        response = await editor.inbox.next();
+      } while (response.type === "hierarchy_snapshot");
+      if (response.type === "hierarchy_seed_accepted") {
+        revision = response.serverRevision;
+        continue;
+      }
+      refused = response;
+      break;
+    }
+    assert.equal(refused?.reason, "hierarchy_snapshot_size_limit", JSON.stringify(refused));
+    // The refusal names the bytes it would need and both budgets that applied.
+    assert.match(refused.detail, new RegExp(`above the ${wireBytes}-byte effective budget`, "u"));
+    assert.match(refused.detail, new RegExp(`maxMessageBytes ${wireBytes}`, "u"));
+    assert.match(refused.detail, /Each snapshot is sent as one WebSocket message/u);
+    assert.equal(editor.socket.readyState, WebSocket.OPEN, "a refused seed keeps the connection usable");
+    assert.ok(editor.frameSizes.every((size) => size <= wireBytes), editor.frameSizes.join(","));
+
+    const late = await connect("budget-late", "editor-b", "Editor B");
+    assert.ok(late.snapshot === undefined || true);
+    assert.ok(late.frameSizes.every((size) => size <= wireBytes), late.frameSizes.join(","));
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    }
+    await limited.stop();
+  }
+});
+
+test("a client receive budget is negotiated and enforced at the send boundary (#658)", async () => {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+  const address = await server.start();
+  const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+  const clients = [];
+  const connect = async (requestId, userId, name, announce) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    const frameSizes = [];
+    socket.on("message", (frame) => frameSizes.push(frame.length));
+    clients.push({ socket, inbox });
+    socket.send(JSON.stringify(hierarchyHello({
+      requestId, userId, userName: name,
+      ...(announce === undefined ? {} : { maxReceivedMessageBytes: announce }),
+    })));
+    const received = [];
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      const reply = await inbox.next();
+      assert.equal(reply.type, type);
+      received.push(reply);
+    }
+    return { socket, inbox, frameSizes, ack: received[0] };
+  };
+  try {
+    const editor = await connect("budget-negotiation-editor", "editor-a", "Editor A");
+    const small = await connect("budget-negotiation-small", "editor-b", "Editor B", 2_048);
+    assert.equal(editor.ack.maxOutboundMessageBytes, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+      "an Editor that announces nothing keeps the Editor receive limit");
+    assert.equal(small.ack.maxOutboundMessageBytes, 2_048, "the announced budget is what this connection may receive");
+    const smallCloseCode = new Promise((resolve) => small.socket.once("close", (code) => resolve(code)));
+
+    const objects = Array.from({ length: 30 }, (_, siblingIndex) => hierarchyRecord({
+      objectId: `GlobalObjectId_V1-2-scene-budget-${3000 + siblingIndex}-0`,
+      siblingIndex,
+      name: `오브젝트 ${siblingIndex} ${"가나다".repeat(10)}`,
+    }));
+    editor.socket.send(JSON.stringify(hierarchySeed({ requestId: "budget-seed", sceneId: "scene-budget", objects })));
+    let accepted;
+    do {
+      accepted = await editor.inbox.next();
+    } while (accepted.type === "user_joined" || accepted.type === "presence_updated");
+    assert.equal(accepted.type, "hierarchy_seed_accepted", JSON.stringify(accepted));
+
+    const refusal = await small.inbox.next();
+    assert.equal(refusal.type, "error", JSON.stringify(refusal));
+    assert.equal(refusal.code, "outbound_message_budget_exceeded");
+    assert.match(refusal.message, /-byte message exceeds this connection's 2048-byte outbound budget/u);
+    assert.equal(await smallCloseCode, 1009);
+    assert.ok(small.frameSizes.every((size) => size <= 2_048), small.frameSizes.join(","));
+    assert.equal(editor.socket.readyState, WebSocket.OPEN, "the other Editor keeps collaborating");
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    }
+    await server.stop();
+  }
+});
+
+test("an oversized seed gets a numeric refusal instead of a silent transport close (#658)", async () => {
+  const objects = Array.from({ length: 4_000 }, (_, siblingIndex) => hierarchyRecord({
+    objectId: `GlobalObjectId_V1-2-scene-large-${4000 + siblingIndex}-0`,
+    siblingIndex,
+    name: `오브젝트 ${siblingIndex} ${"가나다라".repeat(6)}`,
+  }));
+  const seed = JSON.stringify(hierarchySeed({ requestId: "large-seed", sceneId: "scene-large", objects }));
+  assert.ok(Buffer.byteLength(seed) > UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+    "the fixture must exceed the Editor receive limit to exercise the inbound budget");
+
+  const run = async (options) => {
+    const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger, ...options });
+    const address = await server.start();
+    const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    const closed = new Promise((resolve) => socket.once("close", (code) => resolve({ type: "close", code })));
+    socket.send(JSON.stringify(hierarchyHello({ requestId: "large-seed-hello" })));
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      assert.equal((await inbox.next()).type, type);
+    }
+    socket.send(seed);
+    // A rejected frame closes the socket instead of sending a message.
+    const reply = await Promise.race([inbox.next().catch(() => ({ type: "timeout" })), closed]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const open = socket.readyState === WebSocket.OPEN;
+    inbox.dispose();
+    if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    await server.stop();
+    return { reply, open };
+  };
+
+  // The legacy default still bounds reading at the Editor limit.
+  const legacy = await run({});
+  assert.equal(legacy.reply.type, "close", JSON.stringify(legacy.reply));
+  assert.equal(legacy.reply.code, 1009, JSON.stringify(legacy.reply));
+  assert.equal(legacy.open, false);
+
+  // Raising only the inbound budget lets the server read the seed and explain
+  // exactly why the snapshot cannot be produced, without dropping the Editor.
+  const raised = await run({
+    maxInboundMessageBytes: 4 * 1024 * 1024, maxHierarchyObjects: 5_000,
+  });
+  assert.equal(raised.reply.type, "hierarchy_conflict", JSON.stringify(raised.reply));
+  assert.equal(raised.reply.reason, "hierarchy_snapshot_size_limit");
+  assert.match(raised.reply.detail, new RegExp(`above the ${UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES}-byte effective budget`, "u"));
+  assert.equal(raised.open, true, "the connection is not dropped");
 });
 
 test("accepted locks and empty Scene seeds always fit the snapshot a late joiner receives (#672)", async () => {

@@ -30,7 +30,9 @@ async function fixture(t, { autoPong = true, rateLimitPerSecond = 60, heartbeatT
 
 test("a forward clock correction keeps a healthy Editor connected and its wire timestamps in Unix time", { timeout: 3000 }, async t => {
   const { clock, socket, exchange } = await fixture(t);
-  assert.equal((await exchange(hello)).type, "hello_ack");
+  const ack = await exchange({ ...hello, maxReceivedMessageBytes: 8_192 });
+  assert.equal(ack.type, "hello_ack");
+  assert.equal(ack.maxOutboundMessageBytes, 8_192);
   const nextPing = once(socket, "ping", { signal: t.signal });
   clock.wall += 3_600_000;
   clock.elapsed += 100;
