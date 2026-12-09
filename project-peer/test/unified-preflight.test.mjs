@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -144,6 +144,35 @@ test("unified inspect validates runtime, locked dependencies, launch paths, Unit
   }
 });
 
+test("a writable but unsearchable managed directory is not ready", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("requires unprivileged POSIX directory permission checks");
+  }
+  const root = await createWorkspace();
+  const parent = path.join(root, "restricted");
+  const missing = path.join(parent, "not-created");
+  await mkdir(parent, { mode: 0o700 });
+  try {
+    await chmod(parent, 0o600);
+    await assert.rejects(mkdir(missing), { code: "EACCES" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      const check = inspected.checks.find((item) => item.id === "managed_root");
+      assert.equal(check.status, "fail");
+      assert.equal(check.failure?.rawCode, "managed_root_not_writable");
+    }
+    await chmod(parent, 0o700);
+    await assert.rejects(readFile(missing), { code: "ENOENT" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      assert.equal(inspected.checks.find((item) => item.id === "managed_root").status, "pass");
+    }
+  } finally {
+    await chmod(parent, 0o700);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("host-only preflight override still probes the Coordinator port from launch settings", async () => {
   const root = await createWorkspace();
   const listener = net.createServer((socket) => socket.end());
@@ -196,21 +225,24 @@ test("preflight keeps explicit-port precedence and defaults when no launch port 
   }
 });
 
-test("unified inspect enforces the security-patched Node 22 and 24 floors", async () => {
+test("unified inspect requires stable Node 22 and 24 releases at the supported floors", async () => {
   const root = await createWorkspace();
   try {
     const fixture = await createLaunchFixture(root);
-    for (const nodeVersion of ["22.23.1", "24.18.0"]) {
+    for (const nodeVersion of [
+      "22.23.1", "24.18.0", "22.23.2-rc.1", "24.19.0-nightly.1", "24.18.1+", "24.18.1\n",
+    ]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
         launchSettingsPath: fixture.launchPath,
       });
       const runtimeCheck = result.checks.find((item) => item.id === "runtime.node");
-      assert.equal(runtimeCheck.status, "fail");
+      assert.equal(result.state, "needs_action", JSON.stringify(nodeVersion));
+      assert.equal(runtimeCheck.status, "fail", JSON.stringify(nodeVersion));
       assert.equal(runtimeCheck.failure.rawCode, "unsupported_node_version");
     }
-    for (const nodeVersion of ["22.23.2", "24.18.1"]) {
+    for (const nodeVersion of ["22.23.2", "24.18.1", "24.18.1+local.1"]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
@@ -391,6 +423,45 @@ test("explicit dependency repair runs locked npm ci only for the missing workspa
       () => readFile(path.join(root, ".teamforge-dependency-repair.lock")),
       { code: "ENOENT" },
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("confirmed dependency repair refuses prerelease Node before touching the workspace", async () => {
+  const root = await createWorkspace({ peerInstalled: false });
+  const packagePath = path.join(root, "project-peer", "node_modules", "ws", "package.json");
+  const lockPath = path.join(root, "package-lock.json");
+  try {
+    const before = await readFile(lockPath);
+    const calls = [];
+    const options = {
+      ...runtimeOptions(root),
+      confirmRepair: true,
+      commandRunner: async (executable, args, processOptions = {}) => {
+        calls.push(args.slice(1));
+        if (args.at(-1) === "--version") return runtimeRunner(executable, args);
+        assert.equal(processOptions.cwd, path.join(root, "project-peer"));
+        await writeJson(packagePath, { name: "ws", version: "8.21.3" });
+        return { code: 0, stdout: "" };
+      },
+    };
+    const refused = await repairDependencies({ ...options, nodeVersion: "24.18.1-rc.1" });
+    assert.equal(refused.state, "needs_action");
+    assert.equal(refused.changed, false);
+    assert.equal(refused.mutatesLocalState, false);
+    assert.equal(refused.failures[0].rawCode, "unsupported_node_version");
+    assert.deepEqual(refused.repairs, []);
+    assert.deepEqual(calls, [["--version"]]);
+    await assert.rejects(readFile(packagePath), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(root, ".teamforge-dependency-repair.lock")), { code: "ENOENT" });
+    assert.deepEqual(await readFile(lockPath), before);
+
+    const allowed = await repairDependencies({ ...options, nodeVersion: "24.18.1+local.1" });
+    assert.equal(allowed.state, "idle");
+    assert.equal(allowed.changed, true);
+    assert.equal(calls.filter(args => args[0] === "ci").length, 1);
+    assert.deepEqual(await readFile(lockPath), before);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

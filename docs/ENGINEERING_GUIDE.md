@@ -105,11 +105,46 @@ Not every change touches every invariant. A change plan should name the relevant
 - Activation occurs only after the required integrity/trust checks succeed.
 - Temporary/staging state must not be mistaken for verified Active state.
 
+### Saved source capture (Project publication)
+
+- A Publish review and the Host commit that follows it are bound to one captured
+  source snapshot, not to "the Project folder" in general.
+- A capture records a discovery snapshot (file set, kind, portable path checks and
+  each file's device/inode/size/mtime/ctime/mode identity), hashes every
+  discovered file through a handle pinned to that identity, and then walks the
+  saved Project once more to compare identities.
+- Any addition, deletion, rename, in-place rewrite, Unity `.meta`-only change,
+  embedded package metadata change or Project root swap between discovery and the
+  end of the verification walk fails closed as `source_changed`. The candidate is
+  discarded and the user reviews again: capture never retries on its own and never
+  folds a newer save into the approved candidate.
+- A later saved edit is a new unreviewed state. Both an existing-Baseline resume
+  and the publishing Seed re-capture the source and compare the reviewed
+  fingerprint, so a save between review and commit blocks Host Ready instead of
+  publishing a candidate the user did not see.
+- Capture costs one discovery walk, one hashing pass and one identity comparison
+  walk. Verification must not re-read file bytes, must not loop, and must not
+  require freezing the Editor for the duration; a large saved project stays
+  linear rather than repeatedly rescanning until it looks quiet.
+- The Unity Host flow saves Assets and requires a clean Scene before the review,
+  so unsaved Editor state never enters a candidate implicitly. `Library`, `Temp`,
+  `Logs`, build outputs and other generated directories stay outside the
+  snapshot. A Save or import that lands during a capture is drift like any other
+  and requires a re-review.
+- The M5 checkpoint preview re-verifies the published Baseline pin, launch
+  settings digest and Project descriptor before and after its scan. A preview
+  describes changes and never writes a candidate.
+
+The `host-source-capture` entry in [scripts/feature-contracts.json](../scripts/feature-contracts.json)
+maps these rules to their current regressions, including
+[manifest-capture-boundary.test.mjs](../project-peer/test/manifest-capture-boundary.test.mjs).
+
 ### Security and secrets
 
 - Fail-closed checks must not be weakened only to make a workflow succeed.
 - Credentials, access codes, tokens, private keys, and private machine-local data must not enter public logs, invites, artifacts, or diagnostics.
 - Untrusted network/project input must be bounded and validated before use.
+- The opt-in local pre-push hook may narrow a scan to the commits a push newly introduces, but only when it can prove that range. It must never exclude local-only refs, must widen to the pushed tip's full history when the range is unprovable, must state what it skipped, and must leave the independent full-history CI scan in place. See `.githooks/README.md`.
 
 ### Release identity
 

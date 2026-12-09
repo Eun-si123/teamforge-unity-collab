@@ -627,6 +627,20 @@ test('homepage navigation exposes the same theme control as the reading pages', 
   assert.match(read('site/locale-picker.js'), /\.locale-picker-search:focus \{ border-color: var\(--accent\); outline: 2px solid var\(--accent\); outline-offset: -2px; \}/u);
 });
 
+test('language search placeholder uses readable quiet text in both shared themes', () => {
+  const css=read('site/site-theme.css');
+  assert.match(css, /\.locale-picker-search::placeholder\s*\{\s*color:var\(--quiet\);\s*opacity:1\s*\}/u);
+  const luminance=hex=>hex.match(/../g).map(x=>parseInt(x,16)/255)
+    .map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+    .reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
+  for (const selector of [/:root \{([^}]+)\}/u, /:root\[data-theme="light"\] \{([^}]+)\}/u]) {
+    const palette=css.match(selector)[1];
+    const bg=luminance(palette.match(/--bg:#([a-f0-9]{6})/u)[1]);
+    const quiet=luminance(palette.match(/--quiet:#([a-f0-9]{6})/u)[1]);
+    assert.ok((Math.max(bg,quiet)+.05)/(Math.min(bg,quiet)+.05)>=4.5, String(selector));
+  }
+});
+
 test('hero has balanced div tags and readable light quiet text', () => {
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8').split('<header id="top"')[1].split('</header>')[0];
   let depth=0;
