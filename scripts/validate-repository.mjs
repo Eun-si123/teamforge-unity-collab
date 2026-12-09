@@ -781,6 +781,12 @@ assert.match(unityGuestHandoff,
 assert.match(unityConnectionSettings,
   /\[NonSerialized\][\s\S]*_guestTransientAuthenticationToken[\s\S]*EffectiveAuthenticationToken[\s\S]*ClearGuestTransientAuthenticationToken/u,
   "Guest authentication must use a nonserialized transient credential seam with an explicit clear path.");
+assert.match(unityConnectionSettings,
+  /RetireTransientGuestCredentialsOnSessionStop\(\)[\s\S]*_testLabGuestOverrideActive \|\| HasGuestTransientAuthenticationToken[\s\S]*ClearGuestTransientAuthenticationToken\(\)[\s\S]*return retired/u,
+  "A session end must retire both memory-only Guest credential paths, not only the Test Lab override.");
+assert.match(unityConnectionSettings,
+  /CanResumeAfterAssemblyReload\(bool connectionDesired, bool autoReconnect\)[\s\S]*!_testLabGuestOverrideActive && !HasGuestTransientAuthenticationToken/u,
+  "A memory-only Guest code must not be advertised as resumable across an Assembly Reload.");
 assert.match(launcherCoreTests, /TryGetProperty\("authenticationToken", out _\)/u,
   "Launcher regression coverage must prove the refreshed handoff does not serialize the access code.");
 assert.match(launcherUnityPolicy,
@@ -1423,6 +1429,20 @@ assert(
 );
 assert.match(unityConnectionService, /AssemblyReloadEvents\.beforeAssemblyReload \+= BeforeAssemblyReload/);
 assert.match(unityConnectionService, /EditorApplication\.delayCall \+= ResumeAfterAssemblyReload/);
+assert.match(
+  unityConnectionService,
+  /public static void Disconnect\(\)[\s\S]{0,2500}?TeamForgeConnectionSettings\.RetireTransientGuestCredentialsOnSessionStop\(\)/u,
+  "Disconnect must retire the one-session Guest code at the credential owner, not only a Test Lab override.",
+);
+assert(
+  !/ClearTestLabGuestAuthenticationOverride/u.test(unityConnectionService),
+  "Disconnect must not clear only the Test Lab override while an ordinary transient Guest code survives.",
+);
+assert.match(
+  unityConnectionService,
+  /(?:if \(_connectionDesired && allowReconnect[\s\S]*?else\s*\{)[\s\S]{0,400}?TeamForgeConnectionSettings\.RetireTransientGuestCredentialsOnSessionStop\(\)/u,
+  "A connection stop that will not be retried must retire the transient Guest code; a scheduled same-target reconnect must keep it.",
+);
 assert.match(unityConnectionCompositionTests, /LegacyServerStrategyProducesExactlyOneConfiguredAttempt/);
 assert.match(unityConnectionCompositionTests, /WebSocketTransportFactoryCreatesTheConfiguredExistingAdapter/);
 assert.match(unityConnectionCompositionTests, /RealtimeTransportConnectContractIsAttemptConfiguredAndTextFocused/);
