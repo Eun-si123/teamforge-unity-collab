@@ -1,6 +1,7 @@
 import path from "node:path";
 import {
   LEGACY_SERVER_CONNECTION_DEFAULTS,
+  MAX_INBOUND_MESSAGE_BYTES,
   UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
   legacyServerProfile,
 } from "./policy-profile.mjs";
@@ -25,6 +26,20 @@ function parseInteger(name, rawValue, fallback, minimum, maximum, maximumHint) {
     throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`);
   }
 
+  // Preserve accepted exact decimal, exponent and radix spellings, but
+  // reject fractional text that Number rounded to an in-range integer.
+  const decimal = typeof rawValue === "string"
+    ? /^[+-]?([0-9]*)(?:\.([0-9]*))?(?:e([+-]?[0-9]+))?$/iu.exec(rawValue.trim())
+    : null;
+  if (decimal) {
+    const digits = decimal[1] + (decimal[2] ?? "");
+    let significantLength = digits.length;
+    while (significantLength > 0 && digits[significantLength - 1] === "0") significantLength -= 1;
+    const integerLength = decimal[1].length + Number(decimal[3] ?? "0");
+    if (significantLength > 0 && significantLength > integerLength) {
+      throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`);
+    }
+  }
   return value;
 }
 
@@ -58,16 +73,27 @@ export function normalizeHttpPath(value, fallback) {
 }
 
 export function profileFromEnv(env = process.env) {
+  const maximumMessageBytes = parseEditorMessageBudget(
+    "TEAMFORGE_MAX_MESSAGE_BYTES",
+    env.TEAMFORGE_MAX_MESSAGE_BYTES,
+    DEFAULTS.maxMessageBytes,
+    1_024,
+  );
   return legacyServerProfile({
     host: (env.TEAMFORGE_HOST ?? DEFAULTS.host).trim() || DEFAULTS.host,
     port: parseInteger("TEAMFORGE_PORT", env.TEAMFORGE_PORT, DEFAULTS.port, 0, 65_535),
     wsPath: normalizeHttpPath(env.TEAMFORGE_WS_PATH, DEFAULTS.wsPath),
     healthPath: normalizeHttpPath(env.TEAMFORGE_HEALTH_PATH, DEFAULTS.healthPath),
-    maxMessageBytes: parseEditorMessageBudget(
-      "TEAMFORGE_MAX_MESSAGE_BYTES",
-      env.TEAMFORGE_MAX_MESSAGE_BYTES,
-      DEFAULTS.maxMessageBytes,
+    maxMessageBytes: maximumMessageBytes,
+    // This budget bounds messages Clients send to the server, not messages an
+    // Editor receives, so it may exceed the Editor receive limit (#658). An
+    // unset value keeps the legacy behaviour of following maxMessageBytes.
+    maxInboundMessageBytes: parseInteger(
+      "TEAMFORGE_MAX_INBOUND_MESSAGE_BYTES",
+      env.TEAMFORGE_MAX_INBOUND_MESSAGE_BYTES,
+      maximumMessageBytes,
       1_024,
+      MAX_INBOUND_MESSAGE_BYTES,
     ),
     maxConnections: parseInteger(
       "TEAMFORGE_MAX_CONNECTIONS",
