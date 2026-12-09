@@ -876,6 +876,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(review, Is.Not.Null);
             CollectionAssert.AreEqual(new[] { "Assets/Added.unity" }, review.addedPreview);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"revision\":7", "\"revision\":8"), baseline), Is.Null);
+            var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
+            Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);

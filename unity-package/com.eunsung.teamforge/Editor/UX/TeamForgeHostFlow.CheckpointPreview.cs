@@ -207,8 +207,10 @@ namespace EunSung.TeamForge
         {
             previewState = TeamForgeCheckpointPreviewState.Failed;
             if (expected == null || string.IsNullOrWhiteSpace(json) || Encoding.UTF8.GetByteCount(json) > CheckpointReplyBytes) return null;
-            CheckpointReply result;
-            try { result = JsonUtility.FromJson<CheckpointReply>(json); }
+            // FromJson may materialize missing nested serializable classes.
+            // Overwrite a fresh envelope so fields absent on the wire stay null.
+            var result = new CheckpointReply();
+            try { JsonUtility.FromJsonOverwrite(json, result); }
             catch (ArgumentException) { return null; }
             // Only the runtime's two actionable codes select local guidance.
             // Never display its message or trust a mixed success/failure reply.
