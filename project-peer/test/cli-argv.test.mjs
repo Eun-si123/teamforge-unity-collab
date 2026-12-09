@@ -8,12 +8,13 @@ import { cleanup, temporaryRoot } from "./helpers.mjs";
 
 const entrypoint = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 
-async function runCli(args, verify) {
+async function runCli(args, verify, { launchSettings = false } = {}) {
   const root = await temporaryRoot();
   try {
     const managed = path.join(root, "managed");
     await mkdir(managed);
-    const result = spawnSync(process.execPath, [entrypoint, ...args, "--managed-root", managed], {
+    const managedArgs = launchSettings ? [] : ["--managed-root", managed];
+    const result = spawnSync(process.execPath, [entrypoint, ...args, ...managedArgs], {
       cwd: root, encoding: "utf8", timeout: 10_000,
     });
     assert.ifError(result.error);
@@ -63,4 +64,35 @@ test("extra positional words are rejected before running known Peer commands", a
       assert.match(stderr, /^invalid_cli_argument: Unexpected positional argument\./u);
     });
   }
+});
+
+test("unexpected positional words stop transfer commands before settings and identity writes", async (t) => {
+  for (const command of ["publish", "seed", "repair-source-descriptor", "sync"]) {
+    await t.test(command, async () => {
+      const launchSettings = command !== "sync";
+      const options = launchSettings ? ["--launch-settings", "no-such-settings.json"] : [];
+      await runCli([command, ...options, "typo"], ({ status, stdout, stderr }) => {
+        assert.equal(status, 1);
+        assert.equal(stdout, "");
+        assert.match(stderr, /^invalid_cli_argument: Unexpected positional argument\./u);
+      }, { launchSettings });
+    });
+  }
+});
+
+test("positional validation preserves nested syntax, help, and unknown command errors", async () => {
+  await runCli(["invite", "import"], ({ status, stderr }) => {
+    assert.equal(status, 1);
+    assert.match(stderr, /^missing_cli_option: /u);
+  });
+  await runCli(["publish", "typo", "--help"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /^TeamForge Project Peer /u);
+    assert.equal(stderr, "");
+  });
+  await runCli(["not-a-command", "extra"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /^invalid_command: Unknown command 'not-a-command'\./u);
+  });
 });
