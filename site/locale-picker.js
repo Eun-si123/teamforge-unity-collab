@@ -320,7 +320,7 @@ function enhanceMenu(details, registry) {
 
   search.addEventListener('input', applyFilter);
   search.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
       details.open = false;
       details.querySelector('summary')?.focus();
