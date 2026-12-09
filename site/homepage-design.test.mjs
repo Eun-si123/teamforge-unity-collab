@@ -492,6 +492,46 @@ test('diagram render queue coalesces theme changes, keeps ids unique, and never 
   assert.equal(button.attributes['aria-busy'],undefined);
 });
 
+test('a failed theme refresh keeps the rendered diagram and tries again after a theme change', async () => {
+  const calls=[];
+  let failRefresh=true;
+  const mermaid={
+    initialize(config){this.theme=config.theme;},
+    async render(){
+      calls.push(this.theme);
+      if(failRefresh && this.theme==='neutral') throw Error('fixture refresh failed');
+      return {svg:`<svg data-theme="${this.theme}"></svg>`};
+    }
+  };
+  const page=await loadDiagramPage({sources:['flowchart LR\n A --> B'],mermaid});
+  const [button]=page.buttons,[result]=page.results,[details]=page.details;
+  button.focus();button.click();await tick();
+  assert.equal(result.innerHTML,'<svg data-theme="dark"></svg>');
+
+  const setTheme=async theme=>{
+    page.document.documentElement.dataset.theme=theme;page.fire();await tick();
+  };
+  await setTheme('light');
+  assert.deepEqual(calls,['dark','neutral']);
+  assert.equal(result.innerHTML,'<svg data-theme="dark"></svg>');
+  assert.equal(result.tabIndex,0);
+  assert.equal(page.document.activeElement,result);
+  assert.equal(button.hidden,true);
+  assert.equal(button.attributes['aria-busy'],undefined);
+  assert.equal(page.status.textContent,'');
+  assert.ok(details.children.includes(page.pres[0].pre));
+
+  await setTheme('light');
+  assert.equal(calls.length,2,'the same failed theme must not loop');
+  await setTheme('dark');
+  assert.equal(calls.length,2,'the existing diagram is already dark');
+  failRefresh=false;
+  await setTheme('light');
+  assert.deepEqual(calls,['dark','neutral','neutral']);
+  assert.equal(result.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(page.document.activeElement,result);
+});
+
 test('several diagrams label themselves, render independently, and keep their own source fallback', async () => {
   let calls=[];
   const mermaid={
@@ -616,4 +656,37 @@ test('hero has balanced div tags and readable light quiet text', () => {
   for(const bg of ['f1f3f5','e7ebee','fafbfc','eceff2','e1e6ea']) {
     assert.ok((luminance(bg)+.05)/(luminance(quiet)+.05)>=4.5,bg);
   }
+});
+
+test('a failed repaint does not hold back the next diagram or move keyboard focus', async () => {
+  const attempts=[];
+  let failFirst=true;
+  const mermaid={
+    initialize(config){this.theme=config.theme;},
+    async render(_id,source){
+      attempts.push([source,this.theme]);
+      if(failFirst && source==='First' && this.theme==='neutral') throw Error('fixture repaint failed');
+      return {svg:`<svg data-theme="${this.theme}"></svg>`};
+    }
+  };
+  const page=await loadDiagramPage({sources:['First','Second'],mermaid});
+  const [first,second]=page.results;
+  page.buttons[0].click();page.buttons[1].click();await tick();
+  first.focus();
+  const setTheme=async theme=>{
+    page.document.documentElement.dataset.theme=theme;page.fire();await tick();
+  };
+  await setTheme('light');
+  assert.equal(first.innerHTML,'<svg data-theme="dark"></svg>');
+  assert.equal(second.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(page.document.activeElement,first);
+  assert.ok(page.buttons.every(button=>!button.disabled && !('aria-busy' in button.attributes)));
+  await setTheme('light');
+  assert.deepEqual(attempts,[['First','dark'],['Second','dark'],['First','neutral'],['Second','neutral']]);
+  await setTheme('dark');
+  failFirst=false;
+  await setTheme('light');
+  assert.equal(first.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(second.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(page.document.activeElement,first);
 });
