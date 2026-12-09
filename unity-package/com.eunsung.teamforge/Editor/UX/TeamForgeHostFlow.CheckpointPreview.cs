@@ -11,7 +11,7 @@ namespace EunSung.TeamForge
 {
     internal enum TeamForgeCheckpointPreviewState
     {
-        Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut,
+        Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged,
     }
 
     public static partial class TeamForgeHostFlow
@@ -33,6 +33,7 @@ namespace EunSung.TeamForge
             public string state;
             public BaselinePart baseline;
             public Review review;
+            public Failure failure;
         }
 
         private static CheckpointContext _checkpointContext;
@@ -90,9 +91,8 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                CheckpointPreviewResult = DecodeCheckpointPreview(json, context.Baseline);
-                CheckpointPreviewState = CheckpointPreviewResult == null
-                    ? TeamForgeCheckpointPreviewState.Failed : TeamForgeCheckpointPreviewState.Ready;
+                CheckpointPreviewResult = DecodeCheckpointPreview(json, context.Baseline, out var previewState);
+                CheckpointPreviewState = previewState;
             }
             catch (OperationCanceledException)
             {
@@ -199,15 +199,32 @@ namespace EunSung.TeamForge
             catch (System.ComponentModel.Win32Exception) { }
         }
 
-        internal static Review DecodeCheckpointPreview(string json, BaselinePart expected)
+        internal static Review DecodeCheckpointPreview(string json, BaselinePart expected) =>
+            DecodeCheckpointPreview(json, expected, out _);
+
+        internal static Review DecodeCheckpointPreview(string json, BaselinePart expected,
+            out TeamForgeCheckpointPreviewState previewState)
         {
+            previewState = TeamForgeCheckpointPreviewState.Failed;
             if (expected == null || string.IsNullOrWhiteSpace(json) || Encoding.UTF8.GetByteCount(json) > CheckpointReplyBytes) return null;
             CheckpointReply result;
             try { result = JsonUtility.FromJson<CheckpointReply>(json); }
             catch (ArgumentException) { return null; }
+            // Only the runtime's two actionable codes select local guidance.
+            // Never display its message or trust a mixed success/failure reply.
+            if (result?.state == "needs_action" && result.baseline == null && result.review == null)
+            {
+                previewState = result.failure?.rawCode switch
+                {
+                    "source_changed" => TeamForgeCheckpointPreviewState.SourceChanged,
+                    "host_preview_baseline_changed" => TeamForgeCheckpointPreviewState.BaselineChanged,
+                    _ => TeamForgeCheckpointPreviewState.Failed,
+                };
+                return null;
+            }
             var baseline = result?.baseline;
             var review = result?.review;
-            if (result?.state != "preview_ready" || baseline == null || review == null ||
+            if (result?.state != "preview_ready" || result.failure != null || baseline == null || review == null ||
                 baseline.revision != expected.revision || baseline.projectUuid != expected.projectUuid ||
                 baseline.manifestHash != expected.manifestHash || baseline.descriptorHash != expected.descriptorHash ||
                 review.firstPublish || review.added < 0 || review.changed < 0 || review.deleted < 0 || review.unchanged < 0 ||
@@ -217,6 +234,7 @@ namespace EunSung.TeamForge
                 !ValidCheckpointPaths(review.addedPreview, review.added, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.changedPreview, review.changed, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.deletedPreview, review.deleted, review.previewTruncated)) return null;
+            previewState = TeamForgeCheckpointPreviewState.Ready;
             return review;
         }
 
