@@ -384,6 +384,21 @@ function enhanceMenu(details, registry) {
   });
 }
 
+// A slow registry response must not replace the static links while someone
+// is using them. Enhance on the first real close, before the next open.
+export function whenLocaleMenuClosed(menu, enhance) {
+  if (!menu.open) {
+    enhance();
+    return;
+  }
+  const afterToggle = () => {
+    if (menu.open) return;
+    menu.removeEventListener('toggle', afterToggle);
+    enhance();
+  };
+  menu.addEventListener('toggle', afterToggle);
+}
+
 async function initializeLocalePicker() {
   const menus = [...document.querySelectorAll('.locale-menu')];
   if (!menus.length) return;
@@ -395,7 +410,7 @@ async function initializeLocalePicker() {
       throw new Error('unsupported locale registry schema');
     }
     injectStyles();
-    menus.forEach((menu) => enhanceMenu(menu, registry));
+    menus.forEach((menu) => whenLocaleMenuClosed(menu, () => enhanceMenu(menu, registry)));
   } catch (error) {
     // The server-rendered locale links remain usable when enhancement fails.
     console.warn('[TeamForge locale picker] Enhancement unavailable; using static language menu.', error);

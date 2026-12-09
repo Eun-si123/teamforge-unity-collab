@@ -10,6 +10,7 @@ import { hostname, networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { cleanFieldGuestHead } from "./field-guest-source.mjs";
 import { ChunkStore } from "../project-peer/src/content-store.mjs";
 import { createDescriptor } from "../project-peer/src/descriptor.mjs";
 import { DirectTransferClient } from "../project-peer/src/direct-transfer-client.mjs";
@@ -75,9 +76,10 @@ async function readFrame() {
   }
   try { return JSON.parse(input); } catch { reject("invalid_field_frame"); }
 }
-async function guestRun(frame) {
-  if (process.platform !== "win32") reject("windows_guest_required");
-  if (!frame || frame.version !== 1 || frame.head !== gitHead() ||
+export async function guestRun(frame, { platform = process.platform, sourceRoot = root } = {}) {
+  if (platform !== "win32") reject("windows_guest_required");
+  const head = cleanFieldGuestHead(sourceRoot);
+  if (!frame || frame.version !== 1 || frame.head !== head ||
       !frame.hostName || frame.hostName.toLowerCase() === hostname().toLowerCase() ||
       typeof frame.token !== "string" || frame.token.length < 32) reject("field_peer_identity_mismatch");
   const dir = await mkdtemp(path.join(tmpdir(),"tf-guest-"));
@@ -109,7 +111,8 @@ async function guestRun(frame) {
     });
     assert.equal(replay.transferredBytes,0);
     assert.equal(replay.resumedBytes,initial.totalBytes);
-    return {ok:true,head:gitHead(),hostName:frame.hostName,guestName:hostname(),
+    if (cleanFieldGuestHead(sourceRoot) !== head) reject("guest_source_changed");
+    return {ok:true,head,hostName:frame.hostName,guestName:hostname(),
       transferredBytes:initial.transferredBytes,verifiedChunks:chunks.length,
       resumedBytes:replay.resumedBytes,elapsedMs};
   } finally {await rm(dir,{recursive:true,force:true});}

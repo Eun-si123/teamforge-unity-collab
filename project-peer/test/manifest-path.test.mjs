@@ -650,3 +650,35 @@ test("publication rejects a file and directory with the same Windows name (#674)
     assert.equal(writes, 0);
   } finally { await cleanup(root); }
 });
+
+test("embedded package totals isolate siblings with the same name prefix", async () => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project);
+    for (const [suffix, data] of [["", "small"], ["-extra", "longer"]]) {
+      const name = "com.example.prefix" + suffix;
+      const packageRoot = path.join(project, "Packages", name);
+      await mkdir(path.join(packageRoot, "nested"), { recursive: true });
+      await writeFile(path.join(packageRoot, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+      await writeFile(path.join(packageRoot, "nested", "package.json"), data);
+      await writeFile(path.join(project, "Packages", name + ".meta"), "fileFormatVersion: 2\n");
+    }
+    const result = await buildManifest({
+      projectRoot: project,
+      projectUuid: "01936cf0-672a-7123-8123-0123456789ab",
+      baselineRevision: 1,
+      store: new ChunkStore(path.join(root, "store")),
+    });
+    assert.deepEqual(result.embeddedPackages.map(item => item.name), ["com.example.prefix", "com.example.prefix-extra"]);
+    for (const pkg of result.embeddedPackages) {
+      const expected = result.manifest.files.filter(file => file.path.startsWith(pkg.path + "/"));
+      assert.equal(pkg.fileCount, 2);
+      assert.equal(pkg.totalBytes, expected.reduce((sum, file) => sum + file.size, 0));
+      assert.equal(pkg.totalChunks, 2);
+    }
+    assert.equal(calculateManifestHash(result.manifest), result.manifestHash);
+  } finally {
+    await cleanup(root);
+  }
+});

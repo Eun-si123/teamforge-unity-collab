@@ -3,6 +3,33 @@ import unittest
 from doc_markdown import render_markdown
 
 class DocumentRendering(unittest.TestCase):
+    def test_status_keeps_the_four_e2e_jobs_under_their_unity_run(self):
+        from pathlib import Path
+        source = Path(__file__).resolve().parent.parent / "docs/STATUS.md"
+        result = render_markdown(source.read_text(encoding="utf-8"), "docs/STATUS.md")
+        self.assertIn(
+            "<li>Unity Tests run #73 — <strong>PASS</strong>\n<ul>\n"
+            "<li>Unity Lock Contention E2E</li>\n"
+            "<li>Unity Realtime Authority E2E</li>\n"
+            "<li>Realtime Authority Chaos E2E</li>\n"
+            "<li>Project Transfer Resume E2E</li>\n</ul>\n</li>\n"
+            "<li>Earlier local Unity Test Runner:",
+            result,
+        )
+
+    def test_mixed_nested_list_preserves_parent_and_following_paragraph(self):
+        result = render_markdown(
+            "1. Outer\n   - First child\n     1. Grandchild\n"
+            "   - Last child\n2. Sibling\n\nAfter the list.", "docs/example.md"
+        )
+        self.assertEqual(
+            result,
+            "<ol>\n<li>Outer\n<ul>\n<li>First child\n<ol>\n"
+            "<li>Grandchild</li>\n</ol>\n</li>\n"
+            "<li>Last child</li>\n</ul>\n</li>\n"
+            "<li>Sibling</li>\n</ol>\n<p>After the list.</p>",
+        )
+
     def test_code_inside_link_keeps_text_and_code_semantics(self):
         result = render_markdown('[`release-contract.json`](../release-contract.json)', 'docs/architecture.md')
         self.assertIn('<code>release-contract.json</code></a>', result)

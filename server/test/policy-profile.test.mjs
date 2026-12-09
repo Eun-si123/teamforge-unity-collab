@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { configFromEnv, DEFAULTS, normalizeHttpPath, profileFromEnv } from "../src/config.mjs";
 import { LegacyPhase4Compatible, PROFILE_NAME } from "../src/policy-profile.mjs";
@@ -42,6 +45,64 @@ test("whitespace-only port configuration fails instead of selecting an ephemeral
   );
   assert.equal(configFromEnv({ TEAMFORGE_PORT: "0" }).port, 0, "explicit port 0 remains supported");
   assert.equal(configFromEnv({ TEAMFORGE_PORT: " 5099 " }).port, 5099);
+});
+
+test("server numeric settings reject fractions rounded to otherwise valid integers", () => {
+  for (const [setting, text] of [
+    ["TEAMFORGE_PORT", "1e-400"],
+    ["TEAMFORGE_PORT", "5099.0000000000001"],
+    ["TEAMFORGE_MAX_MESSAGE_BYTES", "1048576.0000000000000001"],
+  ]) {
+    assert.throws(() => configFromEnv({ [setting]: text }), new RegExp(setting + " must be an integer"), text);
+  }
+  for (const [text, expected] of [
+    ["0", 0], ["0e-400", 0], ["5000.000", 5000], ["5.099e3", 5099], ["0x13eb", 5099],
+  ]) {
+    assert.equal(configFromEnv({ TEAMFORGE_PORT: text }).port, expected, text);
+  }
+});
+
+test("standalone Server permits exact zero but refuses fractional underflow before listening", { timeout: 15_000 }, async () => {
+  const executable = fileURLToPath(new URL("../src/index.mjs", import.meta.url));
+  for (const setting of ["1e-400", "0e-400"]) {
+    const env = { TEAMFORGE_HOST: "127.0.0.1", TEAMFORGE_PORT: setting };
+    if (process.platform === "win32" && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const child = spawn(process.execPath, [executable], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const closed = once(child, "close");
+    let stdout = "", stderr = "", timeout;
+    const ready = new Promise((resolve) => {
+      child.stdout.setEncoding("utf8").on("data", (data) => {
+        stdout += data;
+        const url = /^Health: (http:\/\/127\.0\.0\.1:[0-9]+\/health)\r?$/m.exec(stdout)?.[1];
+        if (url) resolve({ url });
+      });
+    });
+    child.stderr.setEncoding("utf8").on("data", (data) => { stderr += data; });
+    try {
+      const outcome = await Promise.race([
+        ready,
+        closed.then(([code, signal]) => ({ code, signal })),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Server fixture did not listen or exit in time.")), 5000);
+        }),
+      ]);
+      if (setting === "1e-400") {
+        assert.deepEqual(outcome, { code: 1, signal: null });
+        assert.match(stderr, /TEAMFORGE_PORT must be an integer/);
+        assert.doesNotMatch(stdout, /Health:/);
+      } else {
+        assert.ok(outcome.url, stderr);
+        assert.notEqual(new URL(outcome.url).port, "0");
+        const response = await fetch(outcome.url, { signal: AbortSignal.timeout(2000) });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).status, "ok");
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed.catch(() => {});
+    }
+  }
 });
 
 test("server endpoint configuration rejects paths rewritten by its request router", () => {
