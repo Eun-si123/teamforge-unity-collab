@@ -52,7 +52,7 @@ import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs
 import { requireSha256 } from "./hash.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { withProjectIdentityLock } from "./project-identity-lock.mjs";
-import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
+import { classifyUnityProjectVersion, parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import {
   LEGACY_CONNECTION_DEFAULTS,
   LEGACY_TRANSFER_DEFAULTS,
@@ -189,7 +189,7 @@ async function readUnityVersion(projectRoot) {
   } finally {
     await handle.close();
   }
-  const version = source.match(/^m_EditorVersion:\s*([^\s]+)$/m)?.[1];
+  const version = parseUnityProjectVersionMarker(source);
   if (!classifyUnityProjectVersion(version)) {
     fail("unsupported_unity_version", "Project must record a stable Unity 6000.3 or experimental 6000.6 Editor version.");
   }

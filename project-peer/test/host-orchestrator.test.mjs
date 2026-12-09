@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
 import { TeamForgeHostOrchestrator, ownedCoordinatorControlAddress, resolveCoordinatorEndpoint } from "../src/host-orchestrator.mjs";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
@@ -919,6 +920,77 @@ test("Host commit reports current non-secret stage without changing underlying s
     assert.equal(orchestrator.ready, null);
     assert(!JSON.stringify(second).includes("TEAMFORGE_AUTH_TOKEN"));
   } finally {
+    await cleanup(root);
+  }
+});
+
+test("#223 Host reports the real port conflict and retries without stale failure or ownership", { timeout: 30_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-port-retry-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const foreign = createHttpServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.end("Unrelated fixture listener");
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const initial = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(initial.state, "awaiting_publish_confirmation");
+    const missingRealtime = await orchestrator.commitHost({
+      planId: initial.planId,
+      reviewFingerprint: initial.reviewFingerprint,
+      confirmation: "PUBLISH",
+      requireRealtimeBootstrap: true,
+    });
+    assert.equal(missingRealtime.failure.rawCode, "realtime_session_missing");
+    assert.equal(missingRealtime.failure.stage, "validate_approved_review");
+    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(plan.state, "awaiting_publish_confirmation");
+    // The port becomes occupied after review; a plan is not a reservation.
+    await new Promise((resolve, reject) => {
+      foreign.once("error", reject);
+      foreign.listen(fixture.serverPort, "127.0.0.1", resolve);
+    });
+    const preferredSeedPort = await unusedPort();
+    const commit = (candidate) => orchestrator.commitHost({
+      planId: candidate.planId,
+      reviewFingerprint: candidate.reviewFingerprint,
+      confirmation: "PUBLISH",
+      preferredSeedPort,
+    });
+    const result = await commit(plan);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.rawCode, "port_conflict");
+    assert.equal(result.failure.stage, "start_coordinator");
+    assert.notEqual(result.operationId, missingRealtime.operationId);
+    assert.notEqual(result.failure.message, missingRealtime.failure.message);
+    assert.equal(orchestrator.coordinatorHandle, null);
+    assert.equal(orchestrator.seedHandle, null);
+    assert.equal(orchestrator.ready, null);
+    assert.equal(orchestrator.lifecycle.records.size, 0);
+    const descriptor = path.join(fixture.projectRoot, "ProjectSettings", "TeamForgeProject.json");
+    assert.equal(JSON.parse(await readFile(descriptor, "utf8")).baselineRevision, 0);
+    assert.equal((await commit(plan)).failure.rawCode, "publish_cancelled");
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const response = await fetch(`http://127.0.0.1:${fixture.serverPort}/health`);
+    assert.equal(await response.text(), "Unrelated fixture listener");
+    await new Promise((resolve, reject) =>
+      foreign.close((error) => error ? reject(error) : resolve()));
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, plan.planId);
+    const ready = await commit(retry);
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    assert.notEqual(ready.operationId, result.operationId);
+    assert.equal(ready.failure, undefined);
+    assert.equal(ready.baseline.revision, 1);
+    assert.equal((await orchestrator.health()).state, "host_ready");
+    const stopped = await orchestrator.stop();
+    assert.equal(stopped.state, "idle");
+    assert.equal(stopped.stopped.filter((item) => item.stopped).length, 2);
+  } finally {
+    if (foreign.listening) await new Promise((resolve) => foreign.close(resolve));
+    await orchestrator.stop().catch(() => {});
     await cleanup(root);
   }
 });
