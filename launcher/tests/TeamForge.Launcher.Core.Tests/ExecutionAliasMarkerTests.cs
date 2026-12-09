@@ -175,17 +175,33 @@ internal static class ExecutionAliasMarkerTests
             Require(withCacheHint.CacheRoot == Path.Combine(unusedAliasRoot, "cache"),
                 "An ordinary canonical result no longer retains the configured cache hint.");
 
-            foreach (var prepared in new[]
-            {
-                await UnityPathStrategy.PrepareAsync(received, relativeAliasRoot),
-                await UnityPathStrategy.PrepareAsync(reopened, Path.GetPathRoot(root)),
-            })
+            var newActive = await UnityPathStrategy.PrepareAsync(received, relativeAliasRoot);
+            var existingActive = await UnityPathStrategy.PrepareAsync(reopened, Path.GetPathRoot(root));
+            foreach (var prepared in new[] { newActive, existingActive })
             {
                 Require(prepared.Strategy == PathStrategy.Canonical && prepared.UnityVisiblePath == active &&
                     prepared.Alias is null && prepared.CacheRoot.Length == 0,
                     "An unused invalid alias must not prevent a normal canonical launch or set a cache override.");
                 prepared.VerifyImmediatelyBeforeLaunch();
             }
+            var editor = new VerifiedUnityEditor(Path.Combine(root, "Unity.exe"), version);
+            var launchingReceived = UnityLaunchPolicy.CreateUnityOpenStartInfo(editor, received, preparedPath: newActive);
+            var launchingExisting = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, reopened, existingActive);
+            var launchingWithCacheHint = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, reopened, withCacheHint);
+            foreach (var info in new[] { launchingReceived, launchingExisting, launchingWithCacheHint })
+            {
+                Require(info.ArgumentList.SequenceEqual(new[] { "-projectPath", active }),
+                    "Canonical startup must use the verified Active path.");
+                foreach (var variable in new[] { "UPM_CACHE_ROOT", "UPM_NPM_CACHE_PATH", "UPM_GIT_LFS_CACHE_PATH" })
+                {
+                    info.Environment.TryGetValue(variable, out var value);
+                    Require(value == Environment.GetEnvironmentVariable(variable),
+                        "Canonical startup must leave inherited Unity cache locations unchanged.");
+                }
+            }
+            Require(launchingReceived.Environment["TEAMFORGE_GUEST_HANDOFF_PATH"] == received.HandoffPath &&
+                !launchingExisting.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
+                "Only first launch forwards the prepared Guest handoff.");
             Require(!Directory.Exists(unusedAliasRoot), "Canonical preparation created an unused cache root.");
 
             var longPath = Directory.CreateDirectory(Path.Combine(root, new string('d', 112))).FullName;
