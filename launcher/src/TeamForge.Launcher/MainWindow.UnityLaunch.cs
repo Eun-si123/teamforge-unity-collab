@@ -218,7 +218,7 @@ public partial class MainWindow
             if (editor is null && IsCurrentUnityOperation(operation)) ShowMissingUnityEditor(version);
             return editor;
         }
-        catch (Exception exception) when (exception is TimeoutException or InvalidDataException)
+        catch (Exception exception) when (exception is TimeoutException or InvalidDataException or Win32Exception or UnauthorizedAccessException)
         {
             if (!IsCurrentUnityOperation(operation)) return null;
             // No launch preparation has begun; preserve the verified project

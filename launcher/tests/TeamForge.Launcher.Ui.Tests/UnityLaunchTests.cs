@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -126,7 +127,13 @@ internal static class UnityLaunchTests
 
     public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
     {
-        foreach (var failure in new Exception[] { new TimeoutException("public slow probe"), new InvalidDataException("public mismatched probe") })
+        foreach (var failure in new Exception[]
+        {
+            new TimeoutException("public slow probe"),
+            new InvalidDataException("public mismatched probe"),
+            new Win32Exception(5, "public OS Editor probe start refusal"),
+            new UnauthorizedAccessException("public Editor path access refusal"),
+        })
         {
             using var f = new Fixture(pump);
             f.FindEditor = (_, _) => Task.FromException<VerifiedUnityEditor?>(failure);
@@ -428,7 +435,13 @@ internal static class UnityLaunchTests
 
     public static void AutomaticProbeFailureKeepsExistingActive(Action pump)
     {
-        foreach (var failure in new Exception[] { new TimeoutException("public slow probe"), new InvalidDataException("public mismatched probe") })
+        foreach (var failure in new Exception[]
+        {
+            new TimeoutException("public slow probe"),
+            new InvalidDataException("public mismatched probe"),
+            new Win32Exception(5, "public OS Editor probe start refusal"),
+            new UnauthorizedAccessException("public Editor path access refusal"),
+        })
         {
             using var f = new Fixture(pump);
             Set(f.Window, "_readyProject", null);
