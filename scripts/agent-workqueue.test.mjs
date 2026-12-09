@@ -271,3 +271,47 @@ test("same-second release follows comment ID, not input order or another claiman
   // Multiple markers in one comment do not establish a later comment order.
   assert.equal(evaluateClaims([{...first,body:first.body+"\n"+release.body}],time).activeClaims.length,1);
 });
+
+test("focused workqueue check reads only its issue, all pull pages and its comments", async t => {
+  const calls = [];
+  const respond = (status, payload) => ({ ok: status === 200, status, json: async () => payload });
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    const endpoint = url.pathname.replace("/repos/example/repo/", "");
+    calls.push(endpoint + url.search);
+    if (endpoint === "pulls") {
+      if (url.searchParams.get("page") === "1") return respond(200, Array.from({ length: 100 },
+        (_, i) => ({ number: i + 100, state: "open", title: "Unrelated", body: "" })));
+      return respond(200, [{ number: 242, state: "open", title: "Fixes #42", body: "" }]);
+    }
+    if (endpoint === "issues/42") return respond(200, makeIssue(42, marker()));
+    if (endpoint === "issues/42/comments") return respond(200, []);
+    return respond(503, null); // An unrelated issue-list outage cannot block this read.
+  });
+  const result = await runCli(["check", "--repo", "example/repo", "--issue", "42"]);
+  assert.equal(result.check.result, "NOT_READY_OR_UNCERTAIN");
+  assert.deepEqual(result.check.activePRs.map(pr => pr.number), [242]);
+  assert.deepEqual(calls, [
+    "pulls?state=open&per_page=100&page=1",
+    "pulls?state=open&per_page=100&page=2",
+    "issues/42",
+    "issues/42/comments?per_page=100&page=1",
+  ]);
+  calls.length = 0;
+  await assert.rejects(runCli(["check", "--repo", "example/repo", "--issue", "0"]), /positive integer/);
+  assert.deepEqual(calls, []);
+});
+
+test("focused workqueue check refuses incomplete pull or claim pages", async t => {
+  let incomplete = "pulls";
+  t.mock.method(globalThis, "fetch", async input => {
+    const endpoint = new URL(input).pathname.replace("/repos/example/repo/", "");
+    assert.notEqual(endpoint, "issues", "focused check never requests the unrelated issue list");
+    if (endpoint === incomplete) return { ok: false, status: 503 };
+    return { ok: true, json: async () => endpoint === "issues/42" ? makeIssue(42, marker()) : [] };
+  });
+  const args = ["check", "--repo", "example/repo", "--issue", "42"];
+  await assert.rejects(runCli(args), /No claim can be inferred/);
+  incomplete = "issues/42/comments";
+  await assert.rejects(runCli(args), /No claim can be inferred/);
+});
