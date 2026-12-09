@@ -197,6 +197,31 @@ class UnityShellTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertNotIn("Unity EditMode results:", result.stdout)
 
+    def test_editor_must_be_an_absolute_executable_before_creating_artifacts(self):
+        not_executable = self.root / "not executable"
+        not_executable.write_text("# not an executable")
+        for path in (self.editor.name, "./" + self.editor.name, self.root / "missing Editor",
+                     not_executable, self.root):
+            with self.subTest(path=path):
+                # PATH deliberately contains the synthetic Editor. A bare name
+                # must not let the calling environment select the executable.
+                self.marker.unlink(missing_ok=True)
+                result = self.run_helper(PASSING_XML, extra_env={
+                    "UNITY_EDITOR": str(path),
+                    "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                })
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("absolute Unity", result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertFalse(self.results.parent.exists())
+
+    def test_absolute_symlink_to_executable_editor_still_runs(self):
+        link = self.root / "absolute Editor link"
+        link.symlink_to(self.editor)
+        result = self.run_helper(PASSING_XML, extra_env={"UNITY_EDITOR": str(link)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.result_file(result).read_text(), PASSING_XML)
+
     def test_python_is_required_before_editor_launch(self):
         result = self.run_helper(PASSING_XML, extra_env={"PATH": str(self.root / "missing-tools")})
         self.assert_rejected(result)

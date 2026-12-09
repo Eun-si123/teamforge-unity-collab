@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -z "${UNITY_EDITOR:-}" ]]; then
-  echo "Set UNITY_EDITOR to the absolute Unity 6000.3.x executable path." >&2
+if [[ "${UNITY_EDITOR:-}" != /* || ! -f "$UNITY_EDITOR" || ! -x "$UNITY_EDITOR" ]]; then
+  echo "Set UNITY_EDITOR to the absolute Unity 6000.3.x executable file path." >&2
   exit 2
 fi
 if ! command -v python3 >/dev/null 2>&1; then
