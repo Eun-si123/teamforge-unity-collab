@@ -40,6 +40,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("destination rejects UNC and device roots", TestDestinationAliasPolicyAsync),
     ("trust contract shows publisher mismatch", TestTrustContractAsync),
     ("project update review bounds signed revision metadata and safely presents changed files", TestProjectUpdateReviewAsync),
+    ("declining Publisher approval gives a safe recovery distinct from declining an update", TestDeclinedPublisherRecoveryAsync),
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
@@ -904,6 +905,32 @@ static Task TestReceiveProgressAsync()
     Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
     Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
     Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
+    return Task.CompletedTask;
+}
+
+static Task TestDeclinedPublisherRecoveryAsync()
+{
+    var firstReceive = RecoveryUx.Resolve("publisher_not_trusted", new DiagnosticContext());
+    Equal("Publisher approval declined", firstReceive.Title);
+    True(firstReceive.Message.Contains("Confirm it with the Host before approving", StringComparison.Ordinal));
+    True(firstReceive.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.Retry,
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+
+    var previous = new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    };
+    var declined = RecoveryUx.Resolve("publisher_not_trusted", previous);
+    True(declined.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(declined.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    var update = RecoveryUx.Resolve("project_update_declined", previous);
+    Equal("Project update declined", update.Title);
+    True(update.Actions.Contains(RecoveryActionKind.UseLatestProject));
     return Task.CompletedTask;
 }
 
