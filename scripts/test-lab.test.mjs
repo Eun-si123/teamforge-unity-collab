@@ -161,6 +161,34 @@ test("a Test Lab step log write failure stops the batch and leaves an honest sum
   assert.doesNotMatch(result.stderr, /Unhandled 'error'/u);
 });
 
+test("Test Lab retains completed evidence when only successful-log cleanup fails", () => {
+  const preload = `
+    import fs from "node:fs";
+    const remove = fs.rmSync;
+    fs.rmSync = function(file, ...options) {
+      if (String(file).endsWith("1-first.log"))
+        throw Object.assign(new Error("synthetic busy log"), {code:"EBUSY"});
+      return remove.call(this, file, ...options);
+    };
+  `;
+  const command = (id, text) => ({id, kind:"command", command:"node", args:["-e", `console.log(${JSON.stringify(text)})`]});
+  const result = executeFixture({
+    first: {description:"Completed log is temporarily busy", steps:[command("first", "completed evidence")]},
+    second: {description:"Remaining independent check", steps:[command("second", "next check")]},
+  }, "run", ["first", "second"], { preload });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.status, "passed");
+  const [first, second] = result.summary.steps;
+  assert.equal(first.status, "passed");
+  assert.equal(first.logCleanupError, "EBUSY");
+  assert.equal(first.logRetained, true);
+  assert.equal(first.logFile, "1-first.log");
+  assert.match(result.logs[0], /completed evidence/u);
+  assert.match(result.stderr, /could not remove an optional passed log \(EBUSY\)/u);
+  assert.equal(second.status, "passed");
+  assert.equal(second.logRetained, false);
+});
+
 test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
   const preload = `
     import fs from "node:fs";

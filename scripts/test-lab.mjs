@@ -456,9 +456,19 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   const endedAt = new Date();
   const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError &&
     !result.logWriteError && result.code === 0;
+  let logCleanupError = null;
+  let retainedAfterCleanupFailure = false;
   if (passed && !keepLogs) {
-    fs.rmSync(logPath, { force: true });
+    try {
+      fs.rmSync(logPath, { force: true });
+    } catch (error) {
+      logCleanupError = typeof error?.code === "string" && /^E[A-Z0-9_]{1,31}$/u.test(error.code)
+        ? error.code : "UNKNOWN";
+      retainedAfterCleanupFailure = fs.existsSync(logPath);
+      console.warn(`Test Lab could not remove an optional passed log (${logCleanupError}). Check the evidence folder.`);
+    }
   }
+  const logRetained = !result.logWriteError && (!passed || keepLogs || retainedAfterCleanupFailure);
 
   return {
     id: step.id,
@@ -476,8 +486,9 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
     endedAtUtc: endedAt.toISOString(),
     durationMs: endedAt.getTime() - startedAt.getTime(),
     ...(result.logWriteError ? { logWriteError: result.logWriteError } : {}),
-    logRetained: !result.logWriteError && (!passed || keepLogs),
-    logFile: !result.logWriteError && (!passed || keepLogs) ? path.basename(logPath) : null,
+    ...(logCleanupError ? { logCleanupError } : {}),
+    logRetained,
+    logFile: logRetained ? path.basename(logPath) : null,
     logTruncated: truncated,
   };
 }
