@@ -833,7 +833,15 @@ namespace EunSung.TeamForge
                         // Native built-in Cube/Sphere uses the same signed M3
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
-                        if (TryShareNativePrimitive(state, target, out _)) return;
+                        if (TryShareNativePrimitive(state, target, out var primitiveError)) return;
+                        // A recognized Cube/Sphere that could not be shared owes
+                        // the user the exact reason; the generic notice below is
+                        // for objects this build cannot represent at all.
+                        if (!string.IsNullOrEmpty(primitiveError))
+                        {
+                            ReportNativePrimitiveShareFailure(state, target, primitiveError);
+                            continue;
+                        }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "Transform only, not Mesh, Renderer, Collider or child Components. " +

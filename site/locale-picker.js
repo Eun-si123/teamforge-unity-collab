@@ -213,6 +213,33 @@ function captureStaticTargets(popover, locales) {
   return targets;
 }
 
+export function localeLinkWithSharedSection(href, hash, sharedSections, origin) {
+  if (!hash.startsWith('#') || !sharedSections.has(hash.slice(1))) return href;
+  const target = new URL(href);
+  if (target.origin !== origin || target.hash) return href;
+  target.hash = hash;
+  return target.href;
+}
+
+function preserveSharedSection(popover, staticTargets) {
+  // Only the rendered Docs Hub opts in. Its stable section IDs are shared by
+  // every locale. Other pages may have language-specific heading fragments.
+  const sharedSections = new Set((document.body.dataset.localeSharedSections || '').split(/\s+/u).filter(Boolean));
+  if (!sharedSections.size) return;
+  const links = [...popover.querySelectorAll('a[data-locale-code]')]
+    .flatMap((link) => {
+      const href = staticTargets.get(link.dataset.localeCode);
+      return href ? [[link, href]] : [];
+    });
+  const update = () => {
+    for (const [link, href] of links) {
+      link.href = localeLinkWithSharedSection(href, window.location.hash, sharedSections, window.location.origin);
+    }
+  };
+  update();
+  window.addEventListener('hashchange', update);
+}
+
 function buildOption(locale, activeCode, ui, staticTargets, searchLocales, { suggested = false } = {}) {
   const isActive = locale.code === activeCode;
   const node = document.createElement(isActive ? 'strong' : 'a');
@@ -303,6 +330,7 @@ function enhanceMenu(details, registry) {
   results.className = 'locale-picker-results';
   results.append(suggested, allHeading, list, empty);
   popover.replaceChildren(searchWrap, results);
+  preserveSharedSection(popover, staticTargets);
   details.dataset.localePickerEnhanced = 'true';
 
   const applyFilter = () => {
@@ -356,6 +384,21 @@ function enhanceMenu(details, registry) {
   });
 }
 
+// A slow registry response must not replace the static links while someone
+// is using them. Enhance on the first real close, before the next open.
+export function whenLocaleMenuClosed(menu, enhance) {
+  if (!menu.open) {
+    enhance();
+    return;
+  }
+  const afterToggle = () => {
+    if (menu.open) return;
+    menu.removeEventListener('toggle', afterToggle);
+    enhance();
+  };
+  menu.addEventListener('toggle', afterToggle);
+}
+
 async function initializeLocalePicker() {
   const menus = [...document.querySelectorAll('.locale-menu')];
   if (!menus.length) return;
@@ -367,7 +410,7 @@ async function initializeLocalePicker() {
       throw new Error('unsupported locale registry schema');
     }
     injectStyles();
-    menus.forEach((menu) => enhanceMenu(menu, registry));
+    menus.forEach((menu) => whenLocaleMenuClosed(menu, () => enhanceMenu(menu, registry)));
   } catch (error) {
     // The server-rendered locale links remain usable when enhancement fails.
     console.warn('[TeamForge locale picker] Enhancement unavailable; using static language menu.', error);
