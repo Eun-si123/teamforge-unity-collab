@@ -1752,40 +1752,39 @@ test("a current lock owner may submit a stale session base revision after handof
   }
 });
 
-test("connections that omit Hello release their capacity after the configured timeout", async () => {
+test("connections that omit Hello release their capacity after the configured timeout", async (t) => {
+  const helloTimeoutMilliseconds = 300;
+  // Keep the expiry clock fixed during real socket I/O. Slow runners may take
+  // longer than the Hello window to complete a second WebSocket upgrade.
+  t.mock.timers.enable({ apis: ["Date"] });
   const timeoutServer = createTeamForgeServer({
     host: "127.0.0.1",
     port: 0,
     maxConnections: 1,
-    // Keep the rejection check within the pending-Hello window even on loaded CI runners.
-    // The test verifies configured expiry, not a hard-coded 40ms deadline.
-    helloTimeoutMilliseconds: 300,
+    helloTimeoutMilliseconds,
     heartbeatIntervalMilliseconds: 1_000,
     heartbeatTimeoutMilliseconds: 2_000,
     logger: silentLogger,
   });
-  const timeoutEndpoint = await timeoutServer.start();
-  const url = `ws://127.0.0.1:${timeoutEndpoint.port}${timeoutEndpoint.wsPath}`;
-  const idle = await openWebSocket(url);
 
+  let idle;
   try {
+    const endpoint = await timeoutServer.start();
+    const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+    idle = await openWebSocket(url);
     assert.equal(timeoutServer.connectionCount, 1);
     assert.equal(await rejectedUpgradeStatus(url), 503);
-    // The idle socket may have closed while the rejected upgrade was in flight.
-    // Checking readyState avoids missing its one-shot close event.
-    if (idle.readyState !== WebSocket.CLOSED) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Hello timeout did not close the socket.")), 1_500);
-        idle.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
+
+    // Install the listener before advancing Date; the real server sweep and
+    // close callbacks still run on real timers.
+    const closed = once(idle, "close", { signal: AbortSignal.timeout(1_500) });
+    t.mock.timers.tick(helloTimeoutMilliseconds);
+    await closed;
+
     const replacement = await openWebSocket(url);
     await closeWebSocket(replacement);
   } finally {
-    if (idle.readyState !== WebSocket.CLOSED) {
+    if (idle && idle.readyState !== WebSocket.CLOSED) {
       idle.terminate();
     }
     await timeoutServer.stop();
