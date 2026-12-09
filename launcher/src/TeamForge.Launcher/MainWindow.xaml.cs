@@ -527,7 +527,12 @@ public partial class MainWindow : Window
                 if (wasCancelling && exception.Code == "guest_cancelled")
                 {
                     ClearFailure();
-                    _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
+                    _diagnosticContext = _diagnosticContext with
+                    {
+                        TransferState = "cancelled",
+                        StableErrorCode = "none",
+                        DetailedErrorMessage = string.Empty,
+                    };
                     StatusText.Text = "Receive cancelled. Verified progress is preserved for next time.";
                 }
                 else if (wasCancelling)

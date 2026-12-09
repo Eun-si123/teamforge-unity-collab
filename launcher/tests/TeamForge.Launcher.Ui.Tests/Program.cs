@@ -76,6 +76,7 @@ internal static class Program
             ("old receive controls cannot change a replacement workflow", () => ShutdownTests.ReplacedReceiveControls(Pump)),
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
             ("ordinary cancellation waits for the receive terminal result", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump)),
+            ("confirmed cancellation clears unconfirmed acknowledgement diagnostics", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump, false)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
             ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),

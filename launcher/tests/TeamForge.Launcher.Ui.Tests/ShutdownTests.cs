@@ -28,7 +28,7 @@ internal static class ShutdownTests
         var retryInspectionCount = 0;
         var retryStartCount = 0;
         var retryMode = args[4] is "retry-keep" or "retry-retire";
-        var normalCancel = args[4] == "normal-cancel-ack-first";
+        var normalCancel = args[4] is "normal-cancel-ack-first" or "normal-cancel-unconfirmed-first";
         string? normalCancelReceiveId = null;
         string? invalidTrustReceiveId = null;
         var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
@@ -119,7 +119,10 @@ internal static class ShutdownTests
                     if (normalCancelReceiveId is null) return 4;
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
-                        id, @event = "complete", result = new { accepted = true, state = "Cancelling" },
+                        id, @event = "complete",
+                        result = args[4] == "normal-cancel-ack-first"
+                            ? (object)new { accepted = true, state = "Cancelling" }
+                            : new { state = "Cancelling" },
                     }));
                     if (!release.WaitOne(TimeSpan.FromSeconds(15))) return 3;
                     Console.WriteLine(JsonSerializer.Serialize(new
@@ -953,12 +956,12 @@ internal static class ShutdownTests
             "Pending cancellation feedback was lost to the old pause.");
     }
 
-    public static void OrdinaryCancelWaitsForTerminalResult(Action pump)
+    public static void OrdinaryCancelWaitsForTerminalResult(Action pump, bool acknowledged = true)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-normal-cancel-" + Guid.NewGuid().ToString("N"));
         try
         {
-            using var fixture = new Fixture(pump, retryMode: "normal-cancel-ack-first");
+            using var fixture = new Fixture(pump, retryMode: acknowledged ? "normal-cancel-ack-first" : "normal-cancel-unconfirmed-first");
             var window = fixture.Window;
             var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
             SetField(window, "_userPaths", paths);
@@ -972,8 +975,17 @@ internal static class ShutdownTests
             var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
             WaitUntil(() => cancel.IsCompleted, pump, "Cancel acknowledgement did not arrive.");
             cancel.GetAwaiter().GetResult();
-            Require(!receive.IsCompleted && status.Text == "Cancellation acknowledged. Waiting for receive to stop…",
-                "An acknowledgement was shown as the terminal cancellation.");
+            Require(!receive.IsCompleted, "An acknowledgement cannot terminate the receive.");
+            if (acknowledged)
+                Require(status.Text == "Cancellation acknowledged. Waiting for receive to stop…",
+                    "An acknowledgement was shown as the terminal cancellation.");
+            else
+            {
+                var pending = (DiagnosticContext)GetField(window, "_diagnosticContext")!;
+                Require(pending.StableErrorCode == "receive_control_failed" &&
+                    !string.IsNullOrEmpty(pending.DetailedErrorMessage),
+                    "An unconfirmed acknowledgement should still be recorded while cancellation is pending.");
+            }
             Require(!((Button)window.FindName("ReceiveButton")).IsEnabled, "The previous receive still owns this operation.");
 
             fixture.Release();
@@ -985,6 +997,10 @@ internal static class ShutdownTests
                 "Expected cancellation should not show a failure panel.");
             Require(((Button)window.FindName("ReceiveButton")).IsEnabled && PendingCount(fixture.Bridge) == 0,
                 "Terminal cancellation must release ownership and permit another receive.");
+            var terminal = (DiagnosticContext)GetField(window, "_diagnosticContext")!;
+            Require(terminal.TransferState == "cancelled" && terminal.StableErrorCode == "none" &&
+                string.IsNullOrEmpty(terminal.DetailedErrorMessage),
+                "A confirmed cancellation must not carry a stale acknowledgement failure into support diagnostics.");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
