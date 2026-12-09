@@ -289,7 +289,7 @@ test("focused workqueue check reads only its issue, all pull pages and its comme
     return respond(503, null); // An unrelated issue-list outage cannot block this read.
   });
   const result = await runCli(["check", "--repo", "example/repo", "--issue", "42"]);
-  assert.equal(result.check.result, "NOT_READY_OR_UNCERTAIN");
+  assert.equal(result.check.result, "CONFLICT_OR_OWNED");
   assert.deepEqual(result.check.activePRs.map(pr => pr.number), [242]);
   assert.deepEqual(calls, [
     "pulls?state=open&per_page=100&page=1",
@@ -300,6 +300,19 @@ test("focused workqueue check reads only its issue, all pull pages and its comme
   calls.length = 0;
   await assert.rejects(runCli(["check", "--repo", "example/repo", "--issue", "0"]), /positive integer/);
   assert.deepEqual(calls, []);
+});
+
+test("focused check keeps malformed claims or Issue metadata uncertain despite an open PR match", () => {
+  const openPull = { number: 242, state: "open", title: "Fixes #42", body: "" };
+  const malformed = { id: 99, created_at: time, body: "<!-- teamforge-agent-claim-v1 {broken}" };
+  const row = checkIssue(makeIssue(42, marker()), [openPull], [malformed], time);
+  assert.equal(row.result, "NOT_READY_OR_UNCERTAIN");
+  assert.deepEqual(row.activePRs.map(item => item.number), [242]);
+  assert.equal(row.exclusiveOwnershipGuaranteed, false);
+  const brokenIssue = checkIssue(makeIssue(42, "<!-- teamforge-task-v1 {bad} -->"), [openPull], [], time);
+  assert.equal(brokenIssue.metadataConflict, true);
+  assert.equal(brokenIssue.result, "NOT_READY_OR_UNCERTAIN");
+  assert.deepEqual(brokenIssue.activePRs.map(item => item.number), [242]);
 });
 
 test("focused workqueue check refuses incomplete pull or claim pages", async t => {

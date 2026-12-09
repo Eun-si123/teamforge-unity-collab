@@ -127,12 +127,16 @@ export function checkIssue(issue, pulls, comments, nowIso) {
   }
   const row = planQueue([issue], pulls)[0];
   const claimState = evaluateClaims(comments, nowIso);
-  return { ...row, ...claimState,
-    result: row.selection !== "CHECK_CLAIMS_BEFORE_WORK" || claimState.rejectedEvents
-      ? "NOT_READY_OR_UNCERTAIN"
-      : row.activePRs.length || claimState.activeClaims.length
-        ? "CONFLICT_OR_OWNED"
-        : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM",
+  // A matching open PR reference already disqualifies an Issue in the plan.
+  // Surface that observation in the focused check without granting a claim.
+  let result = "NOT_READY_OR_UNCERTAIN";
+  if (!row.metadataConflict && !claimState.rejectedEvents) {
+    if (row.activePRs.length) result = "CONFLICT_OR_OWNED";
+    else if (row.selection === "CHECK_CLAIMS_BEFORE_WORK") {
+      result = claimState.activeClaims.length ? "CONFLICT_OR_OWNED" : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM";
+    }
+  }
+  return { ...row, ...claimState, result,
     warning: "GitHub Issue comments are non-atomic advisory signals. A second agent can race; never infer an exclusive lock." };
 }
 
