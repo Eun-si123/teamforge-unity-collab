@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1073,6 +1074,58 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
     observer?.close();
     await backup?.stop();
     await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
+test("Host metadata preflight leaves no live work and can review the same corrected project", async () => {
+  const root = await temporaryRoot("teamforge-meta-host-");
+  const originalLstat = fs.lstat, originalOpen = fs.open;
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const big = path.join(f.projectRoot, "Assets", "큰 파일.bin");
+    await writeFile(big, "normal content");
+    let opens = 0, vstat = 0;
+    // Model a large source using metadata only, to keep this fixture small.
+    fs.lstat = async (candidate, ...args) => {
+      const info = await originalLstat(candidate, ...args);
+      if (candidate === big && typeof info.size === "bigint") {
+        info.size = 64n * 1024n * 1024n * 1024n;
+        vstat++;
+      }
+      return info;
+    };
+    fs.open = async (candidate, ...args) => {
+      if (candidate === big) {
+        opens++;
+        throw new Error("Host should not open content that cannot fit in a Manifest.");
+      }
+      return originalOpen(candidate, ...args);
+    };
+    syncBuiltinESMExports();
+    const refusal = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(refusal.failure?.rawCode, "metadata_too_large", JSON.stringify(refusal));
+    assert.ok(vstat >= 1, "the budget saw the modeled source size");
+    assert.equal(opens, 0);
+    assert.equal(runner.plans.size, 0);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+    const corrected = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(corrected.state, "awaiting_publish_confirmation", JSON.stringify(corrected));
+    assert.match(corrected.reviewFingerprint, /^[0-9a-f]{64}$/u);
+    assert.equal(runner.plans.size, 1);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    const descriptor = JSON.parse(await readFile(path.join(f.projectRoot, "ProjectSettings", "TeamForgeProject.json"), "utf8"));
+    assert.equal(descriptor.baselineRevision, 0);
+  } finally {
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
     await cleanup(root);
   }
 });
