@@ -114,6 +114,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "publisher_not_trusted":
+                title = "Publisher approval declined";
+                message = "Retry to view the Publisher fingerprint again. Confirm it with the Host before approving. If this is not the invite you expected, ask for a new signed Collaboration Invite.";
+                actions.Add(RecoveryActionKind.Retry);
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
