@@ -93,6 +93,27 @@ namespace EunSung.TeamForge
                         "Check Technical Details and wait for the current runtime to exit before starting Host collaboration again. " +
                         "Verify that the previous Seed and Coordinator have stopped.",
                         "Copy Diagnostics");
+                case "host_control_unauthorized":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The retained Host could not be reattached",
+                        "The Host access code changed while Unity reloaded, so this Editor cannot prove it owns the running " +
+                        "Coordinator/Seed. Stop the retained Host before starting collaboration again.",
+                        "Stop Host");
+                case "host_control_unavailable":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The retained Host runtime is unreachable",
+                        "The owned Coordinator or Seed may still hold the Host ports. Retry Stop, or quit Unity so the " +
+                        "owner guard stops the recorded runtime before a new Host starts.",
+                        "Retry Stop");
+                case "host_retention_identity_mismatch":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The retained Host identity did not match",
+                        "The recorded runtime did not present the exact identity captured before the reload, so it was not " +
+                        "adopted as this Project's owned Host. Verify the Host ports before starting collaboration again.",
+                        "Copy Diagnostics");
                 case "required_revision_download_failed":
                 case "direct_transfer_unavailable":
                     return new TeamForgeRecoveryPresentation(

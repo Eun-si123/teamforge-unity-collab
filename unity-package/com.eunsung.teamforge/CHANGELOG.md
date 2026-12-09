@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased source-only Host lifecycle (#663)
+
+- A Unity-owned Host no longer shuts its Coordinator/Seed down on an ordinary script Assembly Reload. The Host bridge keeps the verified runtime, drops the dead Editor pipe and serves a loopback control channel that admits `health`/`snapshot`/`stop` only for the per-run secret recorded in `Library/TeamForge/HostRuntime`; the next Editor domain reattaches the exact recorded runtime (bridge PID/start time, workspace hash, access-code fingerprint, signed invite, Baseline revision) and rejoins the realtime Session. An unproven reattach keeps Stop available and blocks a second Host over the same ports, and the runtime stops itself when its owning Editor exits. Unity Editor CI for this change is pending; no real GUI domain reload, packaged or physical two-Editor evidence exists yet.
+
 ## Unreleased source-only M1/M2/M3 collaboration
 
 - M3 (PR #569) adds opt-in built-in Cube/Sphere create/delete and exact Hierarchy/Collider identity. Actual three-version Unity Editor+Node CI passed; two physical Windows Editors and a new exact package remain **NOT RUN**. Published r10 is unchanged.

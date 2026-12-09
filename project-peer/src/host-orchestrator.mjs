@@ -750,6 +750,20 @@ export class TeamForgeHostOrchestrator {
     return { stopped, complete: !incomplete };
   }
 
+  // Read-only Host identity used by the Unity Editor after an Assembly Reload
+  // dropped the bridge pipe. It reports the exact Ready snapshot this instance
+  // published; it never re-plans, re-publishes or re-arms owned children.
+  async snapshot() {
+    const operationId = randomUUID();
+    if (!this.ready) {
+      return failureResult(operationId, "snapshot", {
+        code: "host_direct_peer_unavailable",
+        message: "Host collaboration is not currently in a proven Ready state.",
+      });
+    }
+    return Object.freeze({ ...this.ready, operationId, operation: "snapshot" });
+  }
+
   async health() {
     const operationId = randomUUID();
     try {
