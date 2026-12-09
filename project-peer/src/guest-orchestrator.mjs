@@ -694,6 +694,17 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           await this.#awaitResume(active);
         }
       }
+    } catch (error) {
+      // The control acknowledgement is not terminal. Report cancellation
+      // only when the active receive actually ends with that outcome.
+      if (this.active === active && active.cancelled && error?.code === "guest_cancelled") {
+        this.lastDiagnosticState = Object.freeze({
+          ...this.lastDiagnosticState,
+          operation: "guest_receive",
+          transferState: "Cancelled",
+        });
+      }
+      throw error;
     } finally {
       active.coordinator?.close?.();
       if (this.active === active) this.active = null;
