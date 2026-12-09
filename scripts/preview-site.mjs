@@ -36,7 +36,10 @@ const server = http.createServer(async (req,res) => {
     }
     const type = types[extname(file)] || 'application/octet-stream';
     if (type.startsWith('video/') && (req.method === 'GET' || req.method === 'HEAD')) {
-      const range = req.method === 'GET' ? videoRange(req.headers.range, info.size) : undefined;
+      // The preview has no representation validators. A conditional seek
+      // cannot safely append bytes to a cached copy from a previous build.
+      const range = req.method === 'GET' && req.headers['if-range'] === undefined
+        ? videoRange(req.headers.range, info.size) : undefined;
       const headers = { 'Content-Type':type, 'Accept-Ranges':'bytes', 'Cache-Control':'no-store' };
       if (range === null) {
         res.writeHead(416, { ...headers, 'Content-Range':`bytes */${info.size}`, 'Content-Length':0 }).end();

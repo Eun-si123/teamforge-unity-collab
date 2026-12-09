@@ -216,6 +216,21 @@ test('local Pages preview serves byte ranges for the evidence video', async () =
     assert.equal(head.status, 200);
     assert.equal(head.headers.get('content-length'), '8');
     assert.equal((await head.arrayBuffer()).byteLength, 0);
+    // A rebuild replaced the media after the client cached the old prefix.
+    const rebuilt = Buffer.from([8, 9, 10, 11, 12]);
+    await writeFile(path.join(built, 'demo.mp4'), rebuilt);
+    for (const ifRange of ['"old-media"', 'Wed, 01 Jan 2025 00:00:00 GMT']) {
+      const replaced = await fetch(`${url}/demo.mp4`, {
+        headers: { range: 'bytes=2-', 'if-range': ifRange },
+        signal: AbortSignal.timeout(2_000),
+      });
+      assert.equal(replaced.status, 200);
+      assert.equal(replaced.headers.get('content-range'), null);
+      assert.deepEqual(Buffer.from(await replaced.arrayBuffer()), rebuilt);
+    }
+    const ordinarySeek = await request('bytes=2-');
+    assert.equal(ordinarySeek.status, 206);
+    assert.deepEqual(Buffer.from(await ordinarySeek.arrayBuffer()), rebuilt.subarray(2));
     const page = await fetch(url, { signal: AbortSignal.timeout(2_000) });
     assert.equal(await page.text(), '<a href="/docs/">Docs</a>');
   } finally {
