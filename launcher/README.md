@@ -124,6 +124,12 @@ If Unity is still loading or reports a package or compile error, check the
 Editor first instead of downloading again. Once it has loaded, check the
 collaboration connection in **TeamForge Home**.
 
+If automatic Editor verification fails and the Launcher still offers
+**Choose Unity executable**, select the exact matching Unity version and open
+the verified copy; there is no need to receive it again for that Editor
+selection problem. **Open existing verified project (without joining)** after a failed receive
+opens the earlier working copy without joining that failed session.
+
 Receive feedback distinguishes transferred bytes from file verification and
 Project preparation. Verification remains visibly busy after all bytes arrive;
 progress alone never enables Unity launch. Non-finite/malformed percentages use
