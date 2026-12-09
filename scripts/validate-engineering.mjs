@@ -241,6 +241,10 @@ console.log("Change-classification CLI regression matrix passed.");
 // Keep the missing ledger syntax check in CI without competing with the
 // pending Server check-script changes in other branches.
 execFileSync(process.execPath, ["--check", resolve(root, "server/src/component-structure-ledger.mjs")], { stdio: "inherit" });
+// The opt-in pre-push hook is engineering policy for this repository: run its
+// scope and fail-closed regression matrix instead of keeping that claim in prose.
+execFileSync(process.execPath, ["--test", resolve(root, "scripts/pre-push-secret-scan.test.mjs")],
+  { stdio: "inherit", cwd: root });
 
 
 console.log(`Engineering policy passed: ${config.rules.length} change-classification rule(s), ${gateNames.size} gate(s).`);
