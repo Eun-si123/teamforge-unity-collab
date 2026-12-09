@@ -40,14 +40,21 @@ export function parsePreflightArguments(argv) {
     fail("invalid_preflight_command", "Use inspect or repair-dependencies.");
   }
   const raw = {};
+  const seen = new Set();
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
+    if (token !== "--confirm-repair" && (!token.startsWith("--") || !VALUE_OPTIONS.has(token.slice(2)))) {
+      // Unrecognized tokens may be values or paths accidentally pasted into
+      // the command. Keep them out of the structured diagnostics.
+      fail("invalid_preflight_option", "Unknown preflight option. Use supported option names followed by their values.");
+    }
+    if (seen.has(token)) {
+      fail("invalid_preflight_option", `${token} may only be specified once.`);
+    }
+    seen.add(token);
     if (token === "--confirm-repair") {
       raw.confirmRepair = true;
       continue;
-    }
-    if (!token.startsWith("--") || !VALUE_OPTIONS.has(token.slice(2))) {
-      fail("invalid_preflight_option", `Unknown preflight option: ${token}`);
     }
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) {

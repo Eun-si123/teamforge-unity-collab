@@ -646,18 +646,47 @@ internal static class ShutdownTests
                 proposedRevision = 2,
                 currentManifestHash = new string('a', 64),
                 proposedManifestHash = new string('b', 64),
-                addedCount = 1,
-                modifiedCount = 0,
-                removedCount = 0,
-                changes = new[] { new { kind = "added", path = "Assets/PreviewOnly.asset" } },
+                // Path rows emitted by the signed Peer preview-cap fixture
+                // in guest-refresh.test.mjs. Correlation IDs/hashes are synthetic.
+                addedCount = 17,
+                modifiedCount = 1,
+                removedCount = 1,
+                changes = new[]
+                {
+                    new { kind = "added", path = "Assets/Added.txt" },
+                    new { kind = "added", path = "Assets/Added.txt.meta" },
+                    new { kind = "added", path = "Assets/NewAsset-0.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-1.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-10.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-11.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-12.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-13.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-14.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-2.txt" },
+                    new { kind = "modified", path = "Assets/Guest.txt" },
+                    new { kind = "removed", path = "Assets/Removed.txt" },
+                },
             }));
         var bridgeEvent = ReviewEvent(ProjectReviewChallenge);
         var prompts = 0;
         SetField(fixture.Window, "_confirmProjectUpdateForTests", (Func<ProjectUpdateReviewPresentation, bool>)(review =>
         {
             prompts++;
-            Require(review.ProposedRevision == 2 && review.Changes.Single().Path == "Assets/PreviewOnly.asset",
-                "The dialog must receive the signed proposed revision and file preview.");
+            var dialog = new ProjectUpdateReviewDialog(review);
+            try
+            {
+                var counts = (TextBlock)dialog.FindName("ChangeCountText");
+                var preview = (TextBlock)dialog.FindName("PreviewCountText");
+                var rows = ((ItemsControl)dialog.FindName("ChangeRows")).ItemsSource.Cast<ProjectUpdateDisplayChange>().ToArray();
+                Require(review.ProposedRevision == 2 && counts.Text == "17 added · 1 modified · 1 removed" &&
+                        preview.Visibility == Visibility.Visible && preview.Text == "Showing 12 of 19 changed paths.",
+                    "The proposed revision and totals must stay accurate when the preview is capped.");
+                Require(rows.Length == 12 && rows.Count(change => change.Label == "Added") == 10 &&
+                        rows.Count(change => change == new ProjectUpdateDisplayChange("Modified", "Assets/Guest.txt")) == 1 &&
+                        rows.Count(change => change == new ProjectUpdateDisplayChange("Removed", "Assets/Removed.txt")) == 1,
+                    "The dialog must retain examples of modified and removed files among many additions.");
+            }
+            finally { dialog.Close(); }
             return false;
         }));
         Invoke(fixture.Window, "SetReceiving", true);
@@ -672,7 +701,9 @@ internal static class ShutdownTests
         ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!).GetAwaiter().GetResult();
         var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
         Require(prompts == 1 && diagnostics.Text.Contains("project_update_declined", StringComparison.Ordinal) &&
-                !diagnostics.Text.Contains("PreviewOnly.asset", StringComparison.Ordinal),
+                !diagnostics.Text.Contains("Assets/Added.txt", StringComparison.Ordinal) &&
+                !diagnostics.Text.Contains("Assets/Guest.txt", StringComparison.Ordinal) &&
+                !diagnostics.Text.Contains("Assets/Removed.txt", StringComparison.Ordinal),
             "The review remains closed after the ACK and the file preview stays out of diagnostics.");
 
         var empty = JsonSerializer.SerializeToElement(new { });

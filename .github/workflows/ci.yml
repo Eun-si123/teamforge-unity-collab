@@ -450,6 +450,10 @@ jobs:
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
 
+      - name: Validate Unity result handling on Windows PowerShell
+        shell: powershell
+        run: ./scripts/test-teamforge-unity-results.ps1
+
       - name: Verify bounded release archive stream reads
         shell: pwsh
         run: ./scripts/test-bounded-archive-read.ps1

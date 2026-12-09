@@ -1,34 +1,139 @@
 #!/bin/sh
 # Opt-in only: git config --local core.hooksPath .githooks
 # Git's pre-push input includes commits that may not be reachable via --all.
+#
+# Scope: each pushed ref is scanned for the commits that this push newly
+# introduces. A fast-forward scans <remote tip>..<pushed tip>; a branch that does
+# not exist on the remote yet scans commits not reachable from any remote-tracking
+# ref. Anything the hook cannot prove incremental (force push, remote tip missing
+# locally, unreadable update line) falls back to the pushed tip's full history, and
+# malformed input falls back to `--all`. A pushed commit is never skipped without a
+# reason printed to stderr. Set TEAMFORGE_PREPUSH_FULL_SCAN=1 to force `--all`.
 set -eu
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "Gitleaks is required by this opt-in pre-push hook." >&2
   exit 1
 fi
 
 repository_root=$(git rev-parse --show-toplevel)
-revisions="--all"
-while read -r local_ref local_oid remote_ref remote_oid; do
+
+if [ -n "${TEAMFORGE_PREPUSH_FULL_SCAN:-}" ] && [ "${TEAMFORGE_PREPUSH_FULL_SCAN}" != "0" ]; then
+  force_full_scan=1
+else
+  force_full_scan=0
+fi
+
+if [ -t 0 ]; then
+  # No Git-provided update list (for example a manual run): keep the full scan.
+  updates=""
+  manual_full_scan=1
+else
+  updates=$(cat)
+  manual_full_scan=0
+fi
+
+scopes=""
+scan_commits=0
+scan_updates=0
+fallbacks=""
+
+while IFS=' ' read -r local_ref local_oid remote_ref remote_oid; do
+  [ -n "${local_ref}${local_oid}${remote_ref}${remote_oid}" ] || continue
   case "$local_oid" in
-    ""|*[!0-9a-fA-F]*)
+    *[!0-9a-fA-F]*)
       echo "Cannot verify the commit ID sent to pre-push; refusing to push." >&2
       exit 1
       ;;
   esac
+  case ${#local_oid} in
+    40|64) ;;
+    *) echo "Invalid pre-push object ID length." >&2; exit 1 ;;
+  esac
   case "$local_oid" in
     *[!0]*)
-      case ${#local_oid} in
-        40|64) ;;
-        *) echo "Invalid pre-push object ID length." >&2; exit 1 ;;
-      esac
       if ! git cat-file -e "${local_oid}^{commit}" 2>/dev/null; then
         echo "Cannot verify a pushed Git commit object." >&2
         exit 1
       fi
-      revisions="$revisions $local_oid"
+      ;;
+    *)
+      # Deletion: the remote ref is removed and no commit is introduced.
+      echo "No commit introduced by the deletion of ${remote_ref}; nothing to scan." >&2
+      continue
       ;;
   esac
-done
 
-gitleaks git "$repository_root" --log-opts="$revisions" --redact=100 --no-banner
+  case "$remote_oid" in
+    *[!0-9a-fA-F]*)
+      echo "Cannot verify the remote commit ID sent to pre-push; refusing to push." >&2
+      exit 1
+      ;;
+  esac
+  case ${#remote_oid} in
+    40|64) ;;
+    *) echo "Invalid pre-push remote object ID length." >&2; exit 1 ;;
+  esac
+
+  # The revision words below are validated object IDs, so unquoted expansion only
+  # splits the hook's own operators (--not --remotes), never attacker text.
+  if [ "$force_full_scan" = 1 ]; then
+    scope="$local_oid"
+  else
+    case "$remote_oid" in
+      *[!0]*)
+        if git cat-file -e "${remote_oid}^{commit}" 2>/dev/null &&
+          git merge-base --is-ancestor "$remote_oid" "$local_oid" 2>/dev/null; then
+          scope="${remote_oid}..${local_oid}"
+        else
+          scope="$local_oid"
+          fallbacks="${fallbacks}
+${remote_ref}: remote tip ${remote_oid} is not a verifiable ancestor; scanning the pushed tip's full history."
+        fi
+        ;;
+      *)
+        scope="$local_oid --not --remotes"
+        ;;
+    esac
+  fi
+
+  if ! introduced=$(git rev-list --count $scope 2>/dev/null); then
+    fail "Cannot enumerate the commits introduced by the update to ${remote_ref}; refusing to push."
+  fi
+  if [ "$introduced" -eq 0 ] && [ "$force_full_scan" = 0 ]; then
+    echo "No newly introduced commits in the update to ${remote_ref}." >&2
+    continue
+  fi
+  scan_commits=$((scan_commits + introduced))
+  scan_updates=$((scan_updates + 1))
+  scopes="${scopes} ${scope}"
+done <<EOF
+${updates}
+EOF
+
+if [ "$force_full_scan" = 1 ] || [ "$manual_full_scan" = 1 ]; then
+  scopes="--all"
+  scan_updates=1
+  echo "Pre-push secret scan: full history (${repository_root})." >&2
+elif [ -z "${scopes}" ]; then
+  echo "Pre-push secret scan: nothing newly introduced by this push." >&2
+  exit 0
+else
+  scopes="${scopes# }"
+  echo "Pre-push secret scan: ${scan_commits} newly introduced commit(s) across ${scan_updates} ref update(s)." >&2
+fi
+
+if [ -n "${fallbacks}" ]; then
+  printf '%s\n' "${fallbacks#?}" >&2
+fi
+
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" = "true" ]; then
+  echo "Warning: shallow repository; commits before the shallow boundary are absent locally and cannot be scanned by this hook." >&2
+fi
+
+gitleaks git "$repository_root" --log-opts="$scopes" --redact=100 --no-banner
