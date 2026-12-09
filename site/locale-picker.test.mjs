@@ -9,7 +9,28 @@ import {
   normalizeTag,
   recommendLocaleFromPreferences,
   searchHaystack,
+  whenLocaleMenuClosed,
 } from './locale-picker.js';
+
+test('locale enhancement waits for the static disclosure to close, and runs once', () => {
+  const menu = new EventTarget();
+  let calls = 0;
+  menu.open = true;
+  whenLocaleMenuClosed(menu, () => calls++);
+  assert.equal(calls, 0);
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 0);
+  menu.open = false;
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 1);
+  menu.open = true;
+  menu.dispatchEvent(new Event('toggle'));
+  menu.open = false;
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 1);
+  whenLocaleMenuClosed(menu, () => calls++);
+  assert.equal(calls, 2);
+});
 
 const locales = [
   {
