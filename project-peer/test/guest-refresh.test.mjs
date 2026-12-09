@@ -617,6 +617,10 @@ test("cancelling during revision review invalidates the challenge before any Pro
     code: "invalid_project_update_decision",
   });
   await assert.rejects(completion, { code: "guest_cancelled" });
+  const diagnostic = orchestrator.diagnostics();
+  assert.equal(diagnostic.transferState, "Cancelled");
+  assert.equal(diagnostic.activeRevision, 1);
+  assert.equal(diagnostic.previousVerifiedActiveAvailable, true);
   await assertNoUpdateWrites(fixture);
 });
 
@@ -1181,6 +1185,8 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
   const stopped = await terminal("start-cancel");
   assert.equal(stopped.event, "error");
   assert.equal(stopped.error.code, "guest_cancelled");
+  assert.equal(stopped.error.diagnostics.transferState, "Cancelled");
+  assert.equal(stopped.error.diagnostics.previousVerifiedActiveAvailable, false);
   await access(metadataRoot);
   await assert.rejects(access(pointer), { code: "ENOENT" });
   const cached = await readdir(chunkRoot, { recursive: true }).catch((error) => {
