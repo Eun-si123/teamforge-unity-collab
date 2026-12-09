@@ -473,6 +473,8 @@ async function main() {
     const realtimePath = options["realtime-path"] || launch?.settings.realtimePath ||
       LEGACY_CONNECTION_DEFAULTS.realtimePath;
     const projectRoot = launch?.sourceProjectRoot ?? required(options, "project-root");
+    const chunkSize = integerOption(options, "chunk-size", undefined, 65_536, 4_194_304);
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
     const identity = await peerIdentity(managedRoot);
     const expectedProjectUuid = launch?.settings.projectUuid;
     const projectDescriptorPath = launch?.projectDescriptorPath;
@@ -518,9 +520,7 @@ async function main() {
       projectDescriptorPath,
       requireSourceDescriptor: Boolean(launch),
       expectedOwnerKeyId: snapshot.baseline?.ownerKeyId ?? "",
-      chunkSize: options["chunk-size"] === undefined
-        ? undefined
-        : integerOption(options, "chunk-size", undefined, 65_536, 4_194_304),
+      chunkSize,
     });
     const review = engine.summarizePublicationChanges(
       publication.manifest,
@@ -541,7 +541,7 @@ async function main() {
     const running = await engine.startSeed({
       publication,
       host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-      port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+      port,
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
       maxBytesPerSecond,
@@ -589,6 +589,7 @@ async function main() {
     const maxBytesPerSecond = transferRateOption(options);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
     const identity = await peerIdentity(managedRoot);
     const serverAddress = options.server || launch?.settings.serverAddress ||
       LEGACY_CONNECTION_DEFAULTS.serverAddress;
@@ -606,7 +607,7 @@ async function main() {
     const running = await engine.startSeed({
       publication,
       host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-      port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+      port,
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
       maxBytesPerSecond,
@@ -656,6 +657,19 @@ async function main() {
     const concurrencyMode = concurrencyModeOption(options);
     const endgameMode = endgameModeOption(options);
     const invitePath = required(options, "invite");
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
+    const maxConcurrency = integerOption(
+      options, "concurrency", LEGACY_TRANSFER_DEFAULTS.maxConcurrency, 1, 64,
+    );
+    const retryRounds = integerOption(
+      options, "retry-rounds", LEGACY_TRANSFER_DEFAULTS.retryRounds, 0, 10,
+    );
+    const retryBaseMilliseconds = integerOption(
+      options, "retry-base-ms", LEGACY_TRANSFER_DEFAULTS.retryBaseMilliseconds, 1, 60_000,
+    );
+    const retryMaximumMilliseconds = integerOption(
+      options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
+    );
     const identity = await peerIdentity(managedRoot);
     const imported = await engine.importInvite({ invitePath });
     const invite = imported.invite;
@@ -693,25 +707,17 @@ async function main() {
         coordinator,
         sessionId: invite.sessionId,
         host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-        port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+        port,
         advertisedEndpoint: options.endpoint,
         advertisedHost: options["advertised-host"],
-        maxConcurrency: integerOption(
-          options, "concurrency", LEGACY_TRANSFER_DEFAULTS.maxConcurrency, 1, 64,
-        ),
+        maxConcurrency,
         peerSelectionMode,
         chunkOrder,
         concurrencyMode,
         endgameMode,
-        retryRounds: integerOption(
-          options, "retry-rounds", LEGACY_TRANSFER_DEFAULTS.retryRounds, 0, 10,
-        ),
-        retryBaseMilliseconds: integerOption(
-          options, "retry-base-ms", LEGACY_TRANSFER_DEFAULTS.retryBaseMilliseconds, 1, 60_000,
-        ),
-        retryMaximumMilliseconds: integerOption(
-          options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
-        ),
+        retryRounds,
+        retryBaseMilliseconds,
+        retryMaximumMilliseconds,
         maxBytesPerSecond,
         trustApproval: (summary) => trustApproval(options, summary),
         onProgress: (progress) => {
