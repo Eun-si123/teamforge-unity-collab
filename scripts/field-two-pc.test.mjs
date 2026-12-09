@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
-import { configFromEnv, fixture, verifyGuestReceipt } from "./field-two-pc.mjs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { configFromEnv, fixture, sshGuest, verifyGuestReceipt } from "./field-two-pc.mjs";
 
 import { uniqueManifestChunks } from "../project-peer/src/manifest.mjs";
 import { ChunkStore } from "../project-peer/src/content-store.mjs";
@@ -107,5 +107,36 @@ test("actual loopback transfer and cache replay satisfy the field receipt accoun
     try{await server.stop();}finally{
       await Promise.all([rm(dir,{recursive:true,force:true}),rm(data.dir,{recursive:true,force:true})]);
     }
+  }
+});
+
+test("transfer SSH adapter rejects duplicate completion instead of accepting the first receipt", {
+  skip: process.platform === "win32" ? "POSIX fake ssh fixture" : false,
+}, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "tf-field-duplicate-result-"));
+  const originalPath = process.env.PATH;
+  const fixtureData = await fixture(1);
+  try {
+    const head = "a".repeat(40), hostName = "host-pc";
+    const chunks = uniqueManifestChunks(fixtureData.manifest);
+    const bytes = chunks.reduce((n, chunk) => n + chunk.size, 0);
+    const valid = {ok:true,head,hostName,guestName:"guest-pc",verifiedChunks:chunks.length,
+      transferredBytes:bytes,resumedBytes:bytes,elapsedMs:0};
+    process.env.PATH = dir + path.delimiter + originalPath;
+    const run = async (...results) => {
+      await writeFile(path.join(dir,"ssh"), "#!/bin/sh\ncat <<'TF_RESULTS'\n" +
+        results.map(receipt => "TF_FIELD_RESULT " + JSON.stringify(receipt)).join("\n") +
+        "\nTF_RESULTS\n", {mode:0o700});
+      return sshGuest({guest:"test@localhost",script:"unused"},{head,hostName});
+    };
+    const receipt = await run(valid);
+    assert.deepEqual(receipt, valid);
+    verifyGuestReceipt(receipt, {head,hostName,manifest:fixtureData.manifest});
+    await assert.rejects(run(valid, {...valid, ok:false,code:"replay_failed"}), {
+      code:"duplicate_guest_result",
+    });
+  } finally {
+    process.env.PATH = originalPath;
+    await Promise.all([rm(dir,{recursive:true,force:true}),rm(fixtureData.dir,{recursive:true,force:true})]);
   }
 });

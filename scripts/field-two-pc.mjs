@@ -134,8 +134,10 @@ function sshGuest(config,frame) {
     child.on("close",code=>{
       if(settled)return;
       if(excessive)return finish(Object.assign(new Error("remote_output_too_large"),{code:"remote_output_too_large"}));
-      const line=stdout.split(/\r?\n/u).find(s=>s.startsWith("TF_FIELD_RESULT "));
-      if(!line)return finish(Object.assign(new Error("ssh_guest_no_result"),{code:"ssh_guest_no_result"}));
+      const lines=stdout.split(/\r?\n/u).filter(s=>s.startsWith("TF_FIELD_RESULT "));
+      if(lines.length===0)return finish(Object.assign(new Error("ssh_guest_no_result"),{code:"ssh_guest_no_result"}));
+      if(lines.length>1)return finish(Object.assign(new Error("duplicate_guest_result"),{code:"duplicate_guest_result"}));
+      const [line]=lines;
       let result;
       try {result=JSON.parse(line.slice("TF_FIELD_RESULT ".length));}
       catch {return finish(Object.assign(new Error("invalid_guest_result"),{code:"invalid_guest_result"}));}
@@ -219,4 +221,4 @@ async function main(){
   console.log("Packaged Launcher / actual Unity collaboration field gate: NOT RUN");
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();
-export {configFromEnv,fixture,verifyGuestReceipt};
+export {configFromEnv,fixture,sshGuest,verifyGuestReceipt};
