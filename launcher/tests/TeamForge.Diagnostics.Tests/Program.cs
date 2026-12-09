@@ -174,9 +174,20 @@ try
             DiagnosticSupportBundle.Create(competingOutput, context with { Operation = loser }, new DiagnosticHistory(), secret);
             throw new InvalidOperationException("A completed export was overwritten by a retry at the original name.");
         }
-        catch (IOException)
+        catch (IOException exception)
         {
             True(File.ReadAllBytes(competingOutput).SequenceEqual(winningBytes), "same-name retry preserves the first archive");
+            // After both writers have closed, this is a real native filename
+            // collision, not a sharing failure or a synthetic HRESULT.
+            if (OperatingSystem.IsWindows())
+            {
+                var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
+                Equal("diagnostics_bundle_destination_exists", failure.DiagnosticCode, "real Windows save collision");
+                True(failure.StatusText.Contains("Choose a new file name", StringComparison.Ordinal),
+                    "a real Windows collision directs the user to a new filename");
+                NotContains(failure.StatusText, competingOutput, "real collision guidance omits the local path");
+                Console.WriteLine("PASS real Windows diagnostics collision asks for another filename without exposing the path.");
+            }
         }
 
         var alternateOutput = Path.Combine(root, "alternate-diagnostics.zip");
