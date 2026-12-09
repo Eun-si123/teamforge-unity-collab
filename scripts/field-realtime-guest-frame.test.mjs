@@ -166,7 +166,7 @@ async function runGuestChild({invalidIdentity=false,lateDuplicate=false,state="c
         +'for(const name of ["peer-ready.json","peer-saw-unity.json","peer-target.json",'
         +'"peer-saw-unity-transform-before-takeover.json","peer-applied-transform.json",'
         +'"peer-saw-unity-transform-after-takeover.json"])'
-        +'fs.writeFileSync(path.join(process.env.TEAMFORGE_CI_EVIDENCE_DIR,name),JSON.stringify({...fields,'
+        +'fs.writeFileSync(path.join(process.env.TEAMFORGE_CI_EVIDENCE_DIR,name),JSON.stringify({...fields,operationId:"fixture-"+name,'
         +'serverRevision:name.includes("after-takeover")?3:name==="peer-applied-transform.json"?2:1}));'
         +'return new Promise(()=>{});});'
       +'Object.defineProperty(process,"platform",{value:nativePlatform});'
@@ -234,9 +234,9 @@ test("field evidence rejects wrong revision and timestamp types",async()=>{
   const values={
     "peer-ready.json":{readyAt:new Date().toISOString(),userId:"peer",sessionId:"session"},
     "peer-target.json":{observedAt:new Date().toISOString(),sceneId:"scene",objectId:"object"},
-    "peer-authoritative-transform.json":{observedAt:new Date().toISOString(),operationId:"op",serverRevision:1},
+    "peer-authoritative-transform.json":{observedAt:new Date().toISOString(),operationId:"original-op",serverRevision:1},
     "peer-release.json":{observedAt:new Date().toISOString(),serverRevision:1},
-    "peer-saw-unity-recovery-transform.json":{observedAt:new Date().toISOString(),operationId:"op",serverRevision:2},
+    "peer-saw-unity-recovery-transform.json":{observedAt:new Date().toISOString(),operationId:"recovery-op",serverRevision:2},
   };
   const save=()=>{for(const [name,value] of Object.entries(values))writeFileSync(path.join(dir,name),JSON.stringify(value));};
   try{
@@ -264,7 +264,7 @@ test("field evidence checks authority and contention revision order across recei
   const release="peer-release.json";
   const recovery="peer-saw-unity-recovery-transform.json";
   const stamp="2026-12-09T03:00:00.000Z";
-  const event=(serverRevision)=>({observedAt:stamp,operationId:"test-op",serverRevision});
+  const event=(serverRevision)=>({observedAt:stamp,operationId:`test-op-${serverRevision}`,serverRevision});
   const unity=(rev)=>({...event(rev),userId:"editor",sceneId:"scene",objectId:"object"});
   for(const [mode, ordered, inconsistent] of [
     ["authority", {[first]:unity(1),[applied]:event(3),[after]:unity(6)}, [[applied,1],[applied,7],[after,3]]],
@@ -283,6 +283,13 @@ test("field evidence checks authority and contention revision order across recei
         assert.throws(()=>summarizeEvidence(mode,dir),{code:"peer_evidence_revision_order_invalid"});
         save(name,ordered[name]);
       }
+      const transformNames=mode==="authority"?[first,applied,after]:[contention,recovery];
+      for(const name of transformNames.slice(1)){
+        save(name,{...ordered[name],operationId:` ${ordered[transformNames[0]].operationId} `});
+        assert.throws(()=>summarizeEvidence(mode,dir),{code:"peer_evidence_operation_reused"});
+        save(name,ordered[name]);
+      }
+      assert.equal(summarizeEvidence(mode,dir).complete,true);
       if(mode==="authority"){
         for(const name of [first,after]){
           for(const [key,value] of [["sceneId","other-scene"],["objectId","other-object"],["userId","other-editor"]]){
