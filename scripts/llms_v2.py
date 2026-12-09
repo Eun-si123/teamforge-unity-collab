@@ -54,9 +54,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def remove_marker_block(text: str) -> str:
-    while HEAD_START in text and HEAD_END in text:
+    end = HEAD_END + "\n"
+    while HEAD_START in text and end in text:
         before, remainder = text.split(HEAD_START, 1)
-        _, after = remainder.split(HEAD_END, 1)
+        _, after = remainder.split(end, 1)
         text = before + after
     return text
 
