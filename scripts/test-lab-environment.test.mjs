@@ -109,6 +109,23 @@ test("runtime minimums and missing tools block preflight without running scenari
   }
 });
 
+test("Test Lab Node readiness follows the stable workspace engine range", (t) => {
+  const directory = fixture(t);
+  const cases = [
+    ["22.23.2-rc.1", "blocked"], ["22.24.0-nightly", "blocked"], ["24.19.0-rc.1", "blocked"],
+    ["24.20.0-nightly", "blocked"], ["24.19", "blocked"], ["024.19.0", "blocked"],
+    ["24.19.0.extra", "blocked"], ["24.19.0+build..7", "blocked"], ["24.19.0\n", "blocked"],
+    ["24.9007199254740993.0", "blocked"], ["25.0.0", "blocked"],
+    ["22.23.2+vendor.1", "available"], ["24.18.1+build.7", "available"],
+    ["24.19.0", "available"], ["24.20.0", "available"],
+  ];
+  for (const [nodeVersion, status] of cases) {
+    const report = inspect(directory, { nodeVersion });
+    assert.equal(report.checks.find((check) => check.id === "node").status, status, nodeVersion);
+    assert.equal(report.status, status === "available" ? "ready" : "blocked", nodeVersion);
+  }
+});
+
 test("core requires installed pinned dependencies in both workspaces", (t) => {
   const directory = fixture(t);
   const options = { requirements: ["locked-dependencies"] };
