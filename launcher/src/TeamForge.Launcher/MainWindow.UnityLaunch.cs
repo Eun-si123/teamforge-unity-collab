@@ -93,13 +93,8 @@ public partial class MainWindow
         {
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var editor = selectedEditor ?? await _unityLaunchOperations.FindEditor(existing.UnityVersion, operation.Token);
-            if (!IsCurrentUnityOperation(operation)) return;
-            if (editor is null)
-            {
-                ShowMissingUnityEditor(existing.UnityVersion);
-                return;
-            }
+            var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
+            if (!IsCurrentUnityOperation(operation) || editor is null) return;
             var preparedPath = await _unityLaunchOperations.PrepareExisting(existing, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
@@ -137,30 +132,8 @@ public partial class MainWindow
             var sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var editor = selectedEditor;
-            if (editor is null)
-            {
-                try
-                {
-                    editor = await _unityLaunchOperations.FindEditor(sourceProject.UnityVersion, operation.Token);
-                }
-                catch (Exception exception) when (exception is TimeoutException or InvalidDataException)
-                {
-                    if (!IsCurrentUnityOperation(operation)) return;
-                    // No launch preparation has begun. Keep the verified receive
-                    // available so choosing another exact Editor does not re-download.
-                    _diagnosticContext = _diagnosticContext with { UnityVersion = sourceProject.UnityVersion };
-                    ShowFailure("The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the received project.",
-                        "unity_executable_unavailable", exception.Message);
-                    return;
-                }
-            }
-            if (!IsCurrentUnityOperation(operation)) return;
-            if (editor is null)
-            {
-                ShowMissingUnityEditor(sourceProject.UnityVersion);
-                return;
-            }
+            var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
+            if (!IsCurrentUnityOperation(operation) || editor is null) return;
             launchProject = await _unityLaunchOperations.RefreshHandoff(sourceProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var preparedPath = await _unityLaunchOperations.PrepareActive(launchProject, operation.Token);
@@ -233,6 +206,28 @@ public partial class MainWindow
                 }
             }
             finally { FinishUnityOperation(operation); }
+        }
+    }
+
+    private async Task<VerifiedUnityEditor?> FindVerifiedUnityEditorAsync(
+        string version, UnityLaunchOperation operation, bool existingProject)
+    {
+        try
+        {
+            var editor = await _unityLaunchOperations.FindEditor(version, operation.Token);
+            if (editor is null && IsCurrentUnityOperation(operation)) ShowMissingUnityEditor(version);
+            return editor;
+        }
+        catch (Exception exception) when (exception is TimeoutException or InvalidDataException or Win32Exception or UnauthorizedAccessException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return null;
+            // No launch preparation has begun; preserve the verified project
+            // and offer manual choice instead of treating this as a failed launch.
+            _diagnosticContext = _diagnosticContext with { UnityVersion = version };
+            var project = existingProject ? "existing verified project" : "received project";
+            ShowFailure($"The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the {project}.",
+                "unity_executable_unavailable", exception.Message);
+            return null;
         }
     }
 
