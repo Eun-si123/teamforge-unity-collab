@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./homepage-capture.js', import.meta.url), 'utf8');
 
@@ -29,7 +29,7 @@ function events(properties = {}) {
   };
 }
 
-function proofFixture() {
+function proofFixture({ supportsVp9 = true, supportsMp4 = true } = {}) {
   const narrow = events({ matches: false });
   const reduced = events({ matches: false });
   const proof = events({
@@ -40,7 +40,8 @@ function proofFixture() {
       { type: 'video/mp4', src: 'https://example.test/assets/wide.mp4' },
     ],
     // Generic WebM support does not guarantee that the wide VP9 file decodes.
-    canPlayType: () => 'maybe',
+    canPlayType: type => (type.includes('vp9') && !supportsVp9) ||
+      (type === 'video/mp4' && !supportsMp4) ? '' : 'maybe',
     removeAttribute(name) {
       assert.equal(name, 'src');
       delete this.explicitSrc;
@@ -126,7 +127,7 @@ test('explicit playback continues when reframed, but explicit pause stays paused
 
 for (const [reason, restore] of [
   ['viewport grows', fixture => fixture.resize()],
-  ['compact source errors', fixture => fixture.proof.emit('error')],
+  ['both compact sources error', fixture => { fixture.proof.emit('error'); fixture.proof.emit('error'); }],
 ]) {
   test(`native landscape codec fallback remains available when the ${reason}`, () => {
     const fixture = proofFixture();
@@ -148,7 +149,7 @@ for (const [reason, restore] of [
 
 for (const [name, reverse] of [
   ['a second resize', fixture => fixture.resize()],
-  ['a compact playback error', fixture => fixture.proof.emit('error')],
+  ['both compact playback errors', fixture => { fixture.proof.emit('error'); fixture.proof.emit('error'); }],
 ]) {
   test(`a pending capture keeps the playhead and manual intent after ${name}`, () => {
     const fixture = proofFixture();
@@ -162,6 +163,39 @@ for (const [name, reverse] of [
     assert.equal(fixture.proof.playCount, 2);
   });
 }
+
+test('compact WebM failure keeps the square MP4 and the existing playhead', () => {
+  const fixture = proofFixture();
+  fixture.reduce();
+  fixture.proof.play();
+  fixture.resize();
+  fixture.proof.emit('error');
+  assert.match(fixture.proof.currentSrc, /teamforge-demo-stacked\.mp4$/);
+  assert.equal(fixture.proof.dataset.cut, 'stacked');
+  assert.match(fixture.proof.poster, /stacked-poster\.jpg$/);
+  assert.equal(fixture.proof.nativeLoads, 0);
+  fixture.proof.emit('loadedmetadata');
+  assert.equal(fixture.proof.currentTime, 3);
+  assert.equal(fixture.proof.playCount, 2);
+});
+
+test('compact MP4 is chosen directly without VP9 and falls back to native wide on failure', () => {
+  const fixture = proofFixture({ supportsVp9: false });
+  fixture.resize();
+  assert.match(fixture.proof.currentSrc, /teamforge-demo-stacked\.mp4$/);
+  fixture.proof.emit('error');
+  assert.equal(fixture.proof.dataset.cut, 'wide');
+  assert.equal(fixture.proof.nativeLoads, 1);
+  fixture.proof.emit('error');
+  assert.equal(fixture.proof.nativeLoads, 1);
+});
+
+test('no viable compact codec leaves the native landscape sources alone', () => {
+  const fixture = proofFixture({ supportsVp9: false, supportsMp4: false });
+  fixture.resize();
+  assert.equal(fixture.proof.explicitSrc, undefined);
+  assert.equal(fixture.proof.nativeLoads, 0);
+});
 
 test('local Pages preview serves byte ranges for the evidence video', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'tf-pages-preview-'));
