@@ -22,6 +22,32 @@ namespace EunSung.TeamForge.Tests
         public void TearDown() { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
 
         [Test]
+        public void MissingCheckpointIsEmptyButDirectoryAtCheckpointRequiresRepair()
+        {
+            var empty = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(empty.Load(out var error), Is.True, error);
+            Assert.That(empty.Rows(), Is.Empty);
+
+            Directory.CreateDirectory(recoveryPath);
+            var retained = Path.Combine(recoveryPath, "기존 기록.txt");
+            var retainedBytes = new byte[] { 0x00, 0x53, 0xC3, 0xA9, 0x0D, 0x0A, 0xFF };
+            File.WriteAllBytes(retained, retainedBytes);
+            var blocked = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(blocked.Load(out error), Is.False);
+            Assert.That(error, Does.Contain("could not be verified"));
+
+            var row = NewRow();
+            Assert.That(blocked.Put(row, out _), Is.False);
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Put must preserve the unrelated file.");
+            Assert.That(blocked.Remove(row.Key, out error), Is.False);
+            Assert.That(error, Does.Contain("requires repair or export"));
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Remove must preserve exact bytes too.");
+            Assert.That(blocked.Rows(), Is.Empty);
+            CollectionAssert.AreEquivalent(new[] { retained }, Directory.GetFiles(recoveryPath));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
+
+        [Test]
         public void ReloadPreservesDesiredPoseAndRequiresReviewOfRetiredRequest()
         {
             var row = NewRow();
@@ -54,6 +80,48 @@ namespace EunSung.TeamForge.Tests
             Assert.That(store.Load(out _), Is.False);
             Assert.That(store.Put(NewRow(), out _), Is.False);
             Assert.That(File.ReadAllText(recoveryPath), Is.EqualTo(existing));
+        }
+
+        [Test]
+        public void FailedCheckpointRetainsNewIntentButReopenKeepsPriorDurableRowUntilRetry()
+        {
+            var previous = NewRow();
+            var store = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(store.Put(previous, out var error), Is.True, error);
+            var priorBytes = File.ReadAllBytes(recoveryPath);
+            var retainedPath = Path.Combine(directory, "prior-recovery.json");
+
+            // A directory occupying the final filename makes the atomic
+            // replacement fail without timing, permissions, or a real disk fault.
+            File.Move(recoveryPath, retainedPath);
+            Directory.CreateDirectory(recoveryPath);
+            var updated = previous.Copy();
+            updated.desired.LocalPosition = new Vector3(9, 1, -2);
+            updated.operationId = Guid.NewGuid().ToString("N");
+            Assert.That(store.Put(updated, out error), Is.False);
+            Assert.That(string.IsNullOrEmpty(error), Is.False);
+            Assert.That(store.TryGet(previous.Key, out var volatileRow), Is.True);
+            Assert.That(volatileRow.desired.LocalPosition, Is.EqualTo(updated.desired.LocalPosition));
+            Assert.That(volatileRow.operationId, Is.EqualTo(updated.operationId));
+            Assert.That(File.ReadAllBytes(retainedPath), Is.EqualTo(priorBytes));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+
+            Directory.Delete(recoveryPath);
+            File.Move(retainedPath, recoveryPath);
+            var beforeRetry = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(beforeRetry.Load(out error), Is.True, error);
+            Assert.That(beforeRetry.TryGet(previous.Key, out var durableRow), Is.True);
+            Assert.That(durableRow.desired.LocalPosition, Is.EqualTo(previous.desired.LocalPosition));
+            Assert.That(durableRow.operationId, Is.EqualTo(previous.operationId));
+
+            Assert.That(store.Put(volatileRow, out error), Is.True, error);
+            var afterRetry = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(afterRetry.Load(out error), Is.True, error);
+            Assert.That(afterRetry.Rows().Count, Is.EqualTo(1));
+            Assert.That(afterRetry.TryGet(previous.Key, out var retried), Is.True);
+            Assert.That(retried.desired.LocalPosition, Is.EqualTo(updated.desired.LocalPosition));
+            Assert.That(retried.operationId, Is.EqualTo(updated.operationId));
+            Assert.That(retried.needsReview, Is.True);
         }
 
         private static TeamForgeTransformRecoveryRow NewRow() => new TeamForgeTransformRecoveryRow
