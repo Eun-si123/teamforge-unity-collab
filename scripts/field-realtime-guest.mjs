@@ -2,13 +2,13 @@
 // Physical-PC Guest adapter for existing, unmodified-in-purpose CI authority peers.
 // A dedicated SSH login transports only startup configuration and filenames.
 // Real collaboration messages travel directly over the Host LAN WebSocket.
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanFieldGuestHead } from "./field-guest-source.mjs";
 
 const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const modes=Object.freeze({
@@ -23,34 +23,7 @@ const required=Object.freeze({
     "peer-release.json","peer-saw-unity-recovery-transform.json"],
 });
 function fieldFailure(code){return Object.assign(new Error(code),{code});}
-function sourceHead(){
-  // Show that this script belongs to this checkout, not an enclosing checkout
-  // or one selected by inherited Git environment variables.
-  const env={...process.env};
-  for(const name of ["GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES"])delete env[name];
-  const git=(...args)=>execFileSync("git",["--no-optional-locks","--no-replace-objects",
-    "-c","core.fsmonitor=false",...args],{
-    cwd:repoRoot,env,encoding:"utf8",timeout:2500,windowsHide:true,stdio:["ignore","pipe","ignore"],
-  });
-  let head,changes,checkedHead;
-  try{
-    const entry=fs.lstatSync(path.join(repoRoot,".git"));
-    if(!entry.isDirectory()&&!entry.isFile())throw fieldFailure("source_head_unavailable");
-    if(git("rev-parse","--is-inside-work-tree","--show-prefix").trimEnd()!=="true"){
-      throw fieldFailure("source_head_unavailable");
-    }
-    head=git("rev-parse","--verify","HEAD").trim();
-    changes=git("status","--porcelain=v1","--untracked-files=normal","--ignore-submodules=none");
-    checkedHead=git("rev-parse","--verify","HEAD").trim();
-  }catch{
-    throw fieldFailure("source_head_unavailable");
-  }
-  if(!/^[0-9a-f]{40}$/u.test(head))throw fieldFailure("source_head_unavailable");
-  if(head!==checkedHead)throw fieldFailure("guest_source_changed");
-  if(changes)throw fieldFailure("guest_source_dirty");
-  return head;
-}
+const sourceHead=()=>cleanFieldGuestHead(repoRoot);
 
 export function validateFieldFrame(frame,localName=hostname(),head=sourceHead()){
   if(!frame||frame.version!==1||!Object.hasOwn(modes,frame.mode)||

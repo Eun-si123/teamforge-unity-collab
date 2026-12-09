@@ -138,6 +138,8 @@ async function runGuestChild({invalidIdentity=false,lateDuplicate=false,state="c
     mkdirSync(path.join(root,"scripts"));
     const guest=path.join(root,"scripts","field-realtime-guest.mjs");
     copyFileSync(fileURLToPath(new URL("./field-realtime-guest.mjs",import.meta.url)),guest);
+    copyFileSync(fileURLToPath(new URL("./field-guest-source.mjs",import.meta.url)),
+      path.join(root,"scripts","field-guest-source.mjs"));
     const sample=path.join(root,"sample.txt");
     writeFileSync(sample,"original");
     git("init","-q","--object-format=sha1"); git("add","."); git("commit","-qm","fixture");
