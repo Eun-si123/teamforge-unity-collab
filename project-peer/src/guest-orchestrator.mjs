@@ -101,6 +101,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "A Project path is too long for the destination filesystem.",
     "Try a shorter Projects folder path. If a file or folder name is too long for the drive, ask the Host to shorten it in Unity and publish again.",
   ],
+  metadata_too_large: [
+    "Project sharing metadata is too large.",
+    "Ask the Host to check the published revision. If the file list is too large, review which files need to be shared.",
+  ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
     "Keep the Host online and try again; completed verified data will be reused.",
@@ -242,10 +246,25 @@ function scrub(value, secrets) {
   return result.replace(/[\r\n\u0000]/gu, " ").slice(0, 2_048);
 }
 
+function isMetadataLimitFailure(failure) {
+  return failure?.operation === "baseline_metadata" && failure.errorKind === "peer_http_error" &&
+    failure.httpStatus === 413 && failure.serverErrorCode === "metadata_too_large" &&
+    failure.retryable === false;
+}
+
+// A live registry retry can replace the initial round's failure list. Keep a
+// Guest-only veto on the final error without changing its transfer semantics.
+const mixedMetadataDiscoveryErrors = new WeakSet();
+
 export function guestErrorInfo(error, { secrets = [], diagnostics = {} } = {}) {
-  const rawCode = typeof error?.code === "string" && /^[a-z0-9_]{1,80}$/u.test(error.code)
-    ? error.code
-    : "guest_bootstrap_failed";
+  const failures = error?.details?.failures;
+  const metadataLimit = error?.code === "direct_transfer_unavailable" &&
+    !mixedMetadataDiscoveryErrors.has(error) && Array.isArray(failures) &&
+    failures.length > 0 && failures.every(isMetadataLimitFailure);
+  const rawCode = metadataLimit ? "metadata_too_large" :
+    typeof error?.code === "string" && /^[a-z0-9_]{1,80}$/u.test(error.code)
+      ? error.code
+      : "guest_bootstrap_failed";
   const friendly = FRIENDLY_ERRORS[rawCode] ?? [
     "TeamForge could not finish receiving this Project.",
     "Try again, or open Advanced details when asking for help.",
@@ -802,6 +821,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     });
     active.coordinator = coordinator;
     let partialServer = null;
+    let observedOtherMetadataFailure = false;
     try {
       const snapshot = await coordinator.connect();
       this.#assertContinuing(active);
@@ -869,6 +889,9 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         },
         onDiagnostic: (diagnostic) => {
           if (transferSignal.aborted) return;
+          if (diagnostic.operation === "baseline_metadata" && !isMetadataLimitFailure(diagnostic)) {
+            observedOtherMetadataFailure = true;
+          }
           this.#event(active, {
             event: "diagnostic",
             code: diagnostic.errorKind ?? "transfer_diagnostic",
@@ -954,6 +977,11 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         handoffPath: handoff.handoffPath,
         handoffSha256: handoff.handoffSha256,
       };
+    } catch (error) {
+      if (observedOtherMetadataFailure && error?.code === "direct_transfer_unavailable") {
+        mixedMetadataDiscoveryErrors.add(error);
+      }
+      throw error;
     } finally {
       active.coordinator = null;
       coordinator.close?.();

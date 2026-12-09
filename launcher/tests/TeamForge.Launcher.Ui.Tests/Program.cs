@@ -126,6 +126,7 @@ internal static class Program
             ("Unity validation failure redacts the transient code", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, false)),
             ("Unity post-refresh failure redacts and cleans its handoff", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, true)),
             ("Existing Active opens without realtime auth or handoff", () => UnityLaunchTests.ExistingActive(Pump, false)),
+            ("metadata refusal shows only safe recovery actions", () => UnityLaunchTests.MetadataFailureRecovery(Pump)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),

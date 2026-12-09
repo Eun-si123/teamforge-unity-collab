@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { createServer } from "node:http";
 import test from "node:test";
 import {
   access,
@@ -110,7 +113,7 @@ function signedSessionInvite(publication, sessionId, serverAddress, realtimePath
   return { projectInvite, bootstrapInvite };
 }
 
-async function sessionFixture(publication, sessionId, { failChunks = false, onChunkRead, onConnect } = {}) {
+async function sessionFixture(publication, sessionId, { failChunks = false, onChunkRead, onConnect, maxJsonBytes } = {}) {
   const { projectInvite, bootstrapInvite } = signedSessionInvite(publication, sessionId, "http://127.0.0.1:5080", "ws");
   const transferToken = createTransferToken();
   const store = failChunks || onChunkRead
@@ -129,7 +132,7 @@ async function sessionFixture(publication, sessionId, { failChunks = false, onCh
     manifest: publication.manifest,
     descriptor: publication.descriptor,
     store,
-    transferToken,
+    transferToken, maxJsonBytes,
   });
   const bound = await seed.start();
   const snapshot = {
@@ -1195,3 +1198,112 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
     assert.equal(frames.filter((frame) => frame.id === id && (frame.event === "complete" || frame.event === "error")).length, 1);
   }
 });
+
+for (const [scenario, name] of Object.entries({
+  unchanged: "actual Guest metadata rejection preserves prior verified Active",
+  healthy: "actual Guest can use a healthy exact-baseline Seed advertised during metadata failure",
+  limited: "actual Guest recognizes metadata limits in both registry rounds",
+  mixed: "actual Guest keeps generic recovery when only the final registry round is metadata-limited",
+})) {
+  test(name, { timeout: 15_000 }, async t => {
+    const fixture = await updateFixture(t);
+    const { first, host, revision2, seeds } = fixture;
+    const asset = path.join(first.result.activePath, "Assets", "Guest.txt");
+    const before = await readFile(asset);
+    const maxJsonBytes = Math.max(1_024, Buffer.byteLength(JSON.stringify(revision2.descriptor)));
+    assert.ok(Buffer.byteLength(JSON.stringify(revision2.manifest)) > maxJsonBytes);
+    const sessionId = "metadata-stage";
+    const limited = await sessionFixture(revision2, sessionId, { maxJsonBytes });
+    seeds.push(limited.seed);
+    const other = await sessionFixture(revision2, sessionId, { maxJsonBytes });
+    seeds.push(other.seed);
+    limited.snapshot.peers.push({ ...other.snapshot.peers[0], connectionId: "second-known-seed", seedRank: 1 });
+    limited.snapshot.peers.push({ ...fixture.secondSession.snapshot.peers[0],
+      connectionId: "stale-view", baselineRevision: 1, seedRank: 2 });
+    const replacement = scenario === "unchanged" ? null
+      : await sessionFixture(revision2, sessionId, scenario === "healthy" ? {} : { maxJsonBytes });
+    if (replacement) seeds.push(replacement.seed);
+    let transientRequests = 0;
+    if (scenario === "mixed") {
+      const transient = createServer((_request, response) => {
+        transientRequests += 1;
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "temporarily_unavailable" }));
+      });
+      transient.listen(0, "127.0.0.1");
+      await once(transient, "listening");
+      t.after(() => new Promise(resolve => transient.close(resolve)));
+      const index = limited.snapshot.peers.findIndex(peer => peer.connectionId === "second-known-seed");
+      limited.snapshot.peers[index] = { ...limited.snapshot.peers[index],
+        endpoint: `http://127.0.0.1:${transient.address().port}` };
+    }
+
+    const { endpoint, transferToken } = limited.snapshot.peers[0];
+    const probe = new DirectTransferClient({ endpoint, transferToken, sessionId, projectUuid: host.projectUuid,
+      manifestHash: revision2.manifest.manifestHash });
+    assert.equal((await probe.descriptor()).baselineRevision, 2);
+    await assert.rejects(probe.manifest(), {
+      code: "peer_http_error",
+      details: { status: 413, serverErrorCode: "metadata_too_large", retryable: false, retryAfterMilliseconds: 0 },
+    });
+
+    const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: limited.coordinatorFactory, syncOptions: { retryRounds: 0 } });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const send = frame => input.write(JSON.stringify(frame) + "\n");
+    let terminal;
+    const diagnostics = [];
+    const reader = createInterface({ input: output });
+    t.after(() => { reader.close(); input.destroy(); output.destroy(); });
+    reader.on("line", line => {
+      const frame = JSON.parse(line);
+      if (frame.event === "diagnostic") {
+        diagnostics.push(frame);
+        // The downloader already captured its initial Seed list. Update the
+        // registry before the next bounded round, only after the transient
+        // source has actually failed in the mixed case.
+        const replacementBoundary = scenario === "mixed" ? 2 : 1;
+        if (replacement && diagnostics.length === replacementBoundary) {
+          if (scenario === "mixed") {
+            const index = limited.snapshot.peers.findIndex(peer => peer.connectionId === "second-known-seed");
+            limited.snapshot.peers.splice(index, 1);
+          }
+          limited.snapshot.peers.push({ ...replacement.snapshot.peers[0], connectionId: "replacement-ready", seedRank: 3 });
+        }
+      }
+      if (frame.event === "project_update_review") {
+        send({ id: "review", type: "review_project_update", challengeId: frame.challengeId, approved: true });
+      }
+      if (frame.event === "trust") send({ id: "trust", type: "trust", challengeId: frame.challengeId, approved: true });
+      if (frame.id === "refresh" && ["error", "complete"].includes(frame.event)) {
+        terminal = frame;
+        input.end();
+      }
+    });
+    const bridge = runGuestBridge({ input, output, orchestrator });
+    send({ id: "refresh", type: "start", invite: JSON.stringify(limited.bootstrapInvite),
+      managedRoot: fixture.managedRoot, stateRoot: fixture.stateRoot, reviewProjectUpdate: true });
+    await bridge;
+    assert.deepEqual(await readFile(asset), before);
+    if (scenario === "healthy") {
+      assert.equal(terminal?.event, "complete");
+      assert.equal(terminal.result.baselineRevision, 2);
+      assert.equal(await readFile(path.join(terminal.result.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
+      return;
+    }
+    assert.equal(terminal?.event, "error");
+    if (scenario === "mixed") {
+      assert.equal(transientRequests, 1);
+      assert.equal(terminal.error.code, "direct_transfer_unavailable");
+      assert.match(terminal.error.recoveryAction, /retry|try again/iu);
+    } else {
+      assert.equal(terminal.error.code, "metadata_too_large");
+      assert.doesNotMatch(terminal.error.recoveryAction, /retry|try again|new invite/iu);
+    }
+    assert.equal(terminal.error.diagnostics.previousVerifiedActiveAvailable, true);
+    assert.equal(terminal.error.diagnostics.activeRevision, 1);
+    assert.equal(terminal.error.diagnostics.baselineRevision, 2);
+    assert.equal(diagnostics.filter(frame => frame.code === "peer_http_error" && frame.operation === "baseline_metadata").length, replacement ? (scenario === "mixed" ? 4 : 5) : 2);
+    await assertNoUpdateWrites(fixture);
+  });
+}

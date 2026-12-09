@@ -409,6 +409,42 @@ internal static class UnityLaunchTests
         }
     }
 
+    public static void MetadataFailureRecovery(Action pump)
+    {
+        using var f = new Fixture(pump);
+        Set(f.Window, "_readyProject", null);
+        Set(f.Window, "_readyResult", null);
+        var show = typeof(MainWindow).GetMethod("ShowBridgeFailure", Private)!;
+        foreach (var (reported, verified) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            Set(f.Window, "_existingVerifiedProject", verified ? f.Existing : null);
+            using var diagnostics = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                previousVerifiedActiveAvailable = reported,
+                activePath = f.Existing.ActivePath,
+            }));
+            var error = new BridgeException("metadata_too_large", "Project metadata exceeds its limit.",
+                "", "fixture: metadata response rejected", diagnostics.RootElement);
+            show.Invoke(f.Window, new object[] { error });
+            var retry = (Button)f.Window.FindName("RetryButton");
+            var invite = (Button)f.Window.FindName("PasteNewInviteButton");
+            var copy = (Button)f.Window.FindName("CopyDiagnosticsRecoveryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var guidance = (TextBlock)f.Window.FindName("FailureMessageText");
+            var failure = (Border)f.Window.FindName("FailureBorder");
+            Require(retry.Visibility == Visibility.Collapsed && invite.Visibility == Visibility.Collapsed &&
+                copy.Visibility == Visibility.Visible && failure.Visibility == Visibility.Visible, "Metadata rejection must not suggest a blind retry or new invite.");
+            var canOpen = reported && verified;
+            Require(reopen.Visibility == (canOpen ? Visibility.Visible : Visibility.Collapsed) &&
+                reopen.IsEnabled == canOpen, "The previous-copy action requires a locally verified project.");
+            Require(guidance.Text.Contains("metadata", StringComparison.OrdinalIgnoreCase) &&
+                guidance.Text.Contains("not the total project size", StringComparison.OrdinalIgnoreCase),
+                "The actual recovery UI must name the sharing metadata limit, not the total project size.");
+            Require(f.Starts == 0 && Directory.Exists(f.Existing.ActivePath),
+                "Displaying recovery must neither start Unity nor remove the existing project.");
+        }
+    }
+
     public static void EditorSelection(Action pump, bool changeContext)
     {
         using var f = new Fixture(pump);
