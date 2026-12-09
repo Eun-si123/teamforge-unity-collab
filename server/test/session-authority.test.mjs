@@ -201,6 +201,66 @@ test("Session Authority freezes lease expiry ordering and grants the next reques
   assert.equal(handoff.effects[0].message.reason, "lease_expired");
 });
 
+test("Session Authority revokes exactly the named connections' locks with one broadcast each (#652)", () => {
+  const authority = createSessionAuthority(config);
+  const editorA = connection();
+  const editorB = connection({
+    connectionId: "connection-b",
+    userId: "editor-b",
+    userName: "Editor B",
+    userColor: "#993366",
+  });
+  const editorC = connection({
+    connectionId: "connection-c",
+    userId: "editor-c",
+    userName: "Editor C",
+    userColor: "#669933",
+  });
+  for (const editor of [editorA, editorB, editorC]) register(authority, editor);
+  const lock = (editor, objectId) => authority.dispatch({
+    type: "lock_request",
+    connection: editor,
+    message: { requestId: `lock-${objectId}`, userId: editor.userId, sceneId: "scene-a", objectId },
+    nowUnixMs: 2_000,
+  });
+  lock(editorA, "object-a");
+  lock(editorA, "object-b");
+  lock(editorB, "object-c");
+
+  const revoked = authority.dispatch({
+    type: "revoke_locks",
+    connectionIds: [editorA.connectionId],
+    reason: "project_baseline_changed",
+    nowUnixMs: 3_000,
+  });
+  assert.deepEqual(effectMessages(revoked), ["lock_released", "lock_released"]);
+  assert.deepEqual(
+    revoked.effects.map((effect) => effect.message.objectId).sort(),
+    ["object-a", "object-b"],
+  );
+  for (const effect of revoked.effects) {
+    assert.equal(effect.message.reason, "project_baseline_changed");
+    assert.equal(effect.message.previousOwnerConnectionId, editorA.connectionId);
+  }
+  const session = authority.sessions.get(editorA.sessionKey);
+  assert.deepEqual(Array.from(session.locks.values()).map((lockState) => lockState.objectId), ["object-c"]);
+  // A connection that is not named keeps its authority; an empty or malformed
+  // list is a no-op rather than a session-wide release.
+  for (const connectionIds of [[], null, [null, 7], undefined]) {
+    const untouched = authority.dispatch({
+      type: "revoke_locks", connectionIds, reason: "project_baseline_changed", nowUnixMs: 3_500,
+    });
+    assert.deepEqual(untouched.effects, []);
+  }
+  assert.equal(session.locks.size, 1);
+  const unnamed = authority.dispatch({
+    type: "revoke_locks", connectionIds: [editorB.connectionId], reason: "", nowUnixMs: 4_000,
+  });
+  // A missing reason still names an exact, bounded authority reason.
+  assert.equal(unnamed.effects[0].message.reason, "authority_revoked");
+  assert.equal(session.locks.size, 0);
+});
+
 test("Session Authority preserves stale Transform acceptance, revision, and operation replay rules", () => {
   const authority = createSessionAuthority(config);
   const editor = connection({ supportsHierarchySync: false });

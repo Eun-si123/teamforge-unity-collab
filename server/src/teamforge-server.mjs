@@ -47,11 +47,14 @@ const MAX_BUFFERED_BYTES = Symbol("teamForgeMaxBufferedBytes");
 const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
-// Requests that would change shared realtime state or acquire edit authority.
-// lock_release, snapshots and reports stay allowed so an outdated Editor can
-// always let go of its locks and recover.
+// Requests that would change shared realtime state, acquire edit authority or
+// seed a signed Scene into the local ledger. A connection whose announced
+// signed Project Baseline is not the published one is refused these while it
+// still keeps its local work (#652). lock_release, snapshots, reports and
+// presence stay allowed so an outdated Editor can always let go of its locks
+// and see how to recover.
 const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request",
-  "component_property_set", "component_structure_set"]);
+  "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
   PENDING: "pending/unidentified",
@@ -592,7 +595,36 @@ export function createTeamForgeServer(options = {}) {
     });
     if (!result.error) {
       identifyClientRole(state, CLIENT_ROLE.PROJECT_PEER);
+      // An announce can itself leave this connection on a signed Baseline the
+      // Server does not admit. It must not keep edit authority it held before.
+      if (coordinator.realtimeWriteBlockReason(state))
+        revokeLocksForFrozenWriters([state.connectionId], "project_baseline_mismatch");
     }
+  }
+
+  // Release edit authority held by connections the Coordinator already reports
+  // as not-admitted, so a Server refusal and the Session's authority agree
+  // (#652). The connection itself stays connected and keeps its local work; it
+  // recovers by announcing the current signed Baseline. No lock release is
+  // invented for a connection that is still admitted.
+  function revokeLocksForFrozenWriters(connectionIds, reason) {
+    if (!connectionIds || connectionIds.length === 0) return;
+    executeAuthorityCommand({
+      type: "revoke_locks",
+      connectionIds,
+      reason,
+      nowUnixMs: Date.now(),
+    });
+  }
+
+  function frozenWriterConnectionIds(projectId) {
+    const connectionIds = [];
+    for (const target of clientsByConnectionId.values()) {
+      const state = target?.state;
+      if (!state || state.projectId !== projectId) continue;
+      if (coordinator.realtimeWriteBlockReason(state)) connectionIds.push(state.connectionId);
+    }
+    return connectionIds;
   }
 
   function handleProjectBaselinePublish(socket, state, message) {
@@ -606,12 +638,19 @@ export function createTeamForgeServer(options = {}) {
       safeSend(socket,errorMessage(transition.error,transition.reason,message.requestId ?? ""));
       return;
     }
+    const publishedBefore = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
     executeCoordinatorCommand({
       type: "baseline_publish",
       connection: state,
       message,
       nowUnixMs: Date.now(),
     });
+    const publishedAfter = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
+    // A published signed Baseline change freezes every already-announced
+    // connection that no longer matches it, in the same turn as the change, so
+    // no request queued behind this publication can inherit stale authority.
+    if (publishedAfter !== publishedBefore)
+      revokeLocksForFrozenWriters(frozenWriterConnectionIds(state.projectId), "project_baseline_changed");
   }
   function sweepExpiredLocks() {
     if (stopping) {

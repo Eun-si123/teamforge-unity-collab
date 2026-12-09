@@ -481,6 +481,8 @@ export class SessionAuthority {
         return this.#handleTransformUpdate(command.connection, command.message, command.nowUnixMs);
       case "expire_locks":
         return this.#expireAllLocks(command.nowUnixMs);
+      case "revoke_locks":
+        return this.#revokeLocksForConnections(command.connectionIds, command.reason, command.nowUnixMs);
       default:
         throw new TypeError(`Unsupported Session Authority command: ${command.type}`);
     }
@@ -504,6 +506,31 @@ export class SessionAuthority {
       }
     }
     return effects;
+  }
+
+  // Server-side revocation of edit authority. The Server only calls this for
+  // connections its Coordinator no longer admits (for example after a signed
+  // Project Baseline change), so a current Editor is never left waiting for a
+  // lease held by an Editor that can no longer commit (#652). Each retired
+  // lock is released exactly once and broadcast with the revocation reason.
+  #revokeLocksForConnections(connectionIds, reason, timestamp) {
+    const effects = [];
+    const targets = new Set(
+      Array.isArray(connectionIds)
+        ? connectionIds.filter((connectionId) => typeof connectionId === "string" && connectionId.length > 0)
+        : [],
+    );
+    if (targets.size === 0) return { effects };
+    const label = typeof reason === "string" && reason.length > 0 && reason.length <= 64
+      ? reason : "authority_revoked";
+    for (const session of this.sessions.values()) {
+      for (const [objectKey, lockState] of Array.from(session.locks.entries())) {
+        if (targets.has(lockState.ownerConnectionId)) {
+          effects.push(...this.#releaseLock(session, objectKey, label, "", timestamp));
+        }
+      }
+    }
+    return { effects };
   }
 
   #expireSessionLocks(session, timestamp) {
