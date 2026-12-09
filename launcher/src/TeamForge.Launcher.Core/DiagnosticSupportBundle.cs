@@ -179,6 +179,13 @@ public static class DiagnosticSupportBundle
             return "dns-name";
         }
 
+        // A dual-stack endpoint can spell an IPv4 LAN or loopback host
+        // as an IPv4-mapped IPv6 literal. Its diagnostic class is unchanged.
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
         if (IPAddress.IsLoopback(address))
         {
             return "loopback";
