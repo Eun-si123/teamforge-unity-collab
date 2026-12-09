@@ -102,3 +102,52 @@ for (const firstFinal of [{complete:true,evidenceFiles:[]}, false, null]) {
       }
     });
 }
+
+
+test('SSH Guest final evidence must be a complete receipt for the requested scenario',
+  {skip:process.platform==='win32'?'POSIX fake ssh fixture':false},async()=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tf-ssh-final-shape-'));
+    const originalPath=process.env.PATH;
+    const head='a'.repeat(40),mode='authority';
+    const files=['peer-ready.json','peer-saw-unity.json','peer-target.json',
+      'peer-saw-unity-transform-before-takeover.json','peer-applied-transform.json',
+      'peer-saw-unity-transform-after-takeover.json'];
+    const unexpected='unexpected-unity-transform-during-peer-lock.json';
+    const good={complete:true,mode,evidenceFiles:files};
+    const cases=[
+      [good,undefined],
+      [{...good,evidenceFiles:files.join(' ')},'guest_evidence_incomplete'],
+      [{...good,evidenceFiles:{files}},'guest_evidence_incomplete'],
+      [{...good,complete:'false'},'guest_peer_failed'],
+      [{...good,mode:'contention'},'guest_evidence_incomplete'],
+      [{...good,evidenceFiles:[...files,unexpected]},'guest_evidence_incomplete'],
+    ];
+    cases.push(
+      [good,'guest_evidence_incomplete',files.slice(0,-1)],
+      [{...good,evidenceFiles:files.slice(0,-1)},'guest_evidence_incomplete'],
+      [good,'guest_event_after_final',files.slice(0,-1),files.at(-1)],
+    );
+    try{
+      process.env.PATH=dir+path.delimiter+originalPath;
+      for(const [receipt,errorCode,events=files,lateEvent] of cases){
+        const machine=JSON.stringify({name:'guest-pc',head,mode});
+        const lines=['TF_FIELD_MACHINE '+machine,...events.map(file=>'TF_FIELD_EVENT '+file),
+          'TF_FIELD_FINAL '+JSON.stringify(receipt)];
+        if(lateEvent)lines.push('TF_FIELD_EVENT '+lateEvent);
+        fs.writeFileSync(path.join(dir,'ssh'),
+          "#!/bin/sh\ncat <<'TF_END'\n"+lines.join('\n')+'\nTF_END\n',{mode:0o700});
+        const guest=session({ssh:'test@localhost',script:'unused'},mode,{head,hostName:'host'},2000);
+        const result=await Promise.allSettled([guest.ready,guest.finish()]);
+        assert.equal(result[0].status,'fulfilled');
+        if(errorCode){
+          assert.equal(result[1].status,'rejected');
+          assert.equal(result[1].reason.code,errorCode);
+        }else{
+          assert.deepEqual(result[1],{status:'fulfilled',value:{name:'guest-pc',events:[...files].sort()}});
+        }
+      }
+    }finally{
+      process.env.PATH=originalPath;
+      fs.rmSync(dir,{recursive:true,force:true});
+    }
+  });

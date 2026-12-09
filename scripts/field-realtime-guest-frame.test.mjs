@@ -252,3 +252,46 @@ test("field evidence rejects wrong revision and timestamp types",async()=>{
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test("field evidence checks authority and contention revision order across receipts",async()=>{
+  const {summarizeEvidence}=await import("./field-realtime-guest.mjs");
+  const {mkdtempSync,writeFileSync,rmSync}=await import("node:fs");
+  const {tmpdir}=await import("node:os");
+  const first="peer-saw-unity-transform-before-takeover.json";
+  const applied="peer-applied-transform.json";
+  const after="peer-saw-unity-transform-after-takeover.json";
+  const contention="peer-authoritative-transform.json";
+  const release="peer-release.json";
+  const recovery="peer-saw-unity-recovery-transform.json";
+  const stamp="2026-12-09T03:00:00.000Z";
+  const event=(serverRevision)=>({observedAt:stamp,operationId:"test-op",serverRevision});
+  const unity=(rev)=>({...event(rev),userId:"editor",sceneId:"scene",objectId:"object"});
+  for(const [mode, ordered, inconsistent] of [
+    ["authority", {[first]:unity(1),[applied]:event(3),[after]:unity(6)}, [[applied,1],[applied,7],[after,3]]],
+    ["contention", {[contention]:event(2),[release]:event(2),[recovery]:event(3)}, [[release,1],[release,3],[recovery,1]]],
+  ]){
+    const dir=mkdtempSync(path.join(tmpdir(),"tf-evidence-order-"));
+    const save=(name,value)=>writeFileSync(path.join(dir,name),JSON.stringify(value));
+    try{
+      save("peer-ready.json",{readyAt:stamp,userId:"peer",sessionId:"session"});
+      save("peer-target.json",{observedAt:stamp,sceneId:"scene",objectId:"object"});
+      if(mode==="authority")save("peer-saw-unity.json",{observedAt:stamp,userId:"editor"});
+      for(const [name,value] of Object.entries(ordered))save(name,value);
+      assert.equal(summarizeEvidence(mode,dir).complete,true);
+      for(const [name,revision] of inconsistent){
+        save(name,{...ordered[name],serverRevision:revision});
+        assert.throws(()=>summarizeEvidence(mode,dir),{code:"peer_evidence_revision_order_invalid"});
+        save(name,ordered[name]);
+      }
+      if(mode==="authority"){
+        for(const name of [first,after]){
+          for(const [key,value] of [["sceneId","other-scene"],["objectId","other-object"],["userId","other-editor"]]){
+            save(name,{...ordered[name],[key]:value});
+            assert.throws(()=>summarizeEvidence(mode,dir),{code:"peer_evidence_target_mismatch"});
+            save(name,ordered[name]);
+          }
+        }
+      }
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});

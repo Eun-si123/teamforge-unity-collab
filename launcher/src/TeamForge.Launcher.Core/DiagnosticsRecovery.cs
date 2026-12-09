@@ -370,8 +370,13 @@ public sealed class DiagnosticHistory
         return Bound(result, maximumCharacters);
     }
 
-    private static string Bound(string value, int maximumCharacters) =>
-        value.Length <= maximumCharacters ? value : value[..maximumCharacters] + "…";
+    private static string Bound(string value, int maximumCharacters)
+    {
+        if (value.Length <= maximumCharacters) return value;
+        var end = maximumCharacters;
+        if (end > 0 && char.IsSurrogatePair(value[end - 1], value[end])) end--;
+        return value[..end] + "…";
+    }
 
     private static void Field(StringBuilder builder, string label, string value, string?[] secrets)
     {

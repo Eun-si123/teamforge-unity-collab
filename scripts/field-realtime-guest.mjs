@@ -62,6 +62,7 @@ export function summarizeEvidence(mode,dir){
     "peer-release.json":["observedAt","serverRevision"],
     "peer-saw-unity-recovery-transform.json":["observedAt","operationId","serverRevision"],
   };
+  const revisions={}, authorityReceipts={};
   for(const name of required[mode]){
     let data;
     try{data=JSON.parse(fs.readFileSync(path.join(dir,name),"utf8"));}
@@ -80,7 +81,30 @@ export function summarizeEvidence(mode,dir){
       })){
       throw fieldFailure("peer_evidence_invalid");
     }
+    if(Object.hasOwn(data,"serverRevision"))revisions[name]=data.serverRevision;
+    if(mode==="authority")authorityReceipts[name]=data;
   }
+  if(mode==="authority"){
+    const target=authorityReceipts["peer-target.json"];
+    const unity=authorityReceipts["peer-saw-unity.json"];
+    const transforms=["peer-saw-unity-transform-before-takeover.json",
+      "peer-saw-unity-transform-after-takeover.json"];
+    // Only the Unity observations carry all three producer fields. Do not
+    // pretend the Peer-applied or contention schemas report this identity.
+    if(!transforms.every(name=>{
+      const receipt=authorityReceipts[name];
+      return receipt.sceneId===target.sceneId&&receipt.objectId===target.objectId&&receipt.userId===unity.userId;
+    }))throw fieldFailure("peer_evidence_target_mismatch");
+  }
+  // Receipts describe successive events from one authority session, not just
+  // independently valid JSON files. Release records the latest observed
+  // revision without necessarily advancing it; applied Transforms advance it.
+  const ordered=mode==="authority"
+    ? revisions["peer-saw-unity-transform-before-takeover.json"] < revisions["peer-applied-transform.json"]
+      && revisions["peer-applied-transform.json"] < revisions["peer-saw-unity-transform-after-takeover.json"]
+    : revisions["peer-authoritative-transform.json"] <= revisions["peer-release.json"]
+      && revisions["peer-release.json"] < revisions["peer-saw-unity-recovery-transform.json"];
+  if(!ordered)throw fieldFailure("peer_evidence_revision_order_invalid");
   return {complete:true,mode,evidenceFiles:required[mode]};
 }
 // The SSH control frame is a single bounded JSON line. Keep watching the

@@ -9,7 +9,6 @@ import { loadStoredPublication, readPublishedBaseline } from "./stored-publicati
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
 const discardChunks = Object.freeze({ put() {} });
-const reviewFields = ["addedPreview", "changedPreview", "deletedPreview"];
 const unsafeDisplayCharacters = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 function matchesBaseline(value, pin) {
@@ -35,16 +34,8 @@ async function capturePreviewSource(launch, pin) {
 
 // Host previews expose short relative filenames only. A very deep path can
 // contribute to exact counts without overflowing the Editor's response limit.
-function boundedReview(review) {
-  const result = { ...publicPublishReview(review) };
-  for (const field of reviewFields) {
-    const entries = result[field];
-    result[field] = entries.filter(value => Buffer.byteLength(value, "utf8") <= 640 &&
-      !unsafeDisplayCharacters.test(value));
-    result.previewTruncated ||= result[field].length !== entries.length;
-  }
-  return result;
-}
+const checkpointDisplayPath = value =>
+  Buffer.byteLength(value, "utf8") <= 640 && !unsafeDisplayCharacters.test(value);
 
 export async function previewHostCheckpoint({
   launchSettingsPath, launchSettingsDigest, projectUuid, revision, manifestHash, descriptorHash,
@@ -83,5 +74,6 @@ export async function previewHostCheckpoint({
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const review = engine.summarizePublicationChanges(manifest, approved.manifest);
   review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
-  return { state: "preview_ready", baseline, review: boundedReview(review) };
+  return { state: "preview_ready", baseline,
+    review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath }) };
 }
