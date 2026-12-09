@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { environmentRequirements, inspectEnvironment } from "./test-lab-environment.mjs";
 import { resolveTestLabCommand } from "./test-lab-command.mjs";
@@ -317,6 +318,8 @@ function printStepName(step) {
 
 async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.log`) {
   const startedAt = new Date();
+  // Keep UTC evidence timestamps, but measure elapsed time independently.
+  const startedElapsed = performance.now();
   const logPath = path.join(directory, logName);
   const writer = fs.createWriteStream(logPath, { encoding: "utf8", flags: "wx" });
   let writtenBytes = 0;
@@ -454,6 +457,7 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   });
 
   const endedAt = new Date();
+  const durationMs = Math.round(performance.now() - startedElapsed);
   const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError &&
     !result.logWriteError && result.code === 0;
   if (passed && !keepLogs) {
@@ -474,7 +478,7 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
     interruptedSignal: result.interruptedSignal,
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
-    durationMs: endedAt.getTime() - startedAt.getTime(),
+    durationMs,
     ...(result.logWriteError ? { logWriteError: result.logWriteError } : {}),
     logRetained: !result.logWriteError && (!passed || keepLogs),
     logFile: !result.logWriteError && (!passed || keepLogs) ? path.basename(logPath) : null,
@@ -549,6 +553,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
 
   const sourceBefore = observeSource();
   const startedAt = new Date();
+  const startedElapsed = performance.now();
   const results = [];
   let commandFailed = false;
   let stopBatch = false;
@@ -602,6 +607,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   }
 
   const endedAt = new Date();
+  const durationMs = Math.round(performance.now() - startedElapsed);
   const source = describeSource(sourceBefore, observeSource());
   const status = commandFailed ? "failed" : incomplete ? "incomplete" : "passed";
   const summary = {
@@ -613,7 +619,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
     status,
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
-    durationMs: endedAt.getTime() - startedAt.getTime(),
+    durationMs,
     keepLogs,
     policy: {
       automaticRetries: false,

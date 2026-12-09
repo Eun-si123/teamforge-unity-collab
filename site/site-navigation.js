@@ -52,11 +52,22 @@
     desktop.addEventListener('change', syncTocOffset);
     window.addEventListener('resize', syncTocOffset, {passive: true});
     toc.addEventListener('click', event => {
-      const link = event.target.closest('a');
-      if (desktop.matches || !link) return;
+      if (desktop.matches || event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest?.('a');
+      if (!link?.hash) return;
+      let fragment;
+      try {
+        fragment = decodeURIComponent(link.hash.slice(1));
+      } catch {
+        return; // Keep native navigation for any fragment we cannot resolve.
+      }
+      const target = document.getElementById(fragment);
+      if (!target) return;
+      target.tabIndex = -1;
+      target.focus({preventScroll: true});
       toc.open = false;
-      const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
-      if (target) { target.tabIndex = -1; target.focus({preventScroll: true}); }
+      // Do not consume the click: the browser still updates history and scrolls.
     });
   }
 })();

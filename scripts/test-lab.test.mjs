@@ -1115,3 +1115,32 @@ for (const [channel, childExit] of [["stdout", 0], ["stderr", 7]]) {
     }
   });
 }
+
+test("Test Lab durations use elapsed time even when the wall clock moves backward", () => {
+  const preload = `
+    const OriginalDate = Date;
+    let wallReads = 0;
+    globalThis.Date = class extends OriginalDate {
+      constructor(...args) {
+        super(...(args.length ? args : [OriginalDate.now() - 600_000 * wallReads++]));
+      }
+    };
+  `;
+  const result = executeFixture({
+    clock: {
+      description: "Clock correction fixture",
+      steps: [{ id: "child", kind: "command", command: process.execPath, args: ["-e", ""] }],
+    },
+  }, "run", "clock", { preload });
+  assert.equal(result.status, 0, result.stderr);
+  const { summary } = result;
+  assert.equal(summary.status, "passed");
+  const [step] = summary.steps;
+  for (const evidence of [summary, step]) {
+    assert.ok(Date.parse(evidence.endedAtUtc) < Date.parse(evidence.startedAtUtc),
+      "Control: UTC timestamps must show the simulated backward correction");
+    assert.ok(Number.isSafeInteger(evidence.durationMs) && evidence.durationMs > 0,
+      `Elapsed duration must be positive; got ${evidence.durationMs}`);
+  }
+  assert.ok(summary.durationMs >= step.durationMs);
+});
