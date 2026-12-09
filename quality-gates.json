@@ -74,7 +74,8 @@
       "id": "source-validation",
       "risk": "medium",
       "exact": ["quality-gates.json", "scripts/classify-change.mjs", "scripts/validate-engineering.mjs",
-        "scripts/validate-public-source.mjs", "scripts/preflight-push-identity.mjs", "scripts/check-commit-identity.mjs"],
+        "scripts/validate-public-source.mjs", "scripts/preflight-push-identity.mjs", "scripts/check-commit-identity.mjs",
+        "scripts/pre-push-secret-scan.test.mjs"],
       "prefixes": [".githooks/"],
       "requires": ["engineering-policy", "public-source"]
     },

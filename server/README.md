@@ -146,7 +146,16 @@ recover those commits until M4. Current Unity/package/field evidence is in
 [STATUS](../docs/STATUS.md); Node peer tests are not two-Unity proof.
 While a Project retains an M1 ledger, publishing a different baseline is refused
 with `component_checkpoint_required` and existing shared edits remain available.
-An explicit Project checkpoint/refresh transition belongs to M5.
+A Session whose ledger no longer matches the signed baseline or its admitted
+Scene is also refused with the exact ledger identity rather than having its work
+dropped. An embedding application may opt in to the explicit
+`component_ledger_retire` request (`enableComponentLedgerRetirement`, off by
+default; no environment switch and no Unity Editor sender yet): it requires the
+exact `sceneId`/`epoch`/`serverRevision`/`snapshotHash` and the `retire_ledger`
+confirmation, returns a bounded preservation receipt and only then releases the
+ledger and its capacity slot. Durable Sessions and any different signed baseline
+stay fail-closed. See
+[M5 Collider ledger retirement](../docs/work-state/M5_COLLIDER_LEDGER_RETIREMENT_2026-12-07.md).
 
 ## M2 shared Collider add and remove
 
@@ -198,6 +207,25 @@ Colliders on ordinary GameObjects still requires those Colliders to be removed
 first. The catalog also supports removing an individual Collider without
 deleting the visual object. Shared primitive templates use Unity's built-in
 references. Current verification and package status are in [STATUS](../docs/STATUS.md).
+
+### Ordinary Unity Cube and Sphere creation
+
+In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
+through the same signed operation as the TeamForge menu above when the object is an
+unmodified built-in primitive at the Scene root and every participating Editor has
+negotiated the shared primitive capability. The local object, its built-in Mesh,
+material, Collider and Undo state stay in place while the Coordinator approves the
+Scene identity and Component catalog. Anything else (another 3D Object primitive,
+a modified Cube, a child or a Prefab instance) is never guessed from its name: the
+Editor reports why it was not shared in the TeamForge status and preserves the
+local object, including every Component.
+
+A Cube or Sphere that was preserved locally can be retried without deleting and
+recreating it. Select it and use **GameObject → TeamForge → Share Selected Local
+Primitive** once the reported cause is fixed, or reconnect to try again in the new
+session. A request the Coordinator refused is not resubmitted automatically under
+a new operation ID; the exact reason stays visible until an explicit retry or a
+reconnect.
 
 ## M4 Coordinator restart recovery
 

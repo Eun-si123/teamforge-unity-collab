@@ -32,6 +32,10 @@ namespace EunSung.TeamForge
 
         internal static bool HasTestLabGuestAuthenticationOverride => _testLabGuestOverrideActive;
 
+        // True while either memory-only Guest path still holds a code for the pinned target.
+        internal static bool HasGuestTransientAuthenticationToken =>
+            !string.IsNullOrEmpty(_guestTransientAuthenticationToken);
+
         public string ServerAddress = "http://127.0.0.1:5080";
         public string CoordinatorListenHost = TeamForgeHostEndpointPolicy.DefaultLanListenHost;
         public string RealtimePath = "ws";
@@ -115,6 +119,29 @@ namespace EunSung.TeamForge
             if (!string.IsNullOrWhiteSpace(settings.EffectiveAuthenticationToken)) return false;
             settings.AuthenticationToken = GenerateHostAccessCode();
             return true;
+        }
+
+        // Explicit session end (Disconnect, a connection stop that will not be retried,
+        // an accepted invitation) ends the one-session Guest authorization. Both
+        // memory-only paths are retired together so a Launcher/handoff code cannot
+        // outlive the session it was issued for, not only a Test Lab override.
+        // Returns true when a transient code was actually discarded; the persisted
+        // manual/Host credential is never touched here.
+        internal static bool RetireTransientGuestCredentialsOnSessionStop()
+        {
+            var retired = _testLabGuestOverrideActive || HasGuestTransientAuthenticationToken;
+            ClearGuestTransientAuthenticationToken();
+            return retired;
+        }
+
+        // A memory-only code is dropped before an Assembly Reload by design, so a Guest
+        // session held only by one must not be advertised as resumable: it re-joins with
+        // a fresh code instead of attempting a reconnect that has no credential left.
+        // A persisted manual/Host credential keeps the existing resume behaviour.
+        internal static bool CanResumeAfterAssemblyReload(bool connectionDesired, bool autoReconnect)
+        {
+            return connectionDesired && autoReconnect &&
+                   !_testLabGuestOverrideActive && !HasGuestTransientAuthenticationToken;
         }
 
         private bool MatchesTransientTarget()
