@@ -161,6 +161,93 @@ test("a Test Lab step log write failure stops the batch and leaves an honest sum
   assert.doesNotMatch(result.stderr, /Unhandled 'error'/u);
 });
 
+test("Test Lab retains completed evidence when only successful-log cleanup fails", () => {
+  const preload = `
+    import fs from "node:fs";
+    const remove = fs.rmSync;
+    fs.rmSync = function(file, ...options) {
+      if (String(file).endsWith("1-first.log"))
+        throw Object.assign(new Error("synthetic busy log"), {code:"EBUSY"});
+      return remove.call(this, file, ...options);
+    };
+  `;
+  const command = (id, text) => ({id, kind:"command", command:"node", args:["-e", `console.log(${JSON.stringify(text)})`]});
+  const result = executeFixture({
+    first: {description:"Completed log is temporarily busy", steps:[command("first", "completed evidence")]},
+    second: {description:"Remaining independent check", steps:[command("second", "next check")]},
+  }, "run", ["first", "second"], { preload });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.status, "passed");
+  const [first, second] = result.summary.steps;
+  assert.equal(first.status, "passed");
+  assert.equal(first.logCleanupError, "EBUSY");
+  assert.equal(first.logRetained, true);
+  assert.equal(first.logFile, "1-first.log");
+  assert.match(result.logs[0], /completed evidence/u);
+  assert.match(result.stderr, /could not remove an optional passed log \(EBUSY\)/u);
+  assert.equal(second.status, "passed");
+  assert.equal(second.logRetained, false);
+  const warningSinkClosed = executeFixture({
+    first: {description:"Warning sink unavailable", steps:[command("first", "completed evidence")]},
+    second: {description:"Remaining independent check", steps:[command("second", "next check")]},
+  }, "run", ["first", "second"], { preload: preload + `
+    const warn = console.warn;
+    console.warn = (...args) => {
+      if (String(args[0]).includes("could not remove an optional passed log"))
+        throw Object.assign(new Error("synthetic warning output error"), {code:"EIO"});
+      return warn(...args);
+    };
+    const writeSync = fs.writeSync;
+    fs.writeSync = (fd, message, ...options) => {
+      if (fd === 2 && String(message).includes("could not remove an optional passed log"))
+        throw Object.assign(new Error("synthetic warning output error"), {code:"EIO"});
+      return writeSync(fd, message, ...options);
+    };
+  ` });
+  assert.equal(warningSinkClosed.status, 0);
+  assert.equal(warningSinkClosed.summary.steps[0].logCleanupError, "EBUSY");
+  assert.equal(warningSinkClosed.summary.steps[1].status, "passed");
+});
+
+test("Test Lab retains earlier evidence but stops the batch after a required log write fails", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    const remove = fs.rmSync;
+    const open = fs.createWriteStream;
+    fs.rmSync = (file, ...args) => {
+      if (String(file).endsWith("1-completed.log"))
+        throw Object.assign(new Error("busy optional log"), { code: "EBUSY" });
+      return remove(file, ...args);
+    };
+    fs.createWriteStream = (file, ...args) => {
+      if (!String(file).endsWith("2-missing-evidence.log")) return open(file, ...args);
+      return new Writable({
+        write(_data, _encoding, done) { done(); },
+        final(done) { done(Object.assign(new Error("required flush failed"), { code: "EIO" })); },
+      });
+    };
+  `;
+  const step = (id) => ({ id, kind: "command", command: "node", args: ["-e", `console.log(${JSON.stringify(id)})`] });
+  const result = executeFixture({
+    first: { description: "Passed command with retained log", steps: [step("completed")] },
+    second: { description: "Zero exit without valid evidence", steps: [step("missing-evidence")] },
+    third: { description: "Must not start after evidence loss", steps: [step("unrun")] },
+  }, "run", ["first", "second", "third", "--keep-going"], { preload });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  const [first, second, third] = result.summary.steps;
+  assert.equal(first.status, "passed");
+  assert.equal(first.logCleanupError, "EBUSY");
+  assert.equal(first.logFile, "1-completed.log");
+  assert.match(result.logs[0], /completed/u);
+  assert.equal(second.status, "failed");
+  assert.equal(second.exitCode, 0);
+  assert.equal(second.logWriteError, "EIO");
+  assert.equal(second.logFile, null);
+  assert.equal(third.status, "not-run");
+});
+
 test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
   const preload = `
     import fs from "node:fs";
