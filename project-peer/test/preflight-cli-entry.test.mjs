@@ -80,3 +80,30 @@ test("repeated repair workspace root is rejected through the CLI before touching
   assert.match(report.failure.message, /--workspace-root may only be specified once/);
   assert.deepEqual(readdirSync(root), []);
 });
+
+test("unrecognized Preflight arguments are not copied into structured diagnostics", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "teamforge-preflight-unknown-option-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = fileURLToPath(new URL("../src/preflight-cli.mjs", import.meta.url));
+  const fixtureValue = "sample-user-input";
+  for (const token of [fixtureValue, `--not-an-option=${fixtureValue}`, `--${fixtureValue}`]) {
+    const result = spawnSync(process.execPath, [
+      source, "repair-dependencies", "--workspace-root", join(root, "not-created"), token,
+    ], { cwd: root, encoding: "utf8", timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.state, "failed");
+    assert.equal(report.failure.rawCode, "invalid_preflight_option");
+    assert.match(report.failure.message, /^Unknown preflight option\./u);
+    assert.equal(result.stdout.includes(fixtureValue), false);
+    assert.equal(result.stderr.includes(fixtureValue), false);
+  }
+  const known = spawnSync(process.execPath, [
+    source, "inspect", "--server-port",
+  ], { cwd: root, encoding: "utf8", timeout: 10_000 });
+  assert.ifError(known.error);
+  assert.equal(known.status, 2);
+  assert.match(JSON.parse(known.stdout).failure.message, /^--server-port requires a value\./u);
+  assert.deepEqual(readdirSync(root), []);
+});
