@@ -871,16 +871,48 @@ namespace EunSung.TeamForge.Tests
                 "\"totalFiles\":4,\"totalBytes\":12,\"totalChunks\":4," +
                 "\"addedPreview\":[\"Assets/Added.unity\"],\"changedPreview\":[\"Assets/Changed.unity\"]," +
                 "\"deletedPreview\":[\"Assets/Deleted.unity\"]}}";
-            var review = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline);
+            var review = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var previewState);
+            Assert.That(previewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
             Assert.That(review, Is.Not.Null);
             CollectionAssert.AreEqual(new[] { "Assets/Added.unity" }, review.addedPreview);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"revision\":7", "\"revision\":8"), baseline), Is.Null);
+            var ambiguousReview = response.Replace("\"added\":1", "\"added\":1,\"added\":1");
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(ambiguousReview, baseline), Is.Null);
+            var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
+            Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"totalFiles\":4", "\"totalFiles\":3"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"preview_ready\"", "\"needs_action\""), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response + new string(' ', 65_536), baseline), Is.Null);
+        }
+
+        [TestCase("needs_action", "source_changed", "SourceChanged")]
+        [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
+        [TestCase("needs_action", "unknown", "Failed")]
+        [TestCase("preview_ready", "source_changed", "Failed")]
+        public void HostCheckpointPreviewUsesOnlyKnownFailureCodes(string state, string code, string expected)
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart { revision = 7 };
+            var reply = "{\"state\":\"" + state + "\",\"failure\":{\"rawCode\":\"" + code +
+                "\",\"message\":\"Ignored fixture-specific detail\"}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(reply, baseline, out var previewState), Is.Null);
+            Assert.That(previewState.ToString(), Is.EqualTo(expected));
+        }
+
+        [TestCase("{\"state\":\"needs_action\",\"baseline\":null,\"failure\":{\"rawCode\":\"source_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\",\"rawCode\":\"host_preview_baseline_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"}} trailing")]
+        [TestCase("{\"state\":\"needs_action\"}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"},\"review\":{}}")]
+        [TestCase("not-json")]
+        public void HostCheckpointPreviewMalformedFailureStaysGeneric(string reply)
+        {
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(reply, new TeamForgeHostFlow.BaselinePart(),
+                out var previewState), Is.Null);
+            Assert.That(previewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
         }
 
         [Test]

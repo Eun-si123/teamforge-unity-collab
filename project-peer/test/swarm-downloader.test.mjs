@@ -1722,6 +1722,54 @@ test("swarm inventory health does not mistake duplicate peer labels for replicas
 });
 
 
+test("swarm inventory health counts distinct labels with Set equality", async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root, {
+      assetFiles: { "Assets/Label.bin": Buffer.alloc(65_536, 52) },
+    });
+    const bytes = await bytesByHash(fixture);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    assert(chunks.length >= 3);
+    const [nan, zero, object] = chunks;
+    const sharedId = {};
+    const seed = (id, hashes) => ({ id, client: fakeClient(fixture, bytes, {
+      inventory: async () => ({
+        projectUuid: fixture.projectUuid,
+        manifestHash: fixture.manifest.manifestHash,
+        chunks: hashes,
+      }),
+    }) });
+    const result = await new SwarmDownloader({
+      store: new ChunkStore(path.join(root, "set-equality-inventory")),
+      retryRounds: 0,
+    }).download({
+      manifest: fixture.manifest, sessionId: "health",
+      seeds: [
+        seed("empty", []),
+        seed(NaN, [nan.hash]),
+        seed(NaN, [nan.hash]),
+        seed(0, [zero.hash]),
+        seed(-0, [zero.hash]),
+        seed(sharedId, [object.hash]),
+        seed(sharedId, [object.hash]),
+        seed({}, [object.hash]),
+        seed("remaining", chunks.slice(3).map(chunk => chunk.hash)),
+      ],
+    });
+    assert.equal(result.peerInventoryHealth.validatedInventories, 9);
+    assert.equal(result.peerInventoryHealth.unknownInventories, 0);
+    assert.equal(result.peerInventoryHealth.advertisedChunks, chunks.length);
+    assert.equal(result.peerInventoryHealth.singleAdvertiserChunks, chunks.length - 1);
+    assert.equal(result.peerInventoryHealth.multipleAdvertiserChunks, 1);
+    assert.equal(result.peerInventoryHealth.multipleAdvertiserBytes, object.size);
+    assert.equal(result.peerInventoryHealth.singleAdvertiserBytes, result.totalBytes - object.size);
+    assert.equal(result.completedChunks, chunks.length);
+  } finally {
+    await cleanup(root);
+  }
+});
+
 test("swarm byte coverage distinguishes known tiny chunks from unknown larger chunks", async () => {
   const root = await temporaryRoot();
   try {

@@ -1,5 +1,6 @@
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import { performance } from "node:perf_hooks";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { configFromEnv } from "./config.mjs";
@@ -297,7 +298,7 @@ export function createTeamForgeServer(options = {}) {
     prepare:(...args)=>componentCollaboration.prepareHierarchyTopology(...args),
     replay:(...args)=>componentCollaboration.replayHierarchyTopology(...args),
   };
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   let lockSweepTimer = null;
   let connectionSweepTimer = null;
   let stopping = false;
@@ -683,7 +684,7 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
-    const now = Date.now();
+    const now = performance.now();
     for (const socket of clients) {
       const state = socket[CLIENT_STATE];
       if (!state) {
@@ -782,7 +783,7 @@ export function createTeamForgeServer(options = {}) {
 
 
   const httpServer = createServer((request, response) => {
-    if (request.method === "GET" && requestPath(request) === config.healthPath) {
+    if ((request.method === "GET" || request.method === "HEAD") && requestPath(request) === config.healthPath) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
@@ -793,7 +794,7 @@ export function createTeamForgeServer(options = {}) {
         wsPath: config.wsPath,
         authenticationRequired: Boolean(config.authToken),
         lifecycleInstanceId: lifecycleInstanceId || null,
-        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1_000),
+        uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
         connections: clients.size,
         sessions: aggregateSessionCount(sessions, projectSessions),
         presenceMembers: countMembers(sessions),
@@ -844,7 +845,9 @@ export function createTeamForgeServer(options = {}) {
   });
 
   webSocketServer.on("connection", (socket) => {
-    const connectedAt = Date.now();
+    // Transport deadlines and message windows measure elapsed time. Protocol
+    // timestamps and authority leases keep using Unix time.
+    const connectedAt = performance.now();
     const state = {
       connectionId: randomUUID(),
       helloAccepted: false,
@@ -889,7 +892,7 @@ export function createTeamForgeServer(options = {}) {
         socket.close(1011,"durable_storage_unavailable");
         return;
       }
-      const now = Date.now();
+      const now = performance.now();
       if (now - state.rateWindowStartedAt >= 1_000) {
         state.rateWindowStartedAt = now;
         state.messagesInWindow = 0;
@@ -1022,7 +1025,7 @@ export function createTeamForgeServer(options = {}) {
         // Never send a frame larger than this client announced it can receive.
         socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
           clientReceiveBudget(message.maxReceivedMessageBytes));
-        state.lastPongAt = Date.now();
+        state.lastPongAt = performance.now();
         state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
         state.supportsPresence = wantsPresence;
         state.supportsTransformSync = wantsTransformSync;
@@ -1407,7 +1410,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = Date.now();
+      state.lastPongAt = performance.now();
     });
 
     socket.on("close", () => {

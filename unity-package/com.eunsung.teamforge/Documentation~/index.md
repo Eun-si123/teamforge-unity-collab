@@ -16,7 +16,8 @@ Normal fresh Guest:
 1. Run the Windows x64 standalone Launcher.
 2. Paste the Collaboration Invite and access code.
 3. Review Publisher/Project trust and receive the Project.
-4. Launch Unity from the verified immutable Active revision.
+4. Open the verified Active project in Unity. Wait for packages, asset import and compilation to finish, then check the collaboration connection in **TeamForge Home**. Starting Unity does not confirm that you have joined.
+5. Work in the local Active copy. A newer approved revision is received into a separate directory; it does not merge unsent edits into the new copy.
 
 Host Ready requires a `teamforge-bootstrap-invite-v1` envelope. A TF1-only
 Session Invite is available under Advanced for an already-provisioned matching

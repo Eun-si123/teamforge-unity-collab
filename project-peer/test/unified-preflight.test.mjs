@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,9 @@ import {
   probePort,
   repairDependencies,
 } from "../src/unified-preflight.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { discoverProjectContent } from "../src/path-policy.mjs";
 
 async function temporaryRoot() {
   return mkdtemp(path.join(os.tmpdir(), "teamforge-wp1-"));
@@ -102,6 +105,8 @@ async function createLaunchFixture(root, serverAddress = "http://127.0.0.1:5080"
     path.join(projectRoot, "ProjectSettings", "ProjectVersion.txt"),
     "m_EditorVersion: 6000.3.21f1\n",
   );
+  await writeJson(path.join(projectRoot, "Packages", "manifest.json"), { dependencies: {} });
+  await writeJson(path.join(projectRoot, "Packages", "packages-lock.json"), { dependencies: {} });
   const launchPath = path.join(root, "teamforge-project-peer.launch.json");
   await writeJson(launchPath, {
     schemaVersion: 1,
@@ -140,6 +145,35 @@ test("unified inspect validates runtime, locked dependencies, launch paths, Unit
     assert.equal(result.checks.find((item) => item.id === "managed_root").state, "creatable_parent_writable");
     await assert.rejects(() => readFile(fixture.managedRoot), { code: "ENOENT" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a writable but unsearchable managed directory is not ready", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("requires unprivileged POSIX directory permission checks");
+  }
+  const root = await createWorkspace();
+  const parent = path.join(root, "restricted");
+  const missing = path.join(parent, "not-created");
+  await mkdir(parent, { mode: 0o700 });
+  try {
+    await chmod(parent, 0o600);
+    await assert.rejects(mkdir(missing), { code: "EACCES" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      const check = inspected.checks.find((item) => item.id === "managed_root");
+      assert.equal(check.status, "fail");
+      assert.equal(check.failure?.rawCode, "managed_root_not_writable");
+    }
+    await chmod(parent, 0o700);
+    await assert.rejects(readFile(missing), { code: "ENOENT" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      assert.equal(inspected.checks.find((item) => item.id === "managed_root").status, "pass");
+    }
+  } finally {
+    await chmod(parent, 0o700);
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -587,4 +621,73 @@ test("a stalled npm version probe reports an actionable check and continues pref
   assert.equal(npm.failure.rawCode, "npm_unavailable");
   assert.match(npm.message, /within five seconds/);
   assert.ok(result.checks.some(({ id }) => id === "port.127.0.0.1:5080"));
+});
+
+test("preflight CLI catches missing or malformed Unity package metadata before Host publication", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "Incomplete Unity Project");
+  await mkdir(path.join(project, "Assets"), { recursive: true });
+  await mkdir(path.join(project, "ProjectSettings"), { recursive: true });
+  await writeFile(path.join(project, "ProjectSettings", "ProjectVersion.txt"),
+    "m_EditorVersion: 6000.3.21f1\n");
+  const listener = net.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  const script = fileURLToPath(new URL("../src/preflight-cli.mjs", import.meta.url));
+  const invoke = () => {
+    const execution = spawnSync(process.execPath, [
+      script, "inspect", "--workspace-root", root, "--project-root", project,
+      "--server-port", String(port), "--timeout-ms", "100",
+    ], {
+      encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, TEAMFORGE_RUNTIME_KIND: "bundled_package" },
+    });
+    assert.ifError(execution.error);
+    return { status: execution.status, result: JSON.parse(execution.stdout) };
+  };
+  async function expectPackageFailure(code) {
+    await assert.rejects(discoverProjectContent(project), { code });
+    const { status, result } = invoke();
+    assert.equal(status, 2, JSON.stringify(result.failures));
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.mutatesLocalState, false);
+    assert.equal(result.checks.find(({ id }) => id === "project.version").status, "pass");
+    assert.equal(result.checks.find(({ id }) => id === "project.packages").failure.rawCode, code);
+  }
+  await expectPackageFailure("required_packages_manifest_missing");
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
+  await expectPackageFailure("required_packages_lock_missing");
+  await writeFile(path.join(project, "Packages", "packages-lock.json"), "[");
+  await expectPackageFailure("invalid_packages_lock");
+  await writeJson(path.join(project, "Packages", "packages-lock.json"), { dependencies: {} });
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
+  const { status, result } = invoke();
+  assert.equal(status, 0, JSON.stringify(result.failures));
+  assert.equal(result.checks.find(({ id }) => id === "project.packages").status, "pass");
+
+  // The quick-inspection boundary is inclusive and is not a publication limit.
+  const lockPath = path.join(project, "Packages", "packages-lock.json");
+  const makeLock = (size) => {
+    const empty = JSON.stringify({ dependencies: {}, padding: "" });
+    return JSON.stringify({ dependencies: {}, padding: "x".repeat(size - Buffer.byteLength(empty)) });
+  };
+  const limit = 256 * 1024;
+  await writeFile(lockPath, makeLock(limit));
+  assert.equal(invoke().result.checks.find(({ id }) => id === "project.packages").status, "pass");
+  await writeFile(lockPath, makeLock(limit + 1));
+  const large = invoke();
+  assert.equal(large.status, 0, JSON.stringify(large.result.failures));
+  const check = large.result.checks.find(({ id }) => id === "project.packages");
+  assert.equal(check.status, "not_requested");
+  assert.equal(check.state, "shape_deferred");
+  await discoverProjectContent(project);
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
 });
