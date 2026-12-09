@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   browserMatches,
   localeCodeForStaticElement,
+  localeLinkWithSharedSection,
   normalizeSearch,
   normalizeTag,
   recommendLocaleFromPreferences,
@@ -137,4 +138,21 @@ test('static locale links can be identified by hreflang before enhancement repla
     },
   };
   assert.equal(localeCodeForStaticElement(fakeAnchor, locales), 'ko');
+});
+
+test('locale links preserve only eligible Docs Hub sections on same-origin static targets', () => {
+  const origin = 'https://example.test';
+  const target = origin + '/ko/docs/?view=short';
+  const sections = new Set(['machine-resources', 'more-resources']);
+  for (const section of sections) {
+    assert.equal(localeLinkWithSharedSection(target, '#' + section, sections, origin), target + '#' + section);
+  }
+  for (const hash of ['', '#not-a-documented-anchor', '#machine%2Dresources', '#main']) {
+    assert.equal(localeLinkWithSharedSection(target, hash, sections, origin), target);
+  }
+  assert.equal(localeLinkWithSharedSection(target, '#machine-resources', new Set(), origin), target);
+  const foreign = 'https://other.example/ko/docs/';
+  assert.equal(localeLinkWithSharedSection(foreign, '#machine-resources', sections, origin), foreign);
+  const preset = target + '#language-specific';
+  assert.equal(localeLinkWithSharedSection(preset, '#machine-resources', sections, origin), preset);
 });

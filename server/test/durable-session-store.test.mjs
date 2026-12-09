@@ -164,6 +164,44 @@ test("non-JSON or unbounded caller data is refused without executing accessors o
   assert.equal(store.findOperation(lookup(2)), null);
 });
 
+test("warm checkpoint validation still reads SQLite and isolates caller objects", async t => {
+  const f = await fixture(t);
+  let connection;
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    const result = Reflect.apply(exec, this, [sql]);
+    if (sql === "BEGIN EXCLUSIVE; COMMIT;") connection = this;
+    return result;
+  });
+  const store = f.open();
+  try {
+    assert.ok(connection, "capture the exclusive fixture connection");
+    const first = store.commit(intent(1));
+    first.scope.projectId = "unrelated";
+    first.checkpoint.hierarchy[0].name = "caller changed its copy";
+    assert.equal(store.load(scope).checkpoint.hierarchy[0].name, "Cube 1");
+
+    // Use the fixture's exclusive owner for controlled on-disk corruption;
+    // an independent SQLite handle cannot write while the store is open.
+    const otherScope = { ...scope, sessionId: "another-durable-session" };
+    store.commit(intent(1, { scope: otherScope }));
+    const query = connection.prepare("SELECT checkpoint_json AS json, checksum FROM session_checkpoints WHERE session_id = ?");
+    const actual = query.get(scope.sessionId);
+    const update = connection.prepare("UPDATE session_checkpoints SET checkpoint_json = ?, checksum = ? WHERE session_id = ?");
+    update.run(actual.json.replace("Cube 1", "Cube 9"), actual.checksum, scope.sessionId);
+    expectStoreError(() => store.load(scope), "INTEGRITY_ERROR");
+    expectStoreError(() => store.commit(intent(2)), "INTEGRITY_ERROR");
+    update.run(actual.json, "0".repeat(64), scope.sessionId);
+    expectStoreError(() => store.load(scope), "INTEGRITY_ERROR");
+    update.run(actual.json, actual.checksum, scope.sessionId);
+    assert.equal(store.load(scope).checkpoint.hierarchy[0].name, "Cube 1");
+    assert.equal(store.commit(intent(2)).revision, 2);
+    assert.equal(store.load(otherScope).revision, 1);
+  } finally {
+    store.close();
+  }
+});
+
 test("stored checksum corruption refuses load and reopen without resetting the database", async t => {
   const f = await fixture(t);
   const store = f.open();
