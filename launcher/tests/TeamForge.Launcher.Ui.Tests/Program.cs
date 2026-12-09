@@ -459,10 +459,19 @@ internal static class Program
     {
         WithMainWindow(window =>
         {
-            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":25,"totalBytes":100}""");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3}""");
             var progress = (ProgressBar)window.FindName("ReceiveProgress");
             var status = (TextBlock)window.FindName("StatusText");
             Require(!progress.IsIndeterminate && progress.Value == 25, "Byte progress should display its bounded percentage.");
+            Require(status.Text.Contains("2 of 3 chunks verified.", StringComparison.Ordinal),
+                "Show verified chunk counts without replacing the byte percentage.");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
+            Require(progress.IsIndeterminate &&
+                status.Text.Contains("Receiving project data… 3 of 3 chunks verified.", StringComparison.Ordinal),
+                "All verified chunks without byte totals must still display receiving progress.");
+            var downloading = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            Require(downloading.TransferState == "downloading", "A full chunk count must not advance the receive phase.");
             PresentEvent(window, "progress", """{"state":"Verifying","completedBytes":100,"totalBytes":100}""");
             Require(progress.IsIndeterminate, "Receiving all bytes must not imply verification has finished.");
             Require(status.Text.Contains("Verifying", StringComparison.Ordinal), "Verification needs actionable visible feedback.");

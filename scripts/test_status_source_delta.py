@@ -132,6 +132,36 @@ class LiveStatusTests(unittest.TestCase):
             commit(root, "release contract change")
             self.assertEqual(module.report(root)["byArea"]["release-contract"], 1)
 
+    def test_source_delta_counts_unicode_and_both_sides_of_cross_area_move(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-paths-") as tmp:
+            root = Path(tmp)
+            git(root, "init", "-q")
+            git(root, "config", "user.name", "Fixture Agent")
+            git(root, "config", "user.email", "fixture@example.invalid")
+            git(root, "config", "core.quotePath", "true")
+            git(root, "config", "diff.renames", "true")
+            for folder in ("docs", "server", "launcher"):
+                (root / folder).mkdir()
+            (root / "docs/STATUS.md").write_text("evidence snapshot\n")
+            (root / "server/장면 이름.mjs").write_text("export const oldValue = true;\n")
+            (root / "server/move.mjs").write_text("export const moved = 42;\n")
+            commit(root, "baseline")
+
+            (root / "server/장면 이름.mjs").write_text("export const oldValue = false;\n")
+            commit(root, "edit a Unicode path")
+            with self.subTest("Unicode file"):
+                evidence = module.report(root)
+                self.assertEqual(evidence["changedFiles"], 1)
+                self.assertEqual(evidence["byArea"]["server"], 1)
+
+            git(root, "mv", "server/move.mjs", "launcher/move.mjs")
+            commit(root, "move a file to a different source area")
+            with self.subTest("cross-area move"):
+                evidence = module.report(root)
+                self.assertEqual(evidence["changedFiles"], 3)
+                self.assertEqual(evidence["byArea"]["server"], 2)
+                self.assertEqual(evidence["byArea"]["launcher"], 1)
+
     def test_missing_status_revision_is_unknown_not_success(self):
         with tempfile.TemporaryDirectory(prefix="tf-live-status-missing-") as tmp:
             root = Path(tmp)

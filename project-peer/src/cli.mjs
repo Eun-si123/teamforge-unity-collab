@@ -446,6 +446,7 @@ async function main() {
     return;
   }
   if (command === "publish") {
+    const maxBytesPerSecond = transferRateOption(options);
     const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
@@ -524,7 +525,7 @@ async function main() {
       port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
-      maxBytesPerSecond: transferRateOption(options),
+      maxBytesPerSecond,
       sessionId,
       coordinatorOptions: coordinatorOptions(
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
@@ -566,6 +567,7 @@ async function main() {
   }
 
   if (command === "seed") {
+    const maxBytesPerSecond = transferRateOption(options);
     const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
@@ -588,7 +590,7 @@ async function main() {
       port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
-      maxBytesPerSecond: transferRateOption(options),
+      maxBytesPerSecond,
       sessionId,
       coordinatorOptions: coordinatorOptions(
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
@@ -629,6 +631,7 @@ async function main() {
   }
 
   if (command === "sync") {
+    const maxBytesPerSecond = transferRateOption(options, { sync: true });
     const identity = await peerIdentity(managedRoot);
     const peerSelectionMode = peerSelectionOption(options);
     const chunkOrder = chunkOrderOption(options);
@@ -690,7 +693,7 @@ async function main() {
         retryMaximumMilliseconds: integerOption(
           options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
         ),
-        maxBytesPerSecond: transferRateOption(options, { sync: true }),
+        maxBytesPerSecond,
         trustApproval: (summary) => trustApproval(options, summary),
         onProgress: (progress) => {
           if (process.stdout.isTTY) {
