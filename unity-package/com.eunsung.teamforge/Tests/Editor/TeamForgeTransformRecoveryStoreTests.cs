@@ -29,14 +29,21 @@ namespace EunSung.TeamForge.Tests
             Assert.That(empty.Rows(), Is.Empty);
 
             Directory.CreateDirectory(recoveryPath);
-            var retained = Path.Combine(recoveryPath, "keep.txt");
-            File.WriteAllText(retained, "retained data");
+            var retained = Path.Combine(recoveryPath, "기존 기록.txt");
+            var retainedBytes = new byte[] { 0x00, 0x53, 0xC3, 0xA9, 0x0D, 0x0A, 0xFF };
+            File.WriteAllBytes(retained, retainedBytes);
             var blocked = new TeamForgeTransformRecoveryStore(recoveryPath);
             Assert.That(blocked.Load(out error), Is.False);
             Assert.That(error, Does.Contain("could not be verified"));
-            Assert.That(blocked.Put(NewRow(), out _), Is.False);
+
+            var row = NewRow();
+            Assert.That(blocked.Put(row, out _), Is.False);
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Put must preserve the unrelated file.");
+            Assert.That(blocked.Remove(row.Key, out error), Is.False);
+            Assert.That(error, Does.Contain("requires repair or export"));
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Remove must preserve exact bytes too.");
             Assert.That(blocked.Rows(), Is.Empty);
-            Assert.That(File.ReadAllText(retained), Is.EqualTo("retained data"));
+            CollectionAssert.AreEquivalent(new[] { retained }, Directory.GetFiles(recoveryPath));
             Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
         }
 
