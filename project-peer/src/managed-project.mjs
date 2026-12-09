@@ -1,3 +1,4 @@
+import { parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
@@ -516,7 +517,7 @@ export class ManagedProjectStore {
       fail("invalid_unity_packages", "Unity Packages metadata must contain JSON objects.");
     }
     const projectVersion = await readMetadata("ProjectSettings/ProjectVersion.txt");
-    const editorVersion = projectVersion.match(/^m_EditorVersion:\s*([^\s]+)$/m)?.[1];
+    const editorVersion = parseUnityProjectVersionMarker(projectVersion);
     if (!editorVersion || editorVersion !== descriptor.unityVersion) {
       fail(
         "unity_version_mismatch",
