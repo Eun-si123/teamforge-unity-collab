@@ -1043,6 +1043,35 @@ test("Test Lab keep-going requires two distinct scenario names", () => {
   assert.match(result.stderr, /two distinct/i);
 });
 
+test("Test Lab doctor rejects multiple explicit Editor choices before discovery", () => {
+  const scenarios = {
+    unity: {
+      description: "Editor discovery fixture",
+      requires: ["unity-editor"],
+      steps: [{ id: "editor-ci", kind: "external", reference: "field-evidence.md", reason: "Requires an Editor." }],
+    },
+  };
+  const firstEditor = path.join(os.tmpdir(), "missing Workspace Editor");
+  const secondEditor = process.execPath;
+  for (const choices of [[firstEditor, secondEditor], [secondEditor, firstEditor], [secondEditor, secondEditor]]) {
+    const result = executeFixture(scenarios, "doctor", ["unity", "--editor", choices[0], "--editor", choices[1], "--json"], {
+      onResult: noFixtureEvidence,
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /--editor may only be specified once/u);
+    assert.equal(result.stdout, "");
+  }
+
+  const control = executeFixture(scenarios, "doctor",
+    ["unity", "--unity-root", "missing root one", "--unity-root", "missing root two", "--editor", secondEditor, "--json"],
+    { onResult: noFixtureEvidence });
+  assert.equal(control.status, 2);
+  const report = JSON.parse(control.stdout);
+  assert.equal(report.status, "incomplete");
+  assert.equal(report.testsExecuted, false);
+  assert.ok(report.unity.editors.some(entry => entry.path === secondEditor && entry.source === "explicit"));
+});
+
 test("Test Lab batch keeps external and manual evidence incomplete; doctor never runs steps", () => {
   const scenarios = {
     local: batchScenario("local", [batchCommand("check")]),
@@ -1083,6 +1112,33 @@ test("Test Lab batch keeps external and manual evidence incomplete; doctor never
   ]);
 });
 
+test("Test Lab accepts options before or between scenarios without turning option arguments into scenarios", () => {
+  const scenarios = {
+    alpha: batchScenario("alpha", [batchCommand("check")]),
+    beta: batchScenario("beta", [batchCommand("check")]),
+  };
+  const doctor = executeFixture(scenarios, "doctor",
+    ["--json", "alpha", "--unity-root", "missing editor directory", "--editor", process.execPath, "beta"],
+    { onResult: noFixtureEvidence });
+  assert.equal(doctor.status, 0, doctor.stderr);
+  const report = JSON.parse(doctor.stdout);
+  assert.deepEqual(report.scenarios, ["alpha", "beta"]);
+  assert.equal(report.testsExecuted, false);
+  assert.ok(report.unity.editors.some(({ path: editorPath, source }) => editorPath === process.execPath && source === "explicit"));
+
+  const run = executeFixture(scenarios, "run", ["--keep-logs", "alpha", "--keep-going", "beta"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.summary.policy.continueIndependentAfterFailure, true);
+  assert.deepEqual(run.summary.scenarios.map(({ id, status }) => [id, status]), [["alpha", "passed"], ["beta", "passed"]]);
+
+  const missing = executeFixture(scenarios, "doctor", ["alpha", "--editor", "--json"], { onResult: noFixtureEvidence });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /--editor requires a path/u);
+  const unknown = executeFixture(scenarios, "run", ["alpha", "--unknown", "beta"], { onResult: noFixtureEvidence });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /Unknown Test Lab option.*--unknown/u);
+});
+
 test("Test Lab rejects a batch containing an inherited physical-field requirement before any execution", () => {
   const scenarios = {
     local: batchScenario("local", [batchCommand("noop", "require('node:fs').writeFileSync('started', '')")]),
@@ -1091,7 +1147,7 @@ test("Test Lab rejects a batch containing an inherited physical-field requiremen
     }),
     parent: batchScenario("parent", [], { includes: ["field"] }),
   };
-  const result = executeFixture(scenarios, "run", ["local", "parent"], { onResult: noFixtureEvidence });
+  const result = executeFixture(scenarios, "run", ["local", "--keep-going", "parent"], { onResult: noFixtureEvidence });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /physical-field/i);
   const plan = executeFixture(scenarios, "plan", ["local", "parent"], { onResult: noFixtureEvidence });
@@ -1146,3 +1202,32 @@ for (const [channel, childExit] of [["stdout", 0], ["stderr", 7]]) {
     }
   });
 }
+
+test("Test Lab durations use elapsed time even when the wall clock moves backward", () => {
+  const preload = `
+    const OriginalDate = Date;
+    let wallReads = 0;
+    globalThis.Date = class extends OriginalDate {
+      constructor(...args) {
+        super(...(args.length ? args : [OriginalDate.now() - 600_000 * wallReads++]));
+      }
+    };
+  `;
+  const result = executeFixture({
+    clock: {
+      description: "Clock correction fixture",
+      steps: [{ id: "child", kind: "command", command: process.execPath, args: ["-e", ""] }],
+    },
+  }, "run", "clock", { preload });
+  assert.equal(result.status, 0, result.stderr);
+  const { summary } = result;
+  assert.equal(summary.status, "passed");
+  const [step] = summary.steps;
+  for (const evidence of [summary, step]) {
+    assert.ok(Date.parse(evidence.endedAtUtc) < Date.parse(evidence.startedAtUtc),
+      "Control: UTC timestamps must show the simulated backward correction");
+    assert.ok(Number.isSafeInteger(evidence.durationMs) && evidence.durationMs > 0,
+      `Elapsed duration must be positive; got ${evidence.durationMs}`);
+  }
+  assert.ok(summary.durationMs >= step.durationMs);
+});
