@@ -245,10 +245,13 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 
 ## 제한과 향후 호환
 
-- Server 최대 입력 크기 기본값: 1,048,576 bytes, 설정 가능
-- Unity Client 최대 수신 안전 한도: 1 MiB
-- Server Transform Snapshot 기본 상한: 900 KiB
-- Server Hierarchy 기본 상한: 2,048 objects, 4,096 tombstones, 1 MiB snapshot, depth 256, name 128 characters
+- Server 최대 **송신** 메시지 크기 기본값: 1,048,576 bytes(`TEAMFORGE_MAX_MESSAGE_BYTES`), 설정 가능하지만 Unity 수신 상한 1 MiB를 넘을 수 없다.
+- Server 최대 **수신** 메시지 크기 기본값: `maxMessageBytes`와 같고(`TEAMFORGE_MAX_INBOUND_MESSAGE_BYTES`), 최대 16 MiB까지 따로 올릴 수 있다. Editor가 한 번에 보내는 큰 Scene Seed를 받기 위한 값이며 Unity 수신 상한과는 무관하다(#658).
+- Unity Client 최대 수신 안전 한도: 1 MiB. 이 한도를 넘는 메시지는 Transport가 수신 바이트 수와 함께 Fault를 낸다.
+- Server Transform Snapshot 기본 상한: 900 KiB(`TEAMFORGE_MAX_SNAPSHOT_BYTES`)
+- Server Hierarchy 기본 상한: 2,048 objects, 4,096 tombstones, 1 MiB snapshot(`TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES`), depth 256, name 128 characters
+- Snapshot 예산과 `maxMessageBytes`는 같은 WebSocket 메시지 한 건을 재는 값이므로, 실제 적용되는 상한은 둘 중 작은 값이다. 예산이 더 큰 설정은 거부되지 않고 기동 시 경고하며, 그 Operation은 작은 상한으로 거부된다(#658).
+- Hello에는 선택 필드 `maxReceivedMessageBytes`(1024~16,777,216)를 실을 수 있다. 서버는 이 연결로 보내는 한 건의 메시지를 `min(maxMessageBytes, 선언값)`으로 제한하고, 넘는 메시지는 보내지 않고 `outbound_message_budget_exceeded` 오류 뒤 1009로 닫는다. 선언이 없으면 Unity Editor 상한 1 MiB를 적용한다. Hello Ack은 `maxInboundMessageBytes`, `maxOutboundMessageBytes`, `maxHierarchySnapshotBytes`, `maxSnapshotBytes`(모두 실제 적용값)를 함께 알린다.
 - Server 연결별 메시지 빈도 기본값: 초당 60개, 설정 가능
 - Session 최신 Transform 512개, Connection Lock 8개, Session Lock 256개가 기본 상한이다.
 - 느린 Client의 Server 발신 Buffer가 기본 1 MiB를 넘으면 해당 연결을 종료한다.

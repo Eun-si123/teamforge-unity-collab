@@ -81,10 +81,13 @@ export function discoverUnityEditors({ roots, editor, env = process.env, platfor
 }
 
 function supportedNode(version, contract) {
-  const parts = version.split(".").map(Number);
+  // Same stable range as the workspace engines; metadata is not a prerelease.
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(version);
+  if (!match || match[0] !== version) return false;
+  const parts = match.slice(1, 4).map(Number);
+  if (!parts.every(Number.isSafeInteger) || !contract.supportedMajors.includes(parts[0])) return false;
   const minimum = contract.minimumVersions[String(parts[0])]?.split(".").map(Number);
-  if (!contract.supportedMajors.includes(parts[0]) || !minimum) return false;
-  return parts[1] > minimum[1] || (parts[1] === minimum[1] && parts[2] >= minimum[2]);
+  return Boolean(minimum && (parts[1] > minimum[1] || (parts[1] === minimum[1] && parts[2] >= minimum[2])));
 }
 
 function readinessStatus(checks, externalCount) {
@@ -111,7 +114,7 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
     for (const lane of lanes ?? []) if (scope === undefined || lane.scope.has(scope)) lane.checks.push(entry);
   };
   check("node", supportedNode(nodeVersion, contract.node) ? "available" : "blocked",
-    `Node ${nodeVersion}; required minimums are read from release-contract.json.`);
+    `Node ${nodeVersion}; stable releases at the minimums in release-contract.json are required.`);
   for (const command of new Set(steps.filter((step) => step.kind === "command").map((step) => step.command))) {
     let resolved;
     if (platform === "win32" && /^npm(?:\.cmd)?$/i.test(command)) {
