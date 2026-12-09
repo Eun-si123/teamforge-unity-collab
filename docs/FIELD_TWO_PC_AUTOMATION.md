@@ -31,7 +31,7 @@ git rev-parse --verify HEAD
 git status --short --untracked-files=all
 ~~~
 
-Proceed only if both full commit IDs match and both status commands print nothing. If they differ or either checkout contains local edits, use clean disposable checkouts of the intended commit without overwriting anyone's work. Both field runners compare the Git commit ID; their receipt does **not** compare the actual working-tree files or detect local edits. A matching receipt alone is not evidence that both runs used unchanged source.
+Proceed only if both full commit IDs match and both status commands print nothing. If they differ or either checkout contains local edits, use clean disposable checkouts of the intended commit without overwriting anyone's work. Both field runners compare the Git commit ID; their field receipts do **not** compare the actual working-tree files or detect local edits. Test Lab's separate summary checks PC A's checkout before and after its run, but does not inspect PC B's checkout or establish that files stayed unchanged between those checks. Matching commit IDs and a clean PC A summary are not substitutes for checking PC B.
 
 ## Execute from PC A
 
