@@ -81,6 +81,47 @@ class AgentRegressionEvidenceTests(unittest.TestCase):
                         # Node emits a file-level success for a module without tests.
                         self.assertEqual(row["failureKind"], "no-passing-tests")
 
+    def test_actual_nonzero_node_preserves_observed_case_counts(self):
+        from shutil import which
+        node = which("node")
+        if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
+            self.skipTest("Node 22 or later is required for the test event fixture")
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "mixed.test.mjs"
+            target.write_text(
+                'import test from "node:test";'
+                'test("passed", () => {});'
+                'test("failed", () => { throw new Error("private fixture detail"); });'
+                'test.skip("skipped", () => {});'
+            )
+            row = run_one(str(target))
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["failureKind"], "nonzero-exit")
+        self.assertNotEqual(row["exitCode"], 0)
+        self.assertEqual(row["counts"], {"passed": 1, "failed": 1, "cancelled": 0, "skipped": 1, "todo": 0})
+        self.assertNotIn("private fixture detail", str(row))
+
+    def test_nonzero_exit_keeps_failure_when_summary_is_absent(self):
+        row = run_one("example.test.mjs", executor=lambda argv, **kw:
+                      CompletedProcess(argv, 1, stdout=b"", stderr=b""))
+        self.assertEqual(row["failureKind"], "nonzero-exit")
+        self.assertNotIn("counts", row)
+
+    def test_exit_code_precedes_counts_and_conflicting_success_stays_invalid(self):
+        summary = dict(passed=1, failed=0, cancelled=0, skipped=0, todo=0)
+        row = run_one("example.test.mjs", executor=lambda argv, **kw:
+                      CompletedProcess(argv, -15, stdout=json.dumps(summary).encode(), stderr=b""))
+        self.assertEqual(row["failureKind"], "signal-termination")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["counts"], summary)
+
+        summary["cancelled"] = 1
+        row = run_one("example.test.mjs", executor=lambda argv, **kw:
+                      CompletedProcess(argv, 0, stdout=json.dumps(summary).encode(), stderr=b""))
+        self.assertEqual(row["failureKind"], "invalid-test-summary")
+        self.assertEqual(row["status"], "failed")
+        self.assertNotIn("counts", row)
+
     def test_missing_executable_does_not_claim_pass(self):
         def missing(argv, **kwargs):
             raise FileNotFoundError("node")

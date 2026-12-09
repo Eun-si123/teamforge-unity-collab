@@ -61,21 +61,22 @@ def run_one(path, timeout=120, executor=subprocess.run):
         failure = ("signal-termination" if completed.returncode < 0
                    else "nonzero-exit" if completed.returncode else None)
         counts = None
+        keys = {"passed", "failed", "cancelled", "skipped", "todo"}
+        try:
+            summary = json.loads(stdout)
+        except ValueError:
+            summary = None
+        if (isinstance(summary, dict) and set(summary) == keys
+                and all(type(value) is int and value >= 0 for value in summary.values())):
+            counts = summary
+        # Preserve completed evidence on a failing run, but the observed process
+        # outcome takes precedence over whatever counts the reporter emitted.
         if failure is None:
-            keys = {"passed", "failed", "cancelled", "skipped", "todo"}
-            try:
-                summary = json.loads(stdout)
-                valid = (isinstance(summary, dict) and set(summary) == keys
-                         and all(type(value) is int and value >= 0 for value in summary.values())
-                         and summary["failed"] == summary["cancelled"] == 0)
-                if valid:
-                    counts = summary
-                    if counts["passed"] == 0:
-                        failure = "no-passing-tests"
-                else:
-                    failure = "invalid-test-summary"
-            except ValueError:
+            if counts is None or counts["failed"] or counts["cancelled"]:
                 failure = "invalid-test-summary"
+                counts = None
+            elif counts["passed"] == 0:
+                failure = "no-passing-tests"
         return {"testFile": path, "argv": argv,
                 "status": "failed" if failure else "passed",
                 "exitCode": completed.returncode,
