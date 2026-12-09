@@ -1281,6 +1281,21 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
+        {
+            var capacity = TeamForgeRecoveryUx.FromStableCode("project_registry_limit");
+            Assert.That(capacity.Code, Is.EqualTo("project_registry_limit"));
+            Assert.That(capacity.Title, Does.Contain("registry is full"));
+            Assert.That(capacity.Message, Does.Contain("did not register"));
+            Assert.That(capacity.Message, Does.Contain("administrator to review capacity before retrying"));
+            Assert.That(capacity.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+
+            var temporaryFailure = TeamForgeRecoveryUx.FromStableCode("seed_start_timeout");
+            Assert.That(temporaryFailure.Title, Is.EqualTo("TeamForge needs attention"));
+            Assert.That(temporaryFailure.Message, Does.Not.Contain("registry"));
+        }
+
+        [Test]
         public void Wp5CurrentRunDiagnosticsAreBoundedAndSecretSafe()
         {
             const string secret = "wp5-secret-that-must-not-appear";
