@@ -19,6 +19,7 @@ REGISTRY_PATH = Path("site/i18n/locales.json")
 
 # Homepage URLs are discovered from the locale registry so publishing another
 # indexable locale does not require editing the sitemap implementation.
+# Only the active recorded capture counts; the old 2D/3D demo is not rendered.
 COMMON_HOMEPAGE_SOURCES: tuple[str, ...] = (
     "site/index.html",
     "site/i18n/locales.json",
@@ -28,9 +29,7 @@ COMMON_HOMEPAGE_SOURCES: tuple[str, ...] = (
     "site/assets/teamforge-demo.webm",
     "site/assets/teamforge-demo-stacked.mp4",
     "site/assets/teamforge-demo-stacked.webm",
-    "site/editor-demo-v2.js",
     "site/theme-toggle.js",
-    "site/editor-demo-v4.js",
     "release-contract.json",
     "docs/STATUS.md",
 )
@@ -183,7 +182,6 @@ def homepage_entries(
         manifest = str(locale.get("homepageManifest") or "")
         if manifest:
             sources.append(manifest)
-            sources.append("site/editor-demo-localize.js")
         entries.append((relative, tuple(dict.fromkeys(sources))))
     return tuple(entries)
 
