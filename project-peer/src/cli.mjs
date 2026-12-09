@@ -426,10 +426,10 @@ async function main() {
   }
 
   if (command === "repair-source-descriptor") {
-    const identity = await peerIdentity(managedRoot);
     if (!launch) {
       fail("missing_cli_option", "repair-source-descriptor requires --launch-settings FILE.");
     }
+    const identity = await peerIdentity(managedRoot);
     const settings = launch.settings;
     const source = await engine.resolveSourceProject({
       projectRoot: launch.sourceProjectRoot,
@@ -466,7 +466,6 @@ async function main() {
   }
   if (command === "publish") {
     const maxBytesPerSecond = transferRateOption(options);
-    const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
     const serverAddress = options.server || launch?.settings.serverAddress ||
@@ -474,6 +473,7 @@ async function main() {
     const realtimePath = options["realtime-path"] || launch?.settings.realtimePath ||
       LEGACY_CONNECTION_DEFAULTS.realtimePath;
     const projectRoot = launch?.sourceProjectRoot ?? required(options, "project-root");
+    const identity = await peerIdentity(managedRoot);
     const expectedProjectUuid = launch?.settings.projectUuid;
     const projectDescriptorPath = launch?.projectDescriptorPath;
     const source = await engine.resolveSourceProject({
@@ -587,9 +587,9 @@ async function main() {
 
   if (command === "seed") {
     const maxBytesPerSecond = transferRateOption(options);
-    const identity = await peerIdentity(managedRoot);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
+    const identity = await peerIdentity(managedRoot);
     const serverAddress = options.server || launch?.settings.serverAddress ||
       LEGACY_CONNECTION_DEFAULTS.serverAddress;
     const realtimePath = options["realtime-path"] || launch?.settings.realtimePath ||
@@ -651,12 +651,12 @@ async function main() {
 
   if (command === "sync") {
     const maxBytesPerSecond = transferRateOption(options, { sync: true });
-    const identity = await peerIdentity(managedRoot);
     const peerSelectionMode = peerSelectionOption(options);
     const chunkOrder = chunkOrderOption(options);
     const concurrencyMode = concurrencyModeOption(options);
     const endgameMode = endgameModeOption(options);
     const invitePath = required(options, "invite");
+    const identity = await peerIdentity(managedRoot);
     const imported = await engine.importInvite({ invitePath });
     const invite = imported.invite;
     const coordinator = new CoordinatorClient(

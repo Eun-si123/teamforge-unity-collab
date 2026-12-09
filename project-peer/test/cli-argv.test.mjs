@@ -81,6 +81,37 @@ test("unexpected positional words stop transfer commands before settings and ide
   }
 });
 
+test("transfer commands report missing required options without creating a Peer identity", async (t) => {
+  for (const [args, field] of [
+    [["publish"], "project-id"],
+    [["publish", "--project-id", "sample"], "session"],
+    [["publish", "--project-id", "sample", "--session", "demo"], "project-root"],
+    [["seed"], "project-id"],
+    [["seed", "--project-id", "sample"], "session"],
+    [["sync"], "invite"],
+    [["sync", "--invite"], "invite"],
+  ]) {
+    await t.test(args.join(" "), () => runCli(args, ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.equal(stderr.trim(), `missing_cli_option: --${field} is required.`);
+    }));
+  }
+});
+
+test("repair and sync reject invalid startup arguments before Peer identity writes", async () => {
+  for (const [args, error] of [
+    [["repair-source-descriptor"], "missing_cli_option: repair-source-descriptor requires --launch-settings FILE."],
+    [["sync", "--peer-selection", "invalid"], "invalid_cli_option: --peer-selection must be balanced or verified-throughput."],
+  ]) {
+    await runCli(args, ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.equal(stderr.trim(), error);
+    });
+  }
+});
+
 test("positional validation preserves nested syntax, help, and unknown command errors", async () => {
   await runCli(["invite", "import"], ({ status, stderr }) => {
     assert.equal(status, 1);
