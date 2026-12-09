@@ -5,7 +5,7 @@
 // dispatches operations; trust, transfer, and activation rules live downstream.
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { isCliEntry } from "./cli-entry.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 
 const workspaceIndex = process.argv.indexOf("--workspace-root");
@@ -275,8 +275,7 @@ function signalShutdown() {
   if (shutdownBufferedBytes === 0) process.stdin.destroy();
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isCliEntry(import.meta.url)) {
   void serve();
   process.once("SIGINT", signalShutdown);
   process.once("SIGTERM", signalShutdown);
