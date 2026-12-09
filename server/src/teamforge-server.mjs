@@ -675,7 +675,7 @@ export function createTeamForgeServer(options = {}) {
 
 
   const httpServer = createServer((request, response) => {
-    if (request.method === "GET" && requestPath(request) === config.healthPath) {
+    if ((request.method === "GET" || request.method === "HEAD") && requestPath(request) === config.healthPath) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
