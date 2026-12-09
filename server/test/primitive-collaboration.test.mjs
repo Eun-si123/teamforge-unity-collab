@@ -1507,6 +1507,18 @@ test("a failed receipt read faults closed before another shared mutation (#655)"
   } finally {
     mocked.mock.restore();
   }
+  const { port, healthPath } = await f.server.start();
+  const healthUrl = `http://127.0.0.1:${port}${healthPath}`;
+  const get = await fetch(healthUrl);
+  assert.equal(get.status, 503);
+  assert.deepEqual(await get.json(), { error: "durable_storage_unavailable" });
+  const head = await fetch(healthUrl, { method: "HEAD" });
+  assert.equal(head.status, get.status);
+  for (const name of ["content-type", "cache-control", "content-length", "x-content-type-options"]) {
+    assert.ok(get.headers.get(name), `GET response includes ${name}`);
+    assert.equal(head.headers.get(name), get.headers.get(name));
+  }
+  assert.equal(await head.text(), "");
   await f.stop();
   const stored = openDurableSessionStore({ filePath: f.databasePath });
   try {
