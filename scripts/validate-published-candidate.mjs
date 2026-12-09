@@ -152,5 +152,28 @@ if (live) {
   assert(sidecar,
     `Published-candidate drift: ${candidate.tag} is missing the expected ${candidate.filename}.sha256 sidecar.`);
 
+  assert(Number.isSafeInteger(sidecar.id) && sidecar.id > 0,
+    "Published-candidate drift: checksum sidecar asset ID is invalid.");
+  // This is a public asset. Do not attach the API authorization header to its download.
+  const response = await fetch(`${apiBase}/repos/${repository}/releases/assets/${sidecar.id}`, {
+    headers: { Accept: "application/octet-stream", "User-Agent": headers["User-Agent"] },
+    signal: AbortSignal.timeout(8_000),
+  });
+  assert(response.ok && response.body,
+    `Could not download the published checksum sidecar: HTTP ${response.status}.`);
+  const limit = 1024;
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.byteLength;
+    assert(length <= limit, `Published checksum sidecar exceeds the ${limit}-byte limit.`);
+    chunks.push(chunk);
+  }
+  const checksum = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length));
+  const match = /^([0-9a-f]{64}) [ *]([^\r\n]+)(?:\r?\n)?$/iu.exec(checksum);
+  assert(match && match[0] === checksum, "Published sidecar must contain exactly one checksum line.");
+  assert.equal(match[1].toLowerCase(), candidate.sha256, "Published sidecar SHA-256 does not match the pinned candidate.");
+  assert.equal(match[2], candidate.filename, "Published sidecar ZIP filename does not match the pinned candidate.");
+
   console.log(`Live GitHub Release metadata agrees: ${latest.tag_name} @ ${liveSourceCommit}, sha256:${candidate.sha256}.`);
 }

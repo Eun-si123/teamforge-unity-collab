@@ -70,10 +70,13 @@ test('localized first field task cannot ask for a superseded candidate', async (
 
 const otherCommit = '0'.repeat(40);
 
-async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200 }, check) {
+async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
+  sidecarBody = candidate.sha256 + '  ' + candidate.filename + '\n', checkSidecar = true }, check) {
   const requested = [];
   const prefix = '/repos/fixture/project';
   const tagPath = prefix + '/commits/' + encodeURIComponent('tags/' + candidate.tag);
+  const sidecarPath = prefix + '/releases/assets/47';
+  const sidecarHeaders = [];
   const server = createServer((request, response) => {
     requested.push(request.url);
     response.setHeader('content-type', 'application/json');
@@ -83,12 +86,18 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200 }
         draft: false, prerelease: true, published_at: '2026-01-01T00:00:00Z',
         assets: [
           { name: candidate.filename, digest: 'sha256:' + candidate.sha256 },
-          { name: candidate.filename + '.sha256' },
+          { name: candidate.filename + '.sha256', id: 47 },
         ],
       }]));
     } else if (request.url === tagPath) {
       response.statusCode = tagStatus;
       response.end(JSON.stringify({ sha: taggedCommit }));
+    } else if (request.url === sidecarPath) {
+      sidecarHeaders.push({authorization: request.headers.authorization, accept: request.headers.accept});
+      response.setHeader('content-type', 'application/octet-stream');
+      // Keep the oversize test chunked so the application must bound streamed bytes.
+      response.write(sidecarBody);
+      response.end();
     } else if (request.url === prefix + '/commits/main') {
       response.end(JSON.stringify({ sha: otherCommit }));
     } else {
@@ -99,9 +108,12 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200 }
   server.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
-    const env = { GITHUB_API_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_REPOSITORY: 'fixture/project' };
+    const env = { GITHUB_API_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_REPOSITORY: 'fixture/project', GITHUB_TOKEN: 'fixture-ci-token' };
     await check(runFixture(localized, env));
-    assert.deepEqual(requested, [prefix + '/releases?per_page=100', tagPath]);
+    assert.deepEqual(requested, [prefix + '/releases?per_page=100', tagPath,
+      ...(checkSidecar ? [sidecarPath] : [])]);
+    assert.deepEqual(sidecarHeaders, checkSidecar
+      ? [{authorization: undefined, accept: 'application/octet-stream'}] : []);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
@@ -114,7 +126,7 @@ test('live release validates the qualified tag rather than a subsequently advanc
 });
 
 test('live release fails when an existing tag differs even if target_commitish matches', async () => {
-  await withReleaseApi({ targetCommitish: candidate.sourceCommit, taggedCommit: otherCommit }, async (result) => {
+  await withReleaseApi({ targetCommitish: candidate.sourceCommit, taggedCommit: otherCommit, checkSidecar: false }, async (result) => {
     await assert.rejects(result, (error) => {
       assert.match(error.stderr, /tag resolves to/);
       return true;
@@ -123,10 +135,28 @@ test('live release fails when an existing tag differs even if target_commitish m
 });
 
 test('live release does not fall back to a matching target_commitish after tag lookup fails', async () => {
-  await withReleaseApi({ targetCommitish: candidate.sourceCommit, tagStatus: 404 }, async (result) => {
+  await withReleaseApi({ targetCommitish: candidate.sourceCommit, tagStatus: 404, checkSidecar: false }, async (result) => {
     await assert.rejects(result, (error) => {
       assert.match(error.stderr, /GitHub API 404.*commits\/tags%2F/);
       return true;
     });
   });
 });
+
+for (const [kind, sidecarBody, problem] of [
+  ['wrong hash', '0'.repeat(64) + '  ' + candidate.filename + '\n', /sidecar SHA-256 does not match/],
+  ['wrong ZIP name', candidate.sha256 + '  other.zip\n', /sidecar ZIP filename does not match/],
+  ['truncated', candidate.sha256.slice(0, 63) + '  ' + candidate.filename, /must contain exactly one checksum line/],
+  ['multiple entries', candidate.sha256 + '  ' + candidate.filename + '\n' +
+    candidate.sha256 + '  other.zip\n', /must contain exactly one checksum line/],
+  ['oversize', 'A'.repeat(1025), /sidecar exceeds the 1024-byte limit/],
+]) {
+  test('live release rejects a ' + kind + ' checksum sidecar', async () => {
+    await withReleaseApi({targetCommitish: 'main', taggedCommit: candidate.sourceCommit, sidecarBody}, async (result) => {
+      await assert.rejects(result, (error) => {
+        assert.match(error.stderr, problem);
+        return true;
+      });
+    });
+  });
+}
