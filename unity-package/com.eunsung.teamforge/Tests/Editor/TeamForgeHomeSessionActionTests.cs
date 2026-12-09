@@ -5,6 +5,104 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeHomeSessionActionTests
     {
+        [TestCase(TeamForgeHostFlowState.Preflighting, false)]
+        [TestCase(TeamForgeHostFlowState.Ready, false)]
+        [TestCase(TeamForgeHostFlowState.Stopping, false)]
+        [TestCase(TeamForgeHostFlowState.Idle, true)]
+        public void StaleLanMenuSelectionDoesNotCommitAndIdleSelectionPreservesPort(
+            TeamForgeHostFlowState blockedState, bool reconnectDesired)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var connectionDesired = typeof(TeamForgeConnectionService).GetField("_connectionDesired",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            const string configured = "http://127.0.0.1:6021";
+            const string selected = "192.168.10.25";
+            var applied = new System.Collections.Generic.List<string>();
+            // Capture while idle, as the picker does, then invoke only after the state changes.
+            Func<bool> queuedSelection = () =>
+            {
+                var result = TeamForgeHomeWindow.TrySelectHostLanAddress(configured, selected, applied.Add, out var error);
+                Assert.That(error, Is.Empty);
+                return result;
+            };
+
+            try
+            {
+                setHostState.Invoke(null, new object[] { blockedState });
+                connectionDesired.SetValue(null, reconnectDesired);
+                Assert.That(queuedSelection(), Is.False);
+                Assert.That(applied, Is.Empty);
+
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+                connectionDesired.SetValue(null, false);
+                Assert.That(queuedSelection(), Is.True);
+                Assert.That(TeamForgeHomeWindow.TrySelectHostLanAddress("invalid", selected, applied.Add, out var recoveryError), Is.True);
+                Assert.That(recoveryError, Is.Empty);
+                Assert.That(TeamForgeHomeWindow.TrySelectHostLanAddress(configured, "invalid", applied.Add, out var selectionError), Is.False);
+                Assert.That(selectionError, Is.Not.Empty);
+                Assert.That(applied, Is.EqualTo(new[] { "http://192.168.10.25:6021", "http://192.168.10.25:5080" }));
+            }
+            finally
+            {
+                connectionDesired.SetValue(null, false);
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+            }
+        }
+
+        [TestCase(TeamForgeHostFlowState.Preflighting)]
+        [TestCase(TeamForgeHostFlowState.Ready)]
+        [TestCase(TeamForgeHostFlowState.Stopping)]
+        public void HostCodeGenerationCannotCommitAfterOwnershipChangesDuringConfirmation(
+            TeamForgeHostFlowState blockedState)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This test preserves any ongoing collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var originalState = TeamForgeHostFlow.State;
+            var confirmations = 0;
+            var applied = 0;
+            Action<string> apply = code =>
+            {
+                Assert.That(string.IsNullOrWhiteSpace(code), Is.False);
+                applied++;
+            };
+            try
+            {
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true, null, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () => { confirmations++; return false; }, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () =>
+                    {
+                        confirmations++;
+                        setHostState.Invoke(null, new object[] { blockedState });
+                        return true;
+                    }, apply), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(false, null, apply), Is.False);
+                Assert.That(applied, Is.Zero);
+                Assert.That(confirmations, Is.EqualTo(2));
+
+                setHostState.Invoke(null, new object[] { originalState });
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(false,
+                    () => throw new InvalidOperationException("A first-time generation must not prompt."), apply), Is.True);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(true,
+                    () => { confirmations++; return true; }, apply), Is.True);
+                Assert.That(applied, Is.EqualTo(2));
+                Assert.That(confirmations, Is.EqualTo(3));
+            }
+            finally
+            {
+                setHostState.Invoke(null, new object[] { originalState });
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Stopping)]

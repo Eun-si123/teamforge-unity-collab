@@ -20,6 +20,7 @@ namespace EunSung.TeamForge.Tests
         public async Task HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration()
         {
             var bridgeField = Host.GetField("_bridge", HostMembers);
+            var setHostState = Host.GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
             if (!Application.isBatchMode || bridgeField.GetValue(null) != null ||
                 TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
                 TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
@@ -40,6 +41,8 @@ namespace EunSung.TeamForge.Tests
             var initialSetup = setupFailed.GetValue(null);
             var reportedError = Host.GetField("_bridgeReportedStandardError", HostMembers);
             var initialReportedError = reportedError.GetValue(null);
+            var editorShuttingDown = Host.GetField("_editorShuttingDown", HostMembers);
+            var initialEditorShuttingDown = editorShuttingDown.GetValue(null);
 
             try
             {
@@ -66,7 +69,7 @@ namespace EunSung.TeamForge.Tests
                     "  const state = ++stopAttempts === 1 ? 'needs_action' : 'idle';\n" +
                     "  process.stdout.write(JSON.stringify({ requestId, operation, state }) + '\\n');\n" +
                     "});\n" +
-                    "lines.on('close', () => writeFileSync(new URL('./eof-' + process.pid, import.meta.url), 'closed'));\n");
+                    "lines.on('close', () => writeFileSync(new URL('./eof-' + process.pid, import.meta.url), String(stopAttempts)));\n");
                 Environment.SetEnvironmentVariable(WorkspaceVariable, root);
                 TeamForgeRuntimeResolution resolution;
                 try { resolution = TeamForgeRuntimeDiscovery.Resolve(); }
@@ -110,6 +113,14 @@ namespace EunSung.TeamForge.Tests
                 // StopCollaboration side effects (disconnect or firewall cleanup).
                 await RequestFixtureStopAsync();
                 Assert.That(ownsChildren.GetValue(null), Is.True, "A non-idle Stop reply must retain ownership.");
+                // Set the state that the UI shows after an unsuccessful Stop.
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True,
+                    "Home must allow a retry when the original owner can still acknowledge Stop.");
+                setupFailed.SetValue(null, true);
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
+                    "Home must not offer a retry through an unusable pipe.");
+                setupFailed.SetValue(null, false);
                 refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
                 Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
@@ -117,6 +128,8 @@ namespace EunSung.TeamForge.Tests
 
                 await RequestFixtureStopAsync();
                 Assert.That(ownsChildren.GetValue(null), Is.False, "The original bridge confirmed Idle.");
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
+                    "After Stop is acknowledged, no owned children remain for a retry.");
                 await EnsureBridgeAsync();
                 var second = (Process)bridgeField.GetValue(null);
                 Assert.That(second, Is.Not.Null);
@@ -126,6 +139,23 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(second.StartInfo.EnvironmentVariables[TokenVariable] == changedFixtureValue, Is.True);
                 await EnsureBridgeAsync();
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(second));
+
+                // Exercise the exact Editor shutdown callback on a live, owned
+                // bridge without actually quitting or reloading this Editor.
+                var secondEof = Path.Combine(Path.GetDirectoryName(script), "eof-" + second.Id);
+                ownsChildren.SetValue(null, true);
+                Assert.That(second.HasExited, Is.False);
+                Assert.That(File.Exists(secondEof), Is.False);
+                Assert.That(Host.GetField("_checkpointContext", HostMembers).GetValue(null), Is.Null);
+                Assert.That(Host.GetField("_checkpointPreviewCancellation", HostMembers).GetValue(null), Is.Null);
+                Assert.That(TeamForgeHostFlow.CheckpointPreviewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Idle));
+                Assert.That(TeamForgeHostFlow.CheckpointPreviewResult, Is.Null);
+                Host.GetMethod("StopForEditorShutdown", HostMembers).Invoke(null, null);
+                Assert.That(second.WaitForExit(5000), Is.True, "The cooperative bridge fixture did not exit after EOF.");
+                Assert.That(second.ExitCode, Is.Zero);
+                Assert.That(File.Exists(secondEof), Is.True, "The second bridge must observe EOF after Editor shutdown.");
+                Assert.That(File.ReadAllText(secondEof), Is.EqualTo("1"),
+                    "The owned fixture must consume one Stop frame before receiving EOF.");
             }
             finally
             {
@@ -145,6 +175,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
+                    setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
                     settings.AuthenticationToken = originalToken;
                     Environment.SetEnvironmentVariable(WorkspaceVariable, oldWorkspace);
                     Environment.SetEnvironmentVariable(NodeVariable, originalNode);
@@ -152,8 +183,65 @@ namespace EunSung.TeamForge.Tests
                     retiring.SetValue(null, initialRetiring);
                     setupFailed.SetValue(null, initialSetup);
                     reportedError.SetValue(null, initialReportedError);
+                    editorShuttingDown.SetValue(null, initialEditorShuttingDown);
                     if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
                 }
+            }
+        }
+
+        [TestCase("")]
+        [TestCase("write")]
+        [TestCase("flush")]
+        public void EditorShutdownAttemptsToCloseInputEvenWhenStopWriteOrFlushFails(string failedStage)
+        {
+            const string message = "{\"requestId\":\"fixture-stop\",\"operation\":\"stop\",\"arguments\":{}}";
+            var method = Host.GetMethod("WriteAndCloseEditorShutdownInput", HostMembers);
+            Assert.That(method, Is.Not.Null);
+            var input = new RecordingShutdownInput(failedStage);
+
+            if (failedStage.Length == 0)
+            {
+                method.Invoke(null, new object[] { input, message });
+            }
+            else
+            {
+                var failure = Assert.Throws<TargetInvocationException>(() =>
+                    method.Invoke(null, new object[] { input, message }));
+                Assert.That(failure.InnerException, Is.TypeOf<IOException>());
+            }
+
+            Assert.That(input.WrittenLine, Is.EqualTo(failedStage == "write" ? null : message));
+            Assert.That(input.FlushCount, Is.EqualTo(failedStage == "write" ? 0 : 1));
+            Assert.That(input.CloseCount, Is.EqualTo(1));
+        }
+
+        private sealed class RecordingShutdownInput : StringWriter
+        {
+            private readonly string _failedStage;
+            internal string WrittenLine { get; private set; }
+            internal int FlushCount { get; private set; }
+            internal int CloseCount { get; private set; }
+
+            internal RecordingShutdownInput(string failedStage) { _failedStage = failedStage; }
+
+            public override void WriteLine(string value)
+            {
+                if (_failedStage == "write") throw new IOException("Fixture write failure.");
+                WrittenLine = value;
+                base.WriteLine(value);
+            }
+
+            public override void Flush()
+            {
+                FlushCount++;
+                if (_failedStage == "flush") throw new IOException("Fixture flush failure.");
+                base.Flush();
+            }
+
+            public override void Close()
+            {
+                CloseCount++;
+                base.Close();
             }
         }
 

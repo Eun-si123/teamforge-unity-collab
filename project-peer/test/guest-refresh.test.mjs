@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import {
   access,
@@ -11,6 +12,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { CoordinatorClient, descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
@@ -267,8 +270,8 @@ async function assertNoUpdateWrites(fixture) {
   });
 }
 
-test("Launcher receives an established signed Project alongside a damaged sibling (#678)", async (t) => {
-  const { host, managedRoot, stateRoot, secondSession, metadataRoot } = await updateFixture(t);
+test("Guest receives beside a damaged sibling and reopens after target repair (#678)", async (t) => {
+  const { host, managedRoot, stateRoot, secondSession, metadataRoot, currentPath, chunkReads } = await updateFixture(t);
   const guest = new ProjectPeerEngine({ managedRoot });
   const sibling = await guest.ensureProject({ projectId: "unrelated-project" });
   const siblingRecord = path.join(guest.metadataRoot(sibling.projectUuid), "project.json");
@@ -303,8 +306,35 @@ test("Launcher receives an established signed Project alongside a damaged siblin
   await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0", projectId: host.projectId }));
   await assert.rejects(orchestrator.inspect(options), { code: "invite_conflict" });
   await writeFile(siblingRecord, JSON.stringify(sibling));
-  await writeFile(path.join(metadataRoot, "project.json"), "");
+
+  const targetRecord = path.join(metadataRoot, "project.json");
+  const targetBackup = await readFile(targetRecord);
+  const siblingBefore = await readFile(siblingRecord);
+  const current = await readFile(currentPath);
+  const activeRoot = path.dirname(received.activePath);
+  const activeEntries = (await readdir(activeRoot)).sort();
+  const localAsset = path.join(received.activePath, "Assets", "LocalAfterReceive.txt");
+  await writeFile(localAsset, "keep local work\n");
+  chunkReads.clear();
+  await writeFile(targetRecord, "");
   await assert.rejects(orchestrator.inspect(options), { code: "invalid_project_metadata" });
+  await assert.rejects(orchestrator.start(options), { code: "invalid_project_metadata" });
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(targetRecord, "utf8"), "");
+  assert.equal(chunkReads.size, 0);
+
+  // Simulate restoring the exact owned record from a verified backup.
+  await writeFile(targetRecord, targetBackup);
+  const reopened = await receive({ session: secondSession, managedRoot, stateRoot });
+  assert.equal(reopened.result.activePath, received.activePath);
+  assert.equal(reopened.result.baselineRevision, 2);
+  assert.equal(reopened.events.some(event => event.event === "trust"), false);
+  assert.equal(chunkReads.size, 0);
+  assert.equal(await readFile(localAsset, "utf8"), "keep local work\n");
+  assert.deepEqual((await readdir(activeRoot)).sort(), activeEntries);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.deepEqual(await readFile(targetRecord), targetBackup);
+  assert.deepEqual(await readFile(siblingRecord), siblingBefore);
 });
 
 test("Launcher refuses a signed revision without TeamForge before replacing the verified Active (#651)", async (t) => {
@@ -567,6 +597,10 @@ test("cancelling during revision review invalidates the challenge before any Pro
     code: "invalid_project_update_decision",
   });
   await assert.rejects(completion, { code: "guest_cancelled" });
+  const diagnostic = orchestrator.diagnostics();
+  assert.equal(diagnostic.transferState, "Cancelled");
+  assert.equal(diagnostic.activeRevision, 1);
+  assert.equal(diagnostic.previousVerifiedActiveAvailable, true);
   await assertNoUpdateWrites(fixture);
 });
 
@@ -1037,4 +1071,127 @@ test("first Guest retains signed revision identity after live Coordinator advanc
   assert.equal(handoff.descriptorHash, second.descriptor.descriptorHash);
   assert.equal(handoff.manifestHash, second.manifest.manifestHash);
   assert.equal(await readFile(path.join(result.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
+});
+
+test("cancelling the Guest bridge before its first chunk allows an explicit receive on the same child", { timeout: 30_000 }, async (t) => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const { promise: firstRead, resolve: reportRead } = Promise.withResolvers();
+  const { promise: holdFirstReceive, resolve: release } = Promise.withResolvers();
+  let child, closed, seed;
+  t.after(async () => {
+    release();
+    if (child && child.exitCode === null && child.signalCode === null && child.pid) child.kill("SIGKILL");
+    if (closed) await closed.catch(() => {});
+    await seed?.stop();
+    await server.stop();
+    await cleanup(root);
+  });
+
+  const endpoint = await server.start();
+  const serverAddress = `http://127.0.0.1:${endpoint.port}`;
+  const realtimePath = endpoint.wsPath;
+  const sessionId = "cancel-before-first-chunk";
+  const host = await createHost(root);
+  const payload = Buffer.concat([Buffer.alloc(65_536, 42), Buffer.alloc(65_536, 43), Buffer.alloc(4_091, 44)]);
+  await writeFile(path.join(host.sourceRoot, "Assets", "Cancel.bin"), payload);
+  const publication = await publish(host, 1, "ordinary signed revision\n");
+  const expectedHashes = [...new Set(publication.manifest.files.flatMap((file) => file.chunks.map(({ hash }) => hash)))].sort();
+  const retryReads = [];
+  let retry = false;
+  const read = publication.store.read.bind(publication.store);
+  t.mock.method(publication.store, "read", async (hash, ...args) => {
+    if (retry) retryReads.push(hash);
+    else {
+      reportRead();
+      await holdFirstReceive;
+    }
+    return read(hash, ...args);
+  });
+  seed = await host.engine.startSeed({
+    publication, sessionId, publish: true,
+    coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId, userId: "host-fixture", userName: "Host" },
+  });
+  const { bootstrapInvite } = signedSessionInvite(publication, sessionId, serverAddress, realtimePath);
+  const managedRoot = path.join(root, "Projects 한글");
+  const stateRoot = path.join(root, "State with space");
+  const metadataRoot = new ProjectPeerEngine({ managedRoot }).metadataRoot(host.projectUuid);
+  const pointer = path.join(metadataRoot, "current.json");
+  const chunkRoot = path.join(metadataRoot, "chunks");
+
+  const cli = fileURLToPath(new URL("../src/guest-orchestrator-cli.mjs", import.meta.url));
+  child = spawn(process.execPath, [cli], { stdio: ["pipe", "pipe", "pipe"] });
+  closed = once(child, "close");
+  const changed = new EventEmitter();
+  const frames = [];
+  let failure, exited = false;
+  child.stderr.resume();
+  child.stdin.on("error", () => { failure = "Guest child input closed unexpectedly."; changed.emit("frame"); });
+  closed.then(() => { exited = true; changed.emit("frame"); }, () => {
+    failure = "Guest child could not start."; changed.emit("frame");
+  });
+  const send = (frame) => child.stdin.write(JSON.stringify(frame) + "\n");
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    try {
+      const frame = JSON.parse(line);
+      frames.push(frame);
+      if (frame.event === "trust" && (frame.id === "start-cancel" || frame.id === "start-retry")) {
+        send({ id: `approve-${frame.id}`, type: "trust", challengeId: frame.challengeId, approved: true });
+      }
+    } catch {
+      failure = "Guest child emitted invalid JSON.";
+    }
+    changed.emit("frame");
+  });
+  async function terminal(id) {
+    const signal = AbortSignal.timeout(10_000);
+    while (!failure) {
+      const frame = frames.find((entry) => entry.id === id && (entry.event === "complete" || entry.event === "error"));
+      if (frame) return frame;
+      if (exited) break;
+      await once(changed, "frame", { signal });
+    }
+    throw new Error(failure || "Guest child exited before a terminal event.");
+  }
+
+  const options = { type: "start", invite: JSON.stringify(bootstrapInvite), managedRoot, stateRoot, reviewProjectUpdate: true };
+  send({ ...options, id: "start-cancel" });
+  // The real Seed has entered the first read, but sends no bytes until after cancellation.
+  await Promise.race([firstRead, closed.then(() => { throw new Error("Guest child exited before the first Seed read."); })]);
+  send({ id: "cancel", type: "cancel" });
+  const cancelled = await terminal("cancel");
+  assert.equal(cancelled.event, "complete");
+  assert.equal(cancelled.result.accepted, true);
+  const stopped = await terminal("start-cancel");
+  assert.equal(stopped.event, "error");
+  assert.equal(stopped.error.code, "guest_cancelled");
+  assert.equal(stopped.error.diagnostics.transferState, "Cancelled");
+  assert.equal(stopped.error.diagnostics.previousVerifiedActiveAvailable, false);
+  await access(metadataRoot);
+  await assert.rejects(access(pointer), { code: "ENOENT" });
+  const cached = await readdir(chunkRoot, { recursive: true }).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  assert.deepEqual(cached, []);
+  assert.equal(frames.some((frame) => frame.id === "start-cancel" && frame.event === "progress" && frame.completedChunks > 0), false);
+
+  retry = true;
+  release();
+  send({ ...options, id: "start-retry" });
+  const received = await terminal("start-retry");
+  assert.equal(received.event, "complete");
+  assert.equal(received.result.baselineRevision, 1);
+  await access(pointer);
+  assert.deepEqual(retryReads.sort(), expectedHashes, "retry must fetch each missing manifest hash exactly once");
+  assert.deepEqual(await readFile(path.join(received.result.activePath, "Assets", "Cancel.bin")), payload);
+  const handoff = await readFile(received.result.handoffPath);
+  assert.equal(createHash("sha256").update(handoff).digest("hex"), received.result.handoffSha256);
+  assert.equal(JSON.parse(handoff).manifestHash, publication.manifest.manifestHash);
+  send({ id: "shutdown", type: "shutdown" });
+  assert.equal((await terminal("shutdown")).event, "complete");
+  assert.deepEqual(await closed, [0, null]);
+  for (const id of ["start-cancel", "start-retry"]) {
+    assert.equal(frames.filter((frame) => frame.id === id && (frame.event === "complete" || frame.event === "error")).length, 1);
+  }
 });

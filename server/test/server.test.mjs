@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { WebSocket } from "ws";
@@ -654,6 +655,61 @@ test("presence members receive session snapshot, join, update, and leave", async
       await closeWebSocket(editorB);
     }
     await closeWebSocket(editorA);
+  }
+});
+
+test("a queued Presence recipient is retired without interrupting the remaining recipients", { timeout: 10_000 }, async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const clients = [];
+  async function join(id) {
+    const accepted = once(server.webSocketServer, "connection");
+    const socket = await openWebSocket(url);
+    const [serverSocket] = await accepted;
+    const inbox = createJsonInbox(socket);
+    clients.push({ socket, inbox });
+    socket.send(JSON.stringify(presenceHello({
+      requestId: `bounded-presence-${id}`, sessionId: "bounded-presence-recipients",
+      userId: id, userName: `Editor ${id}`,
+    })));
+    assert.equal((await inbox.next()).type, "hello_ack");
+    assert.equal((await inbox.next()).type, "presence_snapshot");
+    return { socket, serverSocket, inbox };
+  }
+
+  async function nextUpdate(peer, requestId) {
+    for (let i = 0; i < 8; i += 1) {
+      const message = await peer.inbox.next();
+      if (message.type === "presence_updated") {
+        assert.equal(message.requestId, requestId);
+        return message;
+      }
+    }
+    assert.fail("Presence update missing");
+  }
+
+  try {
+    const queued = await join("fixture-queued");
+    const sender = await join("editor-a");
+    const receiver = await join("fixture-receiver");
+    // Simulate one socket's backed-up write queue without flooding the transport.
+    Object.defineProperty(queued.serverSocket, "bufferedAmount", {
+      configurable: true, get: () => server.config.maxBufferedBytes + 1,
+    });
+    const retired = once(queued.socket, "close");
+    for (const requestId of ["bounded-update-1", "bounded-update-2"]) {
+      sender.socket.send(JSON.stringify(presenceUpdate({ requestId })));
+      const [seenBySender, seenByReceiver] = await Promise.all([
+        nextUpdate(sender, requestId), nextUpdate(receiver, requestId),
+      ]);
+      assert.deepEqual(seenBySender, seenByReceiver);
+    }
+    await retired;
+    assert.equal(receiver.socket.readyState, WebSocket.OPEN);
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      await closeWebSocket(socket);
+    }
   }
 });
 
@@ -1695,40 +1751,39 @@ test("a current lock owner may submit a stale session base revision after handof
   }
 });
 
-test("connections that omit Hello release their capacity after the configured timeout", async () => {
+test("connections that omit Hello release their capacity after the configured timeout", async (t) => {
+  const helloTimeoutMilliseconds = 300;
+  // Keep the expiry clock fixed during real socket I/O. Slow runners may take
+  // longer than the Hello window to complete a second WebSocket upgrade.
+  t.mock.timers.enable({ apis: ["Date"] });
   const timeoutServer = createTeamForgeServer({
     host: "127.0.0.1",
     port: 0,
     maxConnections: 1,
-    // Keep the rejection check within the pending-Hello window even on loaded CI runners.
-    // The test verifies configured expiry, not a hard-coded 40ms deadline.
-    helloTimeoutMilliseconds: 300,
+    helloTimeoutMilliseconds,
     heartbeatIntervalMilliseconds: 1_000,
     heartbeatTimeoutMilliseconds: 2_000,
     logger: silentLogger,
   });
-  const timeoutEndpoint = await timeoutServer.start();
-  const url = `ws://127.0.0.1:${timeoutEndpoint.port}${timeoutEndpoint.wsPath}`;
-  const idle = await openWebSocket(url);
 
+  let idle;
   try {
+    const endpoint = await timeoutServer.start();
+    const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+    idle = await openWebSocket(url);
     assert.equal(timeoutServer.connectionCount, 1);
     assert.equal(await rejectedUpgradeStatus(url), 503);
-    // The idle socket may have closed while the rejected upgrade was in flight.
-    // Checking readyState avoids missing its one-shot close event.
-    if (idle.readyState !== WebSocket.CLOSED) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Hello timeout did not close the socket.")), 1_500);
-        idle.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
+
+    // Install the listener before advancing Date; the real server sweep and
+    // close callbacks still run on real timers.
+    const closed = once(idle, "close", { signal: AbortSignal.timeout(1_500) });
+    t.mock.timers.tick(helloTimeoutMilliseconds);
+    await closed;
+
     const replacement = await openWebSocket(url);
     await closeWebSocket(replacement);
   } finally {
-    if (idle.readyState !== WebSocket.CLOSED) {
+    if (idle && idle.readyState !== WebSocket.CLOSED) {
       idle.terminate();
     }
     await timeoutServer.stop();
@@ -2435,6 +2490,80 @@ test("a first Hierarchy seed adopts previously confirmed Transform state instead
   }
 });
 
+
+test("large UTF-8 multi-Scene hierarchy is complete on late join and same-user reconnect (#658)", async () => {
+  const budgetBytes = 768 * 1024;
+  const limited = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, logger: silentLogger,
+    maxMessageBytes: budgetBytes, maxHierarchySnapshotBytes: budgetBytes,
+  });
+  const address = await limited.start();
+  const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+  const sessionId = "multi-scene-hierarchy-reconnect";
+  const clients = [];
+  const connect = async (requestId, userId, name) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    clients.push({ socket, inbox });
+    const frameSizes = [];
+    socket.on("message", (frame) => frameSizes.push(frame.length));
+    socket.send(JSON.stringify(hierarchyHello({ requestId, sessionId, userId, userName: name })));
+    const received = [];
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      const reply = await inbox.next();
+      assert.equal(reply.type, type);
+      received.push(reply);
+    }
+    return { socket, inbox, frameSizes, snapshot: received[2] };
+  };
+  try {
+    const editor = await connect("scene-seeder", "editor-a", "Editor A");
+    const sceneIds = ["fixture-assets-a", "fixture-assets-b", "fixture-assets-c"];
+    const objects = [];
+    let revision = 0;
+    for (const sceneId of sceneIds) {
+      const sceneObjects = Array.from({ length: 600 }, (_, siblingIndex) => hierarchyRecord({
+        objectId: `GlobalObjectId_V1-2-${sceneId}-${1000 + siblingIndex}-0`,
+        siblingIndex,
+        name: `공유 오브젝트 ${sceneId} ${siblingIndex} ${"한국어".repeat(10)}`,
+      }));
+      objects.push(...sceneObjects);
+      const requestId = `seed-${sceneId}`;
+      editor.socket.send(JSON.stringify(hierarchySeed({ requestId, sceneId, objects: sceneObjects, baseRevision: revision })));
+      let response;
+      do {
+        response = await editor.inbox.next();
+      } while (response.type === "hierarchy_snapshot");
+      assert.equal(response.type, "hierarchy_seed_accepted", JSON.stringify(response));
+      assert.equal(response.requestId, requestId);
+      revision = response.serverRevision;
+      assert.ok(Number.isSafeInteger(revision));
+    }
+
+    const late = await connect("늦은 접속", "editor-b", "Editor B");
+    assert.deepEqual(late.snapshot.sceneIds, sceneIds);
+    assert.equal(late.snapshot.serverRevision, revision);
+    assert.equal(late.snapshot.objects.length, objects.length);
+    const names = new Map(late.snapshot.objects.map((item) => [item.objectId, item.name]));
+    for (const item of objects) assert.equal(names.get(item.objectId), item.name);
+    assert.ok(late.frameSizes[2] > 500 * 1024, "the snapshot exercises a genuinely large UTF-8 frame");
+    assert.ok(late.frameSizes.every((size) => size <= budgetBytes), "all messages fit the configured byte limit");
+
+    await closeWebSocket(late.socket);
+    const rejoined = await connect("같은 사용자 재접속", "editor-b", "Editor B");
+    assert.deepEqual(rejoined.snapshot.sceneIds, late.snapshot.sceneIds);
+    assert.equal(rejoined.snapshot.serverRevision, late.snapshot.serverRevision);
+    assert.deepEqual(rejoined.snapshot.objects, late.snapshot.objects);
+    assert.ok(rejoined.frameSizes[2] > 500 * 1024);
+    assert.ok(rejoined.frameSizes.every((size) => size <= budgetBytes));
+  } finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    }
+    await limited.stop();
+  }
+});
 
 test("accepted locks and empty Scene seeds always fit the snapshot a late joiner receives (#672)", async () => {
   const limited = createTeamForgeServer({

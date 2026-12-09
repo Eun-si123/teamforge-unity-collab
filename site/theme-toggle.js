@@ -4,9 +4,8 @@
   const STORAGE_KEY = 'teamforge-theme';
   const THEMES = new Set(['light', 'dark']);
   const root = document.documentElement;
-  // The homepage keeps its own surface tokens but follows the same light/dark
-  // preference as the reading pages; only the browser chrome colour differs.
-  const homeSurface = document.querySelector('meta[name="theme-color"][data-teamforge-home-chrome]') !== null;
+  // The homepage and the reading pages share one graphite surface, so the
+  // browser chrome follows the theme with the same colour on every page.
   const media = window.matchMedia?.('(prefers-color-scheme: light)');
 
   const english = { light: 'Light', dark: 'Dark', toLight: 'Switch to light theme', toDark: 'Switch to dark theme' };
@@ -34,7 +33,7 @@
       document.head.appendChild(meta);
     }
     const chrome = theme === 'light' ? '#f1f3f5' : '#232629';
-    meta.content = homeSurface ? chrome : theme === 'light' ? '#f6f8ef' : '#090d0a';
+    meta.content = chrome;
   };
 
   const updateControl = () => {

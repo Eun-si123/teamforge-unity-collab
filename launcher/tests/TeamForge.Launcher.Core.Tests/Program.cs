@@ -40,10 +40,14 @@ var tests = new (string Name, Func<Task> Run)[]
     ("destination rejects UNC and device roots", TestDestinationAliasPolicyAsync),
     ("trust contract shows publisher mismatch", TestTrustContractAsync),
     ("project update review bounds signed revision metadata and safely presents changed files", TestProjectUpdateReviewAsync),
+    ("declining Publisher approval gives a safe recovery distinct from declining an update", TestDeclinedPublisherRecoveryAsync),
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
+    ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
+    ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
+    ("already verified Active still requires the exact Editor patch in both launch paths", TestExactEditorPatchCompatibilityAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
@@ -64,6 +68,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
     ("WP5 existing verified Active opens without session bypass", TestWp5ExistingActiveAsync),
     ("WP5.1 risky existing verified Active opens through short alias", TestRiskyExistingActiveLaunchPreparationAsync),
+    ("WP5.1 canonical preparation leaves an unavailable alias root untouched", TestCanonicalPreparationDoesNotUseAliasAsync),
     ("WP5.1 capability signals do not bypass Unity budget", TestPathCapabilityAsync),
     ("WP5.1 budget boundaries and Unicode", TestPathBudgetBoundariesAsync),
     ("WP5.1 managed root selection is safe and deterministic", TestManagedRootSelectorAsync),
@@ -619,6 +624,116 @@ static async Task TestHandoffTamperRejectedAsync()
     Equal(fixture.ActivePath, verified.ActivePath);
 }
 
+static async Task TestGoldenHandoffCompatibilityAsync()
+{
+    var fixturePath = Path.Combine(AppContext.BaseDirectory, "teamforge-compatibility-v1.json");
+    using var golden = JsonDocument.Parse(await File.ReadAllTextAsync(fixturePath));
+    var descriptor = golden.RootElement.GetProperty("descriptor");
+    var uuid = descriptor.GetProperty("projectUuid").GetString()!;
+    var version = descriptor.GetProperty("unityVersion").GetString()!;
+    var manifest = descriptor.GetProperty("manifestHash").GetString()!;
+    var revision = descriptor.GetProperty("baselineRevision").GetInt64();
+    const long originalTimestamp = 1_700_000_000_000L;
+
+    // Project Peer verifies signatures. This verifies that Launcher preserves the
+    // shared, already-verified identity through the local launch boundary.
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: $"{revision}-{manifest[..12]}", createdAtUnixMs: originalTimestamp, projectUuid: uuid,
+        handoffBaselineRevision: revision, manifestHash: manifest, unityVersion: version);
+    var received = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var reopened = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, version, uuid, revision, manifest);
+    Equal(fixture.ActivePath, received.ActivePath);
+    Equal(fixture.ActivePath, reopened.ActivePath);
+    Equal(uuid, received.ProjectUuid);
+    Equal(uuid, reopened.ProjectUuid);
+    Equal(version, received.UnityVersion);
+    Equal(version, reopened.UnityVersion);
+    Equal(revision, received.BaselineRevision);
+    Equal(revision, reopened.BaselineRevision);
+    Equal(manifest, received.ManifestSha256);
+    Equal(manifest, reopened.ManifestSha256);
+
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(
+        received, originalTimestamp + 16 * 60 * 1000);
+    try
+    {
+        Equal(version, refreshed.UnityVersion);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(refreshed.HandoffPath));
+        Equal(uuid, json.RootElement.GetProperty("projectUuid").GetString()!);
+        Equal(revision, json.RootElement.GetProperty("baselineRevision").GetInt64());
+        Equal(manifest, json.RootElement.GetProperty("manifestHash").GetString()!);
+    }
+    finally
+    {
+        UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+    }
+}
+
+static async Task TestExactEditorPatchCompatibilityAsync()
+{
+    // Use two ordinary final Editor tokens from the same admitted experimental
+    // family. The test begins at the local, already-verified Active boundary;
+    // neither this fixture nor Launcher authenticates a signed publication.
+    const string publishedVersion = "6000.6.8f1";
+    const string otherVersion = "6000.6.7f1";
+    const string activeName = "3-aaaaaaaaaaaa";
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: activeName, unityVersion: publishedVersion);
+    var received = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var reopened = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, publishedVersion, received.ProjectUuid,
+        received.BaselineRevision, received.ManifestSha256);
+    Equal(publishedVersion, received.UnityVersion);
+    Equal(publishedVersion, reopened.UnityVersion);
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, otherVersion, received.ProjectUuid,
+        received.BaselineRevision, received.ManifestSha256));
+
+    var editorPath = Path.Combine(Path.GetTempPath(), "Unity.exe");
+    var exact = new VerifiedUnityEditor(editorPath, publishedVersion);
+    var otherPatch = new VerifiedUnityEditor(editorPath, otherVersion);
+    Equal(fixture.ActivePath, UnityLaunchPolicy.CreateUnityOpenStartInfo(exact, received).ArgumentList[1]);
+    Equal(fixture.ActivePath, UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(exact, reopened).ArgumentList[1]);
+    Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateUnityOpenStartInfo(otherPatch, received));
+    Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(otherPatch, reopened));
+    True(File.Exists(received.HandoffPath));
+}
+
+static async Task TestActiveRevisionCompatibilityAsync()
+{
+    const long peerMaximumRevision = 9_007_199_254_740_991L;
+    const long originalTimestamp = 1_700_000_000_000L;
+    const long launchTimestamp = originalTimestamp + 16 * 60 * 1000;
+    var manifest = new string('a', 64);
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: $"{peerMaximumRevision}-{manifest[..12]}",
+        createdAtUnixMs: originalTimestamp,
+        handoffBaselineRevision: peerMaximumRevision);
+    var verified = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(peerMaximumRevision, verified.BaselineRevision);
+    var existing = await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, verified.UnityVersion, verified.ProjectUuid,
+        peerMaximumRevision, manifest);
+    Equal(peerMaximumRevision, existing.BaselineRevision);
+
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(verified, launchTimestamp);
+    using var refreshedJson = JsonDocument.Parse(await File.ReadAllTextAsync(refreshed.HandoffPath));
+    Equal(peerMaximumRevision, refreshed.BaselineRevision);
+    Equal("9007199254740991", refreshedJson.RootElement.GetProperty("baselineRevision").GetRawText());
+    UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+
+    // Exercise out-of-contract scalar metadata only, without making an invalid signed publication.
+    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(1));
+    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(0));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision + 1));
+    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
+}
+
 static async Task TestStaleHandoffRefreshAsync()
 {
     const long originalTimestamp = 1_700_000_000_000;
@@ -792,6 +907,32 @@ static Task TestReceiveProgressAsync()
     return Task.CompletedTask;
 }
 
+static Task TestDeclinedPublisherRecoveryAsync()
+{
+    var firstReceive = RecoveryUx.Resolve("publisher_not_trusted", new DiagnosticContext());
+    Equal("Publisher approval declined", firstReceive.Title);
+    True(firstReceive.Message.Contains("Confirm it with the Host before approving", StringComparison.Ordinal));
+    True(firstReceive.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.Retry,
+        RecoveryActionKind.PasteNewInvite,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+
+    var previous = new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    };
+    var declined = RecoveryUx.Resolve("publisher_not_trusted", previous);
+    True(declined.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    False(declined.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    var update = RecoveryUx.Resolve("project_update_declined", previous);
+    Equal("Project update declined", update.Title);
+    True(update.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    return Task.CompletedTask;
+}
+
 static Task TestWp5RecoveryModelAsync()
 {
     var transferOnlyInvite = RecoveryUx.Resolve("realtime_session_missing", new DiagnosticContext());
@@ -893,6 +1034,17 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(missingPackage.Message.Contains("publish a new revision", StringComparison.Ordinal));
     True(missingPackage.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var unverified = RecoveryUx.Resolve("destination_contains_unmanaged_content", new DiagnosticContext
+    {
+        DetailedErrorMessage = "fixture raw path",
+        PreviousVerifiedActiveAvailable = true,
+    });
+    Equal("TeamForge cannot verify this Projects folder", unverified.Title);
+    True(unverified.Message.Contains("separate empty folder", StringComparison.Ordinal));
+    True(unverified.Message.Contains("verified backup", StringComparison.Ordinal));
+    False(unverified.Message.Contains("fixture raw path", StringComparison.Ordinal));
+    Equal(RecoveryActionKind.CopyDiagnostics, unverified.Actions.Single());
+
     var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
     True(identity.Message.Contains("verified backup", StringComparison.Ordinal));
     False(identity.Actions.Contains(RecoveryActionKind.Retry));
@@ -1050,6 +1202,50 @@ static async Task TestRiskyExistingActiveLaunchPreparationAsync()
     finally
     {
         CleanupOwnedAliasRoot(aliasRoot);
+    }
+}
+
+static async Task TestCanonicalPreparationDoesNotUseAliasAsync()
+{
+    const string uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const string version = "6000.0.65f1";
+    var manifest = new string('a', 64);
+    // Keep the owned directory short enough for the actual path-budget branch.
+    // The separate handoff tests establish the verified records; here we pass
+    // both record types directly and exercise only launch-path preparation.
+    var root = Directory.CreateTempSubdirectory("tf").FullName;
+    try
+    {
+        var active = Directory.CreateDirectory(Path.Combine(root, "A")).FullName;
+        False(PathBudgetAnalyzer.AssessActivePath(active).HighRisk);
+        var received = new VerifiedActiveProject(root, active, version, Path.Combine(root, "handoff.json"), manifest,
+            launcherStateRoot: root, projectUuid: uuid, baselineRevision: 3, manifestSha256: manifest);
+        var reopened = new VerifiedExistingProject(root, active, version, uuid, 3, manifest);
+        var aliasRoot = Path.Combine(root, "unavailable-alias-root");
+        const string sentinel = "Do not replace or reinterpret this ordinary file.";
+        await File.WriteAllTextAsync(aliasRoot, sentinel);
+        var entries = Directory.GetFileSystemEntries(root).OrderBy(path => path).ToArray();
+
+        foreach (var prepared in new[]
+        {
+            await UnityPathStrategy.PrepareAsync(received, aliasRoot),
+            await UnityPathStrategy.PrepareAsync(reopened, aliasRoot),
+        })
+        {
+            Equal(PathStrategy.Canonical, prepared.Strategy);
+            Equal(active, prepared.CanonicalActivePath);
+            Equal(active, prepared.UnityVisiblePath);
+            True(prepared.Alias is null);
+            prepared.VerifyImmediatelyBeforeLaunch();
+        }
+
+        Equal(sentinel, await File.ReadAllTextAsync(aliasRoot));
+        False(Directory.Exists(Path.Combine(aliasRoot, "cache")));
+        True(entries.SequenceEqual(Directory.GetFileSystemEntries(root).OrderBy(path => path)));
+    }
+    finally
+    {
+        Directory.Delete(root, recursive: true);
     }
 }
 
@@ -1445,7 +1641,10 @@ sealed class ActiveFixture : IAsyncDisposable
         long createdAtUnixMs = 1_786_642_800_000,
         string rootPadding = "",
         string projectUuid = "123e4567-e89b-42d3-a456-426614174000",
-        string? handoffProjectUuid = null)
+        string? handoffProjectUuid = null,
+        long handoffBaselineRevision = 3L,
+        string? manifestHash = null,
+        string unityVersion = "6000.0.65f1")
     {
         var root = Path.Combine(Path.GetTempPath(), "teamforge-launcher-active-tests", rootPadding, Guid.NewGuid().ToString("N"));
         var managed = Path.Combine(root, "TeamForge Projects");
@@ -1455,15 +1654,15 @@ sealed class ActiveFixture : IAsyncDisposable
         Directory.CreateDirectory(Path.Combine(active, "Packages"));
         Directory.CreateDirectory(Path.Combine(active, "ProjectSettings"));
         await File.WriteAllTextAsync(Path.Combine(active, "Packages", "manifest.json"), "{}");
-        await File.WriteAllTextAsync(Path.Combine(active, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.0.65f1\n");
+        await File.WriteAllTextAsync(Path.Combine(active, "ProjectSettings", "ProjectVersion.txt"), $"m_EditorVersion: {unityVersion}\n");
         var handoff = Path.Combine(state, "guest-core", "handoff", "guest.json");
         Directory.CreateDirectory(Path.GetDirectoryName(handoff)!);
         var originalHandoffJson = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
             projectUuid = handoffProjectUuid ?? projectUuid,
-            baselineRevision = 3,
-            manifestHash = new string('a', 64),
+            baselineRevision = handoffBaselineRevision,
+            manifestHash = manifestHash ?? new string('a', 64),
             descriptorHash = new string('b', 64),
             ownerKeyId = new string('c', 64),
             publisherKeyId = new string('d', 64),
@@ -1475,7 +1674,7 @@ sealed class ActiveFixture : IAsyncDisposable
         var result = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             activePath = active,
-            unityVersion = "6000.0.65f1",
+            unityVersion,
             handoffPath = handoff,
             handoffSha256 = await PathSafety.Sha256FileAsync(handoff),
         }));

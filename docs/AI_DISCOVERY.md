@@ -22,7 +22,7 @@ TeamForge also has multiple identities that must not be collapsed into one vague
 - latest published candidate;
 - exact packaged filename + SHA-256.
 
-Current source can be newer than the latest published package. At present, the latest published package is r5, while current `main` contains later Windows networking/firewall and Project identity recovery behavior that is not part of the immutable r5 bytes. Search/discovery surfaces must preserve that source-versus-package distinction instead of making newer source evidence look like r5 package evidence.
+Current source can be newer than the published Windows package. Read the [build archive](https://github.com/Eun-si123/teamforge-unity-collab/blob/main/builds/README.md) and [published-candidate metadata](https://github.com/Eun-si123/teamforge-unity-collab/blob/main/builds/published-candidate.json) for the exact pre-release tag, source commit, filename, and SHA-256. Read [STATUS](https://eun-si123.github.io/teamforge-unity-collab/status/) for readiness and field evidence. Do not attribute behavior or tests from a newer `main` to an immutable published package.
 
 The goal is therefore:
 

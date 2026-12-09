@@ -80,29 +80,33 @@ test("fixture cleanup retains a bounded Windows handle-release retry budget", ()
 });
 
 function executeFixture(scenarios, command = "validate", scenarioId = "", {
-  preload, keepLogs = false, onResult, fixtureTimeoutMs = 10_000,
+  preload, keepLogs = false, prepare, onResult, parent = os.tmpdir(), fixtureTimeoutMs = 10_000,
 } = {}) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-"));
+  const root = mkdtempSync(path.join(parent, "teamforge-testlab-"));
   try {
     mkdirSync(path.join(root, "scripts"));
     copyFileSync(runner, path.join(root, "scripts", "test-lab.mjs"));
     copyFileSync(new URL("./test-lab-environment.mjs", import.meta.url), path.join(root, "scripts", "test-lab-environment.mjs"));
     copyFileSync(new URL("./test-lab-command.mjs", import.meta.url), path.join(root, "scripts", "test-lab-command.mjs"));
     writeFileSync(path.join(root, "test-lab.json"), JSON.stringify({ schemaVersion: 1, scenarios }));
+    copyFileSync(new URL("../release-contract.json", import.meta.url), path.join(root, "release-contract.json"));
+    writeFileSync(path.join(root, "field-evidence.md"), "Synthetic fixture reference.\n");
+    const scenarioArgs = Array.isArray(scenarioId) ? scenarioId : scenarioId ? [scenarioId] : [];
     const nodeArgs = [];
     if (preload) {
       writeFileSync(path.join(root, "preload.mjs"), preload);
       nodeArgs.push("--import", pathToFileURL(path.join(root, "preload.mjs")).href);
     }
-    const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...(scenarioId ? [scenarioId] : []), ...(keepLogs ? ["--keep-logs"] : [])], {
-      cwd: root, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
+    const checkout = prepare?.(root) ?? root;
+    const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...scenarioArgs, ...(keepLogs ? ["--keep-logs"] : [])], {
+      cwd: checkout, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
     });
     // A fixture runner can die after creating its evidence directory but
     // before finalizing the summary. Do not hide a harness timeout as ENOENT.
     if (result.error) throw new Error("Test Lab fixture subprocess failed before evidence could be read", {
       cause: result.error,
     });
-    const resultDir = path.join(root, "test-results", "test-lab");
+    const resultDir = path.join(checkout, "test-results", "test-lab");
     const folders = existsSync(resultDir) ? readdirSync(resultDir) : [];
     const summary = folders.length === 1
       ? JSON.parse(readFileSync(path.join(resultDir, folders[0], "summary.json"), "utf8"))
@@ -110,12 +114,73 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     const logs = summary ? summary.steps.filter((step) => step.logFile).map((step) =>
       readFileSync(path.join(resultDir, folders[0], step.logFile), "utf8")) : [];
     const fixtureResult = { ...result, summary, logs };
-    onResult?.(fixtureResult);
+    onResult?.(fixtureResult, checkout);
     return fixtureResult;
   } finally {
     removeFixtureRoot(root);
   }
 }
+
+test("a Test Lab step log write failure stops the batch and leaves an honest summary", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    const open = fs.createWriteStream;
+    const writeSync = fs.writeSync;
+    fs.writeSync = (fd, message, ...options) => {
+      if (fd === 2 && String(message).includes("could not write step evidence"))
+        throw Object.assign(new Error("secondary synthetic write error"), {code:"ENOSPC"});
+      return writeSync(fd, message, ...options);
+    };
+    fs.createWriteStream = function(file, ...options) {
+      if (!String(file).endsWith("first.log") && !String(file).endsWith("1-first.log"))
+        return open.call(this, file, ...options);
+      return new Writable({write(_data, _encoding, done) {
+        done(Object.assign(new Error("synthetic storage error"), {code:"ENOSPC"}));
+      }});
+    };
+  `;
+  const scenarios = {
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('owned mark'); setTimeout(()=>{},750)"]},
+    ]},
+    second: {description: "Independent command", steps: [
+      {id:"second", kind:"command", command:"node", args:["-e","console.log('should remain unrun')"]},
+    ]},
+  };
+  const result = executeFixture(scenarios, "run", ["first", "second", "--keep-going"], { preload });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].logWriteError, "ENOSPC");
+  assert.equal(result.summary.steps[0].logRetained, false);
+  assert.equal(result.summary.steps[0].logFile, null);
+  if (process.platform !== "win32") {
+    assert.equal(result.summary.steps[0].signal, "SIGKILL", "Owned child must be stopped rather than allowed to exit normally.");
+  }
+  assert.equal(result.summary.steps[1].status, "not-run");
+  assert.doesNotMatch(result.stderr, /Unhandled 'error'/u);
+});
+
+test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    fs.createWriteStream = () => new Writable({
+      write(_data, _encoding, done) { done(); },
+      final(done) { done(Object.assign(new Error("synthetic flush error"), {code:"EIO"})); },
+    });
+  `;
+  const result = executeFixture({
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('completed work')"]},
+    ]},
+  }, "run", "first", { preload, keepLogs:true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].exitCode, 0);
+  assert.equal(result.summary.steps[0].logWriteError, "EIO");
+  assert.equal(result.summary.steps[0].logFile, null);
+});
 
 test("fixture subprocess timeout is not masked by a missing summary", () => {
   const preload = `
@@ -182,6 +247,121 @@ test("includes-only scenario inherits steps and still passes", () => {
   assert.equal(result.summary?.status, "passed");
   assert.equal(result.summary?.steps.length, 1);
   assert.equal(result.summary?.steps[0].status, "passed");
+});
+
+function sourceReceiptScenarios(code = "process.exit(0)") {
+  const step = { id: "check", kind: "command", command: process.execPath, args: ["-e", code] };
+  return {
+    base: { description: "Fixture", steps: [step] },
+    aggregate: { description: "Fixture including base", includes: ["base"], steps: [] },
+  };
+}
+
+function fixtureGit(root, ...args) {
+  const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "core.hooksPath=.git/no-fixture-hooks", "-c", "commit.gpgsign=false", ...args],
+  { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  return result.stdout.trim();
+}
+
+function initializeFixtureGit(root) {
+  writeFileSync(path.join(root, ".gitignore"), "test-results/\n");
+  fixtureGit(root, "init", "-q");
+  fixtureGit(root, "add", "--all");
+  fixtureGit(root, "commit", "-qm", "test fixture");
+}
+
+test("a non-Git Test Lab run passes its steps but does not pin source evidence", () => {
+  const result = executeFixture(sourceReceiptScenarios(), "run", ["aggregate", "base"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.summary.source, { status: "unavailable", before: null, after: null });
+  assert.equal(result.summary.steps.length, 1);
+  assert.match(result.stdout, /do not attribute this result to a pinned tree/u);
+});
+
+test("Test Lab records exact Git endpoints without changing batch or single-run outcomes", async t => {
+  if (spawnSync("git", ["--version"], { timeout: 3_000 }).error?.code === "ENOENT") {
+    return t.skip("Git is unavailable");
+  }
+  const cleanReceipt = (snapshot, root) => {
+    assert.deepEqual(snapshot, {
+      commit: fixtureGit(root, "rev-parse", "HEAD"),
+      tree: fixtureGit(root, "rev-parse", "HEAD^{tree}"),
+      clean: true,
+    });
+  };
+  for (const [label, code, prepare, expected] of [
+    ["clean detached checkout", "", root => fixtureGit(root, "checkout", "--detach", "-q", "HEAD"), "same-clean-checkout"],
+    ["untracked addition before run", "", root => writeFileSync(path.join(root, "fixture-untracked.txt"), "dirty"), "dirty"],
+    ["tracked change by a step", "require('node:fs').writeFileSync('field-evidence.md','modified');", () => {}, "changed"],
+    ["HEAD movement by a step", "require('node:child_process').execFileSync('git',['checkout','--detach','--quiet','HEAD^']);",
+      root => fixtureGit(root, "commit", "--allow-empty", "-qm", "second fixture commit"), "changed"],
+  ]) {
+    await t.test(label, () => {
+      const run = executeFixture(sourceReceiptScenarios(code), "run", ["base", "aggregate"], {
+        prepare(root) { initializeFixtureGit(root); prepare(root); },
+        onResult({ summary }, root) {
+          const { source } = summary;
+          assert.equal(source.status, expected);
+          assert.doesNotMatch(JSON.stringify(source), /fixture-untracked|field-evidence/u);
+          assert.ok(!JSON.stringify(source).includes(root));
+          if (expected === "same-clean-checkout") {
+            cleanReceipt(source.before, root);
+            assert.deepEqual(source.after, source.before);
+          } else if (expected === "dirty") {
+            assert.equal(source.before.clean, false);
+            assert.deepEqual(source.after, source.before);
+          } else if (label.startsWith("tracked")) {
+            assert.equal(source.before.clean, true);
+            assert.equal(source.after.clean, false);
+          } else {
+            cleanReceipt(source.after, root);
+            assert.equal(source.before.clean, true);
+            assert.notEqual(source.before.commit, source.after.commit);
+            assert.equal(source.before.tree, source.after.tree);
+          }
+        },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.summary.status, "passed");
+    });
+  }
+  await t.test("real linked worktree receipts contain IDs, not source paths", () => {
+    const result = executeFixture(sourceReceiptScenarios(), "run", ["base", "aggregate"], {
+      prepare(root) {
+        initializeFixtureGit(root);
+        const linked = path.join(root, "linked worktree");
+        fixtureGit(root, "worktree", "add", "--detach", "-q", linked, "HEAD");
+        return linked;
+      },
+      onResult({ summary, stdout }, checkout) {
+        assert.equal(summary.source.status, "same-clean-checkout");
+        cleanReceipt(summary.source.before, checkout);
+        assert.deepEqual(summary.source.after, summary.source.before);
+        assert.ok(!JSON.stringify(summary.source).includes(checkout));
+        assert.doesNotMatch(stdout, /linked worktree/u);
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+  });
+  await t.test("archive nested in a Git checkout", () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-parent-"));
+    try {
+      initializeFixtureGit(parent);
+      const result = executeFixture(sourceReceiptScenarios(), "run", "base", { parent });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.summary.source, { status: "unavailable", before: null, after: null });
+      const redirected = executeFixture(sourceReceiptScenarios(), "run", "base", {
+        parent,
+        prepare(root) { writeFileSync(path.join(root, ".git"), "gitdir: ../.git\n"); },
+      });
+      assert.equal(redirected.status, 0, redirected.stderr);
+      assert.deepEqual(redirected.summary.source, { status: "unavailable", before: null, after: null });
+    } finally {
+      removeFixtureRoot(parent);
+    }
+  });
 });
 
 test("checked-in Test Lab configuration remains valid", () => {
@@ -606,3 +786,276 @@ test("timeout followed by interrupt uses a single cleanup deadline", {skip:proce
   assert.equal(result.summary?.steps[1].status,"not-run");
   assert.equal((result.stdout.match(/fixture-cleanup-timer/g)||[]).length,1);
 });
+
+function batchCommand(id, script = "process.exit(0)") {
+  return { id, kind: "command", command: process.execPath, args: ["-e", script] };
+}
+
+function batchScenario(id, steps, extra = {}) {
+  return { description: `Batch fixture: ${id}`, steps, ...extra };
+}
+
+function noFixtureEvidence(result, root) {
+  assert.equal(result.summary, null);
+  assert.equal(existsSync(path.join(root, "test-results")), false);
+  assert.equal(existsSync(path.join(root, "started")), false);
+}
+
+test("Test Lab batch preserves each scenario order and runs inherited shared steps once", () => {
+  const stage = (id) => batchScenario(id, [
+    batchCommand(id, `require('node:fs').appendFileSync('order.txt', '${id}\\n')`),
+  ]);
+  const scenarios = {
+    prepare: stage("prepare"),
+    common: stage("common"),
+    finish: stage("finish"),
+    trail: batchScenario("trail", [], { includes: ["common", "finish"] }),
+    lead: batchScenario("lead", [], { includes: ["prepare", "common"] }),
+  };
+  const result = executeFixture(scenarios, "run", ["trail", "lead"], {
+    onResult: (_, root) => {
+      assert.equal(readFileSync(path.join(root, "order.txt"), "utf8"), "prepare\ncommon\nfinish\n");
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.scenario, null);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "trail", status: "passed" }, { id: "lead", status: "passed" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, ownerScenario, requestedBy }) => [id, ownerScenario, requestedBy]), [
+    ["prepare", "prepare", ["lead"]],
+    ["common", "common", ["trail", "lead"]],
+    ["finish", "finish", ["trail"]],
+  ]);
+});
+
+test("Test Lab batch keeps independently declared same-ID commands and their separate logs", () => {
+  const step = batchCommand("common", "console.log('separate invocation')");
+  const scenarios = {
+    alpha: batchScenario("alpha", [step]), beta: batchScenario("beta", [step]),
+  };
+  const result = executeFixture(scenarios, "run", ["alpha", "beta"], { keepLogs: true });
+  assert.equal(result.status, 0, result.stderr);
+  const steps = result.summary.steps;
+  assert.deepEqual(steps.map(({ id, ownerScenario, requestedBy }) => [id, ownerScenario, requestedBy]), [
+    ["common", "alpha", ["alpha"]], ["common", "beta", ["beta"]],
+  ]);
+  assert.equal(new Set(steps.map(({ logFile }) => logFile)).size, 2);
+  assert.deepEqual(result.logs.map((line) => line.trim()), ["separate invocation", "separate invocation"]);
+});
+
+test("Test Lab batch plan reports deduplication and never launches a scheduled command", () => {
+  const scenarios = {
+    basic: batchScenario("basic", [batchCommand("noop", "require('node:fs').writeFileSync('started', '')")]),
+    aggregate: batchScenario("aggregate", [], { includes: ["basic"] }),
+  };
+  const result = executeFixture(scenarios, "plan", ["basic", "aggregate"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1 unique; 1 duplicate invocation/);
+  assert.equal((result.stdout.match(/\[command\]/g) ?? []).length, 1);
+
+  const invalid = executeFixture(scenarios, "run", ["basic", "missing"], { onResult: noFixtureEvidence });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Unknown Test Lab scenario: missing/);
+});
+
+test("Test Lab batch rejects conflicting precedence before launch or evidence", () => {
+  const marked = "require('node:fs').writeFileSync('started', '')";
+  const scenarios = {
+    one: batchScenario("one", [batchCommand("step-one", marked)]),
+    two: batchScenario("two", [batchCommand("step-two", marked)]),
+    forward: batchScenario("forward", [], { includes: ["one", "two"] }),
+    reverse: batchScenario("reverse", [], { includes: ["two", "one"] }),
+  };
+  for (const action of ["plan", "run"]) {
+    const result = executeFixture(scenarios, action, ["forward", "reverse"], { onResult: noFixtureEvidence });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /conflicting step order/i);
+  }
+});
+
+test("Test Lab batch fail-fast receipt attributes failure only to scenarios sharing that step", () => {
+  const scenarios = {
+    complete: batchScenario("complete", [batchCommand("ready")]),
+    boom: batchScenario("boom", [batchCommand("break", "console.log('expected failure');process.exit(7)")]),
+    shared: batchScenario("shared", [batchCommand("later", "require('node:fs').writeFileSync('started', '')")], {
+      includes: ["boom"],
+    }),
+    unrelated: batchScenario("unrelated", [batchCommand("unrelated", "require('node:fs').writeFileSync('started', '')")]),
+  };
+  const result = executeFixture(scenarios, "run", ["complete", "boom", "shared", "unrelated"], {
+    onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "complete", status: "passed" }, { id: "boom", status: "failed" },
+    { id: "shared", status: "failed" }, { id: "unrelated", status: "not-run" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, status }) => [id, status]), [
+    ["ready", "passed"], ["break", "failed"], ["later", "not-run"], ["unrelated", "not-run"],
+  ]);
+  assert.equal(result.summary.steps[1].exitCode, 7);
+  assert.deepEqual(result.summary.steps[1].requestedBy, ["boom", "shared"]);
+  assert.deepEqual(result.logs.map((log) => log.trim()), ["expected failure"]);
+});
+
+test("Test Lab keep-going runs independent steps but propagates failed prerequisites across shared steps", () => {
+  const mark = file => `require('node:fs').writeFileSync('${file}', '')`;
+  const scenarios = {
+    broken: batchScenario("broken", [batchCommand("break", "process.exit(7)")]),
+    common: batchScenario("common", [batchCommand("shared", mark("shared"))]),
+    dependent: batchScenario("dependent", [batchCommand("next", mark("next"))], {
+      includes: ["broken", "common"],
+    }),
+    indirect: batchScenario("indirect", [batchCommand("next", mark("indirect"))], {
+      includes: ["common"],
+    }),
+    independent: batchScenario("independent", [batchCommand("check", mark("independent"))]),
+  };
+  const result = executeFixture(scenarios, "run", ["dependent", "indirect", "independent", "--keep-going"], {
+    onResult: (_, root) => {
+      for (const file of ["shared", "next", "indirect"]) assert.equal(existsSync(path.join(root, file)), false);
+      assert.equal(existsSync(path.join(root, "independent")), true);
+    },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.status, "failed");
+  assert.equal(result.summary.policy.continueIndependentAfterFailure, true);
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "dependent", status: "failed" },
+    { id: "indirect", status: "not-run" },
+    { id: "independent", status: "passed" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(step => step.status), [
+    "failed", "not-run", "not-run", "not-run", "passed",
+  ]);
+  assert.match(result.summary.steps[1].reason, /required predecessor/i);
+});
+
+test("Test Lab keep-going still stops every lane after timeout", () => {
+  const scenarios = {
+    slow: batchScenario("slow", [{ ...batchCommand("slow", "setInterval(() => {}, 1000)"), timeoutMs: 100 }]),
+    independent: batchScenario("independent", [
+      batchCommand("check", "require('node:fs').writeFileSync('started', '')"),
+    ]),
+  };
+  const result = executeFixture(scenarios, "run", ["slow", "independent", "--keep-going"], {
+    onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.steps[0].timedOut, true);
+  assert.equal(result.summary.steps[1].status, "not-run");
+});
+
+test("Test Lab keep-going requires two distinct scenario names", () => {
+  const scenarios = {
+    basic: batchScenario("basic", [batchCommand("check", "require('node:fs').writeFileSync('started', '')")]),
+  };
+  const result = executeFixture(scenarios, "run", ["basic", "basic", "--keep-going"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /two distinct/i);
+});
+
+test("Test Lab batch keeps external and manual evidence incomplete; doctor never runs steps", () => {
+  const scenarios = {
+    local: batchScenario("local", [batchCommand("check")]),
+    external: batchScenario("external", [{
+      id: "external", kind: "external", reference: "field-evidence.md", reason: "Requires external evidence.",
+    }], { includes: ["local"] }),
+    manual: batchScenario("manual", [{
+      id: "manual", kind: "manual", reference: "field-evidence.md", reason: "Requires manual evidence.",
+    }]),
+  };
+  const result = executeFixture(scenarios, "run", ["local", "external", "manual"]);
+  assert.equal(result.status, 2);
+  assert.equal(result.summary.status, "incomplete");
+  assert.deepEqual(result.summary.scenarios, [
+    { id: "local", status: "passed" }, { id: "external", status: "incomplete" }, { id: "manual", status: "incomplete" },
+  ]);
+  assert.deepEqual(result.summary.steps.map(({ id, status }) => [id, status]), [
+    ["check", "passed"], ["external", "not-run"], ["manual", "not-run"],
+  ]);
+  const doctor = executeFixture(scenarios, "doctor", ["local", "external", "manual", "--json"], {
+    onResult: noFixtureEvidence,
+  });
+  assert.equal(doctor.status, 2);
+  const report = JSON.parse(doctor.stdout);
+  assert.deepEqual(report.scenarios, ["local", "external", "manual"]);
+  assert.equal(report.testsExecuted, false);
+  assert.deepEqual(report.scenarioReadiness, [
+    { id: "local", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "external", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+    { id: "manual", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+  ]);
+  const human = executeFixture(scenarios, "doctor", ["local", "manual"], { onResult: noFixtureEvidence });
+  assert.equal(human.status, 2);
+  assert.match(human.stdout, /\[READY\] local/u);
+  assert.match(human.stdout, /\[INCOMPLETE\] manual: 1 external\/manual/u);
+  assert.deepEqual(report.external.map(({ id, status }) => [id, status]), [
+    ["external", "not-run"], ["manual", "not-run"],
+  ]);
+});
+
+test("Test Lab rejects a batch containing an inherited physical-field requirement before any execution", () => {
+  const scenarios = {
+    local: batchScenario("local", [batchCommand("noop", "require('node:fs').writeFileSync('started', '')")]),
+    field: batchScenario("field", [batchCommand("field-probe", "require('node:fs').writeFileSync('started', '')")], {
+      requires: ["physical-field"],
+    }),
+    parent: batchScenario("parent", [], { includes: ["field"] }),
+  };
+  const result = executeFixture(scenarios, "run", ["local", "parent"], { onResult: noFixtureEvidence });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /physical-field/i);
+  const plan = executeFixture(scenarios, "plan", ["local", "parent"], { onResult: noFixtureEvidence });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /field-probe/);
+  const doctor = executeFixture(scenarios, "doctor", ["local", "parent", "--json"], { onResult: noFixtureEvidence });
+  assert.equal(doctor.status, 2);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.testsExecuted, false);
+  assert.ok(report.checks.some(({ id, status }) => id === "physical-field-setup" && status === "unverified"));
+});
+
+for (const [channel, childExit] of [["stdout", 0], ["stderr", 7]]) {
+  test(`a closed ${channel} reader does not lose the Test Lab receipt`, { skip: process.platform === "win32" }, async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-console-"));
+    let child;
+    let timer;
+    try {
+      mkdirSync(path.join(root, "scripts"));
+      for (const script of ["test-lab.mjs", "test-lab-environment.mjs", "test-lab-command.mjs"]) {
+        copyFileSync(new URL(`./${script}`, import.meta.url), path.join(root, "scripts", script));
+      }
+      copyFileSync(new URL("../release-contract.json", import.meta.url), path.join(root, "release-contract.json"));
+      const marker = "verified step output";
+      const step = { id: "run", kind: "command", command: process.execPath, timeoutMs: 2000,
+        args: ["-e", `process.${channel}.write(${JSON.stringify(marker)}, () => { process.exitCode = ${childExit}; });`] };
+      writeFileSync(path.join(root, "test-lab.json"), JSON.stringify({
+        schemaVersion: 1, scenarios: { probe: { description: "Closed pipe", steps: [step] } },
+      }));
+      child = spawn(process.execPath, ["scripts/test-lab.mjs", "run", "probe", "--keep-logs"], {
+        cwd: root, stdio: ["ignore", channel === "stdout" ? "pipe" : "ignore", channel === "stderr" ? "pipe" : "ignore"],
+      });
+      child[channel].destroy();
+      const outcome = await new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code, signal) => resolve({ code, signal }));
+        timer = setTimeout(() => reject(new Error("Test Lab did not finish after the output pipe closed")), 5000);
+      });
+      assert.deepEqual(outcome, { code: childExit === 0 ? 0 : 1, signal: null });
+      const runRoot = path.join(root, "test-results", "test-lab");
+      const [directory, ...extras] = readdirSync(runRoot);
+      assert.equal(extras.length, 0);
+      const evidence = path.join(runRoot, directory);
+      const summary = JSON.parse(readFileSync(path.join(evidence, "summary.json"), "utf8"));
+      assert.equal(summary.status, childExit === 0 ? "passed" : "failed");
+      assert.equal(summary.steps[0].exitCode, childExit);
+      assert.equal(readFileSync(path.join(evidence, summary.steps[0].logFile), "utf8"), marker);
+    } finally {
+      clearTimeout(timer);
+      if (child && child.exitCode === null && child.signalCode === null) child.kill();
+      removeFixtureRoot(root);
+    }
+  });
+}

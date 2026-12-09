@@ -425,25 +425,19 @@ namespace EunSung.TeamForge
 
             void SelectHostLanAddress(string selected)
             {
-                if (!CanEditConnectionConfiguration()) return;
-                // A user can recover from a malformed manually typed Host address.
-                // When that origin is invalid, reset to the explicit default port 5080.
-                var origin = TeamForgeUriBuilder.TryValidateBaseAddress(
-                    settings.ServerAddress, out _, out _)
-                    ? settings.ServerAddress : "http://127.0.0.1:5080";
-                if (!TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(
-                    origin, selected, out var suggested, out var selectionError))
+                if (!TrySelectHostLanAddress(settings.ServerAddress, selected, suggested =>
+                {
+                    TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+                    settings.ServerAddress = suggested;
+                    settings.SaveSettings();
+                    hostAddressField.SetValueWithoutNotify(suggested);
+                    hostAddressError.style.display = DisplayStyle.None;
+                    RefreshDoctorNow();
+                }, out var selectionError) && !string.IsNullOrEmpty(selectionError))
                 {
                     hostAddressError.text = selectionError;
                     hostAddressError.style.display = DisplayStyle.Flex;
-                    return;
                 }
-                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.ServerAddress = suggested;
-                settings.SaveSettings();
-                hostAddressField.SetValueWithoutNotify(suggested);
-                hostAddressError.style.display = DisplayStyle.None;
-                RefreshDoctorNow();
             }
 
             var adapterPicker = new Button(() =>
@@ -557,21 +551,21 @@ namespace EunSung.TeamForge
                         "Stop the Host and leave the current session before changing its access code.", "OK");
                     return;
                 }
-                if (!string.IsNullOrWhiteSpace(settings.AuthenticationToken) &&
-                    !EditorUtility.DisplayDialog("Regenerate Host access code?",
+                TryRegenerateHostAccessCode(
+                    !string.IsNullOrWhiteSpace(settings.AuthenticationToken),
+                    () => EditorUtility.DisplayDialog("Regenerate Host access code?",
                         "This replaces the saved code and invalidates the old code for the next Host start. " +
-                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"))
-                {
-                    return;
-                }
-                if (!CanEditConnectionConfiguration()) return;
-                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-                settings.AuthenticationToken = TeamForgeConnectionSettings.GenerateHostAccessCode();
-                settings.SaveSettings();
-                token.SetValueWithoutNotify(settings.AuthenticationToken);
-                revealAccessCode.SetValueWithoutNotify(false);
-                token.isPasswordField = true;
-                RefreshDoctorNow();
+                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"),
+                    code =>
+                    {
+                        TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+                        settings.AuthenticationToken = code;
+                        settings.SaveSettings();
+                        token.SetValueWithoutNotify(settings.AuthenticationToken);
+                        revealAccessCode.SetValueWithoutNotify(false);
+                        token.isPasswordField = true;
+                        RefreshDoctorNow();
+                    });
             })
             {
                 text = T("Generate / regenerate", "생성 / 재생성"),
@@ -876,8 +870,7 @@ namespace EunSung.TeamForge
             _copyProjectInviteButton?.SetEnabled(TeamForgeHostFlow.HasCollaborationInvite);
             _saveProjectInviteButton?.SetEnabled(TeamForgeHostFlow.HasCollaborationInvite);
             _copyGuestShareButton?.SetEnabled(TeamForgeHostFlow.CanCopySensitiveGuestShare);
-            _stopHostButton?.SetEnabled(TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready &&
-                                        !TeamForgeHostFlow.IsBusy);
+            _stopHostButton?.SetEnabled(TeamForgeHostFlow.CanStopCollaboration);
             RefreshCheckpointPreview();
             if (_hostAccessCodeField != null && !_editingHostAccessCode &&
                 _hostAccessCodeField.value != settings.AuthenticationToken)
@@ -1581,6 +1574,30 @@ namespace EunSung.TeamForge
             apply();
             return true;
         }
+
+        internal static bool TrySelectHostLanAddress(
+            string configuredAddress, string selected, Action<string> apply, out string selectionError)
+        {
+            selectionError = string.Empty;
+            // Recheck on selection: the native menu can outlive the idle state in which it opened.
+            if (!CanEditConnectionConfiguration()) return false;
+
+            // Recover a malformed manually typed Host address using the existing default port.
+            var origin = TeamForgeUriBuilder.TryValidateBaseAddress(configuredAddress, out _, out _)
+                ? configuredAddress : "http://127.0.0.1:5080";
+            if (!TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(
+                origin, selected, out var suggested, out selectionError))
+                return false;
+
+            apply(suggested);
+            return true;
+        }
+
+        internal static bool TryRegenerateHostAccessCode(
+            bool replacingExistingCode, Func<bool> confirm, Action<string> apply) =>
+            (!replacingExistingCode || confirm != null) &&
+            TryBeginHomeSessionAction(replacingExistingCode ? confirm : null,
+                () => apply(TeamForgeConnectionSettings.GenerateHostAccessCode()));
 
         private void TrackConfigurationField(TextField field, Func<string> getter)
         {

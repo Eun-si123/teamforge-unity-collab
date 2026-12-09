@@ -2,67 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
 
 const read = (path) => readFileSync(join(process.cwd(), path), 'utf8');
 const src = read('site/index.html');
 const registry = JSON.parse(read('site/i18n/locales.json'));
 
-test('homepage source DOM carries the demo, capture, hero stage and section anchors', () => {
+test('homepage source DOM carries the capture and section anchors, and no demo runtime', () => {
   assert.match(src, /<body class="site-home">/);
-  assert.match(src, /id="collabLab"/);
-  assert.match(src, /id="moveButton"/);
   assert.match(src, /data-teamforge-proof-video/);
-  // The forged-cube reactor, its four rings and the scrolling word ticker were
-  // always hidden by CSS; the redesign removed them from the source instead of
-  // shipping dead decoration.
-  assert.doesNotMatch(src, /tfc-reactor/);
-  assert.doesNotMatch(src, /tfc-ring/);
-  assert.doesNotMatch(src, /tfc-ticker/);
-  assert.doesNotMatch(src, /tfc-stage/);
-  for (const id of ['top','main','demo','proof','features','workflow','contribute']) {
+  // The forged-cube reactor, its rings and the word ticker were removed
+  // earlier; the canvas illustration and the 2D/3D demo told the capture's
+  // story a second and third time in drawings and are gone from the page too.
+  for (const gone of [/tfc-reactor/, /tfc-ring/, /tfc-ticker/, /tfc-stage/, /data-hero-stage/, /data-hero-canvas/,
+    /id="collabLab"/, /id="loadDemo"/, /id="moveButton"/, /editor-demo-v2\.js/, /homepage-hero\.js/, /id="proof"/]) {
+    assert.doesNotMatch(src, gone);
+  }
+  for (const id of ['top','main','demo','features','workflow','contribute']) {
     assert.match(src, new RegExp('id="' + id + '"'), id);
   }
   assert.equal((src.match(/<h1/g) || []).length, 1, 'one search-intent headline');
 });
 
-test('the hero puts a live two-Editor Scene above the fold, not a still image', () => {
-  // Two Editor windows share one Scene: hierarchy, viewport and the Transform
-  // readout that proves both editors hold the same value.
-  assert.match(src, /data-hero-stage/);
-  assert.equal((src.match(/data-hero-window=/g) || []).length, 2);
-  assert.equal((src.match(/data-hero-canvas=/g) || []).length, 2);
-  assert.equal((src.match(/data-hero-readout=/g) || []).length, 2);
-  assert.match(src, /data-tree-item="cube"/);
-  assert.match(src, /data-hero-beam/);
-  assert.match(src, /data-hero-rig/);
-  // The visual is an illustration and must say so; it is never a video, and it
-  // is never presented as a Unity capture.
-  assert.match(src, />Illustration · not Unity</);
-  assert.doesNotMatch(src, /<video[^>]*data-hero/);
-  // Decorative window chrome stays out of the accessibility tree, while the
-  // figure itself and its pause control are named.
-  assert.match(src, /<figure class="hero-stage" data-hero-stage role="group" aria-label="Interactive collaboration illustration">/);
-  assert.match(src, /data-hero-window="a" aria-hidden="true"/);
-  assert.match(src, /data-hero-window="b" aria-hidden="true"/);
-});
-
-test('the live Scene can be paused, and its control is announced in the page language', () => {
-  assert.match(src, /<button class="stage-toggle" type="button" data-hero-toggle aria-pressed="false" aria-label="Pause the scene" data-play-label="Play the scene">/);
-  // Pausing must be reachable without a pointer: it is a real button, not a
-  // canvas click target.
-  assert.match(read('site/homepage-hero.js'), /toggle\.addEventListener\('click'/);
-  assert.match(read('site/homepage-hero.js'), /setAttribute\('aria-label'/);
-});
-
-test('the hero offers a keyboard position control outside the decorative canvases', () => {
-  assert.match(src, /<div class="stage-controls" data-hero-controls hidden>/);
-  assert.match(src, /<input[^>]+data-hero-position[^>]+type="range"[^>]+aria-label="Cube position"/);
-  const script = read('site/homepage-hero.js');
-  assert.match(script, /stage\.addEventListener\('pointerdown'/);
-  assert.match(script, /setPointerCapture\(event\.pointerId\)/);
-  assert.match(script, /'pointercancel', 'lostpointercapture'/);
-  assert.match(read('site/homepage.css'), /touch-action:pan-y/);
+test('the hero shows the recorded Unity capture once, directly under the headline', () => {
+  const hero = src.slice(src.indexOf('<header id="top"'), src.indexOf('</header>'));
+  // One demonstration on the whole page, and it is real Unity footage.
+  assert.equal((src.match(/<video/g) || []).length, 1);
+  assert.match(hero, /<figure id="demo" class="hero-capture">/);
+  assert.ok(hero.indexOf('class="hero-grid"') < hero.indexOf('class="hero-capture"'), 'capture follows the headline');
+  assert.match(hero, /<span class="capture-label">Actual Unity capture<\/span>/);
+  // The caption keeps the evidence boundary next to the footage.
+  assert.match(hero, /<figcaption><strong>The working prototype\.<\/strong> <span>Two Unity Editor instances sharing changes through TeamForge\. Recorded development evidence; not a production-readiness claim\.<\/span>/);
+  assert.match(hero, /href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/status\/">Read the validation boundaries →<\/a>/);
+  assert.match(hero, /<a class="capture-open" href="assets\/teamforge-demo\.mp4">Open video ↗<\/a>/);
+  // Nothing on the page is a drawing that could be mistaken for the product.
+  assert.doesNotMatch(src, /<canvas|Illustration · not Unity|Interactive illustration/);
 });
 
 test('the capture retains native controls and an unmodified no-script landscape source', () => {
@@ -75,76 +48,61 @@ test('the capture retains native controls and an unmodified no-script landscape 
   assert.match(read('site/homepage.css'), /video\[data-cut="stacked"\][^}]+aspect-ratio:1 \/ 1/);
 });
 
-test('the install path is the hero\'s primary action, with demo and docs beside it', () => {
+test('the install path is the hero\'s primary action, with the docs beside it', () => {
   const actions = src.slice(src.indexOf('<div class="actions">'), src.indexOf('</div>', src.indexOf('<div class="actions">')));
   assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/source\/">Get started<\/a>/);
-  assert.match(actions, /<a class="btn" href="#demo">Try the collaboration<\/a>/);
-  assert.match(actions, /<span aria-hidden="true">→<\/span>/);
-  assert.ok(actions.indexOf('Get started') < actions.indexOf('Try the collaboration'));
+  assert.match(actions, /<a class="text-link" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/docs\/">Explore the docs <span aria-hidden="true">→<\/span><\/a>/);
+  // Nothing left to try in the browser, so no button pretends otherwise.
+  assert.doesNotMatch(src, /Try the collaboration/);
 });
 
-test('homepage has one canonical stylesheet and one versioned hero script', () => {
-  assert.match(src, /href="homepage\.css\?v=20261205-studio4"/);
-  assert.match(src, /src="homepage-hero\.js\?v=20261205-studio4"/);
+test('homepage has one canonical stylesheet and one versioned capture script', () => {
+  assert.match(src, /href="homepage\.css\?v=20261205-studio6"/);
+  assert.match(src, /src="homepage-capture\.js\?v=20261205-studio6"/);
+  assert.equal((src.match(/<script src="homepage-/g) || []).length, 1);
   assert.doesNotMatch(src, /homepage-motion\.js/);
   assert.doesNotMatch(read('site/site-theme.css'), /cinematic-home\.css/);
   assert.doesNotMatch(read('site/site-navigation.js'), /cinematic-home\.js/);
   assert.ok(!existsSync('site/cinematic-home.css'));
   assert.ok(!existsSync('site/cinematic-home.js'));
   assert.ok(!existsSync('site/homepage-motion.js'), 'the scroll-reveal script is gone');
-  for (const path of ['homepage.css','homepage-hero.js']) {
+  assert.ok(!existsSync('site/homepage-hero.js'), 'the canvas illustration runtime is gone');
+  for (const path of ['homepage.css','homepage-capture.js']) {
     assert.ok(registry.sharedAssets.includes(path), path + ' missing from localized assets');
   }
 });
 
-test('the hero script draws, never injects markup, and respects motion preferences', () => {
-  const hero = read('site/homepage-hero.js');
-  assert.doesNotMatch(hero, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(/);
-  assert.match(hero, /getContext\('2d'\)/);
-  assert.match(hero, /prefers-reduced-motion: reduce/);
-  assert.match(hero, /requestAnimationFrame/);
-  // No third-party runtime, no network calls, no remote assets.
-  assert.doesNotMatch(hero, /https?:\/\//);
-  assert.doesNotMatch(hero, /import\s*\(/);
+test('the capture script only controls playback and respects motion preferences', () => {
+  const capture = read('site/homepage-capture.js');
+  assert.doesNotMatch(capture, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(|createElement/);
+  assert.match(capture, /prefers-reduced-motion: reduce/);
+  assert.match(capture, /IntersectionObserver/);
+  assert.match(capture, /document\.hidden/);
+  // No third-party runtime, no network calls beyond the page's own assets.
+  assert.doesNotMatch(capture, /https?:\/\//);
+  assert.doesNotMatch(capture, /import\s*\(|fetch\(/);
 });
 
-test('scrolling moves one thing, the recorded capture, with CSS alone', () => {
+test('the hero enters once and nothing is tied to scrolling', () => {
   const css = read('site/homepage.css');
   assert.match(css, /@keyframes hero-rise/);
   assert.match(css, /@media \(prefers-reduced-motion:no-preference\) \{[\s\S]*?hero-rise \.7s var\(--ease-enter\)/);
-  // No per-section reveals, in CSS or script.
+  assert.match(css, /@media \(prefers-reduced-motion:no-preference\) \{[\s\S]*?\.site-home \.hero-capture \{animation:capture-settle/);
+  // No per-section reveals and no scroll-linked animation, in CSS or script.
   assert.doesNotMatch(css, /tfc-reveal|tfc-visible/);
-  assert.doesNotMatch(read('site/homepage-hero.js'), /IntersectionObserver\([\s\S]{0,400}classList\.add\('tfc/);
-  // Exactly one scroll-linked animation: the evidence capture coming forward.
-  // It is progressive (view() timelines only) and off for reduced motion, and
-  // it never hides the capture: transform only, no opacity.
-  assert.equal((css.match(/^\s*animation-timeline:/gm) || []).length, 1);
-  const approach = css.match(/@supports \(animation-timeline:view\(\)\) \{\s*@media \(prefers-reduced-motion:no-preference\) \{\s*\.site-home \.proof-frame \{[^}]*\}/);
-  assert.ok(approach, 'the capture approach must be gated by support and motion preference');
-  assert.match(approach[0], /animation:proof-approach linear both/);
-  const frames = css.match(/@keyframes proof-approach \{[\s\S]*?\n\}/);
-  assert.ok(frames);
-  assert.doesNotMatch(frames[0], /opacity/);
+  assert.doesNotMatch(css, /animation-timeline/);
+  assert.doesNotMatch(read('site/homepage-capture.js'), /classList\.add/);
 });
 
 test('below the fold keeps the editor vocabulary instead of becoming a document', () => {
   const css = read('site/homepage.css');
-  // Demo panes are Scene views: window bar, floor grid, readout, sync mark.
-  assert.match(css, /\.site-home \.fallback-pair > div \{[^}]*grid-template-areas:"name state" "scene scene" "x x"/);
-  assert.match(css, /\.site-home \.fallback-scene::before \{[^}]*rotateX\(64deg\)/);
-  // The cube is drawn inline: no remote image, and the drag hit area from the
-  // demo runtime (::after) is left alone.
-  const cube = css.match(/\.site-home \.fallback-scene \.fallback-cube \{[\s\S]*?\n\}/)[0];
-  assert.match(cube, /url\("data:image\/svg\+xml,/);
-  assert.doesNotMatch(css, /url\(["']?https?:/);
-  assert.doesNotMatch(css, /\.fallback-cube::after/);
-  assert.match(css, /\.site-home \.collab-lab\[data-dragging="true"\] \.fallback-cube \{transition:none\}/);
   // The workflow is one path; its line follows the reading direction.
   assert.match(css, /\.workflow-steps li:not\(:last-child\)::after \{[^}]*inset-inline-start:17px/);
   // The closing panel stays dark in both themes, so it sets its own foreground.
   assert.match(css, /\.site-home \.contribution \{[^}]*background:#16191d/);
   assert.match(css, /\.site-home \.contribution h2 \{color:#eef2f5/);
   assert.match(css, /\.site-home \.contribution \.btn\.primary,\s*\.site-home \.contribution \.btn\.primary:hover \{[^}]*color:#14181c/);
+  assert.doesNotMatch(css, /url\(["']?https?:/);
   // Direction-dependent decoration mirrors for right-to-left pages.
   assert.match(css, /\.site-home \.text-link:dir\(rtl\)/);
   assert.match(css, /\.site-home \.contribution:dir\(rtl\)::before/);
@@ -164,9 +122,11 @@ test('all published homepage translations have reviewed source and first-class r
   }
 });
 
-test('every new hero string is translated in every published locale', () => {
-  const required = ['>Get started<','>Illustration · not Unity<','aria-label="Pause the scene"','data-play-label="Play the scene"',
-    '>Drag the Cube or use the position slider.<','aria-label="Cube position"'];
+test('every hero string is translated in every published locale', () => {
+  const required = ['>Get started<','>Actual Unity capture<','>Open video ↗<','>The working prototype.<',
+    '>Two Unity Editor instances sharing changes through TeamForge. Recorded development evidence; not a production-readiness claim.<',
+    '>Read the validation boundaries →<'];
+  for (const anchor of required) assert.ok(src.includes(anchor), anchor);
   for (const locale of registry.locales.filter(loc => loc.publish !== false)) {
     if (locale.code === registry.defaultLocale) continue;
     const manifest = JSON.parse(read(locale.homepageManifest));
@@ -177,19 +137,19 @@ test('every new hero string is translated in every published locale', () => {
   }
 });
 
-test('built static pages keep styles and the hero script on root and translated pages', () => {
+test('built static pages keep styles and the capture script on root and translated pages', () => {
   const root = '.pages-site';
   if (!existsSync(join(root,'index.html'))) return;
   assert.ok(existsSync(join(root,'homepage.css')));
-  assert.ok(existsSync(join(root,'homepage-hero.js')));
-  for (const locale of ['en','ko','ja','de']) {
+  assert.ok(existsSync(join(root,'homepage-capture.js')));
+  for (const locale of ['en','ko','ja','de','ar']) {
     const localRoot = registry.locales.find(entry => entry.code === locale)?.path ?? '';
     const html = read(join(root,localRoot,'index.html'));
-    assert.match(html, /collabLab/);
+    assert.match(html, /class="hero-capture"/);
     assert.match(html, /data-teamforge-proof-video/);
     assert.match(html, /homepage\.css/);
-    assert.match(html, /homepage-hero\.js/);
-    assert.match(html, /data-hero-stage/);
+    assert.match(html, /homepage-capture\.js/);
+    assert.doesNotMatch(html, /collabLab|data-hero-stage|editor-demo-v2\.js/);
   }
 });
 
@@ -205,9 +165,8 @@ test('homepage uses a graphite studio surface with one restrained accent', () =>
   assert.doesNotMatch(css, /Impact/);
   assert.doesNotMatch(css, /letter-spacing:\.0[6-9]em/);
   assert.doesNotMatch(css, /box-shadow:\s*\d+px\s+\d+px\s+0/);
-  // Two collaborator identities, and the Unity gizmo axes, are the only
-  // product-meaning colours beyond the accent.
-  assert.match(css, /\.site-home \.stage-window-peer \.window-presence \{background:#ffb780/);
+  // The capture frame stays an editor surface in both themes.
+  assert.match(css, /\.site-home \.capture-frame \{[^}]*background:#15181b/);
 });
 
 test('the homepage follows the reading pages\' light/dark choice instead of forcing one', () => {
@@ -228,7 +187,6 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
   const css = read('site/homepage.css');
   assert.match(src, /<a class="preview-label"/);
   assert.match(css, /\.site-home \.hero-grid \{[^}]*grid-template-columns:minmax\(0,1\.12fr\) minmax\(0,\.88fr\)/);
-  assert.match(css, /\.site-home \.stage-windows \{[^}]*grid-template-columns:minmax\(0,1fr\) 46px minmax\(0,1fr\)/);
   assert.match(css, /@media \(max-width:1000px\)/);
   assert.match(css, /@media \(max-width:760px\)/);
   assert.match(css, /@media \(max-width:420px\)/);
@@ -236,17 +194,43 @@ test('layout keeps three readable breakpoints and honours reading preferences', 
   assert.match(css, /:focus-visible/);
   // Physical side properties would break the Arabic/RTL landing page.
   assert.doesNotMatch(css, /padding-left:|padding-right:|border-left:|border-right:/);
-  // Stacked windows on a phone, one column, no horizontal overflow.
-  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.stage-windows \{grid-template-columns:minmax\(0,1fr\);gap:16px\}/);
+  // On a phone the capture keeps the full width and its bar stays one line.
+  assert.match(css, /@media \(max-width:760px\) \{[\s\S]*?\.capture-bar \{min-height:36px/);
   assert.match(css, /\.site-home \{[^}]*overflow-x:clip/);
+});
+
+test('display type is self-hosted, licensed, shared and scoped to the scripts it covers', () => {
+  const theme = read('site/site-theme.css');
+  const faces = theme.match(/@font-face \{[^}]*\}/g) || [];
+  assert.equal(faces.length, 3);
+  for (const face of faces) {
+    assert.match(face, /font-family:"Archivo"/);
+    assert.match(face, /font-display:swap/);
+    assert.match(face, /unicode-range:U\+/);
+    const file = face.match(/url\("(assets\/fonts\/archivo-[a-z-]+\.woff2)"\)/)[1];
+    assert.ok(existsSync(join('site', file)), file);
+  }
+  // Declared once, for the homepage and the reading pages alike.
+  assert.doesNotMatch(read('site/homepage.css'), /@font-face/);
+  assert.doesNotMatch(read('site/reading-design.css'), /@font-face/);
+  // No font CDN anywhere: the site makes no third-party request for its type.
+  for (const path of ['site/site-theme.css','site/homepage.css','site/reading-design.css']) {
+    assert.doesNotMatch(read(path), /fonts\.googleapis|fonts\.gstatic|@import/, path);
+  }
+  assert.match(read('site/assets/fonts/OFL.txt'), /SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.match(theme, /--display:"Archivo",var\(--sans\)/);
+  assert.match(read('site/homepage.css'), /\.site-home \.brand \{[^}]*font:720 18px\/1 "Archivo",var\(--sans\)/);
+  // A heading never mixes Archivo Latin with a system-face script.
+  for (const lang of ['ko','ja','zh','ru','uk','ar']) assert.match(theme, new RegExp(':lang\\(' + lang + '\\)'));
+  assert.match(theme, /:root:is\(:lang\(ko\)[^{]*:lang\(ar\)\) \{--display:var\(--sans\)\}/);
 });
 
 test('hero typography is sentence case with a clear scale, not a poster template', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /header\.hero h1 \{[^}]*font:650 clamp\(34px,4\.05vw,56px\)\/1\.04/);
+  assert.match(css, /header\.hero h1 \{[^}]*font:720 clamp\(34px,4\.05vw,56px\)\/1\.04 var\(--display\)/);
   assert.match(css, /header\.hero h1 \{[^}]*text-transform:none/);
   assert.match(css, /header\.hero h1 \{[^}]*text-wrap:balance/);
-  assert.match(css, /\.site-home h2 \{[^}]*font:620 clamp\(27px,3\.1vw,40px\)/);
+  assert.match(css, /\.site-home h2 \{[^}]*font:680 clamp\(27px,3\.1vw,40px\)\/1\.12 var\(--display\)/);
   // The build pipeline rewrites the headline span for search copy; it must keep
   // working as one flat block without a fixed colour.
   assert.match(css, /header\.hero h1 \.gradient \{[^}]*-webkit-text-fill-color:transparent/);
@@ -257,21 +241,28 @@ test('hero typography is sentence case with a clear scale, not a poster template
   assert.match(css, /\.site-home main > section \{[^}]*border-top:1px solid var\(--line\)/);
   assert.doesNotMatch(css, /--tfc-head/);
   assert.doesNotMatch(css.match(/header\.hero h1 \{[^}]*\}/)[0], /clip-path/);
-  assert.match(css, /\.brand::before \{[^}]*clip-path:polygon/);
+  // One cube mark, shared with the reading pages.
+  assert.match(read('site/site-theme.css'), /\.brand::before \{[^}]*clip-path:polygon/);
+  assert.doesNotMatch(css, /\.brand::before \{[^}]*clip-path/);
 });
 
-test('the recorded capture gets the full column and the demo card is plain', () => {
+test('the recorded capture runs the full hero width in a dark editor frame', () => {
   const css = read('site/homepage.css');
-  assert.match(css, /The capture is the product's own evidence/);
-  assert.match(css, /\.site-home \.proof-layout \{[^}]*grid-template-columns:minmax\(0,1fr\)/);
-  assert.match(css, /\.site-home \.proof-frame \{[^}]*border:1px solid var\(--line-2\)/);
-  assert.match(css, /\.site-home \.collab-lab \{[^}]*box-shadow:none/);
-  assert.match(css, /@media \(max-width:1000px\) \(?[\s\S]*?proof-layout \.section-title \{grid-template-columns:1fr/);
+  assert.match(css, /Revision 6 makes the recorded Unity capture the hero/);
+  assert.match(css, /\.site-home \.capture-frame \{[^}]*overflow:hidden/);
+  assert.match(css, /\.site-home \.capture-frame \{[^}]*border-radius:12px/);
+  assert.match(css, /\.site-home \.capture-frame video \{display:block;width:100%;height:auto/);
+  // The capture sits outside the two-column hero grid, so it is never squeezed
+  // into one column beside the copy.
+  const hero = src.slice(src.indexOf('<div class="hero-grid">'), src.indexOf('<figure id="demo"'));
+  assert.doesNotMatch(hero, /<video/);
+  // The removed demo and illustration leave no styles behind.
+  assert.doesNotMatch(css, /collab-lab|fallback-|stage-window|proof-layout|\.hero-stage/);
 });
 
 test('landing release CSS/JS URL versions match the reviewed locale source pin', () => {
-  assert.match(src, /homepage\.css\?v=20261205-studio4/);
-  assert.match(src, /homepage-hero\.js\?v=20261205-studio4/);
+  assert.match(src, /homepage\.css\?v=20261205-studio6/);
+  assert.match(src, /homepage-capture\.js\?v=20261205-studio6/);
   const pinned = new Set(
     registry.locales.filter(locale => locale.publish !== false &&
       locale.code !== registry.defaultLocale)
@@ -286,9 +277,11 @@ test('every section states its place once, in sentence case, above the heading',
   assert.match(css, /\.site-home \.section-index \{[^}]*font:520 12\.5px\/1\.4 var\(--sans\)/);
   assert.match(css, /\.site-home \.section-index \{[^}]*font-variant-numeric:tabular-nums/);
   // Section labels keep their reviewed copy; only the treatment changed.
-  for (const label of ['01 / Interactive illustration','02 / Actual Unity capture','03 / Selected workflows','04 / Between commits']) {
+  for (const label of ['01 / Selected workflows','02 / Between commits']) {
     assert.ok(src.includes('>' + label + '<'), label);
   }
+  // The capture moved into the hero, so the numbering starts again at 01.
+  assert.doesNotMatch(src, />0[34] \//);
 });
 
 test('mobile keeps the reading column and drops decorative density', () => {
@@ -299,14 +292,33 @@ test('mobile keeps the reading column and drops decorative density', () => {
   assert.doesNotMatch(css, /min-height:860px|min-height:980px/);
 });
 
-test('dark demo defines its foreground and no-JS light docs preserve highlight contrast', () => {
-  const home=read('site/homepage.css');
-  const demo=home.match(/\.site-home \.collab-lab\.v4\s*\{([^}]+)\}/)?.[1];
-  assert.ok(demo);
-  assert.match(demo,/\bcolor:var\(--text\)/);
-  assert.match(demo,/color-scheme:dark/);
+test('no-JS light docs preserve highlight contrast', () => {
   const reading=read('site/reading-design.css');
   assert.match(reading,/@media\(prefers-color-scheme:light\)\s*\{\s*:root:not\(\[data-theme\]\) \.site-reading\.doc-test-lab\s*\{--reading-highlight:#006a6c\}/);
+});
+
+test('reading pages speak the homepage design language', () => {
+  const reading = read('site/reading-design.css');
+  const theme = read('site/site-theme.css');
+  const root = theme.match(/:root \{[^}]*\}/)[0];
+  // One palette for every page: the homepage graphite and steel-blue accent.
+  assert.match(root, /--bg:#232629/);
+  assert.match(root, /--accent:#9cc0e2/);
+  for (const path of ['site/site-theme.css','site/reading-design.css']) {
+    assert.doesNotMatch(read(path), /#d6ff4b|#090d0a|#f6f8ef|#142315/i, path);
+  }
+  // The same headings, navigation and width as the homepage; no poster type.
+  assert.match(reading, /\.site-reading \.doc-header h1 \{[^}]*var\(--display\)/);
+  assert.match(reading, /\.site-reading \.doc-content h2 \{[^}]*var\(--display\)/);
+  assert.match(reading, /\.site-reading \.brand \{[^}]*font:720 18px\/1 "Archivo",var\(--sans\)/);
+  assert.match(reading, /\.site-reading \{[^}]*--max:1120px/);
+  assert.doesNotMatch(reading, /text-transform:uppercase|Barlow|Manrope|DM Mono|Impact|letter-spacing:1/);
+  assert.doesNotMatch(reading, /content:'TEAMFORGE/);
+  // Contents stay beside the article, and borders follow the reading direction.
+  assert.match(reading, /\.site-reading \.doc-main \{[^}]*grid-template-areas:"content toc"/);
+  assert.doesNotMatch(reading, /border-left:|padding-left:|margin-left:/);
+  // Browser chrome matches the shared surface on every page.
+  assert.match(read('site/theme-toggle.js'), /meta\.content = chrome;/);
 });
 
 test('direction-dependent brand and capability spacing use logical margins',()=>{
@@ -388,14 +400,15 @@ test('document diagrams stay out of the tab order, keep the source, and announce
   assert.ok(details.children.includes(page.pres[0].pre));
 });
 
-test('reviewed diagram controls and source fallback follow the document language', async t => {
+test('localized diagram controls and source fallback follow the document language', async t => {
   const english = ['Show diagram', 'Diagram source', 'Diagram 1 of 1', diagramErrorLabel];
   const cases = [
     ['ko', ['다이어그램 보기', '다이어그램 원문', '다이어그램 1 / 1',
       '다이어그램을 불러오지 못했습니다. 아래 원문을 확인하세요.']],
     ['zh-Hans', ['查看图表', '图表源代码', '图表 1/1', '无法加载图表。请查看下方源代码。']],
-    ['zh-Hant', english],
-    ['ar', english],
+    ['zh-Hant', ['顯示圖表', '圖表原始碼', '第 1 張圖表，共 1 張', '無法載入圖表。仍可查看下方的原始碼。']],
+    ['ar', ['عرض المخطط', 'شفرة المخطط', 'المخطط 1 من 1', 'تعذّر تحميل المخطط. لا تزال الشفرة متاحة أدناه.']],
+    ['zz', english],
   ];
   for (const [lang, [show, source, region, error]] of cases) {
     await t.test(lang, async () => {
@@ -422,6 +435,26 @@ test('reviewed diagram controls and source fallback follow the document language
       assert.equal(button.hidden, true);
       assert.equal(page.pres[0].code.textContent, diagram);
     });
+  }
+});
+
+test('all published languages localize diagram controls, errors and both region counters', async () => {
+  for (const locale of registry.locales.filter(item => item.publish !== false && item.code !== 'en')) {
+    const page = await loadDiagramPage({lang: locale.htmlLang, sources: ['flowchart LR', 'flowchart LR'],
+      mermaid: {initialize(){}, async render(){throw Error('fixture unavailable');}}});
+    assert.notEqual(page.buttons[0].textContent, 'Show diagram', locale.code);
+    assert.notEqual(page.details[0].children[0].textContent, 'Diagram source', locale.code);
+    const names = page.results.map(item => item.attributes['aria-label']);
+    assert.notEqual(names[0], 'Diagram 1 of 2', locale.code);
+    assert.notEqual(names[0], names[1], locale.code);
+    assert.match(names[0], /1.*2|2.*1/, locale.code);
+    assert.match(names[1], /2.*2/, locale.code);
+    assert.doesNotMatch(names.join(' '), /\{(?:n|total)\}/, locale.code);
+    page.buttons[0].click(); await tick();
+    assert.ok(page.status.textContent, locale.code);
+    assert.notEqual(page.status.textContent, diagramErrorLabel, locale.code);
+    assert.equal(page.details[0].open,true,locale.code);
+    assert.equal(page.pres[0].code.textContent,'flowchart LR',locale.code);
   }
 });
 
@@ -549,107 +582,12 @@ test('raw homepage Korean link points at the published locale rather than a miss
 test('homepage navigation exposes the same theme control as the reading pages', () => {
   assert.match(src, /<meta name="theme-color" content="#232629" data-teamforge-home-chrome>/u);
   const theme=read('site/theme-toggle.js');
-  assert.match(theme, /document\.querySelector\('meta\[name="theme-color"\]\[data-teamforge-home-chrome\]'\)/u);
+  assert.match(theme, /const chrome = theme === 'light' \? '#f1f3f5' : '#232629';\n\s*meta\.content = chrome;/u);
   assert.match(read('site/homepage.css'), /:root:has\(> body\.site-home\) \{color-scheme:dark;background:#232629\}/u);
   assert.match(read('site/locale-picker.js'), /\.locale-picker-search:focus \{ border-color: var\(--accent\); outline: 2px solid var\(--accent\); outline-offset: -2px; \}/u);
 });
 
-// Runtime regression checks: run the actual scene against a deterministic Canvas/DOM fixture.
-const source = readFileSync(new URL('./homepage-hero.js', import.meta.url), 'utf8');
-
-function fixture() {
-  const events = new Map(), stageEvents = new Map(), attrs = new Map([['aria-label','Pause the scene']]);
-  const frames = new Map(), glyphs = {a: [], b: []}, readouts = {a:{textContent:'0.00'},b:{textContent:'0.00'}};
-  let next = 0, intersection;
-  const reduced = {matches:false, addEventListener(_,fn){events.set('reduced',fn);}};
-  const gradient = {addColorStop(){}};
-  function canvas(key) {
-    const ctx = new Proxy({}, {get(target, prop) {
-      if (prop in target) return target[prop];
-      if (prop === 'measureText') return () => ({width:10});
-      if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => gradient;
-      if (prop === 'fillText') return text => glyphs[key]?.push(text);
-      return () => {};
-    }});
-    return {clientWidth:320,clientHeight:200,width:320,height:200,style:{},getContext:()=>ctx,
-      getBoundingClientRect:()=>({left:key==='b'?350:0,top:0,width:320,height:200})};
-  }
-  const toggle = {dataset:{playLabel:'Play the scene'},getAttribute:k=>attrs.get(k),
-    setAttribute:(k,v)=>attrs.set(k,v),addEventListener:(k,fn)=>stageEvents.set(k,fn)};
-  const rig = {style:{setProperty(){}},getBoundingClientRect:()=>({left:0,top:0,width:670,height:220})};
-  const elements = {'[data-hero-rig]':rig,'[data-hero-beam]':canvas('beam'),'[data-hero-toggle]':toggle,
-    '[data-hero-canvas="a"]':canvas('a'),'[data-hero-canvas="b"]':canvas('b')};
-  for (const key of ['a','b']) elements['[data-hero-readout="'+key+'"]']={dataset:{},querySelector:()=>readouts[key]};
-  const stage = {querySelector:k=>elements[k],querySelectorAll:()=>[],addEventListener:(k,fn)=>stageEvents.set(k,fn)};
-  const document = {readyState:'complete',hidden:false,querySelector:()=>stage,
-    createElement:()=>canvas('backdrop'),addEventListener:(k,fn)=>events.set(k,fn)};
-  class IntersectionObserver {
-    constructor(fn){intersection=fn;}
-    observe(){}
-  }
-  const window = {devicePixelRatio:1,matchMedia:q=>q.includes('reduced-motion')?reduced:{matches:false},
-    IntersectionObserver, requestAnimationFrame:fn=>{frames.set(++next,fn);return next;},
-    cancelAnimationFrame:id=>frames.delete(id),setTimeout:()=>1,clearTimeout(){},addEventListener:(k,fn)=>events.set(k,fn)};
-  runInNewContext(source,{window,document,IntersectionObserver});
-  const api = window.__teamforgeStage;
-  return {api,glyphs,readouts,attrs,frames,document,reduced,events,stageEvents,
-    intersect:visible=>intersection([{isIntersecting:visible}]),
-    seek(t){glyphs.a.length=0;glyphs.b.length=0;api.seek(t);}};
-}
-
-test('blocked peer draws refusal glyph and later peer drag draws B cursor', () => {
-  const f=fixture();
-  f.seek(7.5);
-  assert.ok(f.glyphs.b.includes('⊘'));
-  f.seek(12);
-  assert.ok(f.glyphs.b.includes('B'));
-  assert.ok(!f.glyphs.b.includes('⊘'));
-});
-
-test('both receivers lag, including the end of each drag, and converge', () => {
-  const f=fixture();
-  f.seek(4);
-  assert.ok(Number(f.readouts.a.textContent)>Number(f.readouts.b.textContent));
-  f.seek(5.6);
-  assert.ok(Number(f.readouts.a.textContent)>Number(f.readouts.b.textContent));
-  f.seek(5.73);
-  assert.equal(f.readouts.a.textContent,f.readouts.b.textContent);
-  f.seek(12);
-  assert.ok(Number(f.readouts.a.textContent)>Number(f.readouts.b.textContent));
-  f.seek(13.4);
-  assert.ok(Number(f.readouts.a.textContent)>Number(f.readouts.b.textContent));
-  f.seek(13.53);
-  assert.equal(f.readouts.a.textContent,f.readouts.b.textContent);
-  f.seek(2.365);
-  assert.ok(Math.abs(f.api.frames().packets[0].p-0.5)<1e-8);
-});
-
-test('pause, hidden tab, offscreen and reduced motion do not schedule scene frames', () => {
-  const f=fixture();
-  assert.equal(f.frames.size,1);
-  f.stageEvents.get('click')();
-  assert.equal(f.frames.size,0);
-  assert.equal(f.attrs.get('aria-label'),'Play the scene');
-  f.intersect(false);f.intersect(true);
-  assert.equal(f.frames.size,0);
-  f.api.play();
-  assert.equal(f.attrs.get('aria-pressed'),'false');
-  assert.equal(f.frames.size,1);
-  f.intersect(false);
-  assert.equal(f.frames.size,0);
-  f.intersect(true);
-  assert.equal(f.frames.size,1);
-  f.document.hidden=true;f.events.get('visibilitychange')();
-  assert.equal(f.frames.size,0);
-  f.document.hidden=false;f.events.get('visibilitychange')();
-  assert.equal(f.frames.size,1);
-  f.reduced.matches=true;f.events.get('reduced')();
-  assert.equal(f.frames.size,0);
-  f.reduced.matches=false;f.events.get('reduced')();
-  assert.equal(f.frames.size,1);
-});
-
-test('hero has balanced div tags, static halo and readable light quiet text', () => {
+test('hero has balanced div tags and readable light quiet text', () => {
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8').split('<header id="top"')[1].split('</header>')[0];
   let depth=0;
   for (const tag of html.match(/<\/?div\b[^>]*>/g)) {

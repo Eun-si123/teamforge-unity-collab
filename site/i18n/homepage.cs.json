@@ -5,13 +5,13 @@
   "htmlLang": "cs",
   "path": "cs/",
   "reviewedSources": {
-    "site/index.html": "d47fd9077d521bcdd584335a1045675cfcde728f",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
     "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
     "site/editor-demo-v4.js": "311790a74dd977213cddf72a2f01073c79518c4c",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
     "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
     "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
-    "site/theme-toggle.js": "6b9574247b3bda890c799d3aa01d1445ce54adb0"
+    "site/theme-toggle.js": "6edade3c9953dc038501410f89bade5402689fb1"
   },
   "metadata": {
     "title": "TeamForge — open-source spolupráce v Unity Editoru v reálném čase",
@@ -20,7 +20,6 @@
     "ogDescription": "Raná veřejná ukázka zdrojového kódu pro spolupráci v Unity Editoru: synchronizace Scene, přítomnost, sdílené úpravy Hierarchy, zamykání a P2P přenos projektu."
   },
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."
@@ -75,10 +74,6 @@
       "target": "> propojuje spolupracovníky přímo v Unity Editoru. Sdílejte podporované změny Scene, sledujte, kdo pracuje, a koordinujte vlastnictví mezi commity ve správě verzí.<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">Vyzkoušet spolupráci<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">Prozkoumat dokumentaci <"
     },
@@ -87,52 +82,8 @@
       "target": ">Open source · AGPLv3 · Funkční prototyp<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / Interaktivní ilustrace<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">Jedna Scene. Dva pohledy.<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">Přesuňte Cube v Editor A a potom vyzkoušejte zámek. Sledujte, co se změní v Editor B. Toto je ilustrace v prohlížeči, ne Unity.<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">Cube vybrán<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">Posunout Cube +1<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">Uzamknout objekt<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">Resetovat demo<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">Oba editory sdílejí stejnou pozici. Uzamčení přidělí vlastnictví Editor A.<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">Otevřít 3D ilustraci<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">Jednoduché ovládání výše funguje i bez WebGL.<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">JavaScript je vypnutý. Ilustrace ukazuje dva editory sdílející jeden Cube. Níže se podívejte na skutečný záznam.<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / Skutečný záznam z Unity<"
+      "source": ">Actual Unity capture<",
+      "target": ">Skutečný záznam z Unity<"
     },
     {
       "source": ">The working prototype.<",
@@ -151,10 +102,6 @@
       "target": ">Vývojový záznam TeamForge ukazující dvě instance Unity Editoru, které sdílejí změny v reálném čase.<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">Vývojový záznam · dva připojené Unity Editory <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">Otevřít video ↗<"
     },
@@ -163,8 +110,8 @@
       "target": ">Zobrazit původní záznam<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / Vybrané pracovní postupy<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / Vybrané pracovní postupy<"
     },
     {
       "source": ">Shared context.<",
@@ -215,8 +162,8 @@
       "target": ">Připojte se pomocí podepsané pozvánky a ověřeného přímého přenosu projektu. Dosažitelnost přes internet vyžaduje konfiguraci.<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / Mezi commity<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / Mezi commity<"
     },
     {
       "source": ">Keep your history.<",
@@ -347,16 +294,8 @@
       "target": "aria-label=\"Hlavní navigace\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"Interaktivní ilustrace spolupráce\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"Demo TeamForge se dvěma instancemi Unity Editoru sdílejícími změny v reálném čase\""
-    },
-    {
-      "source": ">Try Editor B<",
-      "target": ">Vyzkoušet Editor B<"
     },
     {
       "source": ">Compatibility<",
@@ -365,26 +304,6 @@
     {
       "source": ">Get started<",
       "target": ">Začít<"
-    },
-    {
-      "source": ">Illustration · not Unity<",
-      "target": ">Ilustrace · není Unity<"
-    },
-    {
-      "source": "aria-label=\"Pause the scene\"",
-      "target": "aria-label=\"Pozastavit scénu\""
-    },
-    {
-      "source": "data-play-label=\"Play the scene\"",
-      "target": "data-play-label=\"Přehrát scénu\""
-    },
-    {
-      "source": ">Drag the Cube or use the position slider.<",
-      "target": ">Přetáhněte objekt Cube nebo použijte posuvník polohy.<"
-    },
-    {
-      "source": "aria-label=\"Cube position\"",
-      "target": "aria-label=\"Poloha objektu Cube\""
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

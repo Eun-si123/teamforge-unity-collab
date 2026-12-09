@@ -6,6 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { promisify } from "node:util";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { runWindowsRootProbeWithRetry, windowsRootProbeFailureDetails } from "./windows-root-probe.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -41,8 +42,7 @@ function legacyBusy() {
 }
 
 export function isWindowsProjectIdentityCompatibilityFence(value) {
-  return value && typeof value === "object" && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify(WINDOWS_FENCE_KEYS) &&
+  return hasExactOwnKeys(value, WINDOWS_FENCE_KEYS) &&
     value.schemaVersion === WINDOWS_FENCE.schemaVersion &&
     value.kind === WINDOWS_FENCE.kind &&
     value.mechanism === WINDOWS_FENCE.mechanism;

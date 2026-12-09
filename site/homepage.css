@@ -1,34 +1,34 @@
-/* TeamForge homepage — "studio" visual layer (2026-12-05, revision 2).
+/* TeamForge homepage — "studio" visual layer (2026-12-05, revision 6).
  *
- * Homepage only. Shared documentation, the interactive demo runtime and the
- * generated reading pages keep their own CSS.
+ * Homepage only. Shared documentation and the generated reading pages use
+ * reading-design.css, which follows the same tokens and type.
  *
  * Direction: the page is built from the product's own vocabulary — a Unity
- * Editor workspace with a live shared Scene — and lit like a studio, not a
- * document. Two graphite surfaces (the page, and the editor windows that float
- * above it in perspective), one hairline system, one steel-blue accent for
- * links, focus, selection and sync, and a single warm accent for the second
- * collaborator. The hero carries a real, timed collaboration loop drawn on
- * canvas; everything else stays quiet so that loop is the loudest thing here.
+ * Editor workspace — and lit like a studio, not a document. Two graphite
+ * surfaces, one hairline system and one steel-blue accent for links, focus
+ * and selection.
  *
- * Revision 3 carries that vocabulary below the fold instead of falling back to
- * a document: the demo panes are small Scene views, the workflow is a joined
- * path, project status is one contained notice, and the page closes on a dark
- * editor-surface panel. The recorded capture is the only thing scrolling moves.
+ * Revision 6 makes the recorded Unity capture the hero. The canvas
+ * illustration and the 2D/3D demo told the same two-Editor story three times
+ * in drawings; the page now shows it once, as real footage, directly under
+ * the headline. Below the fold the workflow is a joined path, project status
+ * is one contained notice, and the page closes on a dark editor panel.
+ * Palette, display type (Archivo) and the cube mark live in site-theme.css,
+ * shared with the reading pages; this file only arranges the homepage.
  *
  * Layout order of this file:
  *   1. tokens            7. capabilities
  *   2. base / nav        8. workflow steps
  *   3. hero              9. status band + contribute
- *   4. hero stage       10. footer
+ *   4. hero capture     10. footer
  *   5. section rhythm   11. responsive
- *   6. demo + capture   12. motion
+ *                       12. motion
  */
 /* Match the fixed homepage canvas in no-script mode as well. */
 :root:has(> body.site-home) {color-scheme:dark;background:#232629}
 :root:has(> body.site-home)[data-theme="light"] {color-scheme:light;background:#f1f3f5}
 .site-home {
-  /* Scoped tokens: locale-picker and demo chrome inherit the homepage surface
+  /* Scoped tokens: the locale picker inherits the homepage surface
      even when the device prefers light mode for documentation pages. */
   --max:1120px;
   --bg:#232629;
@@ -90,28 +90,12 @@
 }
 .site-home .nav-inner {min-height:64px;gap:20px}
 .site-home .brand {
-  font:620 17px/1 var(--sans);
-  letter-spacing:-.02em;
+  font:720 18px/1 "Archivo",var(--sans);
+  letter-spacing:-.01em;
   color:var(--text);
   display:inline-flex;
   align-items:center;
   gap:10px;
-}
-.site-home .brand::before {
-  content:"";
-  flex:none;
-  width:26px;
-  height:26px;
-  color:var(--accent);
-  background:
-    linear-gradient(150deg,transparent 50%,rgba(0,0,0,.32) 50%) 13px 7px/11px 16px no-repeat,
-    linear-gradient(210deg,#dcecff 50%,var(--accent) 50%);
-  clip-path:polygon(50% 4%,94% 27%,94% 73%,50% 96%,6% 73%,6% 27%);
-}
-[data-theme="light"] .site-home .brand::before {
-  background:
-    linear-gradient(150deg,transparent 50%,rgba(0,0,0,.24) 50%) 13px 7px/11px 16px no-repeat,
-    linear-gradient(210deg,#497aa8 50%,var(--accent) 50%);
 }
 .site-home .brand-sub {font:480 12px/1 var(--sans);letter-spacing:0;color:var(--quiet);margin-inline-start:0}
 .site-home .nav-links {gap:8px;font:520 13px/1 var(--sans)}
@@ -157,7 +141,7 @@
 /* ---------- 3. hero ---------- */
 .site-home header.hero.wrap {
   display:block;
-  padding-block:clamp(48px,6.4vw,78px) clamp(46px,6vw,72px);
+  padding-block:clamp(40px,4.8vw,62px) clamp(46px,6vw,72px);
   min-height:0;
   border:0;
 }
@@ -166,7 +150,7 @@
   align-items:center;
   gap:8px;
   padding:5px 12px 5px 10px;
-  margin-bottom:clamp(24px,3.4vw,38px);
+  margin-bottom:clamp(22px,2.8vw,32px);
   border:1px solid var(--line-2);
   border-radius:999px;
   background:var(--panel-2);
@@ -201,8 +185,8 @@
   margin:0;
   max-width:20ch;
   color:var(--text);
-  font:650 clamp(34px,4.05vw,56px)/1.04 var(--sans);
-  letter-spacing:-.03em;
+  font:720 clamp(34px,4.05vw,56px)/1.04 var(--display);
+  letter-spacing:-.02em;
   text-transform:none;
   text-wrap:balance;
   overflow-wrap:anywhere;
@@ -280,206 +264,63 @@
   text-transform:none;
 }
 
-/* ---------- 4. hero stage ---------- */
-.site-home .hero-stage {margin:clamp(34px,4vw,54px) 0 0;min-width:0;display:flex;flex-direction:column;gap:10px}
-.site-home .stage-head {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:12px;
-  padding-inline:2px;
-}
-.site-home .stage-label {
-  color:var(--quiet);
-  font:500 11.5px/1.4 var(--sans);
-  letter-spacing:.01em;
-}
-.site-home .stage-toggle {
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  width:28px;
-  height:28px;
-  padding:0;
-  border:1px solid var(--line-2);
-  border-radius:50%;
-  background:transparent;
-  color:var(--muted);
-  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
-}
-.site-home .stage-toggle:hover {background:var(--panel-2);border-color:var(--muted);color:var(--text)}
-.site-home .stage-toggle svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.site-home .stage-toggle .stage-icon-play {display:none;fill:currentColor;stroke:none}
-.site-home .stage-toggle[aria-pressed="true"] .stage-icon-pause {display:none}
-.site-home .stage-toggle[aria-pressed="true"] .stage-icon-play {display:inline}
-
-/* The rig floats: two Editor windows either side of one sync rail, both turned
-   into the same perspective, so the pair reads as one workspace. */
-.site-home .stage-rig {
-  position:relative;
-  transform:perspective(1250px) rotateX(var(--stage-rx,0deg)) rotateY(var(--stage-ry,0deg));
-  transform-style:preserve-3d;
-}
-.site-home .stage-halo {
+/* ---------- 4. hero capture ---------- */
+/* The hero shows the product itself: the recorded Unity capture in a dark
+ * editor frame, lit from behind by the accent. It stays dark in both themes
+ * because the footage is a dark Unity Editor. */
+.site-home .hero-capture {position:relative;margin:clamp(34px,3.8vw,50px) 0 0;min-width:0}
+.site-home .hero-capture::before {
+  content:"";
   position:absolute;
-  inset:-30% 0 -24%;
+  inset:-10% 4% 6%;
   z-index:0;
-  background:
-    radial-gradient(closest-side ellipse at 50% 50%,rgba(126,176,226,.22),rgba(126,176,226,.06) 58%,transparent 78%);
   pointer-events:none;
-  opacity:1;
+  background:radial-gradient(58% 52% at 50% 46%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 72%);
 }
-.site-home .stage-windows {
+.site-home .capture-frame {
   position:relative;
   z-index:1;
-  display:grid;
-  grid-template-columns:minmax(0,1fr) 46px minmax(0,1fr);
-  align-items:stretch;
-}
-.site-home .stage-window {
-  position:relative;
-  display:flex;
-  flex-direction:column;
-  min-width:0;
   overflow:hidden;
-  border:1px solid #3d464e;
-  border-radius:11px;
-  background:#181c20;
-  box-shadow:
-    0 1px 0 rgba(255,255,255,.10) inset,
-    0 0 0 1px rgba(0,0,0,.35),
-    0 2px 4px rgba(0,0,0,.4),
-    0 30px 60px -26px rgba(0,0,0,.9),
-    0 0 60px -18px rgba(126,176,226,.22);
+  border:1px solid #444c53;
+  border-radius:12px;
+  background:#15181b;
+  box-shadow:0 1px 0 rgba(255,255,255,.07) inset,0 46px 90px -46px rgba(0,0,0,.9),0 18px 36px -28px rgba(0,0,0,.7);
 }
-.site-home .stage-window-host {transform:rotateY(8.5deg) rotateX(1.8deg);transform-origin:100% 50%}
-.site-home .stage-window-peer {
-  transform:rotateY(-8.5deg) rotateX(1.8deg);
-  transform-origin:0 50%;
-  border-color:#48525b;
-  box-shadow:
-    0 1px 0 rgba(255,255,255,.07) inset,
-    0 2px 6px rgba(0,0,0,.5),
-    0 38px 68px -26px rgba(0,0,0,.9);
-}
-.site-home .stage-rail {position:relative;align-self:center;height:70%;display:flex;align-items:center;justify-content:center}
-.site-home .stage-rail span {
-  width:1px;
-  height:100%;
-  background:linear-gradient(180deg,rgba(156,192,226,0),rgba(156,192,226,.28),rgba(156,192,226,0));
-}
-.site-home .window-bar {
+.site-home .capture-bar {
   display:flex;
   align-items:center;
-  gap:8px;
-  height:29px;
-  padding-inline:10px;
-  border-bottom:1px solid #343d45;
-  background:linear-gradient(180deg,#2b3238,#242a2f);
-  color:#c8d0d7;
-  font:520 11.5px/1 var(--sans);
+  gap:10px;
+  min-height:40px;
+  padding:0 16px;
+  border-bottom:1px solid #2d3338;
+  background:#1d2125;
+  color:#d4dbe1;
+  font:540 12.5px/1 var(--sans);
 }
-.site-home .window-presence {
-  width:6px;
-  height:6px;
+.site-home .capture-live {
+  flex:none;
+  width:7px;
+  height:7px;
   border-radius:50%;
-  background:#9cc0e2;
-  box-shadow:0 0 0 3px rgba(156,192,226,.18);
+  background:#8cc48f;
+  box-shadow:0 0 0 3px rgba(140,196,143,.2);
 }
-.site-home .stage-window-peer .window-presence {background:#ffb780;box-shadow:0 0 0 3px rgba(255,183,128,.18)}
-.site-home .window-name {letter-spacing:-.005em}
-.site-home .window-grip {margin-inline-start:auto;width:16px;height:2px;border-radius:2px;background:#4b555e;box-shadow:0 -4px 0 #4b555e}
-.site-home .window-body {display:grid;grid-template-columns:92px minmax(0,1fr)}
-.site-home .window-tree {
-  padding:9px 0 10px;
-  border-inline-end:1px solid #2f373e;
-  background:#1c2125;
-  min-width:0;
-}
-.site-home .tree-title {
-  display:block;
-  padding:0 10px 7px;
-  color:#8d969e;
-  font:520 10.5px/1 var(--sans);
-  letter-spacing:.02em;
-}
-.site-home .tree-list {margin:0;padding:0;list-style:none}
-.site-home .tree-list li {
-  position:relative;
-  padding:4px 8px 4px 14px;
-  color:#aeb7bf;
-  font:500 11.5px/1.35 var(--sans);
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-  transition:background .15s var(--ease),color .15s var(--ease);
-}
-.site-home .tree-list .tree-scene {color:#d7dee4;padding-inline-start:8px}
-.site-home .tree-list .tree-scene::before {
-  content:"";
-  position:absolute;
-  inset-inline-start:14px;
-  top:50%;
-  width:4px;
-  height:4px;
-  margin-top:-2px;
-  border-radius:1px;
-  background:#6d7881;
-}
-.site-home .tree-item[data-selected="true"] {background:rgba(156,192,226,.16);color:#f2f6fa}
-.site-home .tree-item[data-selected="true"]::before {
-  content:"";
-  position:absolute;
-  inset-inline-start:0;
-  top:2px;
-  bottom:2px;
-  width:2px;
-  border-radius:2px;
-  background:#9cc0e2;
-}
-.site-home .tree-lock {display:none;margin-inline-start:6px;vertical-align:-1px;width:8px;height:8px;border:1.4px solid #e0b27c;border-radius:2px;position:relative}
-.site-home .tree-lock::before {
-  content:"";
-  position:absolute;
-  inset-inline-start:1px;
-  top:-4px;
-  width:4px;
-  height:4px;
-  border:1.4px solid #e0b27c;
-  border-bottom:0;
-  border-radius:3px 3px 0 0;
-}
-.site-home .tree-item[data-locked="true"] .tree-lock {display:inline-block}
-.site-home .window-view {position:relative;min-width:0;flex:1;background:#12161a}
-.site-home .stage-window-host .window-view {aspect-ratio:2.1/1;flex:none}
-.site-home .window-canvas {position:absolute;inset:0;display:block;width:100%;height:100%}
-.site-home .window-readout {
-  position:absolute;
-  inset-inline:0;
-  bottom:0;
+.site-home .capture-open {margin-inline-start:auto;color:#9cc0e2;font-weight:520;text-decoration:none}
+.site-home .capture-open:hover {color:#c9ddf1;text-decoration:underline}
+.site-home .capture-frame video {display:block;width:100%;height:auto;border:0;border-radius:0;background:#15181b}
+.site-home .capture-frame video[data-cut="stacked"] {aspect-ratio:1 / 1}
+.site-home .hero-capture figcaption {
   display:flex;
-  gap:14px;
-  padding:14px 10px 7px;
-  background:linear-gradient(180deg,rgba(10,13,16,0),rgba(9,12,15,.88));
-  color:#8f99a2;
-  font:500 11px/1 var(--sans);
-  font-variant-numeric:tabular-nums;
-  letter-spacing:.01em;
-  pointer-events:none;
+  flex-wrap:wrap;
+  align-items:baseline;
+  justify-content:flex-start;
+  gap:4px 14px;
+  margin-top:16px;
+  color:var(--quiet);
+  font:450 13px/1.6 var(--sans);
 }
-.site-home .window-readout b {color:#dfe5ea;font-weight:600;transition:color .2s var(--ease)}
-.site-home .window-readout[data-tick="true"] b[data-axis="x"] {color:#79b7ff}
-.site-home .stage-window-peer .window-readout[data-blocked="true"] b[data-axis="x"] {color:#ffb780}
-
-.site-home .stage-controls {
-  display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;
-  padding-inline:2px;color:var(--quiet);font:500 12px/1.5 var(--sans);
-}
-.site-home .stage-controls[hidden] {display:none}
-.site-home .stage-position {inline-size:clamp(128px,24vw,260px);max-inline-size:100%;accent-color:var(--accent)}
-.site-home .window-canvas {touch-action:pan-y;cursor:grab}
-.site-home .hero-stage[data-dragging="true"] .window-canvas {cursor:grabbing}
-.site-home .stage-beam {position:absolute;inset:0;z-index:3;width:100%;height:100%;pointer-events:none}
+.site-home .hero-capture figcaption strong {color:var(--text);font-weight:620}
+.site-home .hero-capture noscript a {display:inline-block;margin-top:8px;font-size:13px}
 
 /* ---------- 5. section rhythm ---------- */
 .site-home main > section {
@@ -487,8 +328,6 @@
   border:0;
   border-top:1px solid var(--line);
 }
-.site-home #demo {background:var(--bg)}
-.site-home #proof {background:var(--panel)}
 .site-home #features {background:var(--bg)}
 .site-home #workflow {background:var(--panel)}
 .site-home #status {background:var(--bg)}
@@ -505,8 +344,8 @@
 .site-home h2 {
   margin:0 0 14px;
   color:var(--text);
-  font:620 clamp(27px,3.1vw,40px)/1.12 var(--sans);
-  letter-spacing:-.026em;
+  font:680 clamp(27px,3.1vw,40px)/1.12 var(--display);
+  letter-spacing:-.015em;
   text-transform:none;
 }
 .site-home .section-title > p,
@@ -524,191 +363,6 @@
   margin-bottom:clamp(24px,3vw,36px);
 }
 .site-home .section-head .section-intro {margin-bottom:0;max-width:46ch}
-
-/* ---------- 6. demo + capture ---------- */
-.site-home .collab-lab {
-  border:1px solid var(--line-2);
-  border-radius:var(--radius);
-  background:#1e2226;
-  box-shadow:none;
-  overflow:hidden;
-}
-.site-home .demo-fallback {padding:clamp(18px,3vw,34px);background:#1e2226;color:#e8ebee}
-.site-home .demo-fallback p {color:#9aa2aa}
-.site-home .demo-fallback .btn {background:#2b3035;border-color:#4d555c;color:#e8ebee}
-.site-home .demo-fallback .btn:hover {background:#353b41}
-.site-home .demo-fallback .btn.primary {background:#e8ebee;border-color:#e8ebee;color:#1b1e21}
-.site-home .demo-fallback [aria-pressed="true"] {border-color:#e0b27c;color:#f0cfa6}
-/* The same Scene as the hero, at a size you can hold: two Editor viewports
- * with a window bar, a floor grid and a readout, joined by one sync mark. The
- * runtime only moves the cube and writes the X value, so this is CSS only. */
-.site-home .fallback-pair {
-  width:100%;
-  grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr);
-  gap:0;
-  align-items:stretch;
-}
-.site-home .fallback-pair > div {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) auto;
-  grid-template-areas:"name state" "scene scene" "x x";
-  gap:0;
-  padding:0;
-  overflow:hidden;
-  border:1px solid #3d464e;
-  border-radius:11px;
-  background:#181c20;
-  text-align:start;
-  box-shadow:0 1px 0 rgba(255,255,255,.07) inset,0 26px 50px -32px rgba(0,0,0,.95);
-  transition:border-color .2s var(--ease);
-}
-.site-home .fallback-pair > div > span,
-.site-home .fallback-pair > div > strong {
-  display:flex;
-  align-items:center;
-  min-height:32px;
-  padding-inline:12px;
-  border-bottom:1px solid #343d45;
-  background:#252b30;
-}
-.site-home .fallback-pair > div > span {grid-area:name;gap:8px;color:#c8d0d7;font:520 12px/1 var(--sans)}
-.site-home .fallback-pair > div > span::before {
-  content:"";
-  flex:none;
-  width:6px;
-  height:6px;
-  border-radius:50%;
-  background:#9cc0e2;
-  box-shadow:0 0 0 3px rgba(156,192,226,.18);
-}
-.site-home .fallback-pair > div:last-child > span::before {background:#ffb780;box-shadow:0 0 0 3px rgba(255,183,128,.18)}
-.site-home .fallback-pair > div > strong {grid-area:state;color:#8f99a2;font:500 11.5px/1 var(--sans)}
-.site-home .fallback-scene {
-  grid-area:scene;
-  height:clamp(136px,12.5vw,164px);
-  border:0;
-  background-color:#12161a;
-  background-image:radial-gradient(ellipse 70% 55% at 50% 38%,rgba(126,176,226,.13),transparent 72%);
-  background-size:auto;
-  isolation:isolate;
-}
-/* The floor: a grid laid into perspective and faded towards the horizon. */
-.site-home .fallback-scene::before {
-  content:"";
-  position:absolute;
-  inset:auto -60% 0;
-  height:190%;
-  z-index:-1;
-  background-image:
-    linear-gradient(rgba(156,192,226,.16) 1px,transparent 1px),
-    linear-gradient(90deg,rgba(156,192,226,.16) 1px,transparent 1px);
-  background-size:30px 30px;
-  background-position:50% 100%;
-  transform:perspective(260px) rotateX(64deg);
-  transform-origin:50% 100%;
-  -webkit-mask-image:linear-gradient(to top,#000 15%,transparent 80%);
-  mask-image:linear-gradient(to top,#000 15%,transparent 80%);
-  pointer-events:none;
-}
-.site-home .fallback-scene .fallback-cube {
-  top:50%;
-  width:48px;
-  height:48px;
-  margin-top:-8px;
-  border:0;
-  border-radius:0;
-  /* An isometric cube inside Scene-view selection brackets, with a contact
-     shadow on the floor; one element, so the runtime's slider stays intact. */
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M2 10V2h8M34 2h8v8M42 34v8h-8M10 42H2v-8' fill='none' stroke='%239cc0e2' stroke-width='1.6'/%3E%3Cpath d='M22 8l12 7-12 7-12-7z' fill='%23e6ecf1'/%3E%3Cpath d='M10 15l12 7v14l-12-7z' fill='%23a9b5c0'/%3E%3Cpath d='M34 15l-12 7v14l12-7z' fill='%23717e8a'/%3E%3Cpath d='M22 8l12 7v14l-12 7-12-7V15zM22 22v14M10 15l12 7 12-7' fill='none' stroke='%23f4f7fa' stroke-opacity='.35' stroke-width='.7'/%3E%3C/svg%3E") center/100% 100% no-repeat,
-    radial-gradient(ellipse 46% 13% at 50% 90%,rgba(0,0,0,.6),transparent) no-repeat;
-  transform:translateX(-50%);
-  box-shadow:none;
-  transition:left .3s var(--ease-enter),transform .16s var(--ease);
-}
-.site-home .collab-lab[data-dragging="true"] .fallback-cube {transition:none}
-.site-home .fallback-scene .fallback-cube:focus-visible {outline:2px solid #9cc0e2;outline-offset:6px}
-.site-home .collab-lab[data-locked="true"] .fallback-pair > div:last-child {border-color:rgba(224,178,124,.6)}
-.site-home .collab-lab[data-locked="true"] .fallback-pair > div:last-child .fallback-cube {
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M2 10V2h8M34 2h8v8M42 34v8h-8M10 42H2v-8' fill='none' stroke='%23e0b27c' stroke-width='1.6'/%3E%3Cpath d='M22 8l12 7-12 7-12-7z' fill='%23e6ecf1'/%3E%3Cpath d='M10 15l12 7v14l-12-7z' fill='%23a9b5c0'/%3E%3Cpath d='M34 15l-12 7v14l12-7z' fill='%23717e8a'/%3E%3Cpath d='M22 8l12 7v14l-12 7-12-7V15zM22 22v14M10 15l12 7 12-7' fill='none' stroke='%23f4f7fa' stroke-opacity='.35' stroke-width='.7'/%3E%3C/svg%3E") center/100% 100% no-repeat,
-    radial-gradient(ellipse 46% 13% at 50% 90%,rgba(0,0,0,.6),transparent) no-repeat;
-}
-.site-home .fallback-pair code {
-  grid-area:x;
-  display:flex;
-  gap:6px;
-  padding:9px 12px;
-  border-top:1px solid #2c343b;
-  background:#15191d;
-  color:#8f99a2;
-  font:500 12px/1 var(--sans);
-  font-variant-numeric:tabular-nums;
-}
-.site-home .fallback-pair code output {color:#e6ecf1;font-weight:600}
-/* The sync mark between the panes. */
-.site-home .fallback-pair > span {
-  align-self:center;
-  justify-self:center;
-  display:grid;
-  place-items:center;
-  width:30px;
-  height:30px;
-  border:1px solid #3d464e;
-  border-radius:50%;
-  background:#1c2125;
-  color:#9cc0e2;
-  font:600 13px/1 var(--sans);
-}
-.site-home .demo-fallback #fallback-drag-hint {margin:20px 0 0}
-.site-home .fallback-controls {margin-top:14px;gap:8px}
-.site-home #demo .collab-lab .small {color:#9aa2aa}
-.site-home .collab-lab.v4 {
-  --bg:#181c1f;--panel:#22272b;--surface:#2b3136;
-  --text:#e8ebee;--muted:#b7bfc7;--quiet:#9aa2aa;
-  --line:#434a51;--line-strong:#5c656d;
-  --accent:#9cc0e2;--good:#8cc48f;--warn:#e8b47a;
-  color:var(--text);
-  color-scheme:dark;
-  box-shadow:none;
-}
-/* The capture is the product's own evidence, so it runs the full column while
- * the annotation sits above it in two columns. */
-.site-home .proof-layout {
-  display:grid;
-  grid-template-columns:minmax(0,1fr);
-  gap:clamp(22px,3vw,32px);
-}
-.site-home .proof-layout .section-title {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-  column-gap:clamp(24px,5vw,64px);
-  align-items:start;
-}
-.site-home .proof-layout .section-index {grid-column:1/-1}
-.site-home .proof-layout .section-title h2 {grid-column:1;grid-row:2;margin:0;padding-top:4px}
-.site-home .proof-layout .section-title .section-intro {grid-column:2;grid-row:2;margin:0 0 10px;max-width:46ch}
-.site-home .proof-layout .section-title .text-link {grid-column:2;grid-row:3;justify-self:start}
-.site-home .proof-frame {
-  border:1px solid var(--line-2);
-  border-radius:var(--radius);
-  overflow:hidden;
-  background:#171a1d;
-  box-shadow:0 24px 50px -34px rgba(0,0,0,.8);
-}
-.site-home .proof-frame video {display:block;width:100%;height:auto;border:0}
-.site-home .proof-frame video[data-cut="stacked"] {aspect-ratio:1 / 1}
-.site-home #proof figure {margin:0}
-.site-home #proof figcaption {
-  display:flex;
-  flex-wrap:wrap;
-  gap:6px 16px;
-  margin-top:12px;
-  color:var(--quiet);
-  font:480 12.5px/1.5 var(--sans);
-}
-.site-home #proof figcaption a {color:var(--accent);font-weight:520;text-decoration:none}
-.site-home #proof figcaption a:hover {text-decoration:underline}
 
 /* ---------- 7. capabilities ---------- */
 .site-home .scope-layout {
@@ -920,21 +574,13 @@
   .site-home header.hero h1 {max-width:24ch;font-size:clamp(33px,5.2vw,44px)}
   .site-home .hero .lead {max-width:56ch}
   .site-home .section-head,
-  .site-home .proof-layout,
   .site-home .scope-layout,
   .site-home .preview-summary > .wrap,
   .site-home .contribution {grid-template-columns:1fr;gap:24px}
   .site-home .contribution .actions {flex-direction:row}
   .site-home .section-head .section-intro,
-  .site-home .proof-layout .section-intro,
   .site-home .scope-layout p {max-width:56ch}
   .site-home .capabilities > div {grid-template-columns:minmax(0,.6fr) minmax(0,1fr)}
-  .site-home .proof-layout .section-title {grid-template-columns:1fr;align-items:start}
-  .site-home .proof-layout .section-title h2,
-  .site-home .proof-layout .section-title .section-intro,
-  .site-home .proof-layout .section-title .text-link {grid-column:1;grid-row:auto}
-  .site-home .proof-layout .section-title .section-intro {margin:0 0 14px}
-  .site-home .stage-windows {grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr)}
   .site-home .contribution .actions {justify-content:flex-start}
 }
 @media (max-width:760px) {
@@ -950,67 +596,36 @@
   .site-home .actions {gap:10px 14px}
   .site-home .btn {min-height:44px;padding:0 14px}
   .site-home .hero-note {margin-top:20px;font-size:12px}
+  /* The capture keeps the full width; the frame bar drops to one line. */
+  .site-home .hero-capture {margin-top:30px}
+  .site-home .capture-frame {border-radius:10px}
+  .site-home .capture-bar {min-height:36px;padding:0 12px;font-size:12px}
+  .site-home .hero-capture figcaption {font-size:12.5px;margin-top:12px}
   .site-home main > section {padding-block:44px}
   .site-home h2 {font-size:clamp(23px,6.4vw,28px)}
   .site-home .capabilities > div {grid-template-columns:1fr;gap:2px}
   .site-home .capabilities dt {gap:10px}
-  .site-home .proof-layout {gap:20px}
-  .site-home #proof figcaption {font-size:12px}
-  /* Two windows stacked, still one perspective: the peer window sits forward
-     and to the right, never cropped. */
-  .site-home .stage-window-host {transform:none;transform-origin:50% 50%}
-  .site-home .stage-window-peer {transform:none;transform-origin:50% 50%}
-  .site-home .stage-windows {grid-template-columns:minmax(0,1fr);gap:16px}
-  .site-home .stage-rail {display:none}
-  .site-home .stage-beam {display:none}
-  .site-home .stage-window-host .window-view {aspect-ratio:1.9/1}
-  .site-home .stage-window-peer .window-view {aspect-ratio:1.9/1;flex:none}
-  .site-home .window-body {grid-template-columns:76px minmax(0,1fr)}
-  .site-home .tree-list li {font-size:11px;padding-inline:12px 6px}
-  .site-home .tree-title {padding-inline:8px;font-size:10px}
-  /* Demo panes stack like the hero windows; the sync mark turns to point down. */
-  .site-home .fallback-pair {grid-template-columns:minmax(0,1fr);gap:10px}
-  .site-home .fallback-pair > span {transform:rotate(90deg)}
-  .site-home .fallback-scene {height:132px}
   .site-home .preview-summary > .wrap {grid-template-columns:1fr;gap:14px}
   .site-home .contribution {border-radius:14px}
 }
 @media (max-width:420px) {
   .site-home .contribution .actions {flex-direction:column;align-items:flex-start}
-  .site-home .window-body {grid-template-columns:68px minmax(0,1fr)}
-  .site-home .tree-list li {padding-inline:10px 6px}
 }
 
 /* ---------- 12. motion ---------- */
-/* Hero entrance, once per visit: the words arrive, then the stage settles.
- * One thing answers scrolling: the recorded capture tilts up and comes forward
- * as it enters, so the real Unity evidence "arrives" the way the illustration
- * did. CSS scroll timeline only, no script and no per-section reveals; browsers
- * without view() timelines, and reduced-motion readers, get the still frame. */
+/* Hero entrance, once per visit: the words arrive, then the capture settles
+ * under them. Nothing is tied to scrolling and no section reveals itself;
+ * reduced-motion readers get the still page. */
 @keyframes hero-rise {from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:none}}
 @keyframes hero-fade {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
-@keyframes stage-settle {from {opacity:.4;transform:scale(.985)} to {opacity:1;transform:none}}
+@keyframes capture-settle {from {opacity:0;transform:translateY(18px) scale(.985)} to {opacity:1;transform:none}}
 @media (prefers-reduced-motion:no-preference) {
   .site-home .preview-label {animation:hero-fade .5s var(--ease-enter) both}
   .site-home header.hero h1 {animation:hero-rise .7s var(--ease-enter) .06s both}
   .site-home .hero .lead {animation:hero-fade .52s var(--ease-enter) .26s both}
   .site-home .hero .actions {animation:hero-fade .52s var(--ease-enter) .34s both}
   .site-home .hero-note {animation:hero-fade .52s var(--ease-enter) .42s both}
-  .site-home .hero-stage {animation:stage-settle .9s var(--ease-enter) both}
-}
-@keyframes proof-approach {
-  from {transform:perspective(1600px) rotateX(10deg) scale(.93)}
-  to {transform:none}
-}
-@supports (animation-timeline:view()) {
-  @media (prefers-reduced-motion:no-preference) {
-    .site-home .proof-frame {
-      transform-origin:50% 100%;
-      animation:proof-approach linear both;
-      animation-timeline:view();
-      animation-range:entry 5% cover 40%;
-    }
-  }
+  .site-home .hero-capture {animation:capture-settle .9s var(--ease-enter) .3s both}
 }
 @media (prefers-reduced-motion:reduce) {
   .site-home *,.site-home *::before,.site-home *::after {
@@ -1018,5 +633,4 @@
     transition:none!important;
     scroll-behavior:auto!important
   }
-  .site-home .stage-toggle {display:none}
 }

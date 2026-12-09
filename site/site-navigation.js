@@ -3,6 +3,7 @@
   const desktop = matchMedia('(min-width: 961px)');
   const menus = [...document.querySelectorAll('.site-menu')];
   const toc = document.querySelector('.doc-toc');
+  const localeMenus = [...document.querySelectorAll('.locale-menu')];
   const syncDisclosure = panel => {
     if (!desktop.matches && panel.open && panel.contains(document.activeElement)) {
       panel.querySelector('summary')?.focus();
@@ -16,12 +17,18 @@
   sync();
   desktop.addEventListener('change', sync);
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
     const panel = event.target.closest?.('.site-menu[open], .doc-toc[open], .locale-menu[open]');
     if (!panel || (desktop.matches && panel.classList.contains('site-menu'))) return;
     event.preventDefault();
     panel.querySelector('summary')?.focus();
     panel.open = false;
+  });
+  document.addEventListener('focusin', event => {
+    // Tab may leave the language picker; close it without sending focus back.
+    for (const menu of localeMenus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
   });
   document.addEventListener('click', event => {
     menus.forEach(menu => {

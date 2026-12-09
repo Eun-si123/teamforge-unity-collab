@@ -114,6 +114,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "publisher_not_trusted":
+                title = "Publisher approval declined";
+                message = "Retry to view the Publisher fingerprint again. Confirm it with the Host before approving. If this is not the invite you expected, ask for a new signed Collaboration Invite.";
+                actions.Add(RecoveryActionKind.Retry);
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
@@ -145,6 +152,10 @@ public static class RecoveryUx
                 message = $"Install Unity {state.UnityVersion}, or choose its exact Unity.exe.";
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
+                break;
+            case "destination_contains_unmanaged_content":
+                title = "TeamForge cannot verify this Projects folder";
+                message = "Choose a separate empty folder. If this folder contains a TeamForge Project you want to recover, restore that Project from a verified backup before trying again. Do not delete existing files just to continue.";
                 break;
             case "destination_is_project_directory":
                 title = "Select the TeamForge Projects folder";

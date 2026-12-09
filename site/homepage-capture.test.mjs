@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const script = readFileSync(new URL('./homepage-hero.js', import.meta.url), 'utf8');
+const script = readFileSync(new URL('./homepage-capture.js', import.meta.url), 'utf8');
 
 function events(properties = {}) {
   const listeners = new Map();
@@ -60,14 +60,9 @@ function proofFixture() {
     set(value) { this.explicitSrc = value; this.currentSrc = value; this.currentTime = 0; this.paused = true; },
   });
 
-  const stage = events({
-    querySelector: name => name.includes('data-hero-canvas') ? { clientWidth: 0 }
-      : name === '[data-hero-rig]' ? {} : null,
-    querySelectorAll: () => [],
-  });
   const document = events({
-    hidden: false, readyState: 'complete', currentScript: { src: 'https://example.test/homepage-hero.js' },
-    querySelector: name => name === '[data-hero-stage]' ? stage : proof,
+    hidden: false, readyState: 'complete', currentScript: { src: 'https://example.test/homepage-capture.js' },
+    querySelector: name => name === '[data-teamforge-proof-video]' ? proof : null,
   });
   const observers = new Map();
   class IntersectionObserver {
@@ -75,7 +70,7 @@ function proofFixture() {
     observe(node) { observers.set(node, this.callback); }
   }
   const window = events({
-    IntersectionObserver, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    IntersectionObserver,
     matchMedia: query => query.includes('reduced-motion') ? reduced
       : query.includes('max-width') ? narrow : { matches: false },
   });

@@ -554,3 +554,91 @@ test("Seed re-verifies after restart and replaces an unacknowledged registration
     await cleanup(root);
   }
 });
+
+test("explicit Guest retry after a no-Seed interval uses the late Seed and verified cache (#668)", { timeout: 20_000 }, async (t) => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger });
+  let observer;
+  let first;
+  let second;
+  let result;
+  let firstDeparture;
+  try {
+    const endpoint = await server.start();
+    const projectId = "ordinary-empty-seed-window";
+    const options = (suffix) => connection("http://127.0.0.1:" + endpoint.port, endpoint.wsPath, projectId, suffix);
+    const source = path.join(root, "source");
+    const asset = Buffer.alloc(140_100, 5);
+    asset.fill(30, 66_000, 131_400);
+    await createUnityProject(source, { assetFiles: { "Assets/Fixture.bin": asset } });
+    const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
+    const publication = await host.preparePublication({ projectRoot: source, projectId, baselineRevision: 1, chunkSize: 65_536 });
+    first = await host.startSeed({ publication, sessionId: "editors", coordinatorOptions: options("initial"), publish: true });
+    const firstConnection = first.coordinator.connectionId;
+    observer = new CoordinatorClient(options("guest"));
+    const initial = await observer.connect();
+    const guestConnection = observer.connectionId;
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
+    let firstHash;
+    const fetchChunk = DirectTransferClient.prototype.chunk;
+    const requests = [];
+    t.mock.method(DirectTransferClient.prototype, "chunk", async function (hash, ...args) {
+      const owner = this.transferToken === first.transferToken ? "first"
+        : this.transferToken === second?.transferToken ? "second" : "other";
+      // Hold any subsequent first-Seed request until the normal departure has
+      // been observed; the original fetch still performs real authenticated I/O.
+      if (firstDeparture && owner === "first") await firstDeparture;
+      const bytes = await fetchChunk.call(this, hash, ...args);
+      if (!firstHash && owner === "first") firstHash = hash;
+      requests.push({ owner, hash });
+      return bytes;
+    });
+    const sync = (onProgress) => guest.syncFromSnapshot({
+      projectId, snapshot: initial, coordinator: observer, maxConcurrency: 1, retryRounds: 0,
+      trustApproval: async () => true, onProgress, signal: t.signal,
+    });
+    await assert.rejects(sync((progress) => {
+      if (!firstDeparture && progress.transferredChunks === 1) {
+        const leave = once(observer, "project_peer_left", { signal: AbortSignal.timeout(5_000) });
+        firstDeparture = Promise.all([leave, first.stop()]).then(([[event]]) => {
+          assert.equal(event.peer.connectionId, firstConnection);
+        });
+        void firstDeparture.catch(() => {});
+      }
+    }), { code: "direct_transfer_unavailable" });
+    assert.ok(firstDeparture, "The first verified chunk must precede loss of the only Seed.");
+    await firstDeparture;
+    assert.ok(firstHash);
+    assert.deepEqual(requests, [{ owner: "first", hash: firstHash }]);
+    assert.equal(observer.connectionId, guestConnection);
+    assert.equal(observer.snapshot.peers.filter((peer) => peer.connectionId !== guestConnection).length, 0);
+    const pointer = path.join(guest.metadataRoot(publication.project.projectUuid), "current.json");
+    await assert.rejects(readFile(pointer), { code: "ENOENT" });
+
+    const joined = once(observer, "project_peer_joined", { signal: AbortSignal.timeout(5_000) });
+    void joined.catch(() => {});
+    second = await host.startSeed({ publication, sessionId: "editors", coordinatorOptions: options("late") });
+    const [record] = await joined;
+    assert.equal(record.peer.connectionId, second.coordinator.connectionId);
+    result = await sync();
+    assert.equal(observer.connectionId, guestConnection);
+    assert.equal(result.download.resumedChunks, 1);
+    const downloaded = requests.slice(1);
+    const expected = uniqueManifestChunks(publication.manifest).map(({ hash }) => hash).filter((hash) => hash !== firstHash);
+    assert.ok(expected.length >= 2);
+    assert.ok(downloaded.every(({ owner }) => owner === "second"));
+    assert.deepEqual(downloaded.map(({ hash }) => hash).sort(), expected.sort(),
+      "Retry must fetch each missing signed chunk exactly once from the late Seed.");
+    assert.equal(result.activation.state, "Complete");
+    assert.equal(JSON.parse(await readFile(pointer, "utf8")).descriptorHash, publication.descriptor.descriptorHash);
+    assert.deepEqual(await readFile(path.join(result.activation.activePath, "Assets", "Fixture.bin")), asset);
+  } finally {
+    await firstDeparture?.catch(() => {});
+    observer?.close();
+    await result?.partialServer.stop();
+    await second?.stop();
+    await first?.stop();
+    await server.stop();
+    await cleanup(root);
+  }
+});

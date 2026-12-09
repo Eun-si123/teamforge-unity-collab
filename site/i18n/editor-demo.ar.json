@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "ar",
   "exact": {
+    "Editor B · Peer": "\u2066Editor B\u2069 · مشارك",
+    "Editor A · Eun": "\u2066Editor A · Eun\u2069",
     "Editor A · Cube X": "\u2066Editor A · Cube\u2069 · الموضع X",
     "Editor B · Cube X": "\u2066Editor B · Cube\u2069 · الموضع X",
     "Skip to content": "انتقل إلى المحتوى",
@@ -176,6 +178,10 @@
     }
   },
   "patterns": [
+    {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "\u2066Editor A ↔ Editor B · Cube\u2069 · الموضع X {value}"
+    },
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
       "template": "\u2066Editor A ↔ Editor B · Cube\u2069 · الموضع X {value} · {owner}",

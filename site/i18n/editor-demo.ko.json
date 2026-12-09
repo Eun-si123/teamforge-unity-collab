@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "locale": "ko",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · 피어",
     "Editor A · Cube X": "Editor A · Cube · 위치 X",
     "Editor B · Cube X": "Editor B · Cube · 위치 X",
     "A small Scene editor, built to explain the real workflow.": "실제 흐름을 설명하기 위해 만든 작은 Scene Editor.",
@@ -176,6 +178,10 @@
     }
   },
   "patterns": [
+    {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · 위치 X {value}"
+    },
     {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
       "template": "Editor A ↔ Editor B · Cube · 위치 X {value} · {owner}",

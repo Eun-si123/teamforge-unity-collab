@@ -17,7 +17,7 @@ Test Lab follows a few deliberate rules:
 - No automatic retry hides a flaky failure.
 - Successful command logs are discarded by default; failed-step logs are retained as bounded evidence.
 - `--keep-logs` can retain successful command logs during focused debugging.
-- Command steps have a 60-minute safety deadline by default; a scenario can set `timeoutMs` (positive integer up to 3,600,000) for a shorter deadline. A timed-out step fails, retains its bounded log and prevents subsequent steps from running. The runner attempts process-tree termination (POSIX process group / Windows parent-process snapshot with taskkill fallback, each Windows cleanup helper bounded to 2.5 seconds) and closes lingering output streams after a short cleanup grace; this is not a guarantee against detached descendants. Set shorter deadlines only for commands with known expected durations.
+- Command steps have a 60-minute safety deadline by default; a scenario can set `timeoutMs` (positive integer up to 3,600,000) for a shorter deadline. A timed-out step fails, retains its bounded log and prevents subsequent steps from running. The runner attempts process-tree termination (POSIX process group / Windows parent-process snapshot with taskkill fallback, each Windows cleanup helper bounded to 8 seconds) and closes lingering output streams after a 2-second POSIX or 10-second Windows cleanup grace; this is not a guarantee against detached descendants. Set shorter deadlines only for commands with known expected durations.
 - If a running command is interrupted, the runner records `interruptedSignal`, reports that step as `failed` and leaves later steps `not-run`. On POSIX SIGINT/SIGTERM/SIGHUP, it attempts to terminate its owned process group before producing the summary; on Windows SIGINT/SIGTERM, it attempts a bounded process-tree cleanup, but cannot guarantee removal of detached processes or an externally terminated runner.
 - External or manual lanes are never converted into a fake PASS.
 - Unity, exact Release, and physical field evidence keep their real environment boundaries.
@@ -48,11 +48,34 @@ npm run testlab -- run launcher
 npm run testlab -- run all-local
 ```
 
+### Batch validation
+
+Pass several scenario names to `plan`, `doctor`, or `run`:
+
+```powershell
+npm run testlab -- plan all-local source core launcher
+npm run testlab -- doctor source core --json
+npm run testlab -- run source core --keep-logs
+npm run testlab -- run source field-two-pc-selftest --keep-going
+```
+
+Batch `doctor` shows which scenarios are ready on this machine and which have blockers, unverified prerequisites, or unrun external/manual evidence. It checks shared prerequisites once. `--json` includes the individual results in `scenarioReadiness` alongside the existing `scenarios` names. The aggregate status and exit code still describe the whole selection. Doctor never runs or silently drops a scenario.
+
+Use `plan` before selecting lanes for the current machine. The first example plans **10 unique commands instead of 20 separate command launches**. This is not a claim about wall-clock time; the Launcher lane still needs its declared environment. Batch execution runs each shared declared step once and preserves the required order of each scenario. Equal-looking commands declared separately are not treated as the same check. Conflicting scenario orders fail before any command starts.
+
+By default, commands stop on the first failure. With `--keep-going` and at least two distinct scenarios, an ordinary nonzero exit only skips later steps that depend on the failure. Independent checks continue in order, but the batch still exits with status 1. A timeout, interruption or abnormal process exit still stops the whole batch. One `summary.json` records the actual result of each command, the scenarios it served, and a status for each requested scenario. An unrun dependency is not a pass. External/manual work remains incomplete. A batch containing a physical-field scenario can be planned or checked with `doctor`, but cannot be run as a batch; use its dedicated field procedure on the correct machines.
+
+Each `run` summary records a `source` receipt: Git commit, tree, and clean/dirty observations before and after execution. A normal Git checkout or linked worktree can report evidence; source exports or separately redirected Git directories without a linked worktree back-reference report unavailable. Only `same-clean-checkout` reports matching clean endpoints; a changed, dirty, or unavailable checkout does not pin the evidence to a Git tree. The receipt does not change test results or exit status. These observations are not an attestation: cleanliness is as reported by Git (for example, its sparse checkout or assume-unchanged settings); ignored files and dependencies are not measured, and a change made and reverted during the run can go unnoticed.
+
+For more than one PR, use an isolated checkout of the intended combined tree. Pin the base and each PR head before combining, check for conflicts, and record the tested tree together with the summary. Use the combined list of touched paths with `scripts/classify-change.mjs --stdin` to help select scenarios (one path per line); the classifier does not execute them. A batch pass describes that combined tree, not any individual PR head, required GitHub checks, a packaged build, or field acceptance.
+
 Keep logs even for successful command steps:
 
 ```powershell
 npm run testlab -- run launcher --keep-logs
 ```
+
+A step-log write failure stops the batch without marking the step passed. If the summary can still be written, it records the log error without claiming a complete log.
 
 Validate the Test Lab configuration itself:
 

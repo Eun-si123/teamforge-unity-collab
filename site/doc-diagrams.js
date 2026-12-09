@@ -1,17 +1,36 @@
 /* Only documentation diagrams load Mermaid; original source remains available. */
 const blocks = [...document.querySelectorAll('pre > code.language-mermaid')];
 if (blocks.length) {
-  const locale = document.documentElement.lang;
-  const ko = locale === 'ko', zh = locale === 'zh-Hans';
-  const labels = {
-    show: ko ? '다이어그램 보기' : zh ? '查看图表' : 'Show diagram',
-    source: ko ? '다이어그램 원문' : zh ? '图表源代码' : 'Diagram source',
-    error: ko ? '다이어그램을 불러오지 못했습니다. 아래 원문을 확인하세요.'
-      : zh ? '无法加载图表。请查看下方源代码。'
-      : 'The diagram could not load. The source below is still available.',
-    region: n => ko ? `다이어그램 ${n} / ${blocks.length}`
-      : zh ? `图表 ${n}/${blocks.length}`
-      : `Diagram ${n} of ${blocks.length}`
+  // Diagram controls only: source diagrams and Mermaid loading stay unchanged.
+  // [Show, Source, Failure, Accessible ordinal]. Locale IDs match the published site.
+  const diagramLabels = {
+    "ar": ["عرض المخطط", "شفرة المخطط", "تعذّر تحميل المخطط. لا تزال الشفرة متاحة أدناه.", "المخطط {n} من {total}"],
+    "cs": ["Zobrazit diagram", "Zdrojový kód diagramu", "Diagram se nepodařilo načíst. Jeho zdrojový kód je stále k dispozici níže.", "Diagram {n} z {total}"],
+    "de": ["Diagramm anzeigen", "Quelltext des Diagramms", "Das Diagramm konnte nicht geladen werden. Der Quelltext ist unten weiterhin verfügbar.", "Diagramm {n} von {total}"],
+    "en": ["Show diagram", "Diagram source", "The diagram could not load. The source below is still available.", "Diagram {n} of {total}"],
+    "es": ["Mostrar diagrama", "Código fuente del diagrama", "No se pudo cargar el diagrama. Su código fuente sigue disponible abajo.", "Diagrama {n} de {total}"],
+    "et": ["Kuva diagramm", "Diagrammi lähtekood", "Diagrammi laadimine ebaõnnestus. Selle lähtekood on endiselt allpool saadaval.", "Diagramm {n}, kokku {total}"],
+    "fr": ["Afficher le diagramme", "Code source du diagramme", "Le diagramme n’a pas pu être chargé. Son code source reste accessible ci-dessous.", "Diagramme {n} sur {total}"],
+    "id": ["Tampilkan diagram", "Kode sumber diagram", "Diagram tidak dapat dimuat. Kode sumbernya masih tersedia di bawah.", "Diagram {n} dari {total}"],
+    "it": ["Mostra diagramma", "Codice sorgente del diagramma", "Impossibile caricare il diagramma. Il codice sorgente è ancora disponibile qui sotto.", "Diagramma {n} di {total}"],
+    "ja": ["図を表示", "図のソース", "図を読み込めませんでした。下のソースは引き続き利用できます。", "図 {n}／{total}"],
+    "ko": ["다이어그램 보기", "다이어그램 원문", "다이어그램을 불러오지 못했습니다. 아래 원문을 확인하세요.", "다이어그램 {n} / {total}"],
+    "nl": ["Diagram weergeven", "Broncode van het diagram", "Het diagram kon niet worden geladen. De broncode is hieronder nog beschikbaar.", "Diagram {n} van {total}"],
+    "pl": ["Pokaż diagram", "Kod źródłowy diagramu", "Nie udało się wczytać diagramu. Jego kod źródłowy nadal jest dostępny poniżej.", "Diagram {n} z {total}"],
+    "pt-br": ["Mostrar diagrama", "Código-fonte do diagrama", "Não foi possível carregar o diagrama. O código-fonte continua disponível abaixo.", "Diagrama {n} de {total}"],
+    "ru": ["Показать диаграмму", "Исходный код диаграммы", "Не удалось загрузить диаграмму. Исходный код по-прежнему доступен ниже.", "Диаграмма {n} из {total}"],
+    "sv": ["Visa diagram", "Diagrammets källkod", "Diagrammet kunde inte läsas in. Källkoden finns fortfarande nedan.", "Diagram {n} av {total}"],
+    "tr": ["Diyagramı göster", "Diyagramın kaynak kodu", "Diyagram yüklenemedi. Kaynak kodunu aşağıda bulabilirsiniz.", "Diyagram {n} / {total}"],
+    "uk": ["Показати діаграму", "Вихідний код діаграми", "Не вдалося завантажити діаграму. Вихідний код і далі доступний нижче.", "Діаграма {n} з {total}"],
+    "vi": ["Hiện sơ đồ", "Mã nguồn sơ đồ", "Không tải được sơ đồ. Bạn vẫn có thể xem mã nguồn bên dưới.", "Sơ đồ {n} trên {total}"],
+    "zh-hans": ["查看图表", "图表源代码", "无法加载图表。请查看下方源代码。", "图表 {n}/{total}"],
+    "zh-hant": ["顯示圖表", "圖表原始碼", "無法載入圖表。仍可查看下方的原始碼。", "第 {n} 張圖表，共 {total} 張"],
+  };
+  const locale = document.documentElement.lang.toLowerCase();
+  const [show, source, error, ordinal] = Object.hasOwn(diagramLabels, locale)
+    ? diagramLabels[locale] : diagramLabels.en;
+  const labels = { show, source, error,
+    region: n => ordinal.replace('{n}', String(n)).replace('{total}', String(blocks.length)),
   };
   // A failure is announced once through this status line. The rendered region
   // is deliberately not a live region, so a theme refresh does not re-read it.

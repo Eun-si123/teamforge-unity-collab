@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import {
   createHash,
   generateKeyPairSync,
+  randomBytes,
+  randomUUID,
   sign,
 } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { WebSocket } from "ws";
@@ -12,8 +15,17 @@ import {
   descriptorFields,
   ownerProofPayload,
   publisherAuthorizationPayload,
+  validateProjectCoordinatorMessage,
+  verifyProjectDescriptor,
 } from "../src/project-coordinator.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+import {
+  baselinePayload,
+  createDescriptor,
+  validateDescriptor,
+} from "../../project-peer/src/descriptor.mjs";
+import { generateIdentity } from "../../project-peer/src/identity.mjs";
+import { createInvite, validateInvite } from "../../project-peer/src/invite.mjs";
 
 const silentLogger = { info() {}, warn() {}, error() {} };
 const DEFAULT_UUID = "b3b67aa1-524b-4d69-b7f3-82448f45770c";
@@ -509,13 +521,21 @@ test("Baseline metadata is project-global while peer endpoints and tokens stay s
   }
 });
 
-test("peer announce, endpoint update, and disconnect emit joined, updated, and left events", async () => {
+test("peer announce, endpoint update, and disconnect send identical ordered events to the remaining observers", { timeout: 10_000 }, async () => {
   const runtime = await startServer();
   const owner = keyMaterial();
+  let failing;
   let observer;
+  let survivor;
+  let departing;
   let peer;
   try {
+    const failingServerConnection = once(runtime.server.webSocketServer, "connection");
+    failing = await connectProject(runtime.url, { requestId: "events-failing", userId: "events-failing" });
+    const [failingServerSocket] = await failingServerConnection;
     observer = await connectProject(runtime.url, { requestId: "events-observer", userId: "events-observer" });
+    survivor = await connectProject(runtime.url, { requestId: "events-survivor", userId: "events-survivor" });
+    departing = await connectProject(runtime.url, { requestId: "events-departing", userId: "events-departing" });
     peer = await connectProject(runtime.url, { requestId: "events-peer", userId: "events-peer" });
     const descriptor = signedDescriptor({ owner, userId: "events-peer" });
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
@@ -529,6 +549,20 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const joined = await observer.inbox.nextType("project_peer_joined");
     assert.equal(joined.peer.userId, "events-peer");
     assert.equal(joined.peer.transferToken, "events-transfer-token-0000001");
+    for (const recipient of [failing, survivor, departing]) {
+      assert.deepEqual(await recipient.inbox.nextType("project_peer_joined"), joined);
+    }
+    await disposeConnections([departing]);
+    departing = null;
+    const send = failingServerSocket.send.bind(failingServerSocket);
+    failingServerSocket.send = (payload, ...options) => {
+      if (JSON.parse(payload).type === "project_peer_updated") {
+        throw new Error("Fixture simulates one failing outbound socket");
+      }
+      return send(payload, ...options);
+    };
+    const failedSocketClosed = once(failing.socket, "close");
+
 
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
       connectionId: peer.acknowledgement.connectionId,
@@ -541,15 +575,18 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const updated = await observer.inbox.nextType("project_peer_updated");
     assert.equal(updated.peer.endpoint, "http://127.0.0.1:5098/teamforge-transfer/v1");
     assert.equal(updated.peer.transferToken, "events-transfer-token-0000002");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_updated"), updated);
+    await failedSocketClosed;
 
     await closeWebSocket(peer.socket);
     const left = await observer.inbox.nextType("project_peer_left");
     assert.equal(left.peer.connectionId, peer.acknowledgement.connectionId);
     assert.equal(left.peer.leaveReason, "connection_closed");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_left"), left);
     peer.inbox.dispose();
     peer = null;
   } finally {
-    await disposeConnections([observer, peer]);
+    await disposeConnections([observer, survivor, departing, failing, peer]);
     await runtime.server.stop();
   }
 });
@@ -1253,6 +1290,99 @@ test("an Editor whose announced signed Baseline is outdated cannot keep acquirin
     assert.equal((await editor.inbox.nextRequest("lock-updated")).type, "lock_granted");
   } finally {
     await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("generated Project identities preserve signed publication and revision stages (#657)", async (t) => {
+  // Node's randomUUID yields v4; construct a normal RFC v7 for the other case.
+  const v7 = randomBytes(16);
+  v7.writeUIntBE(Date.now(), 0, 6);
+  v7[6] = (v7[6] & 0x0f) | 0x70;
+  v7[8] = (v7[8] & 0x3f) | 0x80;
+  const uuidV7 = v7.toString("hex").replace(
+    /^(........)(....)(....)(....)(............)$/u, "$1-$2-$3-$4-$5",
+  );
+  const runtime = await startServer();
+  try {
+    for (const [version, projectUuid] of [["v4", randomUUID()], ["v7", uuidV7]]) {
+      await t.test(version, async () => {
+        const projectId = `compat-generated-${version}`;
+        const sessionId = "compat-session";
+        const userId = "compat-host";
+        const ownerIdentity = generateIdentity("Fixture Project Owner");
+        const publisherIdentity = generateIdentity("Fixture Delegated Publisher");
+        const makeDescriptor = revision => createDescriptor({
+          projectId, projectUuid, baselineRevision: revision,
+          manifestHash: sha256Text(`${projectId}:${revision}`),
+          unityVersion: "6000.3.21f1", ownerIdentity, publisherIdentity,
+        });
+        const toWireDescriptor = descriptor => Object.fromEntries(
+          descriptorFields().map(field => [field, field === "userId" ? userId : descriptor[field]]),
+        );
+        let host, guest;
+        try {
+          const invite = createInvite({
+            serverAddress: `http://127.0.0.1:${runtime.endpoint.port}`,
+            projectId, projectUuid, sessionId, ownerIdentity,
+          });
+          const readInvite = validateInvite(structuredClone(invite));
+          assert.equal(readInvite.projectUuid, projectUuid);
+          host = await connectProject(runtime.url, {
+            requestId: "compat-host-hello", projectId, sessionId, userId,
+          });
+          assert.equal(host.snapshot.baseline, null);
+
+          if (version === "v7") {
+            // Managed range and signature checks are not lifecycle admission.
+            const maximum = makeDescriptor(Number.MAX_SAFE_INTEGER);
+            assert.equal(validateDescriptor(maximum), maximum);
+            const envelope = publishMessage(toWireDescriptor(maximum), { requestId: "compat-maximum" });
+            assert.equal(validateProjectCoordinatorMessage(envelope, envelope.type), null);
+            const verified = verifyProjectDescriptor(envelope, projectId);
+            assert.equal(verified.error, null);
+            assert.equal(verified.descriptor.baselineRevision, Number.MAX_SAFE_INTEGER);
+
+            host.socket.send(JSON.stringify(envelope));
+            const rejected = await host.inbox.nextRequest(envelope.requestId);
+            assert.equal(rejected.type, "error");
+            assert.equal(rejected.code, "baseline_revision_gap", "The first publication must be revision 1.");
+          }
+
+          let latest;
+          for (const revision of [1, 2]) {
+            latest = makeDescriptor(revision);
+            assert.equal(validateDescriptor(latest), latest);
+            assert.equal(baselineCanonicalPayload(projectId, latest), baselinePayload(latest));
+            assert.equal(latest.ownerKeyId, readInvite.ownerKeyId);
+            const fields = toWireDescriptor(latest);
+            for (const idempotent of [false, true]) {
+              const requestId = `compat-publish-${revision}-${idempotent ? "retry" : "first"}`;
+              host.socket.send(JSON.stringify(publishMessage(fields, { requestId })));
+              const ack = await host.inbox.nextRequest(requestId);
+              assert.equal(ack.type, "project_baseline_changed");
+              assert.equal(ack.idempotent, idempotent);
+              assert.equal(ack.baseline.projectUuid, projectUuid);
+              assert.equal(ack.baseline.baselineRevision, revision);
+              assert.equal(ack.baseline.descriptorHash, latest.descriptorHash);
+            }
+          }
+
+          guest = await connectProject(runtime.url, {
+            requestId: "compat-guest-hello", projectId, sessionId, userId: "compat-guest",
+          });
+          for (const field of [
+            "projectUuid", "baselineRevision", "descriptorHash", "manifestHash",
+            "ownerKeyId", "publisherKeyId", "unityVersion",
+          ]) {
+            assert.equal(guest.snapshot.baseline[field], latest[field], `late snapshot ${field}`);
+          }
+        } finally {
+          await disposeConnections([host, guest]);
+        }
+      });
+    }
+  } finally {
     await runtime.server.stop();
   }
 });
