@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   hierarchyExceedsSnapshotAdmission,
   hierarchySnapshotMessage,
+  snapshotAdmissionByteLength,
+  exceedsSnapshotAdmission,
   SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   isLogicalHierarchyObjectId,
   prepareHierarchyOperation,
@@ -516,4 +518,33 @@ test("missing parents, cycles, and concurrent same-revision edits fail closed wi
   assert.equal(staleSecond.conflict, "stale_revision");
   assert.equal(state.revision, 1);
   assert.equal(state.hierarchyObjects.get(JSON.stringify(["scene-ops", "global-child"])).name, "First Writer");
+});
+
+test("snapshot admission counts the envelope and UTF-8 bytes at the exact boundary (#658)", () => {
+  const record = {
+    sceneId: "scene-가나다", objectId: "GlobalObjectId_V1-2-가-1-0", name: "한글 이름 🎈",
+    parentObjectId: "", siblingIndex: 0,
+    localPosition: { x: 1, y: 2, z: 3 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, createdRevision: 0, hierarchyRevision: 3,
+  };
+  const session = {
+    revision: 3,
+    hierarchySceneIds: new Set(["scene-가나다"]),
+    hierarchyObjects: new Map([[JSON.stringify(["scene-가나다", record.objectId]), record]]),
+    hierarchyTombstones: new Map(),
+  };
+  const snapshot = hierarchySnapshotMessage(session, "r", 1);
+  const encoded = Buffer.byteLength(JSON.stringify(snapshot));
+  const bytes = snapshotAdmissionByteLength(snapshot);
+  assert.ok(encoded > JSON.stringify(snapshot).length, "Korean names and the emoji are multi-byte");
+  // The admission envelope also reserves the widest revision and timestamp.
+  assert.ok(bytes >= encoded + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES);
+  // The exact budget is receivable; one byte less is not.
+  assert.equal(exceedsSnapshotAdmission(snapshot, bytes), false);
+  assert.equal(exceedsSnapshotAdmission(snapshot, bytes - 1), true);
+  // The requestId headroom covers the largest escaping correlation ID, so an
+  // admitted snapshot cannot grow past its budget in the wire envelope.
+  const longest = hierarchySnapshotMessage(session, "\u0001".repeat(128), 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
+  assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
 });

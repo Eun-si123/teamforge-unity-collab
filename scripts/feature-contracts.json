@@ -45,8 +45,8 @@
     },
     {
       "id": "host-source-capture",
-      "source": ["project-peer/src/manifest.mjs", "project-peer/src/host-orchestrator.mjs"],
-      "regressions": ["project-peer/test/manifest-path.test.mjs", "project-peer/test/host-orchestrator.test.mjs"],
+      "source": ["project-peer/src/manifest.mjs", "project-peer/src/path-policy.mjs", "project-peer/src/host-orchestrator.mjs"],
+      "regressions": ["project-peer/test/manifest-path.test.mjs", "project-peer/test/manifest-source-safety.test.mjs", "project-peer/test/manifest-capture-boundary.test.mjs", "project-peer/test/host-orchestrator.test.mjs"],
       "fieldEvidence": ["docs/STATUS.md"]
     },
     {
