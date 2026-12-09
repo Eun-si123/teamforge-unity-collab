@@ -239,6 +239,9 @@ export function createTeamForgeServer(options = {}) {
   // Explicitly application-only opt-in; no environment variable or
   // package default can silently expose the experimental read-only path.
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
+  // Releasing a retained Collider ledger is destructive authority state, so it
+  // is also application-only and off unless the operator opts in explicitly.
+  const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
   const enableComponentPropertySync = config.enableComponentPropertySync === true &&
     typeof config.componentProjectManagedRoot === "string" && config.componentProjectManagedRoot.trim() !== "";
   const enableComponentStructureSync = config.enableComponentStructureSync === true;
@@ -247,6 +250,8 @@ export function createTeamForgeServer(options = {}) {
   const enablePrimitiveTemplateSync = config.enablePrimitiveTemplateSync === true;
   if (enablePrimitiveTemplateSync && (!enableComponentPropertySync || !enableComponentStructureSync))
     throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
+  if (enableComponentLedgerRetirement && !enableComponentPropertySync)
+    throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -259,6 +264,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
+  delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
   // A snapshot budget wider than the wire message budget still runs, but the
@@ -1139,7 +1145,7 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
+      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report", "component_ledger_retire"].includes(message.type)) {
         const rejectComponent = result => {
           const live = authority.activeSession(state)?.session;
           const ledger = live && componentCollaboration?.ledgers.get(live);
@@ -1148,11 +1154,28 @@ export function createTeamForgeServer(options = {}) {
             operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
             sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
             epoch:ledger?.epoch ?? "",serverRevision:live?.revision ?? 0,
-            error:result.error,reason:result.reason,repair:result.repair ?? "resnapshot_required"});
+            error:result.error,reason:result.reason,repair:result.repair ?? "resnapshot_required",
+            ...(result.ledger ? {ledger:result.ledger} : {}),
+            ...(result.stale ? {stale:result.stale} : {})});
         };
         if (!componentCollaboration || !state.supportsComponentPropertySync) {
           rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
           return;
+        }
+        if (message.type === "component_ledger_retire") {
+          // Retiring a retained ledger releases accepted work and reclaims a
+          // capacity slot. It stays off unless the operator opts in, and a
+          // durable Session is never released behind its SQLite checkpoint.
+          if (!enableComponentLedgerRetirement) {
+            rejectComponent({error:"component_ledger_retire_not_enabled",
+              reason:"Collider ledger retirement is not enabled on this Coordinator."});
+            return;
+          }
+          if (durable) {
+            rejectComponent({error:"component_ledger_retire_durable_session",
+              reason:"A durable Session retains its Collider ledger on disk; retire it only through its durable Project checkpoint transition."});
+            return;
+          }
         }
         const deliverComponent = result => {
           if (!isLiveRealtimeConnection(socket, state)) return;
@@ -1191,6 +1214,19 @@ export function createTeamForgeServer(options = {}) {
             }));
         } else inConnectionOrder(socket, state, message, () => {
           if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
+          if (message.type === "component_ledger_retire") {
+            const retired = componentCollaboration.retire(state,message,Date.now());
+            if (!retired.message) { rejectComponent(retired); return; }
+            // Every other Editor that still points at the released ledger must
+            // stop using it; the receipt names exactly what was released.
+            for (const id of retired.connectionIds) {
+              if (id === state.connectionId) continue;
+              const peer = clientsByConnectionId.get(id);
+              if (peer) safeSend(peer.socket, {...retired.message,requestId:""});
+            }
+            safeSend(socket, retired.message);
+            return;
+          }
           const result = message.type === "component_property_set"
             ? componentCollaboration.commit(state,message,Date.now())
             : message.type === "component_structure_set"

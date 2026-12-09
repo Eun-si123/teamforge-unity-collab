@@ -25,9 +25,13 @@ import { effectiveSnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_LEDGERS = 128;
+// Retirement never happens implicitly. The caller must repeat this exact token
+// together with the exact retained ledger identity and content digest.
+const RETIREMENT_CONFIRMATION = "retire_ledger";
 const SHA = /^[0-9a-f]{64}$/u;
 const GUID = /^(?!0{32}$)[0-9a-f]{32}$/u;
 const envelope = ["type", "protocolVersion", "requestId"];
+const STALE_BASELINE = "signed_baseline_replaced";
 // Every M2 recovery view must also fit its largest possible structural result
 // envelope, including an old operation replayed against a newer full snapshot.
 const MAX_STRUCTURE_RESULT_OVERHEAD = Buffer.byteLength(JSON.stringify({
@@ -81,7 +85,9 @@ function exact(value, fields) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).length === fields.length && Object.keys(value).every(k => fields.includes(k));
 }
-function denied(error, reason) { return { error, reason, repair: "resnapshot_required" }; }
+function denied(error, reason, repair = "resnapshot_required", extra = null) {
+  return extra ? {error, reason, repair, ...extra} : {error, reason, repair};
+}
 function requestValid(message) {
   return validateText(message.requestId, "requestId", 128) === null &&
     message.requestId === message.requestId.trim();
@@ -149,11 +155,93 @@ export class ComponentCollaboration {
     const active = this.authority.activeSession(connection);
     if (!active) return denied("component_session_not_registered", "The Editor connection was replaced.");
     const state = this.ledgers.get(active.session);
-    if (state && (!samePin(state.pin, sourcePin(this.coordinator, connection)) || state.sceneId !== sceneId))
-      return denied("component_source_epoch_changed", "The signed Project baseline or admitted Scene changed.");
+    const pin = sourcePin(this.coordinator, connection);
+    if (state) {
+      // A divergent ledger is never dropped implicitly: every request names the
+      // exact retained identity so an Editor can retire it explicitly instead of
+      // losing the only authoritative statement of accepted work.
+      const stale = !samePin(state.pin, pin) ? "signed_baseline_replaced"
+        : state.sceneId !== sceneId ? "scene_changed" : null;
+      if (stale)
+        return denied("component_source_epoch_changed", "The signed Project baseline or admitted Scene changed. The retained Collider ledger is only released by an explicit retirement.", "ledger_retirement_required", {stale, ledger:this.retirementHint(state, stale === STALE_BASELINE)});
+    }
     if (epoch !== undefined && (!state || state.epoch !== epoch))
       return denied("component_epoch_mismatch", "The Collider Session epoch changed. Rejoin and recover the current snapshot.");
-    return {session:active.session, state, pin:sourcePin(this.coordinator, connection)};
+    return {session:active.session, state, pin};
+  }
+
+  // Exact identity and content digest of one retained ledger. A ledger whose
+  // signed baseline diverged is frozen (no edit, snapshot or recovery is
+  // authorized), so its identity is cached; a live ledger is re-read per call.
+  ledgerIdentity(state) {
+    const view = this.snapshot(state);
+    if (view.error) return Object.freeze({sceneId:state.sceneId, epoch:state.epoch,
+      serverRevision:state.session.revision, snapshotHash:"", unavailable:view.error});
+    return Object.freeze({sceneId:state.sceneId, epoch:state.epoch,
+      serverRevision:view.serverRevision, snapshotHash:view.snapshotHash,
+      counts:Object.freeze({properties:view.properties.length,
+        components:view.components?.length ?? 0, tombstones:view.tombstones?.length ?? 0})});
+  }
+
+  retirementHint(state, frozen) {
+    if (!frozen) return this.ledgerIdentity(state);
+    if (!state.retirement) state.retirement = this.ledgerIdentity(state);
+    return state.retirement;
+  }
+
+  // Explicit authority-controlled retirement of this Session's own retained
+  // ledger. It preserves accepted work by requiring the caller to present the
+  // exact current identity, by returning that identity in the receipt, and by
+  // refusing when the ledger cannot be described exactly. Releasing the ledger
+  // reclaims one bounded capacity slot; nothing is merged into any baseline.
+  retire(connection, message, nowUnixMs) {
+    if (!connection.supportsComponentPropertySync)
+      return denied("component_sync_not_negotiated", "Collider property synchronization was not negotiated.");
+    const fields = [...envelope, "sceneId", "epoch", "serverRevision", "snapshotHash", "confirm"];
+    if (!exact(message, fields) || !requestValid(message) || !GUID.test(message.sceneId ?? "") ||
+        !SHA.test(message.snapshotHash ?? "") || !Number.isSafeInteger(message.serverRevision) ||
+        message.serverRevision < 0 || !Number.isSafeInteger(nowUnixMs) || nowUnixMs < 0)
+      return denied("component_ledger_retire_invalid", "An exact retained Collider ledger identity, revision and content digest are required.");
+    if (message.confirm !== RETIREMENT_CONFIRMATION)
+      return denied("component_ledger_retire_confirmation_required", "Only an explicit retirement may release accepted Collider work.");
+    const signed = inspectCurrentSignedProjectForRecoveryPreview(this.coordinator, this.authority, connection);
+    if (signed.error) return denied(signed.error, signed.reason);
+    const active = this.authority.activeSession(connection);
+    if (!active) return denied("component_session_not_registered", "The Editor connection was replaced.");
+    const state = this.ledgers.get(active.session);
+    if (!state) return denied("component_ledger_retire_none", "This Session retains no Collider ledger to retire.");
+    const current = sourcePin(this.coordinator, connection);
+    const stale = !samePin(state.pin, current);
+    const hint = this.retirementHint(state, stale);
+    if (hint.unavailable)
+      return denied(hint.unavailable, "The retained Collider ledger cannot be described exactly. Preserve current work and review this state.", "manual_review_required");
+    if (hint.sceneId !== message.sceneId || hint.epoch !== message.epoch ||
+        hint.serverRevision !== message.serverRevision || hint.snapshotHash !== message.snapshotHash)
+      return denied("component_ledger_retire_stale_view", "The request does not describe the retained Collider ledger that is current now. Review the returned identity before retiring it.", "ledger_retirement_required", {ledger:hint});
+    const receipt = Object.freeze({
+      type:"component_ledger_retired", protocolVersion:1, requestId:message.requestId,
+      status:stale ? "stale_ledger_retired" : "checkpoint_handoff",
+      sceneId:state.sceneId, epoch:state.epoch, serverRevision:hint.serverRevision,
+      snapshotHash:hint.snapshotHash, source:state.source, counts:hint.counts,
+      currentBaseline:Object.freeze({projectUuid:current.projectUuid,
+        baselineRevision:current.baselineRevision, manifestHash:current.manifestHash,
+        descriptorHash:current.descriptorHash, ownerKeyId:current.ownerKeyId}),
+      capacity:Object.freeze({retainedLedgers:this.ledgers.size - 1, maximumLedgers:MAX_LEDGERS}),
+      preservedAcceptedWork:true, serverCommitted:true,
+      editorApplyVerified:false, diskSaved:false, serverTimestampUnixMs:nowUnixMs,
+    });
+    if (Buffer.byteLength(JSON.stringify({...receipt,requestId:"\uffff".repeat(128)})) > this.maximumBytes)
+      return denied("component_ledger_retire_size_limit", "The retirement receipt exceeds the configured message budget.");
+    if (!retireComponentPropertyTransaction(state.session))
+      return denied("component_ledger_retire_unavailable", "The retained Collider ledger cannot be released exactly.");
+    const connectionIds = this.recipientConnectionIds(state);
+    this.ledgers.delete(state.session);
+    if (state.session.componentPropertySceneId === state.sceneId) delete state.session.componentPropertySceneId;
+    if (state.session.componentStructureSceneId === state.sceneId) delete state.session.componentStructureSceneId;
+    // Keep a Set so a late removeConnection() of a member that still points at
+    // this retired state cannot fail while the Session becomes reapable.
+    state.session.componentPropertyConnections = new Set();
+    return Object.freeze({message:receipt, connectionIds});
   }
 
   snapshot(state, requestId = "", projectedView = null, hierarchyObjects = state.session.hierarchyObjects) {
