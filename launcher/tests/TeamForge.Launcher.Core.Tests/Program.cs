@@ -14,7 +14,7 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
     return;
 }
 
-var tests = new (string Name, Func<Task> Run)[]
+var tests = new List<(string Name, Func<Task> Run)>
 {
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
@@ -95,6 +95,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
+// Volume acceptance runs only where the real volumes exist (#723).
+// A case that cannot be exercised here is not registered, so it can never be
+// reported as passed without creating the junction it claims to cover.
+Console.WriteLine(AliasVolumeAcceptanceTests.AvailabilityNote());
+tests.AddRange(AliasVolumeAcceptanceTests.Cases());
+
 // Platform-specific tests must never report a successful execution
 // when the native operation was not run.
 var windowsOnly = new HashSet<Func<Task>>
@@ -136,7 +142,7 @@ foreach (var test in tests)
 }
 
 Console.WriteLine($"RESULT {executed - failures.Count}/{executed} passed");
-Console.WriteLine($"EVIDENCE registered={tests.Length} executed={executed} skipped={skipped} failed={failures.Count}");
+Console.WriteLine($"EVIDENCE registered={tests.Count} executed={executed} skipped={skipped} failed={failures.Count}");
 if (failures.Count != 0 || executed == 0)
 {
     Environment.ExitCode = 1;
