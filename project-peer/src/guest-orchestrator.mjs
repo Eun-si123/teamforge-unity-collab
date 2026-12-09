@@ -1031,9 +1031,15 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     const challengeId = randomUUID();
     const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
-    ].map(([kind, paths]) => [kind, paths.filter((filePath) =>
-      filePath.length <= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH)])
-      .filter(([, paths]) => paths.length > 0);
+    ].flatMap(([kind, paths]) => {
+      const eligible = [];
+      for (const filePath of paths) {
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        eligible.push(filePath);
+        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
+      }
+      return eligible.length ? [[kind, eligible]] : [];
+    });
     // Keep at least one example of each available kind so a large import
     // cannot crowd modified or removed paths out of the bounded preview.
     let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.length;
