@@ -426,6 +426,43 @@ internal static class UnityLaunchTests
         if (changeContext) Require(f.Status.Text == "new public context", "Late selection changed current UI.");
     }
 
+    public static void AutomaticProbeFailureKeepsExistingActive(Action pump)
+    {
+        foreach (var failure in new Exception[] { new TimeoutException("public slow probe"), new InvalidDataException("public mismatched probe") })
+        {
+            using var f = new Fixture(pump);
+            Set(f.Window, "_readyProject", null);
+            Set(f.Window, "_readyResult", null);
+            Set(f.Window, "_pendingAccessCode", null);
+            Set(f.Window, "_diagnosticContext", new DiagnosticContext
+            {
+                PreviousVerifiedActiveAvailable = true,
+                ActivePath = f.Existing.ActivePath,
+            });
+            var preparationCount = 0;
+            f.FindEditor = (_, _) => Task.FromException<VerifiedUnityEditor?>(failure);
+            f.PrepareExisting = (project, _) => { preparationCount++; return f.Prepare(project); };
+            f.Install();
+            f.Wait(f.OpenExisting());
+
+            var choose = (Button)f.Window.FindName("ChooseUnityRecoveryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: unity_executable_unavailable" &&
+                choose.Visibility == Visibility.Visible && choose.IsEnabled &&
+                reopen.Visibility == Visibility.Visible && reopen.IsEnabled,
+                "Offline Editor discovery failure must allow manual choice and keep Existing Active recovery.");
+            Require(preparationCount == 0 && f.ExistingValidated && f.Starts == 0 && f.Refreshed is null &&
+                ReferenceEquals(Get(f.Window, "_existingVerifiedProject"), f.Existing),
+                "A failed automatic probe must stop before preparation and retain the same Existing Active project.");
+
+            f.Wait(f.VerifyChosenEditor());
+            f.Wait(f.OpenExisting());
+            Require(preparationCount == 1 && f.Starts == 1 && !f.TokenSeen && f.Refreshed is null &&
+                !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
+                "Manual choice must reopen the same verified project without joining the failed session.");
+        }
+    }
+
     public static void ExistingRecoveryAfterEditorSelection(Action pump)
     {
         foreach (var mode in new[] { "success", "failure", "timeout", "replacement", "ready" })
