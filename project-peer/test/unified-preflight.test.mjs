@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -140,6 +140,35 @@ test("unified inspect validates runtime, locked dependencies, launch paths, Unit
     assert.equal(result.checks.find((item) => item.id === "managed_root").state, "creatable_parent_writable");
     await assert.rejects(() => readFile(fixture.managedRoot), { code: "ENOENT" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a writable but unsearchable managed directory is not ready", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("requires unprivileged POSIX directory permission checks");
+  }
+  const root = await createWorkspace();
+  const parent = path.join(root, "restricted");
+  const missing = path.join(parent, "not-created");
+  await mkdir(parent, { mode: 0o700 });
+  try {
+    await chmod(parent, 0o600);
+    await assert.rejects(mkdir(missing), { code: "EACCES" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      const check = inspected.checks.find((item) => item.id === "managed_root");
+      assert.equal(check.status, "fail");
+      assert.equal(check.failure?.rawCode, "managed_root_not_writable");
+    }
+    await chmod(parent, 0o700);
+    await assert.rejects(readFile(missing), { code: "ENOENT" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      assert.equal(inspected.checks.find((item) => item.id === "managed_root").status, "pass");
+    }
+  } finally {
+    await chmod(parent, 0o700);
     await rm(root, { recursive: true, force: true });
   }
 });
