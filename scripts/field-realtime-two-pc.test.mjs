@@ -90,7 +90,7 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
   const sourceHead=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
   const moduleUrl=new URL("./field-realtime-guest.mjs",import.meta.url).href;
   const stamp="2026-12-09T03:00:00.000Z";
-  const event=serverRevision=>({observedAt:stamp,operationId:"dry-fixture",serverRevision});
+  const event=serverRevision=>({observedAt:stamp,operationId:`dry-fixture-${serverRevision}`,serverRevision});
   const unity=serverRevision=>({...event(serverRevision),userId:"unity",sceneId:"scene",objectId:"object"});
   const records={
    authority:{"peer-ready.json":{readyAt:stamp,userId:"peer",sessionId:"session"},
@@ -116,10 +116,12 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
    process.env.TF_GUEST_SCRIPT=guestFile;
    for(const mode of ["authority","contention"]){
     const finalName=Object.keys(records[mode]).at(-1);
-    for(const invalid of ["", "peer_evidence_revision_order_invalid",
+    for(const invalid of ["", "peer_evidence_revision_order_invalid", "peer_evidence_operation_reused",
       ...(mode==="authority"?["peer_evidence_target_mismatch"]:[])]){
      const fixture=structuredClone(records[mode]);
      if(invalid==="peer_evidence_revision_order_invalid")fixture[finalName].serverRevision=1;
+     if(invalid==="peer_evidence_operation_reused")
+       fixture[finalName].operationId=Object.values(fixture).find(value=>value.operationId).operationId;
      if(invalid==="peer_evidence_target_mismatch")fixture[finalName].objectId="other-object";
      writeFileSync(guestFile,
       'import fs from "node:fs";import path from "node:path";'
