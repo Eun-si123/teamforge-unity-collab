@@ -80,7 +80,7 @@ test("fixture cleanup retains a bounded Windows handle-release retry budget", ()
 });
 
 function executeFixture(scenarios, command = "validate", scenarioId = "", {
-  preload, keepLogs = false, prepare, onResult, parent = os.tmpdir(), fixtureTimeoutMs = 10_000,
+  preload, keepLogs = false, prepare, onResult, parent = os.tmpdir(), fixtureTimeoutMs = 10_000, env = process.env,
 } = {}) {
   const root = mkdtempSync(path.join(parent, "teamforge-testlab-"));
   try {
@@ -99,7 +99,7 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     }
     const checkout = prepare?.(root) ?? root;
     const result = spawnSync(process.execPath, [...nodeArgs, "scripts/test-lab.mjs", command, ...scenarioArgs, ...(keepLogs ? ["--keep-logs"] : [])], {
-      cwd: checkout, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
+      cwd: checkout, env, encoding: "utf8", timeout: fixtureTimeoutMs, maxBuffer: 8 * 1024 * 1024,
     });
     // A fixture runner can die after creating its evidence directory but
     // before finalizing the summary. Do not hide a harness timeout as ENOENT.
@@ -827,6 +827,31 @@ test("Test Lab batch preserves each scenario order and runs inherited shared ste
     ["common", "common", ["trail", "lead"]],
     ["finish", "finish", ["trail"]],
   ]);
+});
+
+test("Test Lab batch uses its selected Node executable even without Node on PATH", () => {
+  const command = {
+    id: "node-version", kind: "command", command: "node",
+    args: ["-p", "JSON.stringify({ executable: process.execPath, version: process.version })"],
+  };
+  const scenarios = {
+    common: batchScenario("common", [command]),
+    first: batchScenario("first", [], { includes: ["common"] }),
+    second: batchScenario("second", [], { includes: ["common"] }),
+  };
+  const options = { env: { ...Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => key.toLowerCase() !== "path")), PATH: "" } };
+  const doctor = executeFixture(scenarios, "doctor", ["first", "second", "--json"], options);
+  assert.equal(doctor.status, 0, doctor.stderr);
+  const nodeCheck = JSON.parse(doctor.stdout).checks.find(({ id }) => id === "command:node");
+  assert.equal(nodeCheck.status, "available");
+  assert.equal(nodeCheck.path, process.execPath);
+
+  const result = executeFixture(scenarios, "run", ["first", "second"], { ...options, keepLogs: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.steps.length, 1);
+  assert.deepEqual(result.summary.steps[0].requestedBy, ["first", "second"]);
+  assert.deepEqual(JSON.parse(result.logs[0]), { executable: process.execPath, version: process.version });
 });
 
 test("Test Lab batch keeps independently declared same-ID commands and their separate logs", () => {
