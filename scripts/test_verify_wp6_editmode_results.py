@@ -140,6 +140,21 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         tree.write(self.xml)
         self.assertNotEqual(self.run_check().returncode, 0)
 
+    def test_run_summary_must_reconcile_unrelated_case_outcomes(self):
+        cases = [*METHODS, "UnrelatedEditorTest"]
+        for outcome in ["Failed", "Inconclusive", "Skipped", ""]:
+            with self.subTest(outcome=outcome):
+                results = {**dict.fromkeys(METHODS, "Passed"), cases[-1]: outcome}
+                self.set_xml(cases, results, passed=3, failed=0, inconclusive=0, skipped=0)
+                result = self.run_check()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("summary", result.stderr)
+
+        self.set_xml(cases, {**dict.fromkeys(METHODS, "Passed"), cases[-1]: "Skipped"})
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=1", result.stdout)
+
     def test_unparsable_test_attribute_or_wrong_source_class_fails_closed(self):
         self.set_xml()
         self.set_source(suffix="\n [Test]\n")
