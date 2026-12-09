@@ -17,6 +17,7 @@ import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promis
 import net from "node:net";
 import path from "node:path";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 
 const OWNER_RECORD = Object.freeze({ schemaVersion: 2, kind: "teamforge-process-bound-lock" });
 const OWNER_RECORD_KEYS = Object.freeze(["acquiredAtUnixMs", "kind", "pid", "schemaVersion"]);
@@ -98,8 +99,7 @@ async function holdsOwnerRecord(lockPath) {
   } catch {
     return false;
   }
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify(OWNER_RECORD_KEYS) &&
+  return hasExactOwnKeys(value, OWNER_RECORD_KEYS) &&
     value.schemaVersion === OWNER_RECORD.schemaVersion && value.kind === OWNER_RECORD.kind &&
     Number.isSafeInteger(value.pid) && Number.isSafeInteger(value.acquiredAtUnixMs);
 }
