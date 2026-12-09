@@ -330,6 +330,14 @@ async function main() {
     help();
     return;
   }
+  // Only nested command families take a second positional word. Refuse
+  // trailing words before even loading settings or constructing the engine.
+  const positionalLimit = command === "owner-key" || command === "invite" ? 2 :
+    ["init-owner", "status", "wp6-scene-source", "repair-source-descriptor", "publish", "seed", "sync"]
+      .includes(command) ? 1 : Infinity;
+  if (positional.length > positionalLimit) {
+    fail("invalid_cli_argument", "Unexpected positional argument. Use --help for supported command syntax.");
+  }
   let launch = null;
   if (options["launch-settings"] !== undefined) {
     if (!["publish", "seed", "repair-source-descriptor"].includes(command)) {

@@ -49,3 +49,18 @@ test("the long --help form stays read-only", async () => {
     assert.equal(stderr, "");
   });
 });
+
+test("extra positional words are rejected before running known Peer commands", async () => {
+  for (const args of [
+    ["init-owner", "typo", "--output", "unexpected-owner.json"],
+    ["owner-key", "backup", "typo", "--project-id", "sample", "--output", "unexpected.json"],
+    ["invite", "import", "typo", "--file", "missing.json"],
+    ["status", "sample", "--project-id", "sample"],
+  ]) {
+    await runCli(args, ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.match(stderr, /^invalid_cli_argument: Unexpected positional argument\./u);
+    });
+  }
+});
