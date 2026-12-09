@@ -1181,7 +1181,7 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
   send({ id: "cancel", type: "cancel" });
   const cancelled = await terminal("cancel");
   assert.equal(cancelled.event, "complete");
-  assert.equal(cancelled.result.accepted, true);
+  assert.deepEqual(cancelled.result, { accepted: true, state: "Cancelling" });
   const stopped = await terminal("start-cancel");
   assert.equal(stopped.event, "error");
   assert.equal(stopped.error.code, "guest_cancelled");
