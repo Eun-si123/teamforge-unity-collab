@@ -213,6 +213,33 @@ function captureStaticTargets(popover, locales) {
   return targets;
 }
 
+export function localeLinkWithSharedSection(href, hash, sharedSections, origin) {
+  if (!hash.startsWith('#') || !sharedSections.has(hash.slice(1))) return href;
+  const target = new URL(href);
+  if (target.origin !== origin || target.hash) return href;
+  target.hash = hash;
+  return target.href;
+}
+
+function preserveSharedSection(popover, staticTargets) {
+  // Only the rendered Docs Hub opts in. Its stable section IDs are shared by
+  // every locale. Other pages may have language-specific heading fragments.
+  const sharedSections = new Set((document.body.dataset.localeSharedSections || '').split(/\s+/u).filter(Boolean));
+  if (!sharedSections.size) return;
+  const links = [...popover.querySelectorAll('a[data-locale-code]')]
+    .flatMap((link) => {
+      const href = staticTargets.get(link.dataset.localeCode);
+      return href ? [[link, href]] : [];
+    });
+  const update = () => {
+    for (const [link, href] of links) {
+      link.href = localeLinkWithSharedSection(href, window.location.hash, sharedSections, window.location.origin);
+    }
+  };
+  update();
+  window.addEventListener('hashchange', update);
+}
+
 function buildOption(locale, activeCode, ui, staticTargets, searchLocales, { suggested = false } = {}) {
   const isActive = locale.code === activeCode;
   const node = document.createElement(isActive ? 'strong' : 'a');
@@ -303,6 +330,7 @@ function enhanceMenu(details, registry) {
   results.className = 'locale-picker-results';
   results.append(suggested, allHeading, list, empty);
   popover.replaceChildren(searchWrap, results);
+  preserveSharedSection(popover, staticTargets);
   details.dataset.localePickerEnhanced = 'true';
 
   const applyFilter = () => {
