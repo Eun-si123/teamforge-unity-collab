@@ -261,20 +261,35 @@ export async function buildManifest({
   const manifestHash = calculateManifestHash(base);
   const embeddedPackages = discovery.embeddedPackages.map((embedded) => {
     const prefix = `${embedded.path}/`;
-    const packageFiles = files.filter((file) => file.path.startsWith(prefix));
-    if (!packageFiles.some((file) => file.path === `${embedded.path}/package.json`)) {
+    // Files are already sorted by path. Only inspect this contiguous package
+    // range, rather than rescanning unrelated Assets for each package.
+    let low = 0;
+    let high = files.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (files[middle].path < prefix) low = middle + 1;
+      else high = middle;
+    }
+    let fileCount = 0;
+    let totalBytes = 0;
+    let totalChunks = 0;
+    let hasPackageJson = false;
+    const descriptorPath = `${prefix}package.json`;
+    for (let index = low; index < files.length && files[index].path.startsWith(prefix); index += 1) {
+      const file = files[index];
+      fileCount += 1;
+      totalBytes += file.size;
+      totalChunks += file.chunks.length;
+      if (file.path === descriptorPath) hasPackageJson = true;
+    }
+    if (!hasPackageJson) {
       fail(
         "embedded_package_missing_from_manifest",
         `Embedded package ${embedded.name} is missing package.json from the Publish Manifest.`,
         { packageName: embedded.name, packagePath: embedded.path },
       );
     }
-    return {
-      ...embedded,
-      fileCount: packageFiles.length,
-      totalBytes: packageFiles.reduce((sum, file) => sum + file.size, 0),
-      totalChunks: packageFiles.reduce((sum, file) => sum + file.chunks.length, 0),
-    };
+    return { ...embedded, fileCount, totalBytes, totalChunks };
   });
   return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages };
 }
