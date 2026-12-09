@@ -1806,6 +1806,8 @@ test("WebSocket heartbeat removes a non-pong editor and lets a healthy editor ac
   let stalled;
   let healthyInbox;
   let stalledInbox;
+  let observer;
+  let observerInbox;
 
   try {
     healthy = await openWebSocket(url);
@@ -1848,11 +1850,25 @@ test("WebSocket heartbeat removes a non-pong editor and lets a healthy editor ac
 
     healthy.send(JSON.stringify(lockRequest({ requestId: "after-heartbeat", userId: "editor-b" })));
     assert.equal((await healthyInbox.next()).type, "lock_granted");
+
+    observer = await openWebSocket(url);
+    observerInbox = createJsonInbox(observer);
+    observer.send(JSON.stringify(transformHello({ requestId: "late-heartbeat-observer", sessionId,
+      userId: "editor-c", userName: "Editor C" })));
+    assert.equal((await observerInbox.next()).type, "hello_ack");
+    const presence = await observerInbox.next();
+    assert.equal(presence.type, "presence_snapshot");
+    assert.deepEqual(presence.members.map(({ userId }) => userId).sort(), ["editor-b", "editor-c"]);
+    const snapshot = await observerInbox.next();
+    assert.equal(snapshot.type, "transform_snapshot");
+    assert.deepEqual(snapshot.locks.map(({ objectId, ownerUserId }) => [objectId, ownerUserId]),
+      [[request.objectId, "editor-b"]]);
   } finally {
     healthyInbox?.dispose();
     stalledInbox?.dispose();
+    observerInbox?.dispose();
     try {
-      await Promise.all([healthy, stalled].filter(Boolean).map(closeWebSocket));
+      await Promise.all([healthy, stalled, observer].filter(Boolean).map(closeWebSocket));
     } finally {
       await heartbeatServer.stop();
     }
