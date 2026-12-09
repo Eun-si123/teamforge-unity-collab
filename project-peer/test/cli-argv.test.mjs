@@ -14,7 +14,7 @@ async function runCli(args, verify, { launchSettings = false } = {}) {
     const managed = path.join(root, "managed");
     await mkdir(managed);
     const managedArgs = launchSettings ? [] : ["--managed-root", managed];
-    const result = spawnSync(process.execPath, [entrypoint, ...args, ...managedArgs], {
+    const result = spawnSync(process.execPath, [entrypoint, ...managedArgs, ...args], {
       cwd: root, encoding: "utf8", timeout: 10_000,
     });
     assert.ifError(result.error);
@@ -94,5 +94,25 @@ test("positional validation preserves nested syntax, help, and unknown command e
     assert.equal(status, 1);
     assert.equal(stdout, "");
     assert.match(stderr, /^invalid_command: Unknown command 'not-a-command'\./u);
+  });
+});
+
+test("standalone option terminator sends remaining words to positional validation", async () => {
+  for (const args of [
+    ["status", "--project-id", "sample", "--", "typo"],
+    ["publish", "--", "--launch-settings", "no-such-settings.json"],
+  ]) {
+    await runCli(args, ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.match(stderr, /^invalid_cli_argument: Unexpected positional argument\./u);
+    });
+  }
+});
+
+test("option terminator with no trailing words preserves required option checks", async () => {
+  await runCli(["status", "--"], ({ status, stderr }) => {
+    assert.equal(status, 1);
+    assert.match(stderr, /^missing_cli_option: /u);
   });
 });

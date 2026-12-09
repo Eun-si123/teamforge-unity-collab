@@ -55,6 +55,10 @@ function parseArguments(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    if (argument === "--") {
+      for (const remaining of argv.slice(index + 1)) positional.push(remaining);
+      break;
+    }
     if (!argument.startsWith("--")) {
       positional.push(argument);
       continue;
