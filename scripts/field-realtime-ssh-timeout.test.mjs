@@ -51,6 +51,31 @@ test('SSH guest rejects duplicate machine identity frames before readiness',
     }
   });
 
+test("SSH Guest startup reports a known source rejection rather than a generic readiness failure",
+  {skip:process.platform==="win32"?"POSIX fake ssh fixture":false},async()=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tf-ssh-source-"));
+    const originalPath=process.env.PATH;
+    try{
+      const ssh=path.join(dir,"ssh");
+      fs.writeFileSync(ssh,`#!/bin/sh
+printf '%s\n' 'TF_FIELD_FINAL {"complete":false,"code":"guest_source_dirty"}'
+exit 1
+`,{mode:0o700});
+      process.env.PATH=dir+path.delimiter+originalPath;
+      const guest=session({ssh:"test@localhost",script:"unused"},"authority",
+        {head:"a".repeat(40),hostName:"host"},1000);
+      const result=await Promise.allSettled([guest.ready,guest.finish()]);
+      for(const item of result){
+        assert.equal(item.status,"rejected");
+        assert.equal(item.reason.code,"guest_source_dirty");
+      }
+    }finally{
+      process.env.PATH=originalPath;
+      fs.rmSync(dir,{recursive:true,force:true});
+    }
+  });
+
+
 for (const firstFinal of [{complete:true,evidenceFiles:[]}, false, null]) {
   test('SSH guest rejects a second final frame after '+JSON.stringify(firstFinal),
     {skip:process.platform==='win32'?'POSIX fake ssh fixture':false},async()=>{

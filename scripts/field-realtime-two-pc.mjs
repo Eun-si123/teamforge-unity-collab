@@ -128,6 +128,12 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
       }else if(line.startsWith("TF_FIELD_FINAL ")){
         if(final!==undefined){child.kill();failAll(failObject("duplicate_guest_final"));return;}
         try{final=JSON.parse(line.slice(15));}catch{final={complete:false,code:"invalid_guest_final"};}
+        // If the Guest could not verify its source, no ready frame will
+        // arrive. Relay only known source diagnostics from this startup path.
+        if(!ready&&final?.complete===false&&
+          ["source_head_unavailable","guest_source_dirty","guest_source_changed"].includes(final.code)){
+          child.kill();failAll(failObject(final.code));return;
+        }
       }
     }
   });

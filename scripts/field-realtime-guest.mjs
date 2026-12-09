@@ -24,14 +24,34 @@ const required=Object.freeze({
 });
 function fieldFailure(code){return Object.assign(new Error(code),{code});}
 function sourceHead(){
-  try {
-    const sha=execFileSync("git",["rev-parse","--verify","HEAD"],{
-      cwd:repoRoot,encoding:"utf8",timeout:10000,windowsHide:true,stdio:["ignore","pipe","ignore"],
-    }).trim();
-    if(/^[0-9a-f]{40}$/u.test(sha))return sha;
-  }catch{}
-  throw fieldFailure("source_head_unavailable");
+  // Show that this script belongs to this checkout, not an enclosing checkout
+  // or one selected by inherited Git environment variables.
+  const env={...process.env};
+  for(const name of ["GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES"])delete env[name];
+  const git=(...args)=>execFileSync("git",["--no-optional-locks","--no-replace-objects",
+    "-c","core.fsmonitor=false",...args],{
+    cwd:repoRoot,env,encoding:"utf8",timeout:2500,windowsHide:true,stdio:["ignore","pipe","ignore"],
+  });
+  let head,changes,checkedHead;
+  try{
+    const entry=fs.lstatSync(path.join(repoRoot,".git"));
+    if(!entry.isDirectory()&&!entry.isFile())throw fieldFailure("source_head_unavailable");
+    if(git("rev-parse","--is-inside-work-tree","--show-prefix").trimEnd()!=="true"){
+      throw fieldFailure("source_head_unavailable");
+    }
+    head=git("rev-parse","--verify","HEAD").trim();
+    changes=git("status","--porcelain=v1","--untracked-files=normal","--ignore-submodules=none");
+    checkedHead=git("rev-parse","--verify","HEAD").trim();
+  }catch{
+    throw fieldFailure("source_head_unavailable");
+  }
+  if(!/^[0-9a-f]{40}$/u.test(head))throw fieldFailure("source_head_unavailable");
+  if(head!==checkedHead)throw fieldFailure("guest_source_changed");
+  if(changes)throw fieldFailure("guest_source_dirty");
+  return head;
 }
+
 export function validateFieldFrame(frame,localName=hostname(),head=sourceHead()){
   if(!frame||frame.version!==1||!Object.hasOwn(modes,frame.mode)||
     typeof frame.head!=="string"||frame.head!==head||
@@ -144,13 +164,16 @@ export function readGuestFrame(input,{onUnexpectedData}={}){
 export async function runFieldGuest(input=process.stdin,output=process.stdout,
   startPeer=(mode)=>import(modes[mode])){
   if(process.platform!=="win32")throw fieldFailure("windows_guest_required");
-  let started=false,dir="",mode="",complete=false,inputEnded=false;
+  let started=false,dir="",mode="",head="",complete=false,inputEnded=false;
   function finish(){
     if(complete)return;
     complete=true;
     let result;
     try{
-      result=started?summarizeEvidence(mode,dir):{complete:false,code:"guest_never_started"};
+      if(started){
+        if(sourceHead()!==head)throw fieldFailure("guest_source_changed");
+        result=summarizeEvidence(mode,dir);
+      }else result={complete:false,code:"guest_never_started"};
     }catch(e){result={complete:false,code:e?.code??"peer_evidence_invalid"};}
     output.write("TF_FIELD_FINAL "+JSON.stringify(result)+"\n");
     if(!result.complete)process.exitCode=1;
@@ -161,7 +184,7 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
   // EOF before a complete frame belongs to the parser, not the field-result reporter.
   input.on("end",()=>{inputEnded=true;if(started)finish();});
   try{
-    const frame=validateFieldFrame(await readGuestFrame(input,{
+    const rawFrame=await readGuestFrame(input,{
       onUnexpectedData(error){
         if(complete)return;
         complete=true;
@@ -169,7 +192,9 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
         if(dir)fs.rmSync(dir,{recursive:true,force:true});
         process.exit(1);
       },
-    }));
+    });
+    head=sourceHead();
+    const frame=validateFieldFrame(rawFrame,hostname(),head);
     mode=frame.mode;
     dir=fs.mkdtempSync(path.join(tmpdir(),"tf-field-realtime-"));
     process.env.TEAMFORGE_CI_WS_URL=frame.endpoint;
@@ -177,7 +202,7 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
     process.env.TEAMFORGE_CI_FIELD_EVENTS="1";
     process.env.TEAMFORGE_CI_EVIDENCE_DIR=dir;
     // No shell arguments or logs contain the token.
-    output.write("TF_FIELD_MACHINE "+JSON.stringify({name:hostname(),head:sourceHead(),mode})+"\n");
+    output.write("TF_FIELD_MACHINE "+JSON.stringify({name:hostname(),head,mode})+"\n");
     started=true;
     if(inputEnded)finish();
     await startPeer(mode);

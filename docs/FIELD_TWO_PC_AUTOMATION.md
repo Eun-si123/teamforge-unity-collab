@@ -31,7 +31,7 @@ git rev-parse --verify HEAD
 git status --short --untracked-files=all
 ~~~
 
-Proceed only if both full commit IDs match and both status commands print nothing. If they differ or either checkout contains local edits, use clean disposable checkouts of the intended commit without overwriting anyone's work. Both field runners compare the Git commit ID; their field receipts do **not** compare the actual working-tree files or detect local edits. Test Lab's separate summary checks PC A's checkout before and after its run, but does not inspect PC B's checkout or establish that files stayed unchanged between those checks. Matching commit IDs and a clean PC A summary are not substitutes for checking PC B.
+Proceed only if both full commit IDs match and both status commands print nothing. If they differ or either checkout contains local edits, use clean disposable checkouts of the intended commit without overwriting anyone's work. Both field runners compare the Git commit ID. The realtime Guest also requires a clean PC B checkout before it starts and before it returns passing evidence; a dirty checkout reports `guest_source_dirty`, a changed commit reports `guest_source_changed`, and unavailable Git evidence reports `source_head_unavailable`. The transfer runner still requires the manual PC B status check. Test Lab's separate summary checks PC A's checkout before and after its run. Neither check proves that files stayed unchanged between observations, so keep both validation checkouts idle during the run.
 
 ## Execute from PC A
 
