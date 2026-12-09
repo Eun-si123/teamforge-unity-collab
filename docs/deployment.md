@@ -23,7 +23,7 @@ It is a how-to guide, not a release-readiness declaration.
    Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.
 3. Extract the complete ZIP into a new, short local folder you can write to. Leave the old installation separate; do not extract over it or copy individual files between candidates.
 4. Start the Host through the packaged Unity workflow.
-5. Start a fresh Guest through the packaged Windows Guest Launcher.
+5. For the current Windows test candidate, open `launcher\win-x64\TeamForge.Launcher.exe` from the extracted package root to start a fresh Guest. Keep the executable and its adjacent `Runtime` directory in the extracted package; do not copy the executable out on its own. For an older candidate with a different layout, consult its release notes.
 6. Share the signed Collaboration Invite and the access code through the intended separate channels.
 7. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
 
@@ -110,6 +110,12 @@ Before updating:
 Do not hand-copy individual generated binaries, manifests or Runtime pins between candidates.
 
 If the update changes Project/Publisher identity or a trust-boundary contract, require the explicit review path rather than silently preserving an incompatible binding.
+
+### Changing the Unity Editor version
+
+Changing the Editor is separate from updating TeamForge. In current source, an already-shared Project remains bound to the exact Editor version recorded in its verified descriptor. Opening the Host source in a different Editor patch can change `ProjectSettings/ProjectVersion.txt`; TeamForge then refuses to prepare a new publication while that version differs from the descriptor. It does not migrate the existing share. The descriptor repair command restores approved metadata for the same version; it is not an Editor migration tool.
+
+Before changing Editors, stop collaboration cleanly and keep a complete private backup of the original Project and any local recovery records. Keep the existing shared Project on its original Editor. To evaluate a different Editor, create a fresh disposable Unity Project in that Editor and validate it as a new share with its own trust review. Do not copy the existing Project identity or its recovery records into the test Project. Do not edit the version marker or signed metadata to make an in-place upgrade pass. This procedure does not carry pending edits or trust into a new Project, and is not evidence for any particular packaged candidate.
 
 ## Rollback
 
