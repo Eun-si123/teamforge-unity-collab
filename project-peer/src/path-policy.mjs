@@ -466,6 +466,14 @@ async function embeddedPackageRoots(projectRoot) {
   return result;
 }
 
+export async function requireUnityPackageMetadata(projectRoot) {
+  const packageManifest = path.join(projectRoot, "Packages", "manifest.json");
+  const packageLock = path.join(projectRoot, "Packages", "packages-lock.json");
+  await requireRegularFile(packageManifest, "required_packages_manifest_missing", "Packages/manifest.json");
+  await requireRegularFile(packageLock, "required_packages_lock_missing", "Packages/packages-lock.json");
+  return { packageManifest, packageLock };
+}
+
 async function scanProjectContent(projectRoot, expectedFiles = null) {
   const absoluteRoot = path.resolve(projectRoot);
   const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
@@ -479,10 +487,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
     fail("project_root_alias", "Project root must not resolve through a symbolic-link alias.");
   }
 
-  const packageManifest = path.join(absoluteRoot, "Packages", "manifest.json");
-  const packageLock = path.join(absoluteRoot, "Packages", "packages-lock.json");
-  await requireRegularFile(packageManifest, "required_packages_manifest_missing", "Packages/manifest.json");
-  await requireRegularFile(packageLock, "required_packages_lock_missing", "Packages/packages-lock.json");
+  const { packageManifest, packageLock } = await requireUnityPackageMetadata(absoluteRoot);
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
   await requireJsonObject(packageLock, "invalid_packages_lock", "Packages/packages-lock.json");

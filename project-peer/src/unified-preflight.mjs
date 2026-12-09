@@ -17,6 +17,7 @@ import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
 } from "./orchestrator-contract.mjs";
+import { requireUnityPackageMetadata } from "./path-policy.mjs";
 
 export const PREFLIGHT_MINIMUM_NODE_MAJOR = 22;
 export const PREFLIGHT_SUPPORTED_NODE_MAJORS = Object.freeze([22, 24]);
@@ -402,6 +403,19 @@ async function inspectUnityProject(projectRoot) {
   });
 }
 
+async function inspectUnityPackageMetadata(projectRoot) {
+  try {
+    await requireUnityPackageMetadata(projectRoot);
+    return check("project.packages", PREFLIGHT_CHECK_STATUS.pass,
+      "Required Unity package metadata files are present.");
+  } catch (error) {
+    const code = error.code;
+    const expected = code === "required_packages_manifest_missing" || code === "required_packages_lock_missing";
+    return failureCheck("project.packages", expected ? code : "project_package_metadata_unavailable",
+      expected ? error.message : "Required Unity package metadata could not be inspected.");
+  }
+}
+
 async function nearestExistingDirectory(candidate) {
   let current = path.resolve(candidate);
   while (true) {
@@ -526,7 +540,11 @@ async function inspectPaths({ launchSettingsPath, projectRoot, managedRoot }) {
 
   const resolvedProjectRoot = launch?.sourceProjectRoot || (projectRoot ? path.resolve(projectRoot) : "");
   const resolvedManagedRoot = launch?.managedRoot || (managedRoot ? path.resolve(managedRoot) : "");
-  checks.push(await inspectUnityProject(resolvedProjectRoot));
+  const projectVersion = await inspectUnityProject(resolvedProjectRoot);
+  checks.push(projectVersion);
+  if (projectVersion.status === PREFLIGHT_CHECK_STATUS.pass) {
+    checks.push(await inspectUnityPackageMetadata(resolvedProjectRoot));
+  }
   checks.push(await inspectManagedRoot(resolvedManagedRoot));
   return {
     checks,

@@ -13,6 +13,9 @@ import {
   probePort,
   repairDependencies,
 } from "../src/unified-preflight.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { discoverProjectContent } from "../src/path-policy.mjs";
 
 async function temporaryRoot() {
   return mkdtemp(path.join(os.tmpdir(), "teamforge-wp1-"));
@@ -102,6 +105,8 @@ async function createLaunchFixture(root, serverAddress = "http://127.0.0.1:5080"
     path.join(projectRoot, "ProjectSettings", "ProjectVersion.txt"),
     "m_EditorVersion: 6000.3.21f1\n",
   );
+  await writeJson(path.join(projectRoot, "Packages", "manifest.json"), { dependencies: {} });
+  await writeJson(path.join(projectRoot, "Packages", "packages-lock.json"), { dependencies: {} });
   const launchPath = path.join(root, "teamforge-project-peer.launch.json");
   await writeJson(launchPath, {
     schemaVersion: 1,
@@ -545,4 +550,49 @@ test("a stalled npm version probe reports an actionable check and continues pref
   assert.equal(npm.failure.rawCode, "npm_unavailable");
   assert.match(npm.message, /within five seconds/);
   assert.ok(result.checks.some(({ id }) => id === "port.127.0.0.1:5080"));
+});
+
+test("preflight CLI catches required Unity package metadata missing before Host publication", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "Incomplete Unity Project");
+  await mkdir(path.join(project, "Assets"), { recursive: true });
+  await mkdir(path.join(project, "ProjectSettings"), { recursive: true });
+  await writeFile(path.join(project, "ProjectSettings", "ProjectVersion.txt"),
+    "m_EditorVersion: 6000.3.21f1\n");
+  const listener = net.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  const script = fileURLToPath(new URL("../src/preflight-cli.mjs", import.meta.url));
+  const invoke = () => {
+    const execution = spawnSync(process.execPath, [
+      script, "inspect", "--workspace-root", root, "--project-root", project,
+      "--server-port", String(port), "--timeout-ms", "100",
+    ], {
+      encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, TEAMFORGE_RUNTIME_KIND: "bundled_package" },
+    });
+    assert.ifError(execution.error);
+    return { status: execution.status, result: JSON.parse(execution.stdout) };
+  };
+  async function expectMissing(code) {
+    await assert.rejects(discoverProjectContent(project), { code });
+    const { status, result } = invoke();
+    assert.equal(status, 2, JSON.stringify(result.failures));
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.mutatesLocalState, false);
+    assert.equal(result.checks.find(({ id }) => id === "project.version").status, "pass");
+    assert.equal(result.checks.find(({ id }) => id === "project.packages").failure.rawCode, code);
+  }
+  await expectMissing("required_packages_manifest_missing");
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
+  await expectMissing("required_packages_lock_missing");
+  await writeJson(path.join(project, "Packages", "packages-lock.json"), { dependencies: {} });
+  const { status, result } = invoke();
+  assert.equal(status, 0, JSON.stringify(result.failures));
+  assert.equal(result.checks.find(({ id }) => id === "project.packages").status, "pass");
 });
