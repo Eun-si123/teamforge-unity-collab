@@ -209,6 +209,45 @@ test("Test Lab retains completed evidence when only successful-log cleanup fails
   assert.equal(warningSinkClosed.summary.steps[1].status, "passed");
 });
 
+test("Test Lab retains earlier evidence but stops the batch after a required log write fails", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    const remove = fs.rmSync;
+    const open = fs.createWriteStream;
+    fs.rmSync = (file, ...args) => {
+      if (String(file).endsWith("1-completed.log"))
+        throw Object.assign(new Error("busy optional log"), { code: "EBUSY" });
+      return remove(file, ...args);
+    };
+    fs.createWriteStream = (file, ...args) => {
+      if (!String(file).endsWith("2-missing-evidence.log")) return open(file, ...args);
+      return new Writable({
+        write(_data, _encoding, done) { done(); },
+        final(done) { done(Object.assign(new Error("required flush failed"), { code: "EIO" })); },
+      });
+    };
+  `;
+  const step = (id) => ({ id, kind: "command", command: "node", args: ["-e", `console.log(${JSON.stringify(id)})`] });
+  const result = executeFixture({
+    first: { description: "Passed command with retained log", steps: [step("completed")] },
+    second: { description: "Zero exit without valid evidence", steps: [step("missing-evidence")] },
+    third: { description: "Must not start after evidence loss", steps: [step("unrun")] },
+  }, "run", ["first", "second", "third", "--keep-going"], { preload });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  const [first, second, third] = result.summary.steps;
+  assert.equal(first.status, "passed");
+  assert.equal(first.logCleanupError, "EBUSY");
+  assert.equal(first.logFile, "1-completed.log");
+  assert.match(result.logs[0], /completed/u);
+  assert.equal(second.status, "failed");
+  assert.equal(second.exitCode, 0);
+  assert.equal(second.logWriteError, "EIO");
+  assert.equal(second.logFile, null);
+  assert.equal(third.status, "not-run");
+});
+
 test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
   const preload = `
     import fs from "node:fs";
