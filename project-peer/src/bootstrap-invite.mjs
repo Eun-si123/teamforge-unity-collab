@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "./canonical-json.mjs";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { keyIdFromPublicKey, signText, verifyText } from "./identity.mjs";
 import { validateInvite } from "./invite.mjs";
 import { hasMalformedNumericIpv4Host, hasUnsafeServerAddressCharacters, websocketUrl } from "./url-policy.mjs";
@@ -24,9 +25,10 @@ const SESSION_JOIN_KEYS = Object.freeze([
 ]);
 const SCENE_BASELINE_KEYS = Object.freeze(["sceneGuid", "scenePath", "sha256"]);
 
+// Invite-specific wrapper: the key-set question is shared, the invite error
+// code and message belong to this protocol.
 function exactKeys(value, expected, code) {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...expected].sort())) {
+  if (!hasExactOwnKeys(value, expected)) {
     fail(code, "Invite contains missing or unsupported fields.");
   }
 }

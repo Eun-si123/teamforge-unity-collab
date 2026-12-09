@@ -10,7 +10,8 @@ import {
   hierarchyOperationFingerprint,
   hierarchyExceedsSnapshotAdmission,
   hierarchyRecordForTransform,
-  exceedsSnapshotAdmission,
+  snapshotAdmissionByteLength,
+  hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
@@ -20,6 +21,7 @@ import {
   validateHierarchySeed,
   isPrimitiveTemplate,
 } from "./hierarchy-model.mjs";
+import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 import {
   commitComponentPropertyTransaction,
   readComponentPropertyTransaction,
@@ -88,7 +90,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
     session.transforms.set(key, hierarchyRecordForTransform(row, row.operationId, row.userId,
       row.baseRevision, row.serverRevision, row.serverTimestampUnixMs));
   }
-  if (snapshotByteLength(session, Number.MAX_SAFE_INTEGER) > config.maxSnapshotBytes)
+  if (snapshotByteLength(session, Number.MAX_SAFE_INTEGER) > effectiveSnapshotBudget(config, "maxSnapshotBytes"))
     throw new Error("The stored Transform snapshot exceeds its recovery response budget.");
   return session;
 }
@@ -613,9 +615,9 @@ export class SessionAuthority {
       effects.push(boundedSend(
         connection.connectionId,
         hierarchySnapshotMessage(session, requestId, timestamp),
-        this.config.maxHierarchySnapshotBytes,
+        effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes"),
         "hierarchy_snapshot_too_large",
-        "The retained Hierarchy snapshot exceeds this server's safe message limit.",
+        "The retained Hierarchy snapshot exceeds this server's effective message budget.",
       ));
     }
     if (connection.supportsTransformSync) {
@@ -623,9 +625,9 @@ export class SessionAuthority {
       effects.push(boundedSend(
         connection.connectionId,
         transformSnapshotMessage(session, requestId, timestamp),
-        this.config.maxSnapshotBytes,
+        effectiveSnapshotBudget(this.config, "maxSnapshotBytes"),
         "snapshot_too_large",
-        "The retained Transform snapshot exceeds this server's safe message limit.",
+        "The retained Transform snapshot exceeds this server's effective message budget.",
       ));
     }
     return { effects, sessionKey: key };
@@ -964,10 +966,11 @@ export class SessionAuthority {
       const transforms = new Map(session.transforms);
       transforms.set(objectKey, nextRetainedTransform);
       const projected = transformSnapshotMessage({ ...session, transforms }, "", timestamp);
-      if (exceedsSnapshotAdmission(projected, this.config.maxSnapshotBytes)) {
+      const projectedBytes = snapshotAdmissionByteLength(projected);
+      if (projectedBytes > effectiveSnapshotBudget(this.config, "maxSnapshotBytes")) {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "snapshot_size_limit",
-          "This edit would make the Transform snapshot exceed its safety limit.",
+          snapshotBudgetRefusal("This edit", projectedBytes, this.config, "maxSnapshotBytes"),
           existingHierarchyRecord, timestamp,
         )));
         return { effects };
@@ -1141,12 +1144,13 @@ export class SessionAuthority {
     };
     session.locks.set(objectKey, lockState);
     // Locks are part of the Transform snapshot every late joiner receives.
-    if (exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes)) {
+    const lockSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
+    if (lockSnapshotBytes > effectiveSnapshotBudget(this.config, "maxSnapshotBytes")) {
       if (existing) session.locks.set(objectKey, existing);
       else session.locks.delete(objectKey);
       effects.push(send(connection.connectionId, errorMessage(
         "snapshot_size_limit",
-        "Granting this lock would make the Transform snapshot exceed its safety limit.",
+        snapshotBudgetRefusal("Granting this lock", lockSnapshotBytes, this.config, "maxSnapshotBytes"),
         message.requestId,
       )));
       return { effects };
@@ -1363,9 +1367,12 @@ export class SessionAuthority {
       hierarchyRecord.localRotation = normalizedQuaternion(message.localRotation);
       hierarchyRecord.localScale = copyVector3(message.localScale);
     }
+    const transformSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
+    const transformBudget = effectiveSnapshotBudget(this.config, "maxSnapshotBytes");
+    const hierarchyBudget = effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes");
     if (
-      exceedsSnapshotAdmission(transformSnapshotMessage(session, "", timestamp), this.config.maxSnapshotBytes) ||
-      hierarchyExceedsSnapshotAdmission(session, this.config.maxHierarchySnapshotBytes)
+      transformSnapshotBytes > transformBudget ||
+      hierarchyExceedsSnapshotAdmission(session, hierarchyBudget)
     ) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);
@@ -1376,7 +1383,9 @@ export class SessionAuthority {
       }
       effects.push(send(connection.connectionId, errorMessage(
         "snapshot_size_limit",
-        "This Transform would make the recovery snapshot exceed its safety limit.",
+        transformSnapshotBytes > transformBudget
+          ? snapshotBudgetRefusal("This Transform", transformSnapshotBytes, this.config, "maxSnapshotBytes")
+          : snapshotBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, "maxHierarchySnapshotBytes"),
         message.requestId,
       )));
       return { effects };
