@@ -46,7 +46,20 @@ namespace EunSung.TeamForge
             EditorGUILayout.Space();
             DrawHierarchySiblingRecovery();
             EditorGUILayout.Space();
+            DrawTransformRecovery();
+            if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, MessageType.Warning);
+            EditorGUILayout.EndScrollView();
+        }
+
+        private void DrawTransformRecovery()
+        {
             EditorGUILayout.LabelField("Transform", EditorStyles.boldLabel);
+            var archiveError = TeamForgeTransformSyncService.TransformRecoveryArchiveError;
+            if (!string.IsNullOrEmpty(archiveError))
+            {
+                EditorGUILayout.HelpBox(archiveError, MessageType.Warning);
+                return;
+            }
             EditorGUILayout.HelpBox("Unconfirmed local poses are preserved in this Project's Library folder. Review the current shared pose, restore it locally, acquire the target's fresh lock, then explicitly resubmit your desired pose. Saving a Scene is separate from Coordinator acceptance.", MessageType.Info);
             var rows = TeamForgeTransformSyncService.RecoveryRows();
             EditorGUILayout.LabelField(rows.Count + " preserved target(s)");
@@ -81,8 +94,6 @@ namespace EunSung.TeamForge
                 var path = EditorUtility.SaveFilePanel("Export Transform recovery", "", "teamforge-transform-recovery.json", "json");
                 if (!string.IsNullOrEmpty(path)) TeamForgeTransformSyncService.ExportRecovery(path, out message);
             }
-            if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, MessageType.Warning);
-            EditorGUILayout.EndScrollView();
         }
 
         private void DrawHierarchyRenameRecovery()

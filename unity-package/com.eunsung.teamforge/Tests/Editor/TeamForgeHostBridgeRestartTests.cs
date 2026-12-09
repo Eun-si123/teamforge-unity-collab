@@ -20,6 +20,7 @@ namespace EunSung.TeamForge.Tests
         public async Task HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration()
         {
             var bridgeField = Host.GetField("_bridge", HostMembers);
+            var authenticationToken = Host.GetField("_bridgeAuthenticationToken", HostMembers);
             var setHostState = Host.GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
             if (!Application.isBatchMode || bridgeField.GetValue(null) != null ||
                 TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
@@ -96,6 +97,8 @@ namespace EunSung.TeamForge.Tests
                 var firstId = first.Id;
                 var firstEof = Path.Combine(Path.GetDirectoryName(script), "eof-" + firstId);
                 Assert.That(first.StartInfo.EnvironmentVariables[TokenVariable] == originalFixtureValue, Is.True);
+                Assert.That(authenticationToken.GetValue(null), Is.EqualTo(originalFixtureValue),
+                    "The bridge must record the exact effective token it inherited.");
                 await EnsureBridgeAsync();
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 Assert.That(first.HasExited, Is.False);
@@ -137,6 +140,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(second.Id, Is.Not.EqualTo(firstId));
                 Assert.That(File.Exists(firstEof), Is.True, "The previous fixture must receive EOF before replacement.");
                 Assert.That(second.StartInfo.EnvironmentVariables[TokenVariable] == changedFixtureValue, Is.True);
+                Assert.That(authenticationToken.GetValue(null), Is.EqualTo(changedFixtureValue),
+                    "The replacement bridge must record its own effective token, not the retired one.");
                 await EnsureBridgeAsync();
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(second));
 
@@ -151,8 +156,24 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHostFlow.CheckpointPreviewState, Is.EqualTo(TeamForgeCheckpointPreviewState.Idle));
                 Assert.That(TeamForgeHostFlow.CheckpointPreviewResult, Is.Null);
                 Host.GetMethod("StopForEditorShutdown", HostMembers).Invoke(null, null);
-                Assert.That(second.WaitForExit(5000), Is.True, "The cooperative bridge fixture did not exit after EOF.");
-                Assert.That(second.ExitCode, Is.Zero);
+                // Editor shutdown asks once for a cooperative Stop and then releases
+                // the owned Process and readers as soon as that exit is observed. A
+                // live owner is never disposed, so only wait for it when one remains.
+                var stillOwned = (Process)bridgeField.GetValue(null);
+                if (stillOwned != null)
+                {
+                    Assert.That(stillOwned, Is.SameAs(second),
+                        "Editor shutdown must never replace or dispose a live owned bridge.");
+                    Assert.That(second.WaitForExit(5000), Is.True, "The cooperative bridge fixture did not exit after EOF.");
+                    Assert.That(second.ExitCode, Is.Zero);
+                    Assert.That((bool)Host.GetMethod("TryRetireBridgeAfterExit", HostMembers)
+                            .Invoke(null, new object[] { second, 5000 }), Is.True,
+                        "A proven exited bridge must be retired with bounded teardown.");
+                }
+                Assert.That(bridgeField.GetValue(null), Is.Null,
+                    "Editor shutdown must release the owned Process and both pipe handles.");
+                Assert.That(authenticationToken.GetValue(null), Is.Null,
+                    "A retired bridge must not retain the token it was started with.");
                 Assert.That(File.Exists(secondEof), Is.True, "The second bridge must observe EOF after Editor shutdown.");
                 Assert.That(File.ReadAllText(secondEof), Is.EqualTo("1"),
                     "The owned fixture must consume one Stop frame before receiving EOF.");
@@ -213,6 +234,136 @@ namespace EunSung.TeamForge.Tests
             Assert.That(input.WrittenLine, Is.EqualTo(failedStage == "write" ? null : message));
             Assert.That(input.FlushCount, Is.EqualTo(failedStage == "write" ? 0 : 1));
             Assert.That(input.CloseCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void EnsureBridgeRefusesToReuseTheOwnerWhenEffectiveAuthenticationChanged()
+        {
+            var bridgeField = Host.GetField("_bridge", HostMembers);
+            var tokenField = Host.GetField("_bridgeAuthenticationToken", HostMembers);
+            var responseFailure = Host.GetField("_bridgeResponseFailure", HostMembers);
+            var pipeSetupFailed = Host.GetField("_bridgePipeSetupFailed", HostMembers);
+            var retiring = Host.GetField("_bridgeRetiring", HostMembers);
+            var editorShuttingDown = Host.GetField("_editorShuttingDown", HostMembers);
+            var previousBridge = bridgeField.GetValue(null);
+            var previousToken = tokenField.GetValue(null);
+            var previousResponseFailure = responseFailure.GetValue(null);
+            var previousSetupFailed = pipeSetupFailed.GetValue(null);
+            var previousRetiring = retiring.GetValue(null);
+            var previousEditorShuttingDown = editorShuttingDown.GetValue(null);
+            var settings = TeamForgeConnectionService.Settings;
+            var previousSettingsToken = settings.AuthenticationToken;
+            var live = Process.GetCurrentProcess();
+            try
+            {
+                if (previousBridge != null)
+                    Assert.Ignore("This process fixture cannot stand in for a live Host bridge.");
+                const string originalFixtureValue = "public-fixture-original";
+                settings.AuthenticationToken = originalFixtureValue;
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                if (settings.EffectiveAuthenticationToken != originalFixtureValue)
+                    Assert.Ignore("An existing Test Lab override controls effective settings.");
+                responseFailure.SetValue(null, null);
+                pipeSetupFailed.SetValue(null, false);
+                retiring.SetValue(null, false);
+                editorShuttingDown.SetValue(null, false);
+                bridgeField.SetValue(null, live);
+                tokenField.SetValue(null, originalFixtureValue);
+
+                // The bridge itself carries no check: reuse is bound to the token
+                // snapshot, so a caller that skips the rotation helper still fails closed.
+                Host.GetMethod("EnsureBridge", HostMembers).Invoke(null, null);
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(live));
+
+                settings.AuthenticationToken = "public-fixture-regenerated";
+                var refusal = Assert.Throws<TargetInvocationException>(() =>
+                    Host.GetMethod("EnsureBridge", HostMembers).Invoke(null, null));
+                Assert.That(refusal.InnerException, Is.TypeOf<InvalidOperationException>());
+                Assert.That(refusal.InnerException.Message, Does.Contain("Confirm Stop"));
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(live),
+                    "A refused reuse must keep the existing owner, not drop it.");
+
+                // A Guest handoff installs a one-shot credential as the effective
+                // token; the Host bridge that inherited its own code cannot be reused.
+                settings.AuthenticationToken = string.Empty;
+                Assert.That(TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(
+                    "public-fixture-guest", out var guestError), Is.True, guestError);
+                Assert.That(settings.EffectiveAuthenticationToken, Is.EqualTo("public-fixture-guest"));
+                refusal = Assert.Throws<TargetInvocationException>(() =>
+                    Host.GetMethod("EnsureBridge", HostMembers).Invoke(null, null));
+                Assert.That(refusal.InnerException.Message, Does.Contain("Confirm Stop"));
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(live));
+            }
+            finally
+            {
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                settings.AuthenticationToken = previousSettingsToken;
+                bridgeField.SetValue(null, previousBridge);
+                tokenField.SetValue(null, previousToken);
+                responseFailure.SetValue(null, previousResponseFailure);
+                pipeSetupFailed.SetValue(null, previousSetupFailed);
+                retiring.SetValue(null, previousRetiring);
+                editorShuttingDown.SetValue(null, previousEditorShuttingDown);
+                live.Dispose();
+            }
+        }
+
+        [Test]
+        public void BoundedEditorTeardownKeepsALiveOwnerAndReleasesAProvenExit()
+        {
+            var bridgeField = Host.GetField("_bridge", HostMembers);
+            var tokenField = Host.GetField("_bridgeAuthenticationToken", HostMembers);
+            var outputField = Host.GetField("_bridgeOutput", HostMembers);
+            var errorField = Host.GetField("_bridgeError", HostMembers);
+            var editorShuttingDown = Host.GetField("_editorShuttingDown", HostMembers);
+            var previousBridge = bridgeField.GetValue(null);
+            var previousToken = tokenField.GetValue(null);
+            var previousOutput = outputField.GetValue(null);
+            var previousError = errorField.GetValue(null);
+            var previousEditorShuttingDown = editorShuttingDown.GetValue(null);
+            var live = Process.GetCurrentProcess();
+            var stdout = new MemoryStream();
+            var stderr = new MemoryStream();
+            try
+            {
+                if (previousBridge != null)
+                    Assert.Ignore("This process fixture cannot stand in for a live Host bridge.");
+                bridgeField.SetValue(null, live);
+                tokenField.SetValue(null, "public-fixture-token");
+
+                // A live child keeps the owned Process, its readers and the recorded
+                // token: Editor shutdown must not dispose what it cannot prove exited.
+                Assert.That((bool)Host.GetMethod("TryRetireBridgeAfterExit", HostMembers)
+                    .Invoke(null, new object[] { live, 0 }), Is.False);
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(live));
+                Assert.That(tokenField.GetValue(null), Is.EqualTo("public-fixture-token"));
+
+                // A start that failed before Start() owns no OS child; Editor
+                // shutdown must still release the Process and both redirected readers.
+                var neverStarted = new Process();
+                outputField.SetValue(null, new StreamReader(stdout));
+                errorField.SetValue(null, new StreamReader(stderr));
+                bridgeField.SetValue(null, neverStarted);
+                Host.GetMethod("StopForEditorShutdown", HostMembers).Invoke(null, null);
+
+                Assert.That(bridgeField.GetValue(null), Is.Null,
+                    "Editor shutdown must release a Process that owns no live child.");
+                Assert.That(tokenField.GetValue(null), Is.Null,
+                    "A retired bridge must not retain the token it was started with.");
+                Assert.That(stdout.CanRead, Is.False, "The redirected stdout pipe must be disposed.");
+                Assert.That(stderr.CanRead, Is.False, "The redirected stderr pipe must be disposed.");
+            }
+            finally
+            {
+                bridgeField.SetValue(null, previousBridge);
+                tokenField.SetValue(null, previousToken);
+                outputField.SetValue(null, previousOutput);
+                errorField.SetValue(null, previousError);
+                editorShuttingDown.SetValue(null, previousEditorShuttingDown);
+                live.Dispose();
+                if (stdout.CanRead) stdout.Dispose();
+                if (stderr.CanRead) stderr.Dispose();
+            }
         }
 
         private sealed class RecordingShutdownInput : StringWriter
