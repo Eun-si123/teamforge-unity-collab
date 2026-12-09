@@ -23,7 +23,7 @@ It is a how-to guide, not a release-readiness declaration.
    Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.
 3. Extract the complete ZIP into a new, short local folder you can write to. Leave the old installation separate; do not extract over it or copy individual files between candidates.
 4. Start the Host through the packaged Unity workflow.
-5. Start a fresh Guest through the packaged Windows Guest Launcher.
+5. For the current Windows test candidate, open `launcher\win-x64\TeamForge.Launcher.exe` from the extracted package root to start a fresh Guest. Keep the executable and its adjacent `Runtime` directory in the extracted package; do not copy the executable out on its own. For an older candidate with a different layout, consult its release notes.
 6. Share the signed Collaboration Invite and the access code through the intended separate channels.
 7. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
 
