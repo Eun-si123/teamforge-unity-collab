@@ -16,13 +16,13 @@ function executable(file, platform) {
   } catch { return false; }
 }
 
-export function findCommand(command, { env = process.env, platform = process.platform } = {}) {
+export function findCommand(command, { env = process.env, platform = process.platform, cwd = process.cwd() } = {}) {
   if (command === "node") return process.execPath;
   const extensions = platform === "win32" ? [".exe", ""] : [""];
   for (const directory of (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : path.delimiter)) {
     if (!directory) continue; // Do not implicitly search the current working directory.
     for (const extension of extensions) {
-      const candidate = path.resolve(directory, command + extension);
+      const candidate = path.resolve(cwd, directory, command + extension);
       // Test Lab uses shell:false; Windows batch/PowerShell shims cannot be spawned directly.
       if (platform === "win32" && path.extname(candidate).toLowerCase() !== ".exe") continue;
       if (executable(candidate, platform)) return candidate;
@@ -122,7 +122,7 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
       // command shim that Node cannot execute directly.
       try { resolved = resolveTestLabCommand(command, [], { env, platform }).args[0]; }
       catch { resolved = null; }
-    } else resolved = findCommand(command, { env, platform });
+    } else resolved = findCommand(command, { env, platform, cwd: repoRoot });
     check(`command:${command}`, resolved ? "available" : "blocked", resolved ? "Executable found; command has not been run." : "Executable missing from PATH.", { path: resolved }, `command:${command}`);
   }
   if (requirements.includes("windows")) {
@@ -148,14 +148,20 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
     }
   }
   if (requirements.includes("dotnet-sdk")) {
-    const dotnet = findCommand("dotnet", { env, platform });
+    const dotnet = findCommand("dotnet", { env, platform, cwd: repoRoot });
     const sdkMajor = contract.dotnet.targetFramework.match(/^net(\d+)\./)?.[1];
-    const result = dotnet ? probe(dotnet, ["--list-sdks"], { encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024, windowsHide: true, shell: false, env }) : null;
-    const present = result && !result.error && result.status === 0 &&
-      result.stdout.split(/\r?\n/).some((line) => new RegExp(`^${sdkMajor}\\.\\d+\\.\\d+ \\[` ).test(line));
+    // Use the same checkout as the test commands so global.json SDK selection applies.
+    const result = dotnet ? probe(dotnet, ["--version"], {
+      cwd: repoRoot, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024, windowsHide: true, shell: false, env,
+    }) : null;
+    const selected = typeof result?.stdout === "string" ? result.stdout.trim() : "";
+    const selectedVersion = /^(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.exec(selected);
+    const present = Boolean(sdkMajor && selectedVersion?.[1] === sdkMajor &&
+      !result?.error && result?.status === 0);
     check("dotnet-sdk", present ? "available" : "blocked", present
-      ? `.NET ${sdkMajor} SDK found; project restore/build has not been run.`
-      : `Install a .NET ${sdkMajor} SDK; missing, failed or timed-out probes cannot establish readiness.`, {}, "dotnet-sdk");
+      ? `.NET SDK ${selected} selected for this checkout; project restore/build has not been run.`
+      : `A compatible .NET ${sdkMajor} SDK could not be selected. Check global.json and try dotnet --version from this checkout.`,
+      {}, "dotnet-sdk");
   }
   const unity = discoverUnityEditors({ roots: unityRoots, editor, env, platform, home });
   const explicitEditor = editor ?? (env.UNITY_EDITOR || undefined);

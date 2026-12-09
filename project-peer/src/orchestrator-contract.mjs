@@ -182,7 +182,12 @@ function diagnosticCode(value) {
 
 export function normalizeOrchestratorFailure(errorLike = {}) {
   const rawCode = diagnosticCode(errorLike?.code) || diagnosticCode(errorLike?.state) || "unexpected_error";
-  const message = text(errorLike?.message);
+  // A child readiness failure carries a stable code but not the server's
+  // diagnostic text. Do not turn this explicit refusal into a generic retry.
+  const message = rawCode === "project_registry_limit"
+    ? "The Coordinator reached its Project registry limit and did not register this Project. " +
+      "Copy diagnostics and ask the Coordinator administrator to review capacity before retrying."
+    : text(errorLike?.message);
   let kind = CODE_TO_KIND.get(rawCode);
   if (!kind && (message.includes("Cannot find package 'ws'") || message.includes('Cannot find module "ws"'))) {
     kind = ORCHESTRATOR_FAILURE_KINDS.dependenciesNotReady;

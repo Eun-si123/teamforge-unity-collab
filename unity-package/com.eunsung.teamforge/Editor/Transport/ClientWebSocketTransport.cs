@@ -212,7 +212,13 @@ namespace EunSung.TeamForge
                             message.Write(buffer, 0, result.Count);
                             if (message.Length > MaximumReceivedMessageBytes)
                             {
-                                throw new WebSocketException("Received message exceeds the client safety limit.");
+                                // Name the bytes and the remedy: an Editor that
+                                // only reports "safety limit" sends the operator
+                                // hunting for which server budget to lower (#658).
+                                throw new WebSocketException(
+                                    $"Received a {message.Length}-byte message, above the {MaximumReceivedMessageBytes}-byte " +
+                                    "client safety limit. Lower the server's outbound message and snapshot budgets so each " +
+                                    "snapshot fits one frame.");
                             }
                         }
                         while (!result.EndOfMessage);
