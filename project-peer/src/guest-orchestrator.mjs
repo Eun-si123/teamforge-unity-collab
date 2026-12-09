@@ -1021,11 +1021,25 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
 
   #requestProjectUpdate(active, current, descriptor, diff) {
     const challengeId = randomUUID();
-    const changes = [
+    const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
-    ].flatMap(([kind, paths]) => paths.filter((filePath) => filePath.length <= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH)
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS).map((filePath) => ({ kind, path: filePath })))
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS);
+    ].flatMap(([kind, paths]) => {
+      const eligible = [];
+      for (const filePath of paths) {
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        eligible.push(filePath);
+        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
+      }
+      return eligible.length ? [[kind, eligible]] : [];
+    });
+    // Keep at least one example of each available kind so a large import
+    // cannot crowd modified or removed paths out of the bounded preview.
+    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.length;
+    const changes = groups.flatMap(([kind, paths]) => {
+      const examples = paths.slice(0, 1 + remaining);
+      remaining -= examples.length - 1;
+      return examples.map((filePath) => ({ kind, path: filePath }));
+    });
     const promise = new Promise((resolve, reject) => {
       active.projectUpdatePending = { challengeId, resolve, reject, settled: false };
     });
