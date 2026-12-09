@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -147,11 +148,11 @@ test("synchronous listen errors release startup listeners", async (t) => {
   controlled.assertReleased();
 });
 
-async function controlledLifecycleChild(t, { failListen = false, standalone = false } = {}) {
+async function controlledLifecycleChild(t, { failListen = false, standalone = false, occupiedPort = 0 } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "teamforge-late-listen-"));
   const loader = path.join(temporary, "controlled-http.mjs");
-  // Keep the actual lifecycle child, HTTP server and IPC boundary. Only delay
-  // the OS listen effect, so no real socket/DNS race or arbitrary sleep is used.
+  // Gate startup over IPC rather than using a sleep. The occupied-port case
+  // releases into a real OS bind; the remaining flows use controlled events.
   await writeFile(loader, `
 import { createRequire, syncBuiltinESMExports } from "node:module";
 const require = createRequire(import.meta.url);
@@ -159,6 +160,20 @@ const http = require("node:http");
 const createServer = http.createServer;
 http.createServer = (...args) => {
   const server = createServer(...args);
+  if (${occupiedPort !== 0}) {
+    const listen = server.listen;
+    server.listen = (...listenArgs) => {
+      const release = (message) => {
+        if (message?.transport !== "release_listen") return;
+        process.off("message", release);
+        listen.apply(server, listenArgs);
+      };
+      process.on("message", release);
+      process.send({ transport: "listen_pending" });
+      return server;
+    };
+    return server;
+  }
   let listening = false;
   server.listen = () => {
     process.send({ transport: "listen_pending" });
@@ -189,21 +204,27 @@ syncBuiltinESMExports();
 `);
   const instanceId = "test-coordinator-startup";
   const token = "test-lifecycle-token-00000000000000000000";
+  // A real listener fixture must never inherit production database/config overrides.
+  const env = occupiedPort
+    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("TEAMFORGE_")))
+    : process.env;
   let child;
   try {
     child = fork(fileURLToPath(new URL(standalone ? "../src/index.mjs" : "../src/lifecycle-child.mjs", import.meta.url)), [], {
       execArgv: ["--import", pathToFileURL(loader).href],
       env: {
-        ...process.env,
+        ...env,
         TEAMFORGE_HOST: "127.0.0.1",
-        TEAMFORGE_PORT: "0",
+        TEAMFORGE_PORT: String(occupiedPort),
         TEAMFORGE_LIFECYCLE_INSTANCE_ID: instanceId,
         TEAMFORGE_LIFECYCLE_TOKEN: token,
       },
-      stdio: ["ignore", "pipe", "ignore", "ipc"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const messages = [];
     let output = "";
+    let stderr = "";
+    child.stderr.on("data", (bytes) => { stderr += bytes; });
     const shutdown = Promise.withResolvers();
     child.stdout.on("data", (bytes) => {
       output += bytes;
@@ -217,13 +238,13 @@ syncBuiltinESMExports();
     if (standalone) {
       child.kill("SIGTERM");
       const ownsShutdown = await Promise.race([shutdown.promise, closed.then(() => false)]);
-      if (!ownsShutdown) return { messages, output, exit: await closed };
+      if (!ownsShutdown) return { messages, output, stderr, exit: await closed };
     } else if (!failListen) {
       child.send({ channel: "teamforge-lifecycle-v1", type: "stop", instanceId, token, requestId: "test-stop" });
     }
     child.send({ transport: failListen ? "fail_listen" : "release_listen" });
     const exit = await closed;
-    return { messages, instanceId, output, exit };
+    return { messages, instanceId, output, stderr, exit };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "close");
@@ -262,4 +283,31 @@ test("standalone SIGTERM during startup closes the listener without publishing r
   assert.equal(messages.filter((message) => message.transport === "closed").length, 1);
   assert.match(output, /Received SIGTERM/u);
   assert.doesNotMatch(output, /Health:|WebSocket:/u);
+});
+
+test("standalone SIGTERM during startup preserves an actual occupied-port bind failure", {
+  timeout: 5_000,
+  skip: process.platform === "win32" && "Windows does not deliver a POSIX SIGTERM to a child",
+}, async (t) => {
+  const sentinel = createServer((_request, response) => response.end("original loopback listener"));
+  sentinel.listen(0, "127.0.0.1");
+  try {
+    await once(sentinel, "listening", { signal: t.signal });
+    const { port } = sentinel.address();
+    const endpoint = `http://127.0.0.1:${port}/health`;
+    const readSentinel = async () => {
+      const response = await fetch(endpoint, { signal: t.signal });
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), "original loopback listener");
+    };
+    await readSentinel();
+    const { output, stderr, exit } = await controlledLifecycleChild(t, { standalone: true, occupiedPort: port });
+    assert.match(output, /Received SIGTERM/u);
+    assert.deepEqual(exit, [1, null]);
+    assert.match(stderr, /EADDRINUSE/u);
+    assert.doesNotMatch(output, /Health:|WebSocket:/u);
+    await readSentinel();
+  } finally {
+    await new Promise((resolve) => sentinel.close(resolve));
+  }
 });
