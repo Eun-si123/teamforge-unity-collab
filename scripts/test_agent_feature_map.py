@@ -118,6 +118,8 @@ class FeatureMapTests(unittest.TestCase):
                 self.assertEqual(route["changedSource"], [source])
                 self.assertEqual(route["existingRegressionTests"], [
                     "project-peer/test/manifest-path.test.mjs",
+                    "project-peer/test/manifest-source-safety.test.mjs",
+                    "project-peer/test/manifest-capture-boundary.test.mjs",
                     "project-peer/test/host-orchestrator.test.mjs",
                 ])
                 self.assertEqual(route["automatedEvidence"], "not-run")
