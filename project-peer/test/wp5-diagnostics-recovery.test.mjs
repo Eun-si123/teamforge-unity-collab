@@ -173,7 +173,11 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /!connectionDesired && !hostBusy/u);
   assert.match(home, /connectionState == TeamForgeConnectionState\.Disconnected \|\| connectionState == TeamForgeConnectionState\.Faulted/u);
   assert.match(home, /hostState == TeamForgeHostFlowState\.Idle \|\| hostState == TeamForgeHostFlowState\.NeedsAction/u);
-  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy\)/u);
+  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy, TeamForgeHostFlow\.MayOwnLiveHostChildren\)/u);
+  // A NeedsAction Host can still own a live Seed, so the shared guard must keep the
+  // connection settings locked while that ownership is unconfirmed.
+  assert.match(home, /bool hostMayOwnLiveChildren = false\) =>\s*!connectionDesired && !hostBusy && !hostMayOwnLiveChildren/u);
+  assert.match(flow, /internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;/u);
 });
 
 test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted copy action", async () => {

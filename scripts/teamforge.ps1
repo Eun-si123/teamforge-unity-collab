@@ -75,12 +75,17 @@ function Resolve-UnityProjectPath {
 }
 
 function Resolve-UnityEditorPath([string]$ProjectPath) {
-    if (-not [string]::IsNullOrWhiteSpace($UnityEditorPath)) {
-        if (-not (Test-Path $UnityEditorPath)) { throw "Unity Editor not found: $UnityEditorPath" }
-        return (Resolve-Path $UnityEditorPath).Path
+    $editorOverride = if (-not [string]::IsNullOrWhiteSpace($UnityEditorPath)) {
+        $UnityEditorPath
+    } else {
+        $env:UNITY_EDITOR
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:UNITY_EDITOR) -and (Test-Path $env:UNITY_EDITOR)) {
-        return (Resolve-Path $env:UNITY_EDITOR).Path
+    if (-not [string]::IsNullOrWhiteSpace($editorOverride)) {
+        $editorFile = Get-Item -LiteralPath $editorOverride -ErrorAction SilentlyContinue
+        if ($editorFile -isnot [System.IO.FileInfo]) {
+            throw "Unity Editor override is not an existing file: $editorOverride"
+        }
+        return $editorFile.FullName
     }
 
     $versionFile = Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt'
@@ -115,17 +120,14 @@ function Resolve-UnityEditorPath([string]$ProjectPath) {
 function Invoke-UnityEditModeTests {
     $project = Resolve-UnityProjectPath
     $editor = Resolve-UnityEditorPath $project
-    $resultsDir = Join-Path $Root 'test-results'
-    New-Item -ItemType Directory -Force -Path $resultsDir | Out-Null
+    $resultsRoot = Join-Path $Root 'test-results'
+    New-Item -ItemType Directory -Force -Path $resultsRoot | Out-Null
+    # Bind artifacts to this invocation. Parallel runs must not read, remove,
+    # or overwrite one another's evidence, including a failed Editor's log.
+    $resultsDir = Join-Path $resultsRoot ('unity-editmode-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $resultsDir | Out-Null
     $results = Join-Path $resultsDir 'unity-editmode-results.xml'
     $log = Join-Path $resultsDir 'unity-editmode.log'
-
-    # Never allow a previous passing XML/log to satisfy a later failed launch.
-    foreach ($generatedPath in @($results, $log)) {
-        if (Test-Path -LiteralPath $generatedPath) {
-            Remove-Item -LiteralPath $generatedPath -Force
-        }
-    }
 
     Write-Host "Unity:   $editor"
     Write-Host "Project: $project"
@@ -158,28 +160,51 @@ function Invoke-UnityEditModeTests {
     if (-not (Test-Path -LiteralPath $results -PathType Leaf)) {
         throw "Unity exited successfully without producing EditMode results: $results"
     }
+    Assert-UnityEditModeResult $results
+}
+
+function Assert-UnityEditModeResult([string]$results) {
     [xml]$resultXml = Get-Content -LiteralPath $results -Raw -Encoding UTF8
-    $testRun = $resultXml.'test-run'
+    $testRun = $resultXml.SelectSingleNode('/test-run')
     if ($null -eq $testRun -or -not $testRun.HasAttribute('result')) {
         throw "Unity EditMode results do not contain a valid test-run root: $results"
     }
+    $summary = @{}
     foreach ($attribute in @('total', 'passed', 'failed', 'skipped', 'inconclusive')) {
-        if (-not $testRun.HasAttribute($attribute)) {
-            throw "Unity EditMode results are missing the '$attribute' count: $results"
+        $text = $testRun.GetAttribute($attribute)
+        $value = 0
+        if ($text -cnotmatch '\A[0-9]+\z' -or -not [int]::TryParse($text, [ref]$value)) {
+            throw "Unity EditMode results contain an invalid or missing '$attribute' count: $results"
+        }
+        $summary[$attribute] = $value
+    }
+    if ($summary.total -ne ([long]$summary.passed + $summary.failed + $summary.skipped + $summary.inconclusive)) {
+        throw "Unity EditMode results contain inconsistent test counts."
+    }
+    $observed = @{ Passed = 0; Failed = 0; Skipped = 0; Inconclusive = 0 }
+    $hasIgnoredCase = $false
+    foreach ($case in $testRun.SelectNodes('.//test-case')) {
+        $outcome = $case.GetAttribute('result')
+        if ($outcome -cnotin @('Passed', 'Failed', 'Skipped', 'Inconclusive')) {
+            throw "Unity EditMode results contain an unknown NUnit case outcome."
+        }
+        $observed[$outcome]++
+        if ($outcome -ceq 'Skipped' -and $case.GetAttribute('label') -ceq 'Ignored') {
+            $hasIgnoredCase = $true
         }
     }
-    $total = [int]$testRun.total
-    $passed = [int]$testRun.passed
-    $failed = [int]$testRun.failed
-    $skipped = [int]$testRun.skipped
-    $inconclusive = [int]$testRun.inconclusive
-    Write-Host "EditMode result: $($testRun.result) - total $total, passed $passed, failed $failed, skipped $skipped, inconclusive $inconclusive"
-    if ($total -le 0 -or $total -ne ($passed + $failed + $skipped + $inconclusive)) {
-        throw "Unity EditMode results contain invalid test counts."
+    foreach ($attribute in @('passed', 'failed', 'skipped', 'inconclusive')) {
+        if ($summary[$attribute] -ne $observed[$attribute]) {
+            throw "Unity EditMode summary differs from the actual NUnit cases."
+        }
     }
-    if ($testRun.result -ne 'Passed' -or $failed -ne 0) {
-        throw "Unity EditMode results did not pass ($failed failed test(s), result '$($testRun.result)')."
+    $result = $testRun.GetAttribute('result')
+    # Optional ignored cases can label the whole run Skipped:Ignored.
+    if (($result -cne 'Passed' -and -not ($result -ceq 'Skipped:Ignored' -and $hasIgnoredCase)) -or
+        $summary.passed -eq 0 -or $summary.failed -ne 0 -or $summary.inconclusive -ne 0) {
+        throw "Unity EditMode results did not contain passing tests without failures or inconclusive cases (result '$result')."
     }
+    Write-Host "EditMode result: $result - total $($summary.total), passed $($summary.passed), failed $($summary.failed), skipped $($summary.skipped), inconclusive $($summary.inconclusive)"
 }
 
 function Invoke-DeveloperDoctor {
