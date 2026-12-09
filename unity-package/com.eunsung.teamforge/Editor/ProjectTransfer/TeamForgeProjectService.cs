@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -224,7 +222,8 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (ContainsForbiddenSecretField(json) || !HasExactJsonFields(json, InvitationFields))
+            if (ContainsForbiddenSecretField(json) ||
+                !TeamForgeJsonFieldSet.HasExactFields(json, InvitationFields))
             {
                 error =
                     "Project invitation fields are missing, unknown, or contain credentials/private paths.";
@@ -399,7 +398,8 @@ namespace EunSung.TeamForge
                     else
                     {
                         var json = File.ReadAllText(descriptorPath, Encoding.UTF8);
-                        if (ContainsForbiddenSecretField(json) || !HasExactJsonFields(json, DescriptorFields))
+                        if (ContainsForbiddenSecretField(json) ||
+                            !TeamForgeJsonFieldSet.HasExactFields(json, DescriptorFields))
                         {
                             _descriptorError =
                                 "The TeamForge descriptor cannot contain credentials, private keys, or local paths.";
@@ -756,23 +756,6 @@ namespace EunSung.TeamForge
             }
 
             return false;
-        }
-
-        private static bool HasExactJsonFields(string json, IEnumerable<string> expectedFields)
-        {
-            var expected = new HashSet<string>(expectedFields, StringComparer.Ordinal);
-            var found = new HashSet<string>(StringComparer.Ordinal);
-            var matches = Regex.Matches(json ?? string.Empty, "\"(?<key>(?:\\\\.|[^\"\\\\])*)\"\\s*:");
-            foreach (Match match in matches)
-            {
-                var key = match.Groups["key"].Value;
-                if (!expected.Contains(key) || !found.Add(key))
-                {
-                    return false;
-                }
-            }
-
-            return found.SetEquals(expected);
         }
 
         private static TeamForgeProjectDescriptor CopyDescriptor(TeamForgeProjectDescriptor source)
