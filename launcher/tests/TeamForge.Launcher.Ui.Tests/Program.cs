@@ -129,6 +129,7 @@ internal static class Program
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
+            ("failed automatic Editor probe preserves offline Active and offers manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsExistingActive(Pump)),
             ("existing Active recovery survives exact Editor selection without joining", () => UnityLaunchTests.ExistingRecoveryAfterEditorSelection(Pump)),
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
