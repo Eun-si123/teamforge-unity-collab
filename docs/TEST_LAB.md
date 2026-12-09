@@ -75,6 +75,8 @@ Keep logs even for successful command steps:
 npm run testlab -- run launcher --keep-logs
 ```
 
+A step-log write failure stops the batch without marking the step passed. If the summary can still be written, it records the log error without claiming a complete log.
+
 Validate the Test Lab configuration itself:
 
 ```powershell
