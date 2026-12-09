@@ -1,7 +1,7 @@
 // Read the marker as a text file: the Launcher reader also strips a leading
 // UTF-8 BOM. Do not change the bytes used for signing or broaden version admission.
 export function parseUnityProjectVersionMarker(source) {
-  return source.replace(/^\uFEFF/u, "").match(/^m_EditorVersion:\s*([^\s]+)$/mu)?.[1] ?? null;
+  return source.replace(/^\uFEFF/u, "").match(/^m_EditorVersion:\s*([^\s]+)[ \t]*\r?$/mu)?.[1] ?? null;
 }
 
 // Source-project admission only. Keep the full version token for descriptors,

@@ -69,3 +69,11 @@ test("Unity marker accepts only a leading BOM and preserves the full version tok
   assert.equal(parseUnityProjectVersionMarker(`\nm_Header: example\n\uFEFFm_EditorVersion: ${value}\n`), null);
   assert.equal(parseUnityProjectVersionMarker(`\uFEFF\uFEFFm_EditorVersion: ${value}\n`), null);
 });
+
+test("Unity marker accepts horizontal line padding without changing version admission", () => {
+  const value = "6000.3.21f1";
+  for (const newline of ["", "\n", "\r\n"]) {
+    assert.equal(parseUnityProjectVersionMarker(`m_EditorVersion:\t ${value} \t${newline}`), value);
+  }
+  assert.equal(parseUnityProjectVersionMarker(`m_EditorVersion: ${value} extra\n`), null);
+});

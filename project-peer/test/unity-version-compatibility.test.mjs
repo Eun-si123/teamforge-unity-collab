@@ -92,12 +92,12 @@ test("experimental publication signs the exact version and rejects metadata-only
   } finally { await cleanup(f.root); }
 });
 
-test("preflight and source publication accept a UTF-8 BOM without rewriting the Unity marker", async (t) => {
+test("preflight and source publication accept a UTF-8 BOM and padded version line without rewriting the Unity marker", async (t) => {
   const version = "6000.3.21f1";
   const f = await fixture(version);
   t.after(() => cleanup(f.root));
   const marker = path.join(f.source, "ProjectSettings", "ProjectVersion.txt");
-  const bytes = Buffer.from(`\uFEFFm_EditorVersion: ${version}\r\nm_EditorVersionWithRevision: ${version} (preview)\r\n`);
+  const bytes = Buffer.from(`\uFEFFm_EditorVersion: ${version} \t\r\nm_EditorVersionWithRevision: ${version} (preview)\r\n`);
   await writeFile(marker, bytes);
   assert.equal((await versionCheck(f)).version, version);
   const publication = await f.engine.preparePublication({ projectRoot: f.source,

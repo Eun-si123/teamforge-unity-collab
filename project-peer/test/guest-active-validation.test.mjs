@@ -146,10 +146,10 @@ test("validated Active resolver rejects an intermediate redirected managed-root 
   }
 });
 
-test("verified Guest launch readiness accepts an exact BOM-prefixed Unity marker", async (t) => {
+test("verified Guest launch readiness accepts an exact BOM-prefixed Unity marker with trailing spaces", async (t) => {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
-  const bytes = Buffer.from("\uFEFFm_EditorVersion: 6000.3.21f1\r\n");
+  const bytes = Buffer.from("\uFEFFm_EditorVersion: 6000.3.21f1 \t\r\n");
   const { managed, activated, descriptor, manifest } = await activeFixture(root, bytes);
   const active = await managed.activate({ descriptor, manifest, requireLaunchableProject: true });
   assert.equal(active.alreadyActive, true);
