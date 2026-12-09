@@ -207,3 +207,31 @@ test("Host review fills preview rows from eligible paths beyond earlier long ent
   assert.deepEqual(review.addedPreview, ["Assets/z-first.txt", "Assets/z-second.txt"]);
   assert.deepEqual(await treeSnapshot(d.root), before);
 });
+
+test("Host checkpoint fills rows after more than twenty earlier 641-byte Unicode names", {
+  skip: process.platform === "win32" && "Fixture requires long paths",
+}, async t => {
+  const d = await fixture(t);
+  const early = ["Assets", ...Array(3).fill("가".repeat(60))].join("/");
+  const later = ["Assets", ...Array(3).fill("힣".repeat(60))].join("/");
+  const omitted = Array.from({ length: 21 }, (_, i) =>
+    early + "/" + String(i).padStart(2, "0") + "글".repeat(28) + "a.txt");
+  const eligible = later + "/" + "글".repeat(28) + "é.txt";
+  assert.ok(omitted.every(name => Buffer.byteLength(name) === 641));
+  assert.equal(Buffer.byteLength(eligible), 640);
+  for (const directory of [early, later]) {
+    await mkdir(path.join(d.source, directory), { recursive: true });
+  }
+  for (const name of [...omitted, eligible]) {
+    await writeFile(path.join(d.source, name), "new");
+  }
+
+  const before = await treeSnapshot(d.root);
+  const { state, baseline, review } = await runCli(cliOptions(d.input));
+  assert.equal(state, "preview_ready");
+  assert.deepEqual(baseline, d.baseline);
+  assert.equal(review.added, 22);
+  assert.deepEqual(review.addedPreview, [eligible]);
+  assert.equal(review.previewTruncated, true);
+  assert.deepEqual(await treeSnapshot(d.root), before);
+});
