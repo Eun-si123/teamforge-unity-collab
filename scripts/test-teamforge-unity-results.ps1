@@ -31,20 +31,36 @@ $cases = @(
     @{ Name = 'unknown case outcome'; Xml = $passing.Replace('<test-case result="Passed"/>', '<test-case result="passed"/>'); Error = 'unknown NUnit case outcome' }
     @{ Name = 'wrong element root'; Xml = $passing.Replace('test-run', 'results'); Error = 'valid test-run root' }
 )
-# Simulate only the Editor process. The actual command must clear the previous
-# evidence and validate the freshly produced XML.
+# Simulate only the Editor process. The actual command must validate only
+# its own newly created XML and preserve other invocations' evidence.
 function Resolve-UnityProjectPath { return $Root }
 function Resolve-UnityEditorPath($Project) { return 'fixture-editor' }
 $fixtureExitCode = 0
 $writeFixtureResults = $true
+$overlapWithPassingEditor = $false
+$runResults = [System.Collections.Generic.List[string]]::new()
+$runLogs = [System.Collections.Generic.List[string]]::new()
 function Start-Process($FilePath, $ArgumentList, [switch]$PassThru, $WindowStyle) {
     $resultsArg = [array]::IndexOf($ArgumentList, '-testResults')
-    if ($resultsArg -lt 0) { throw 'Missing results argument' }
+    $logArg = [array]::IndexOf($ArgumentList, '-logFile')
+    if ($resultsArg -lt 0 -or $logArg -lt 0) { throw 'Missing results or log argument' }
     $resultsPath = $ArgumentList[$resultsArg + 1].Trim('"')
-    if (Test-Path -LiteralPath $resultsPath) { throw 'Old results were not removed' }
+    $logPath = $ArgumentList[$logArg + 1].Trim('"')
+    $runResults.Add($resultsPath)
+    $runLogs.Add($logPath)
+    if (Test-Path -LiteralPath $resultsPath) { throw 'This invocation did not get an empty output path' }
+    if ($overlapWithPassingEditor) {
+        # Simulate invocation B producing passing evidence after A has started,
+        # but before A finishes with exit 0 and no NUnit file of its own.
+        $script:overlapWithPassingEditor = $false
+        $script:writeFixtureResults = $true
+        Invoke-UnityEditModeTests
+        $script:writeFixtureResults = $false
+    }
     if ($writeFixtureResults) {
         Copy-Item -LiteralPath $fixture -Destination $resultsPath
     }
+    Set-Content -LiteralPath $logPath -Value 'this fixture Editor log'
     $process = [pscustomobject]@{ ExitCode = $fixtureExitCode }
     $process | Add-Member ScriptMethod WaitForExit {}
     $process | Add-Member ScriptMethod Dispose {}
@@ -62,17 +78,24 @@ try {
     }
     $resultsDir = Join-Path $Root 'test-results'
     New-Item -ItemType Directory -Path $resultsDir | Out-Null
-    Set-Content -LiteralPath (Join-Path $resultsDir 'unity-editmode-results.xml') -Value $ignoredOnly
+    $legacyResultsPath = Join-Path $resultsDir 'unity-editmode-results.xml'
+    Set-Content -LiteralPath $legacyResultsPath -Value $ignoredOnly
     Set-Content -LiteralPath $fixture -Value $ignored
     Invoke-UnityEditModeTests
-    Write-Host 'PASS fresh evidence through the actual entrypoint'
-    $resultsPath = Join-Path $resultsDir 'unity-editmode-results.xml'
+    $firstResults = $runResults[0]
+    if ($firstResults -eq $legacyResultsPath -or
+        (Get-Content -LiteralPath $legacyResultsPath -Raw).Trim() -cne $ignoredOnly -or
+        (Get-Content -LiteralPath $firstResults -Raw).Trim() -cne $ignored) {
+        throw 'Fresh evidence must not replace an earlier result file'
+    }
+    Write-Host 'PASS fresh evidence through the actual entrypoint without modifying old evidence'
     Set-Content -LiteralPath $fixture -Value $passing
     $fixtureExitCode = 13
     $failure = $null
     try { Invoke-UnityEditModeTests } catch { $failure = $_.Exception.Message }
     if ($failure -notlike '*exit code 13*' -or
-        (Get-Content -LiteralPath $resultsPath -Raw).Trim() -cne $passing) {
+        (Get-Content -LiteralPath $runResults[1] -Raw).Trim() -cne $passing -or
+        (-not (Test-Path -LiteralPath $runLogs[1] -PathType Leaf))) {
         throw "A fresh passing XML must not mask Editor failure: $failure"
     }
     Write-Host 'PASS Editor exit failure despite fresh passing evidence'
@@ -82,10 +105,23 @@ try {
     $failure = $null
     try { Invoke-UnityEditModeTests } catch { $failure = $_.Exception.Message }
     if ($failure -notlike '*without producing EditMode results*' -or
-        (Test-Path -LiteralPath $resultsPath)) {
+        (Test-Path -LiteralPath $runResults[2])) {
         throw "Stale passing XML must not mask missing fresh evidence: $failure"
     }
     Write-Host 'PASS missing fresh evidence despite an earlier passing file'
+
+    $overlapWithPassingEditor = $true
+    $failure = $null
+    try { Invoke-UnityEditModeTests } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*without producing EditMode results*' -or
+        (Test-Path -LiteralPath $runResults[3]) -or
+        (-not (Test-Path -LiteralPath $runResults[4] -PathType Leaf)) -or
+        (-not (Test-Path -LiteralPath $runLogs[3] -PathType Leaf)) -or
+        (-not (Test-Path -LiteralPath $runLogs[4] -PathType Leaf)) -or
+        $runLogs[3] -eq $runLogs[4]) {
+        throw "A concurrent passing Editor must not satisfy a run without its own evidence: $failure"
+    }
+    Write-Host 'PASS overlapping invocations cannot share passing evidence or logs'
 
     foreach ($artifact in $NUnitArtifacts) { Assert-UnityEditModeResult $artifact }
 } finally {

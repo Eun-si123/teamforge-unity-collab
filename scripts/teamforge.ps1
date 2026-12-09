@@ -115,17 +115,14 @@ function Resolve-UnityEditorPath([string]$ProjectPath) {
 function Invoke-UnityEditModeTests {
     $project = Resolve-UnityProjectPath
     $editor = Resolve-UnityEditorPath $project
-    $resultsDir = Join-Path $Root 'test-results'
-    New-Item -ItemType Directory -Force -Path $resultsDir | Out-Null
+    $resultsRoot = Join-Path $Root 'test-results'
+    New-Item -ItemType Directory -Force -Path $resultsRoot | Out-Null
+    # Bind artifacts to this invocation. Parallel runs must not read, remove,
+    # or overwrite one another's evidence, including a failed Editor's log.
+    $resultsDir = Join-Path $resultsRoot ('unity-editmode-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $resultsDir | Out-Null
     $results = Join-Path $resultsDir 'unity-editmode-results.xml'
     $log = Join-Path $resultsDir 'unity-editmode.log'
-
-    # Never allow a previous passing XML/log to satisfy a later failed launch.
-    foreach ($generatedPath in @($results, $log)) {
-        if (Test-Path -LiteralPath $generatedPath) {
-            Remove-Item -LiteralPath $generatedPath -Force
-        }
-    }
 
     Write-Host "Unity:   $editor"
     Write-Host "Project: $project"
