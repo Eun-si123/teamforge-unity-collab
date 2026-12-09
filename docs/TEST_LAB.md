@@ -75,6 +75,8 @@ Keep logs even for successful command steps:
 npm run testlab -- run launcher --keep-logs
 ```
 
+A step-log write failure stops the batch without marking the step passed. If the summary can still be written, it records the log error without claiming a complete log.
+
 Validate the Test Lab configuration itself:
 
 ```powershell
@@ -92,7 +94,7 @@ npm run testlab -- doctor unity --unity-root "D:/Unity/Hub/Editor"
 npm run testlab -- doctor unity --editor "/opt/Unity/Hub/Editor/6000.3.21f1/Editor/Unity"
 ```
 
-`doctor` checks the running Node version against `release-contract.json`, command availability, declared scenario prerequisites, pinned `ws` installation for core tests, and the required .NET SDK major where applicable. Requirements are inherited from included scenarios. It discovers Editor candidates in standard Unity Hub locations or supplied `--unity-root` directories. `--editor` overrides `UNITY_EDITOR`; an invalid or different explicit selection cannot fall back to another baseline candidate. Custom Hub locations require `--unity-root` or an explicit Editor path.
+`doctor` checks the running Node version against `release-contract.json`, command availability, declared scenario prerequisites, pinned `ws` installation for core tests, and whether .NET selects a compatible SDK from the checkout (including its global.json rules) where applicable. Requirements are inherited from included scenarios. It discovers Editor candidates in standard Unity Hub locations or supplied `--unity-root` directories. `--editor` overrides `UNITY_EDITOR`; an invalid or different explicit selection cannot fall back to another baseline candidate. Custom Hub locations require `--unity-root` or an explicit Editor path.
 
 This is **environment preflight**, not test evidence. `READY` (exit 0) describes the checked prerequisites only. `BLOCKED` or `INCOMPLETE` exits 2; invalid commands/configuration exit 1. Unity folder names remain unverified version hints, and Unity license/compilation/EditMode tests remain **NOT RUN** even when an executable is discovered. External/manual and physical field lanes stay incomplete. Field preflight finds local Git/SSH but leaves `TEAMFORGE_FIELD_*` configuration (including `TEAMFORGE_FIELD_UNITY_EDITOR`), trusted remote access and physical topology to the owning field runner. Discovery never launches Editors, creates Projects, starts servers or retries tests. It neither installs missing tools nor validates field credentials, dependency integrity, exact Release artifacts or physical PCs. Other discovered Unity versions do not expand the supported version range.
 
@@ -108,7 +110,7 @@ For a source checkout that references TeamForge outside the Project through a lo
 
 1. Open the **same saved Host Project/Scene** (or a verified host copy/sync) with the same TeamForge package on both Unity Editors; back up important work first. The Guest must preserve Project UUID and Scene baseline rather than editing IDs to bypass them.
 2. PC A: click **Host: Start**, follow existing authenticated LAN, Windows Firewall, and explicit Publish Review prompts, and wait for Host Ready. Click **Copy TF1**, share that with PC B, then **Copy access code** and share it separately in a trusted channel. The session invite intentionally **does not include a password**.
-3. PC B: paste the TF1 code and separate access code into the Test Lab Guest fields; click **Guest: Join & check**. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
+3. PC B: if the Guest is already connected to the intended Host, click **Run checks** without entering either code again. Otherwise, paste the TF1 session code and separate Host access code into the Test Lab Guest fields and click **Guest: Join & check**. If a different manual access code is already saved, the current source offers **Use for this join** or **Cancel**. The supplied code is scoped to that Host, Project and session; the saved code is not overwritten. To switch sessions, disconnect first and use the new Host's codes. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
 4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting.
 
 This smoke flow uses the packaged TeamForge Coordinator/Seed and existing Join Code/Host Flow mechanisms. A **smoke PASS** reports only the named observations. It does not prove the peers are physically distinct (two local Editors can also match Presence), mutate or compare Transform/Lock state, perform Launcher install/Project Transfer, inject faults, or close the exact release two-PC field gate. The separate CLI `field-two-pc-automated` suite remains a **developer diagnostic**, not a required install for this Editor smoke flow.
