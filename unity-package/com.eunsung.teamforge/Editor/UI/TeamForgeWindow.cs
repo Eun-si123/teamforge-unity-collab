@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
         private double _nextRefreshAt;
         private long _lastPresenceVersion = -1;
         private long _lastFollowVersion = -1;
+        private Label _ownershipLockNotice;
         private bool _lastPresenceAvailable;
         private TeamForgeConnectionState _lastPresenceConnectionState = (TeamForgeConnectionState)(-1);
 
@@ -100,6 +101,16 @@ namespace EunSung.TeamForge
             scrollView.Add(phaseLabel);
 
             scrollView.Add(CreateTitle("Connection", 14));
+            // Explain the lock instead of leaving every field greyed out after a Host
+            // failure that may not have released its owned Seed/Coordinator yet.
+            _ownershipLockNotice = new Label(
+                "This Editor may still own a running Host (Seed/Coordinator) whose stop is not confirmed. " +
+                "Confirm Stop Collaboration in the Collaboration window before changing connection settings.");
+            _ownershipLockNotice.style.whiteSpace = WhiteSpace.Normal;
+            _ownershipLockNotice.style.color = new Color(1f, 0.7f, 0.35f);
+            _ownershipLockNotice.style.marginBottom = 4;
+            _ownershipLockNotice.style.display = DisplayStyle.None;
+            scrollView.Add(_ownershipLockNotice);
             AddTextField(scrollView, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value, cancelAutomaticResume: true);
             AddTextField(scrollView, "User Name", () => settings.UserName, value => settings.UserName = value);
             AddTextField(scrollView, "User Color (#RRGGBB)", () => settings.UserColorHtml, value => settings.UserColorHtml = value);
@@ -461,6 +472,8 @@ namespace EunSung.TeamForge
             _releaseLockButton.SetEnabled(hasSelectedTransformTarget && ownsSelectedLock);
 
             var configurationEnabled = TeamForgeHomeWindow.CanEditConnectionConfiguration();
+            _ownershipLockNotice.style.display =
+                TeamForgeHostFlow.MayOwnLiveHostChildren ? DisplayStyle.Flex : DisplayStyle.None;
             foreach (var refresh in _configurationRefresh)
             {
                 refresh(configurationEnabled);
