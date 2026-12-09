@@ -126,6 +126,78 @@ try
         }
     }
 
+    // Both callers choose the same still-unused name before either writer starts.
+    var competingOutput = Path.Combine(root, "simultaneous-diagnostics.zip");
+    False(File.Exists(competingOutput), "concurrent selected destination is initially free");
+    using (var ready = new CountdownEvent(2))
+    using (var start = new ManualResetEventSlim())
+    {
+        Task<(string Writer, bool Saved)> Compete(string writer) =>
+            Task.Factory.StartNew(() =>
+            {
+                ready.Signal();
+                True(start.Wait(TimeSpan.FromSeconds(5)), "both diagnostic writers reach the save barrier");
+                try
+                {
+                    var receipt = DiagnosticSupportBundle.Create(competingOutput, context with { Operation = writer },
+                        new DiagnosticHistory(), secret);
+                    True(receipt.LengthBytes > 0, "winning diagnostics receipt is nonempty");
+                    return (writer, true);
+                }
+                catch (IOException exception)
+                {
+                    var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
+                    NotContains(failure.StatusText, competingOutput, "competing export omits its native destination");
+                    return (writer, false);
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        var first = Compete("save-fixture-alpha");
+        var second = Compete("save-fixture-beta");
+        try { True(ready.Wait(TimeSpan.FromSeconds(5)), "both selected-name exports are pending"); }
+        finally { start.Set(); }
+
+        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        Equal(1, results.Count(result => result.Saved), "exactly one diagnostic export claims the name");
+        var winner = results.Single(result => result.Saved).Writer;
+        var loser = results.Single(result => !result.Saved).Writer;
+        using (var winningArchive = ZipFile.OpenRead(competingOutput))
+        {
+            Equal(4, winningArchive.Entries.Count, "winning export is a complete support bundle");
+            using var state = JsonDocument.Parse(Read(winningArchive, "state.json"));
+            Equal(winner, state.RootElement.GetProperty("operation").GetString(), "first archive selects one writer's state");
+        }
+
+        var winningBytes = File.ReadAllBytes(competingOutput);
+        try
+        {
+            DiagnosticSupportBundle.Create(competingOutput, context with { Operation = loser }, new DiagnosticHistory(), secret);
+            throw new InvalidOperationException("A completed export was overwritten by a retry at the original name.");
+        }
+        catch (IOException exception)
+        {
+            True(File.ReadAllBytes(competingOutput).SequenceEqual(winningBytes), "same-name retry preserves the first archive");
+            // After both writers have closed, this is a real native filename
+            // collision, not a sharing failure or a synthetic HRESULT.
+            if (OperatingSystem.IsWindows())
+            {
+                var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
+                Equal("diagnostics_bundle_destination_exists", failure.DiagnosticCode, "real Windows save collision");
+                True(failure.StatusText.Contains("Choose a new file name", StringComparison.Ordinal),
+                    "a real Windows collision directs the user to a new filename");
+                NotContains(failure.StatusText, competingOutput, "real collision guidance omits the local path");
+                Console.WriteLine("PASS real Windows diagnostics collision asks for another filename without exposing the path.");
+            }
+        }
+
+        var alternateOutput = Path.Combine(root, "alternate-diagnostics.zip");
+        DiagnosticSupportBundle.Create(alternateOutput, context with { Operation = loser }, new DiagnosticHistory(), secret);
+        using var alternate = ZipFile.OpenRead(alternateOutput);
+        using var alternateState = JsonDocument.Parse(Read(alternate, "state.json"));
+        Equal(loser, alternateState.RootElement.GetProperty("operation").GetString(), "retry with a new filename saves the second bundle");
+        True(File.ReadAllBytes(competingOutput).SequenceEqual(winningBytes), "second export never changes the first bundle");
+    }
+
     // Model an invalid directory at the save path, not a collision with the ZIP name.
     var blockedParent = Path.Combine(root, "blocked-parent-fixture");
     var blockedOutput = Path.Combine(blockedParent, "failed-bundle-fixture.zip");
