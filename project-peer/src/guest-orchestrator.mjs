@@ -29,14 +29,6 @@ const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 const FRIENDLY_ERRORS = Object.freeze({
-  active_teamforge_package_missing: [
-    "The received revision is missing the TeamForge package.",
-    "Ask the Host to include TeamForge and publish a new revision. Keep any previously verified Project.",
-  ],
-  active_teamforge_package_incompatible: [
-    "The received revision uses an incompatible TeamForge package.",
-    "Ask the Host to publish a revision with the TeamForge package matching this Launcher.",
-  ],
   active_teamforge_package_invalid: [
     "The received revision has damaged TeamForge package metadata.",
     "Ask the Host to repair the TeamForge package and publish a new revision.",
@@ -569,6 +561,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       trustPending: null,
       projectUpdatePending: null,
       reviewProjectUpdate,
+      initialDiagnosticsPublished: false,
       state: "starting",
     };
     this.active = active;
@@ -635,6 +628,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         unityVersion: priorCurrent?.unityVersion ?? "",
         previousVerifiedActiveAvailable: Boolean(priorCurrent),
       });
+      active.initialDiagnosticsPublished = true;
       this.#event(active, { event: "state", state: "ImportingInvite" });
       // Event listeners run synchronously and may accept pause/cancel here.
       // Do not begin a persistent import after that interruption.
@@ -694,6 +688,19 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           await this.#awaitResume(active);
         }
       }
+    } catch (error) {
+      // The control acknowledgement is not terminal. Early cancellation
+      // must leave unpublished local metadata alone; after the initial
+      // snapshot, only the active receive's terminal result updates it.
+      if (this.active === active && active.initialDiagnosticsPublished && active.cancelled &&
+          error?.code === "guest_cancelled") {
+        this.lastDiagnosticState = Object.freeze({
+          ...this.lastDiagnosticState,
+          operation: "guest_receive",
+          transferState: "Cancelled",
+        });
+      }
+      throw error;
     } finally {
       active.coordinator?.close?.();
       if (this.active === active) this.active = null;
