@@ -4,8 +4,8 @@ $tokens = $errors = $null
 $source = Join-Path $PSScriptRoot 'teamforge.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw "The TeamForge PowerShell entrypoint did not parse: $errors" }
-# Load only the two functions, not the developer command dispatcher.
-foreach ($name in @('Invoke-UnityEditModeTests', 'Assert-UnityEditModeResult')) {
+# Load only the fixture targets, not the developer command dispatcher.
+foreach ($name in @('Invoke-UnityEditModeTests', 'Assert-UnityEditModeResult', 'Resolve-UnityEditorPath')) {
     $function = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -34,7 +34,6 @@ $cases = @(
 # Simulate only the Editor process. The actual command must validate only
 # its own newly created XML and preserve other invocations' evidence.
 function Resolve-UnityProjectPath { return $Root }
-function Resolve-UnityEditorPath($Project) { return 'fixture-editor' }
 $fixtureExitCode = 0
 $writeFixtureResults = $true
 $overlapWithPassingEditor = $false
@@ -67,6 +66,46 @@ function Start-Process($FilePath, $ArgumentList, [switch]$PassThru, $WindowStyle
     return $process
 }
 try {
+    $oldProgramFiles = $env:ProgramFiles
+    $oldEditor = $env:UNITY_EDITOR
+    try {
+        $env:ProgramFiles = Join-Path $Root 'Program Files'
+        $settings = Join-Path $Root 'ProjectSettings'
+        $installed = Join-Path $env:ProgramFiles 'Unity\Hub\Editor\6000.3.28f1\Editor\Unity.exe'
+        New-Item -ItemType Directory -Force -Path $settings, (Split-Path -Parent $installed) | Out-Null
+        Set-Content -LiteralPath (Join-Path $settings 'ProjectVersion.txt') -Value 'm_EditorVersion: 6000.3.28f1'
+        Set-Content -LiteralPath $installed -Value 'fixture installed editor (not run)'
+        $literal = Join-Path $Root 'Unity [preview].exe'
+        Set-Content -LiteralPath $literal -Value 'fixture override (not run)'
+
+        $UnityEditorPath = ''
+        $env:UNITY_EDITOR = $null
+        if ((Resolve-UnityEditorPath $Root) -cne $installed) { throw 'Unset override must use the installed Editor' }
+        $env:UNITY_EDITOR = $literal
+        if ((Resolve-UnityEditorPath $Root) -cne $literal) { throw 'Environment override must select the literal file' }
+        $env:UNITY_EDITOR = Join-Path $Root 'missing.exe'
+        $UnityEditorPath = $literal
+        if ((Resolve-UnityEditorPath $Root) -cne $literal) { throw 'Explicit argument must take precedence over the environment' }
+
+        foreach ($overrideSource in @('argument', 'environment')) {
+            foreach ($invalid in @((Join-Path $Root 'missing.exe'), $settings, (Join-Path $Root 'Unity*.exe'))) {
+                $UnityEditorPath = ''
+                $env:UNITY_EDITOR = $installed
+                if ($overrideSource -eq 'argument') { $UnityEditorPath = $invalid } else { $env:UNITY_EDITOR = $invalid }
+                $failure = $null
+                try { Resolve-UnityEditorPath $Root | Out-Null } catch { $failure = $_.Exception.Message }
+                if ($failure -notlike '*override is not an existing file*') {
+                    throw "Invalid $overrideSource override must fail before discovery: $invalid ($failure)"
+                }
+            }
+        }
+        Write-Host 'PASS literal Unity Editor overrides and automatic Hub discovery'
+    } finally {
+        $env:UNITY_EDITOR = $oldEditor
+        $env:ProgramFiles = $oldProgramFiles
+    }
+
+    function Resolve-UnityEditorPath($Project) { return 'fixture-editor' }
     foreach ($case in $cases) {
         Set-Content -LiteralPath $fixture -Value $case.Xml -Encoding UTF8
         $failure = $null

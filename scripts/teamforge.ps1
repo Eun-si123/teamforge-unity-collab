@@ -75,12 +75,17 @@ function Resolve-UnityProjectPath {
 }
 
 function Resolve-UnityEditorPath([string]$ProjectPath) {
-    if (-not [string]::IsNullOrWhiteSpace($UnityEditorPath)) {
-        if (-not (Test-Path $UnityEditorPath)) { throw "Unity Editor not found: $UnityEditorPath" }
-        return (Resolve-Path $UnityEditorPath).Path
+    $editorOverride = if (-not [string]::IsNullOrWhiteSpace($UnityEditorPath)) {
+        $UnityEditorPath
+    } else {
+        $env:UNITY_EDITOR
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:UNITY_EDITOR) -and (Test-Path $env:UNITY_EDITOR)) {
-        return (Resolve-Path $env:UNITY_EDITOR).Path
+    if (-not [string]::IsNullOrWhiteSpace($editorOverride)) {
+        $editorFile = Get-Item -LiteralPath $editorOverride -ErrorAction SilentlyContinue
+        if ($editorFile -isnot [System.IO.FileInfo]) {
+            throw "Unity Editor override is not an existing file: $editorOverride"
+        }
+        return $editorFile.FullName
     }
 
     $versionFile = Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt'
