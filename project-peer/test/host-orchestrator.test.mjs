@@ -641,6 +641,46 @@ test("Host requests a fresh review when the saved source changes during capture 
   }
 });
 
+test("a failed replacement Host review retires the previous approval", async () => {
+  const root = await temporaryRoot("teamforge-host-replacement-review-");
+  let starts = 0;
+  const orchestrator = new TeamForgeHostOrchestrator({
+    workspaceRoot,
+    lifecycleManager: { async ensureCoordinator() { starts++; throw new Error("unexpected Coordinator start"); } },
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const original = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(original.state, "awaiting_publish_confirmation");
+    const replacement = await orchestrator.planHost({
+      launchSettingsPath: path.join(fixture.projectRoot, "missing-replacement.launch.json"),
+    });
+    assert.equal(replacement.state, "needs_action");
+
+    const retired = await orchestrator.commitHost({
+      planId: original.planId,
+      reviewFingerprint: original.reviewFingerprint,
+      confirmation: "PUBLISH",
+      // Stop before Coordinator even on the old implementation; this fixture
+      // tests only whether the previous review gets past the approval check.
+      preferredSeedPort: 0,
+    });
+    assert.equal(retired.state, "needs_action");
+    assert.equal(retired.failure.rawCode, "publish_cancelled");
+    assert.equal(starts, 0);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, original.planId);
+    assert.equal(retry.reviewFingerprint, original.reviewFingerprint);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {
   const root = await temporaryRoot("teamforge-wp3-rereview-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
