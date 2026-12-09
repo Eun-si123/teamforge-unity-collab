@@ -12,7 +12,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { loadLaunchSettings } from "./launch-settings.mjs";
-import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
+import { classifyUnityProjectVersion, parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
@@ -193,12 +193,15 @@ async function inspectWorkspaceLock(workspaceRoot) {
 }
 
 function nodeRuntimeCheck(nodeVersion = process.versions.node, nodePath = process.execPath) {
-  const parsed = String(nodeVersion).match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u);
-  const version = parsed ? parsed.slice(1, 4).map((item) => Number.parseInt(item, 10)) : [];
+  const label = String(nodeVersion);
+  // Match the workspace's stable release range. Build metadata does not
+  // change SemVer precedence, but a prerelease is not a supported Node LTS.
+  const parsed = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(label);
+  const version = parsed?.[0] === label ? parsed.slice(1, 4).map(Number) : [];
   const major = version[0];
   const minimum = PREFLIGHT_MINIMUM_NODE_VERSIONS[major];
-  let meetsFloor = Boolean(minimum);
-  for (let index = 0; minimum && index < minimum.length; index += 1) {
+  let meetsFloor = Boolean(minimum) && version.every(Number.isSafeInteger);
+  for (let index = 0; meetsFloor && index < minimum.length; index += 1) {
     if (version[index] === minimum[index]) continue;
     meetsFloor = version[index] > minimum[index];
     break;
@@ -207,7 +210,7 @@ function nodeRuntimeCheck(nodeVersion = process.versions.node, nodePath = proces
     return failureCheck(
       "runtime.node",
       "unsupported_node_version",
-      "TeamForge requires a security-patched Node.js LTS " +
+      "TeamForge requires a stable, security-patched Node.js LTS " +
         "(>=22.23.2 <23 or >=24.18.1 <25).",
       { version: nodeVersion, executable: path.resolve(nodePath) },
     );
@@ -384,7 +387,7 @@ async function inspectUnityProject(projectRoot) {
       { projectRoot: root, path: versionPath },
     );
   }
-  const version = source.match(/^m_EditorVersion:\s*([^\s]+)$/mu)?.[1];
+  const version = parseUnityProjectVersionMarker(source);
   const compatibility = classifyUnityProjectVersion(version);
   if (!compatibility) {
     return failureCheck(
@@ -441,6 +444,9 @@ async function nearestExistingDirectory(candidate) {
 }
 
 async function inspectManagedRoot(managedRoot) {
+  // A POSIX directory needs search permission as well as write permission
+  // to create an entry. Windows access() does not check an execute bit.
+  const directoryAccess = fsConstants.W_OK | (process.platform === "win32" ? 0 : fsConstants.X_OK);
   if (!managedRoot) {
     return check("managed_root", PREFLIGHT_CHECK_STATUS.notRequested, "No managed root was requested.");
   }
@@ -455,7 +461,7 @@ async function inspectManagedRoot(managedRoot) {
         { path: root },
       );
     }
-    await access(root, fsConstants.W_OK);
+    await access(root, directoryAccess);
     return check("managed_root", PREFLIGHT_CHECK_STATUS.pass, "Managed root is writable by the current process.", {
       path: root,
       state: "existing_writable",
@@ -480,7 +486,7 @@ async function inspectManagedRoot(managedRoot) {
     );
   }
   try {
-    await access(ancestor, fsConstants.W_OK);
+    await access(ancestor, directoryAccess);
     return check(
       "managed_root",
       PREFLIGHT_CHECK_STATUS.pass,

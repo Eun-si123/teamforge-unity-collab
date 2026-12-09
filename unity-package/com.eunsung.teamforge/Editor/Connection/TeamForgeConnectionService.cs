@@ -280,7 +280,13 @@ namespace EunSung.TeamForge
 
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
-            TeamForgeConnectionSettings.ClearTestLabGuestAuthenticationOverride();
+            // Disconnect is an explicit session end: retire both memory-only Guest paths,
+            // not only a Test Lab override, and leave the persisted manual code intact.
+            if (TeamForgeConnectionSettings.RetireTransientGuestCredentialsOnSessionStop())
+            {
+                TeamForgeDiagnostics.Info(
+                    "Disconnect retired the transient Guest access code issued for this session.");
+            }
             Settings.ResumeAfterAssemblyReload = false;
             _resumeAfterAssemblyReloadPending = false;
             Settings.SaveSettings();
@@ -890,6 +896,9 @@ namespace EunSung.TeamForge
             else
             {
                 _connectionDesired = false;
+                // A stop that will not be retried is a session end as well: the one-session
+                // Guest code must not stay usable for a later, differently motivated connect.
+                TeamForgeConnectionSettings.RetireTransientGuestCredentialsOnSessionStop();
                 SetState(TeamForgeConnectionState.Faulted);
             }
         }
@@ -1626,8 +1635,8 @@ namespace EunSung.TeamForge
         private static void BeforeAssemblyReload()
         {
             Settings.ResumeAfterAssemblyReload =
-                _connectionDesired && ResolvedProfile.Connection.AutoReconnect &&
-                !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride &&
+                TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(
+                    _connectionDesired, ResolvedProfile.Connection.AutoReconnect) &&
                 string.IsNullOrEmpty(_ownedHostControlAddress) &&
                 State != TeamForgeConnectionState.Disconnected &&
                 State != TeamForgeConnectionState.Faulted;
