@@ -18,9 +18,10 @@ AREAS = {
 PATHS = tuple(path for values in AREAS.values() for path in values)
 
 
-def git(root: Path, *args: str) -> str:
-    result = subprocess.run(["git", *args], cwd=root, text=True, capture_output=True, timeout=15, check=True)
-    return result.stdout.strip()
+def git(root: Path, *args: str, preserve_output: bool = False) -> str:
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=15, check=True)
+    output = os.fsdecode(result.stdout)
+    return output if preserve_output else output.strip()
 
 
 def report(root: Path) -> dict:
@@ -34,8 +35,11 @@ def report(root: Path) -> dict:
     status_commit, edited_at = match.groups()
     head = git(root, "rev-parse", "HEAD")
     git(root, "merge-base", "--is-ancestor", status_commit, head)
-    changed = git(root, "diff", "--name-only", status_commit, head, "--", *PATHS)
-    files = changed.splitlines() if changed else []
+    # NUL-delimited output preserves non-ASCII/whitespace paths. A move counts
+    # both changed paths so a cross-area move is not hidden from the old area.
+    changed = git(root, "diff", "--name-only", "-z", "--no-renames", status_commit, head, "--", *PATHS,
+                  preserve_output=True)
+    files = changed.removesuffix("\0").split("\0") if changed else []
     by_area = {
         area: sum(any(f == path or f.startswith(path) for path in paths) for f in files)
         for area, paths in AREAS.items()

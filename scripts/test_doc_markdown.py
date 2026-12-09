@@ -102,6 +102,27 @@ class SharedReadingDesign(unittest.TestCase):
                     self.assertIn('theme-toggle.js', markup)
                     self.assertIn('doc-diagrams.js', markup)
 
+    def test_only_docs_hub_opts_into_shared_locale_sections(self):
+        from pathlib import Path
+        from build_homepage_locales import load_registry
+        from render_doc_pages import build_page, PAGES, document_variants, localized_metadata, route_for
+        root = Path(__file__).resolve().parent.parent
+        registry = load_registry(root)
+        for page in PAGES:
+            route = route_for(page)
+            for locale in document_variants(registry, route):
+                with self.subTest(locale=locale["code"], route=route):
+                    if page["slug"] == "docs":
+                        metadata = localized_metadata(page, locale, route)
+                        source = (root / metadata["repo_source"]).read_text()
+                        result = build_page(page, source, {}, registry, locale)
+                        self.assertIn('data-locale-shared-sections="machine-resources more-resources"', result)
+                        for anchor in ("machine-resources", "more-resources"):
+                            self.assertEqual(result.count(f'id="{anchor}"'), 1)
+                    else:
+                        result = build_page(page, '# Example', {}, registry, locale)
+                        self.assertNotIn("data-locale-shared-sections", result)
+
     def test_base_styles_are_shared_but_homepage_visuals_are_scoped(self):
         from pathlib import Path
         root = Path(__file__).resolve().parent.parent
