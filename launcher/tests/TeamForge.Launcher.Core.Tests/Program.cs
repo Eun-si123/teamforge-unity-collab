@@ -64,6 +64,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Unity version probe bounds stdout and stderr bytes while the child is alive", VersionProbeTests.OutputBudgetAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
+    ("Launcher JSON readers keep nullable, collapsed and throwing contracts apart", JsonReadContractTests.ReaderContractsAsync),
+    ("Launcher frame parser resolves a repeated name to its last value before any reader", JsonReadContractTests.DuplicateNamePolicyAsync),
     ("WP5 diagnostics are bounded and secret safe", TestWp5DiagnosticRedactionAsync),
     ("WP5 Unity path budget is actionable", TestWp5PathBudgetAsync),
     ("WP5 existing verified Active opens without session bypass", TestWp5ExistingActiveAsync),
