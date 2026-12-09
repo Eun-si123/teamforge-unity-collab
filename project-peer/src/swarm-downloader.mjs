@@ -75,18 +75,30 @@ function summarizeAdvertisedInventory(uniqueChunks, peers) {
     // Validated Manifest bytes are a better indicator of potential transfer
     // exposure than chunk counts when chunks have very different sizes.
     totalUniqueBytes += chunk.size;
-    // Identical peer labels do not establish independent replicas.
-    const advertisers = new Set(known.filter(peer => peer.inventory.has(chunk.hash))
-      .map(peer => peer.id));
-    if (advertisers.size > 0) {
+    let advertisers = 0;
+    let firstId;
+    for (const peer of known) {
+      if (!peer.inventory.has(chunk.hash)) continue;
+      if (advertisers === 0) {
+        firstId = peer.id;
+        advertisers = 1;
+        continue;
+      }
+      // Match Set equality: identical labels, including NaN and signed
+      // zero, do not establish independent replicas.
+      if (peer.id !== firstId && !(Number.isNaN(peer.id) && Number.isNaN(firstId))) {
+        advertisers = 2;
+        break;
+      }
+    }
+    if (advertisers > 0) {
       advertisedChunks += 1;
       advertisedBytes += chunk.size;
     }
-    if (advertisers.size === 1) {
+    if (advertisers === 1) {
       singleAdvertiserChunks += 1;
       singleAdvertiserBytes += chunk.size;
-    }
-    if (advertisers.size > 1) {
+    } else if (advertisers === 2) {
       multipleAdvertiserChunks += 1;
       multipleAdvertiserBytes += chunk.size;
     }

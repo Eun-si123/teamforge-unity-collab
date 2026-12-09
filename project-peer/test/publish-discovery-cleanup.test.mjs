@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -106,6 +106,52 @@ test("Publish discovery closes on success, rejected base, review refusal and fai
     assert.equal(disconnected.timedOut, false);
     assert.equal(disconnected.code, 1);
     assert.ok(disconnected.stderr.trim());
+  } finally {
+    observer?.close();
+    await server.stop();
+    await cleanup(root);
+  }
+});
+
+test("Publish rejects a rounded fraction and accepts an exact exponent rate", { timeout: 25000 }, async () => {
+  const root = await temporaryRoot("teamforge-rate-publish-");
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger });
+  let observer;
+  try {
+    const endpoint = await server.start();
+    const source = path.join(root, "source");
+    const managed = path.join(root, "managed");
+    const descriptor = path.join(source, "ProjectSettings", "TeamForgeProject.json");
+    const projectId = "rate-publish";
+    const serverAddress = `http://127.0.0.1:${endpoint.port}`;
+    await createUnityProject(source);
+    observer = new CoordinatorClient({
+      projectId, sessionId: "editors", userId: "rate-observer", userName: "Rate Observer",
+      serverAddress, realtimePath: endpoint.wsPath,
+    });
+    assert.equal((await observer.connect()).baseline, null);
+    const args = ["--project-root", source, "--managed-root", managed, "--project-id", projectId,
+      "--session", "editors", "--server", serverAddress, "--realtime-path", endpoint.wsPath,
+      "--host", "127.0.0.1", "--port", "0", "--confirm-publish", "--once"];
+
+    const rejected = await runPublish([...args, "--max-bytes-per-second", "65536.000000000001"]);
+    assert.equal(rejected.timedOut, false);
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /^invalid_cli_option:/m);
+    await assert.rejects(stat(descriptor), { code: "ENOENT" });
+    assert.equal(observer.snapshot.baseline, null);
+
+    const [[published], succeeded] = await Promise.all([
+      once(observer, "project_baseline_changed", { signal: AbortSignal.timeout(7000) }),
+      runPublish([...args, "--max-bytes-per-second", "6.5536e4"]),
+    ]);
+    assert.equal(succeeded.timedOut, false);
+    assert.equal(succeeded.code, 0, succeeded.stderr);
+    assert.match(succeeded.stdout, /"published"\s*:\s*true/);
+    const saved = JSON.parse(await readFile(descriptor, "utf8"));
+    assert.equal(saved.baselineRevision, 1);
+    assert.equal(published.baseline.manifestHash, saved.manifestHash);
+    assert.equal(published.baseline.descriptorHash, saved.descriptorHash);
   } finally {
     observer?.close();
     await server.stop();

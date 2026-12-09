@@ -56,7 +56,7 @@ test("WP4 production Guest handoff is one-shot and applies TF1 only after exact 
   assert.match(source, /Environment\.SpecialFolder\.LocalApplicationData/u);
   assert.match(source, /"guest-core",\s*\n\s*"handoff"/u);
   assert.match(source, /MaximumAgeMilliseconds\s*=\s*15\s*\*\s*60\s*\*\s*1000/u);
-  assert.match(source, /HasExactJsonFields\(json, HandoffFields\)/u);
+  assert.match(source, /TeamForgeJsonFieldSet\.HasExactFields\(json, HandoffFields\)/u);
   assert.match(source, /descriptor\.baselineRevision\s*!=\s*handoff\.baselineRevision/u);
   assert.match(source, /descriptor\.manifestHash, handoff\.manifestHash/u);
   assert.match(source, /descriptor\.descriptorHash, handoff\.descriptorHash/u);

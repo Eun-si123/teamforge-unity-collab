@@ -21,6 +21,14 @@ import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
 export const DEFAULT_LAN_SEED_PORT = 5091;
 
+// Stop may only report Idle from verified child exit. A child that never
+// answers an authenticated stop would otherwise leave no reachable cleanup
+// path, because every retry waits on the same silent child while it still
+// holds its listener. The lifecycle manager proves ownership by fork, so this
+// is the same owned-only force fallback that already covers a failed startup;
+// an external or unproven listener is still never adopted, signalled or killed.
+const OWNED_STOP_OPTIONS = Object.freeze({ forceOwnedAfterTimeout: true });
+
 function normalizePreferredSeedPort(value) {
   if (value === undefined || value === null) return DEFAULT_LAN_SEED_PORT;
   if (!Number.isInteger(value) || value < 1 || value > 65_535) {
@@ -709,15 +717,26 @@ export class TeamForgeHostOrchestrator {
   // Stops every owned child, including failed-startup records the lifecycle
   // manager retained without a handle here. A handle is dropped only after its
   // stop is confirmed; one failure never prevents the remaining attempts.
-  async #stopOwnedChildren() {
+  //
+  // forceOwnedAfterTimeout is reserved for an explicit Stop: nothing is in a
+  // publication transition then, so a child that ignores the authenticated
+  // stop can be force stopped without abandoning a partial publish. The
+  // failure cleanup after commitHost stays graceful so its retry keeps the
+  // same evidence and deadline the caller already sees.
+  async #stopOwnedChildren({ forceOwnedAfterTimeout = false } = {}) {
+    const options = forceOwnedAfterTimeout ? OWNED_STOP_OPTIONS : undefined;
     const stopped = [];
     let incomplete = false;
+    const record = (result) => {
+      stopped.push(result);
+      // owned:false means the manager no longer holds this record at all.
+      if (!(result?.stopped === true || result?.owned === false)) incomplete = true;
+    };
     const attempt = async (stop) => {
       try {
         const result = await stop();
-        stopped.push(result);
-        // owned:false means the manager no longer holds this record at all.
-        if (result?.stopped === true || result?.owned === false) return true;
+        record(result);
+        return result?.stopped === true || result?.owned === false;
       } catch {
         // Aggregated below; never let one child's failure skip the others.
       }
@@ -725,31 +744,61 @@ export class TeamForgeHostOrchestrator {
       return false;
     };
     const rearm = this.rearmSeedHandle;
-    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle))) {
+    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle, options))) {
       if (this.rearmSeedHandle?.handleId === this.seedHandle.handleId) this.rearmSeedHandle = null;
       this.seedHandle = null;
     }
-    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm))) {
+    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm, options))) {
       this.rearmSeedHandle = null;
     }
     if (this.coordinatorHandle && !this.coordinatorHandle.owned) {
       this.coordinatorHandle = null;
-    } else if (this.coordinatorHandle && await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle))) {
+    } else if (this.coordinatorHandle &&
+        await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle, options))) {
       this.coordinatorHandle = null;
     }
     if (typeof this.lifecycle.stopAll === "function") {
       try {
-        for (const result of await this.lifecycle.stopAll()) {
-          stopped.push(result);
-          if (result?.stopped !== true) incomplete = true;
-        }
+        // A record the handle pass already released is gone from the manager;
+        // only a child that stayed owned after its own attempt is retried here.
+        for (const result of await this.lifecycle.stopAll(options)) record(result);
       } catch {
         incomplete = true;
       }
     }
     const records = this.lifecycle.records instanceof Map ? [...this.lifecycle.records.values()] : [];
-    if (records.some((record) => record.owned)) incomplete = true;
+    if (records.some((entry) => entry.owned)) incomplete = true;
     return { stopped, complete: !incomplete };
+  }
+
+  // Bridge shutdown only: this process is leaving, so no later Stop can reach
+  // these records. Releasing our own IPC channel lets a still-owned child run
+  // its parent-disconnect cleanup instead of staying alive attached to a dead
+  // parent. This sends no signal, adopts no listener and drops no ownership;
+  // only the children this manager forked are released.
+  releaseUnconfirmedChildren() {
+    const records = this.lifecycle.records instanceof Map
+      ? [...this.lifecycle.records.values()]
+      : [];
+    let released = 0;
+    for (const entry of records) {
+      if (!entry?.owned || !entry.child) continue;
+      try {
+        if (entry.child.connected) {
+          entry.child.disconnect();
+          released += 1;
+        }
+        // The drained child pipes also hold the event loop open; releasing
+        // them is what lets this process finish exiting.
+        for (const stream of [entry.child.stdout, entry.child.stderr]) {
+          try { stream?.destroy(); } catch { /* already closed */ }
+        }
+        entry.child.unref?.();
+      } catch {
+        // A child that already lost IPC has nothing left to release.
+      }
+    }
+    return Object.freeze({ released });
   }
 
   async health() {
@@ -824,7 +873,7 @@ export class TeamForgeHostOrchestrator {
     try {
       this.ready = null;
       this.healthContext = null;
-      const { stopped, complete } = await this.#stopOwnedChildren();
+      const { stopped, complete } = await this.#stopOwnedChildren({ forceOwnedAfterTimeout: true });
       if (!complete) {
         throw new TeamForgePeerError(
           "host_stop_incomplete",
@@ -838,6 +887,10 @@ export class TeamForgeHostOrchestrator {
         operation: "stop",
         state: "idle",
         stopped: Object.freeze(stopped),
+        // Idle always means a verified exit. This only says how it was reached:
+        // an owned child ignored the authenticated stop and the manager's
+        // owned-only fallback ended it, which is worth showing and diagnosing.
+        ...(stopped.some((entry) => entry?.forced === true) ? { forcedCleanup: true } : {}),
       });
     } catch (error) {
       return failureResult(operationId, "stop", error);
