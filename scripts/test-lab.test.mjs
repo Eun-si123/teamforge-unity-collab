@@ -121,6 +121,67 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
   }
 }
 
+test("a Test Lab step log write failure stops the batch and leaves an honest summary", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    const open = fs.createWriteStream;
+    const writeSync = fs.writeSync;
+    fs.writeSync = (fd, message, ...options) => {
+      if (fd === 2 && String(message).includes("could not write step evidence"))
+        throw Object.assign(new Error("secondary synthetic write error"), {code:"ENOSPC"});
+      return writeSync(fd, message, ...options);
+    };
+    fs.createWriteStream = function(file, ...options) {
+      if (!String(file).endsWith("first.log") && !String(file).endsWith("1-first.log"))
+        return open.call(this, file, ...options);
+      return new Writable({write(_data, _encoding, done) {
+        done(Object.assign(new Error("synthetic storage error"), {code:"ENOSPC"}));
+      }});
+    };
+  `;
+  const scenarios = {
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('owned mark'); setTimeout(()=>{},750)"]},
+    ]},
+    second: {description: "Independent command", steps: [
+      {id:"second", kind:"command", command:"node", args:["-e","console.log('should remain unrun')"]},
+    ]},
+  };
+  const result = executeFixture(scenarios, "run", ["first", "second", "--keep-going"], { preload });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].logWriteError, "ENOSPC");
+  assert.equal(result.summary.steps[0].logRetained, false);
+  assert.equal(result.summary.steps[0].logFile, null);
+  if (process.platform !== "win32") {
+    assert.equal(result.summary.steps[0].signal, "SIGKILL", "Owned child must be stopped rather than allowed to exit normally.");
+  }
+  assert.equal(result.summary.steps[1].status, "not-run");
+  assert.doesNotMatch(result.stderr, /Unhandled 'error'/u);
+});
+
+test("a Test Lab log error during final flush cannot turn exit zero into a pass", () => {
+  const preload = `
+    import fs from "node:fs";
+    import { Writable } from "node:stream";
+    fs.createWriteStream = () => new Writable({
+      write(_data, _encoding, done) { done(); },
+      final(done) { done(Object.assign(new Error("synthetic flush error"), {code:"EIO"})); },
+    });
+  `;
+  const result = executeFixture({
+    first: {description: "Owned writer", steps: [
+      {id:"first", kind:"command", command:"node", args:["-e","console.log('completed work')"]},
+    ]},
+  }, "run", "first", { preload, keepLogs:true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary?.status, "failed");
+  assert.equal(result.summary.steps[0].exitCode, 0);
+  assert.equal(result.summary.steps[0].logWriteError, "EIO");
+  assert.equal(result.summary.steps[0].logFile, null);
+});
+
 test("fixture subprocess timeout is not masked by a missing summary", () => {
   const preload = `
     import { mkdirSync } from 'node:fs';
@@ -955,3 +1016,46 @@ test("Test Lab rejects a batch containing an inherited physical-field requiremen
   assert.equal(report.testsExecuted, false);
   assert.ok(report.checks.some(({ id, status }) => id === "physical-field-setup" && status === "unverified"));
 });
+
+for (const [channel, childExit] of [["stdout", 0], ["stderr", 7]]) {
+  test(`a closed ${channel} reader does not lose the Test Lab receipt`, { skip: process.platform === "win32" }, async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "teamforge-testlab-console-"));
+    let child;
+    let timer;
+    try {
+      mkdirSync(path.join(root, "scripts"));
+      for (const script of ["test-lab.mjs", "test-lab-environment.mjs", "test-lab-command.mjs"]) {
+        copyFileSync(new URL(`./${script}`, import.meta.url), path.join(root, "scripts", script));
+      }
+      copyFileSync(new URL("../release-contract.json", import.meta.url), path.join(root, "release-contract.json"));
+      const marker = "verified step output";
+      const step = { id: "run", kind: "command", command: process.execPath, timeoutMs: 2000,
+        args: ["-e", `process.${channel}.write(${JSON.stringify(marker)}, () => { process.exitCode = ${childExit}; });`] };
+      writeFileSync(path.join(root, "test-lab.json"), JSON.stringify({
+        schemaVersion: 1, scenarios: { probe: { description: "Closed pipe", steps: [step] } },
+      }));
+      child = spawn(process.execPath, ["scripts/test-lab.mjs", "run", "probe", "--keep-logs"], {
+        cwd: root, stdio: ["ignore", channel === "stdout" ? "pipe" : "ignore", channel === "stderr" ? "pipe" : "ignore"],
+      });
+      child[channel].destroy();
+      const outcome = await new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code, signal) => resolve({ code, signal }));
+        timer = setTimeout(() => reject(new Error("Test Lab did not finish after the output pipe closed")), 5000);
+      });
+      assert.deepEqual(outcome, { code: childExit === 0 ? 0 : 1, signal: null });
+      const runRoot = path.join(root, "test-results", "test-lab");
+      const [directory, ...extras] = readdirSync(runRoot);
+      assert.equal(extras.length, 0);
+      const evidence = path.join(runRoot, directory);
+      const summary = JSON.parse(readFileSync(path.join(evidence, "summary.json"), "utf8"));
+      assert.equal(summary.status, childExit === 0 ? "passed" : "failed");
+      assert.equal(summary.steps[0].exitCode, childExit);
+      assert.equal(readFileSync(path.join(evidence, summary.steps[0].logFile), "utf8"), marker);
+    } finally {
+      clearTimeout(timer);
+      if (child && child.exitCode === null && child.signalCode === null) child.kill();
+      removeFixtureRoot(root);
+    }
+  });
+}
