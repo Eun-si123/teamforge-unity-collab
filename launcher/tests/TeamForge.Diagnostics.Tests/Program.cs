@@ -183,6 +183,43 @@ try
         NotContains(presentation.DiagnosticCode, privateNativeDetail, "native save failure message in history code");
     }
 
+    // The aggregate archive bound can bisect a character even when no
+    // individual diagnostic entry was truncated. Derive the final row's
+    // padding from actual output so line endings are portable.
+    const int historyLimit = 64 * 1024;
+    const string emoji = "🧪";
+    const string fixtureSecret = "fixture-history-secret-value";
+    var edgeHistory = new DiagnosticHistory();
+    for (var index = 0; index < 31; index++)
+    {
+        var message = new string(index % 2 == 0 ? 'x' : 'y', 2000);
+        edgeHistory.Add("receive", "fixture_error", index == 0 ? $"password={fixtureSecret} {message}" : message);
+    }
+    var prefixOutput = Path.Combine(root, "history-prefix.zip");
+    DiagnosticSupportBundle.Create(prefixOutput, context, edgeHistory);
+    string prefix;
+    using (var prefixArchive = ZipFile.OpenRead(prefixOutput))
+        prefix = Read(prefixArchive, "history-redacted.txt");
+    var rowPrefixLength = edgeHistory.Entries[0].TimestampUtc.ToString("O").Length
+        + " | receive | fixture_error | ".Length;
+    var edgePadding = historyLimit - 1 - prefix.Length - rowPrefixLength;
+    True(edgePadding > 0 && edgePadding + 128 < 2048, "only the aggregate limit is exercised");
+    edgeHistory.Add("receive", "fixture_error", new string('x', edgePadding) + emoji + " end of row");
+    var edgeOutput = Path.Combine(root, "history-edge.zip");
+    DiagnosticSupportBundle.Create(edgeOutput, context, edgeHistory);
+    using (var edgeArchive = ZipFile.OpenRead(edgeOutput))
+    {
+        var boundedHistory = Read(edgeArchive, "history-redacted.txt");
+        Equal(historyLimit, boundedHistory.Length, "aggregate history backs off one UTF-16 unit before ellipsis");
+        True(boundedHistory.EndsWith("x…", StringComparison.Ordinal), "no partial character at the edge");
+        NotContains(boundedHistory, "�", "archive does not replace a partial character");
+        True(boundedHistory.Contains("password=[redacted]", StringComparison.Ordinal), "included row stays redacted");
+        NotContains(boundedHistory, fixtureSecret, "included row has no raw fixture secret");
+        True(edgeArchive.GetEntry("manifest.json") is not null && edgeArchive.Entries.Count == 4,
+            "all documented entries survive the history limit");
+    }
+    Console.WriteLine("PASS TeamForge diagnostics archive bounds aggregate history without splitting supplementary characters.");
+
     using var archive = ZipFile.OpenRead(output);
     var expectedEntries = new[] { "manifest.json", "state.json", "summary.txt", "history-redacted.txt" };
     foreach (var name in expectedEntries)
