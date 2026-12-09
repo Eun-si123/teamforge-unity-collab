@@ -17,7 +17,7 @@ import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
 } from "./orchestrator-contract.mjs";
-import { requireUnityPackageMetadata } from "./path-policy.mjs";
+import { validateUnityPackageMetadataShape } from "./path-policy.mjs";
 
 export const PREFLIGHT_MINIMUM_NODE_MAJOR = 22;
 export const PREFLIGHT_SUPPORTED_NODE_MAJORS = Object.freeze([22, 24]);
@@ -32,6 +32,8 @@ export const PREFLIGHT_CHECK_STATUS = Object.freeze({
 });
 
 const NPM_VERSION_PROBE_TIMEOUT_MS = 5_000;
+// Optional quick inspection budget, not a Project publication size limit.
+const PREFLIGHT_PACKAGE_SHAPE_BYTES = 256 * 1024;
 const DEPENDENCY_TARGETS = Object.freeze(["server", "project-peer"]);
 const REPAIR_ARGUMENTS = Object.freeze([
   "ci",
@@ -405,14 +407,21 @@ async function inspectUnityProject(projectRoot) {
 
 async function inspectUnityPackageMetadata(projectRoot) {
   try {
-    await requireUnityPackageMetadata(projectRoot);
-    return check("project.packages", PREFLIGHT_CHECK_STATUS.pass,
-      "Required Unity package metadata files are present.");
+    const verified = await validateUnityPackageMetadataShape(projectRoot, PREFLIGHT_PACKAGE_SHAPE_BYTES);
+    return verified
+      ? check("project.packages", PREFLIGHT_CHECK_STATUS.pass,
+        "Required Unity package metadata files contain valid JSON objects.")
+      : check("project.packages", PREFLIGHT_CHECK_STATUS.notRequested,
+        "Required Unity package metadata files are present; shape inspection of larger files is deferred to Host publication.",
+        { state: "shape_deferred" });
   } catch (error) {
     const code = error.code;
-    const expected = code === "required_packages_manifest_missing" || code === "required_packages_lock_missing";
-    return failureCheck("project.packages", expected ? code : "project_package_metadata_unavailable",
-      expected ? error.message : "Required Unity package metadata could not be inspected.");
+    const missing = code === "required_packages_manifest_missing" || code === "required_packages_lock_missing";
+    const invalid = code === "invalid_packages_manifest" ? "Packages/manifest.json"
+      : code === "invalid_packages_lock" ? "Packages/packages-lock.json" : null;
+    return failureCheck("project.packages", missing || invalid ? code : "project_package_metadata_unavailable",
+      missing ? error.message : invalid ? invalid + " must be a readable JSON object."
+        : "Required Unity package metadata could not be inspected.");
   }
 }
 

@@ -474,6 +474,54 @@ export async function requireUnityPackageMetadata(projectRoot) {
   return { packageManifest, packageLock };
 }
 
+// Preflight checks only the two existing local JSON documents. Large files
+// are left for publication, not rejected or reported as shape-verified.
+async function verifyBoundedPackageObject(filePath, label, code, maximumBytes) {
+  const before = await lstat(filePath, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink()) {
+    fail("source_changed", "Unity package metadata changed before preflight.");
+  }
+  if (before.size > BigInt(maximumBytes)) return false;
+  const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 :
+    ((constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
+  const handle = await open(filePath, flags);
+  try {
+    if (!sameSourceIdentity(before, await handle.stat({ bigint: true }))) {
+      fail("source_changed", "Unity package metadata changed before preflight.");
+    }
+    const bytes = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) fail("source_changed", "Unity package metadata changed during preflight.");
+      offset += bytesRead;
+    }
+    if (!sameSourceIdentity(before, await handle.stat({ bigint: true })) ||
+        !sameSourceIdentity(before, await lstat(filePath, { bigint: true }))) {
+      fail("source_changed", "Unity package metadata changed during preflight.");
+    }
+    let object;
+    try { object = JSON.parse(bytes.toString("utf8")); }
+    catch { fail(code, label + " is not valid JSON."); }
+    if (!object || typeof object !== "object" || Array.isArray(object)) {
+      fail(code, label + " must contain a JSON object.");
+    }
+    return true;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function validateUnityPackageMetadataShape(projectRoot, maximumBytes) {
+  const absoluteRoot = path.resolve(projectRoot);
+  const canonicalRoot = await realpath(absoluteRoot);
+  const { packageManifest, packageLock } = await requireUnityPackageMetadata(absoluteRoot);
+  await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
+  await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
+  const lockChecked = await verifyBoundedPackageObject(packageLock, "Packages/packages-lock.json", "invalid_packages_lock", maximumBytes);
+  const manifestChecked = await verifyBoundedPackageObject(packageManifest, "Packages/manifest.json", "invalid_packages_manifest", maximumBytes);
+  return lockChecked && manifestChecked;
+}
+
 async function scanProjectContent(projectRoot, expectedFiles = null) {
   const absoluteRoot = path.resolve(projectRoot);
   const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {

@@ -552,7 +552,7 @@ test("a stalled npm version probe reports an actionable check and continues pref
   assert.ok(result.checks.some(({ id }) => id === "port.127.0.0.1:5080"));
 });
 
-test("preflight CLI catches required Unity package metadata missing before Host publication", async (t) => {
+test("preflight CLI catches missing or malformed Unity package metadata before Host publication", async (t) => {
   const root = await createWorkspace();
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = path.join(root, "Incomplete Unity Project");
@@ -579,7 +579,7 @@ test("preflight CLI catches required Unity package metadata missing before Host 
     assert.ifError(execution.error);
     return { status: execution.status, result: JSON.parse(execution.stdout) };
   };
-  async function expectMissing(code) {
+  async function expectPackageFailure(code) {
     await assert.rejects(discoverProjectContent(project), { code });
     const { status, result } = invoke();
     assert.equal(status, 2, JSON.stringify(result.failures));
@@ -588,11 +588,35 @@ test("preflight CLI catches required Unity package metadata missing before Host 
     assert.equal(result.checks.find(({ id }) => id === "project.version").status, "pass");
     assert.equal(result.checks.find(({ id }) => id === "project.packages").failure.rawCode, code);
   }
-  await expectMissing("required_packages_manifest_missing");
+  await expectPackageFailure("required_packages_manifest_missing");
   await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
-  await expectMissing("required_packages_lock_missing");
+  await expectPackageFailure("required_packages_lock_missing");
+  await writeFile(path.join(project, "Packages", "packages-lock.json"), "[");
+  await expectPackageFailure("invalid_packages_lock");
   await writeJson(path.join(project, "Packages", "packages-lock.json"), { dependencies: {} });
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
   const { status, result } = invoke();
   assert.equal(status, 0, JSON.stringify(result.failures));
   assert.equal(result.checks.find(({ id }) => id === "project.packages").status, "pass");
+
+  // The quick-inspection boundary is inclusive and is not a publication limit.
+  const lockPath = path.join(project, "Packages", "packages-lock.json");
+  const makeLock = (size) => {
+    const empty = JSON.stringify({ dependencies: {}, padding: "" });
+    return JSON.stringify({ dependencies: {}, padding: "x".repeat(size - Buffer.byteLength(empty)) });
+  };
+  const limit = 256 * 1024;
+  await writeFile(lockPath, makeLock(limit));
+  assert.equal(invoke().result.checks.find(({ id }) => id === "project.packages").status, "pass");
+  await writeFile(lockPath, makeLock(limit + 1));
+  const large = invoke();
+  assert.equal(large.status, 0, JSON.stringify(large.result.failures));
+  const check = large.result.checks.find(({ id }) => id === "project.packages");
+  assert.equal(check.status, "not_requested");
+  assert.equal(check.state, "shape_deferred");
+  await discoverProjectContent(project);
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
 });
