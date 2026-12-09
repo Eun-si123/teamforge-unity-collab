@@ -168,6 +168,8 @@ Key files:
 - `src/path-policy.mjs` — content discovery, pinned full-file Owner-key JSON inspection and source identity snapshots
 - `src/manifest.mjs` — discovery-bound source hashing and manifest construction
 - `src/filesystem-safety.mjs` — canonical path / redirected-segment safety primitives
+- `src/exact-keys.mjs` — shared exact own-key-set predicate; each record's formats, error codes and durability stay with its own module
+- `src/cli-entry.mjs` — shared CLI entry seam that keeps importing a bridge module inert
 - `src/unity-version-policy.mjs` — shared source Publisher/preflight Unity-line admission; full version identity remains with existing transfer and launch checks
 - `src/path-resilience-contract.json` — shared Windows/Unity path-risk contract
 - `test/` — bootstrap/transfer/trust/recovery/path tests

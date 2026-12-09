@@ -83,15 +83,22 @@ function baselineChangedMessage(project, requestId, idempotent, timestamp) {
   };
 }
 
-function projectSyncReason(peer, baseline) {
+// The single definition of "the signed Baseline this connection announced is
+// not the published one". The advisory project_sync_required notice and
+// realtime write admission both read this, so an Editor's indicator and the
+// Server's refusal cannot disagree (#652). "" means exactly current. Seed
+// availability is deliberately not part of it: a peer that announced the
+// current Baseline stays admitted even when it cannot serve baseline bytes,
+// and its seedRank already reports that.
+function baselineMismatchReason(declared, baseline) {
   if (!baseline) return "baseline_unavailable";
-  if (peer.baselineRevision < baseline.baselineRevision) return "baseline_outdated";
-  if (peer.baselineRevision > baseline.baselineRevision) return "baseline_not_published";
-  if (!descriptorIsCompatible(peer)) return "incompatible_descriptor";
-  if (peer.manifestHash !== baseline.manifestHash || peer.descriptorHash !== baseline.descriptorHash) {
+  if (declared.baselineRevision < baseline.baselineRevision) return "baseline_outdated";
+  if (declared.baselineRevision > baseline.baselineRevision) return "baseline_not_published";
+  if (!descriptorIsCompatible(declared)) return "incompatible_descriptor";
+  if (declared.manifestHash !== baseline.manifestHash || declared.descriptorHash !== baseline.descriptorHash) {
     return "manifest_mismatch";
   }
-  return peer.seedRank === 99 ? "baseline_unavailable" : "";
+  return "";
 }
 
 function identityError(project, descriptor) {
@@ -142,16 +149,19 @@ export class ProjectCoordinatorCore {
   }
 
   // Realtime write admission for a connection that announced itself as a
-  // Project peer. An Editor told project_sync_required because its announced
-  // signed Baseline is older than (or differs from) the published one must not
-  // keep committing realtime edits against it (#652). Connections that never
-  // announced a peer (legacy standalone realtime) are unaffected.
+  // Project peer. A connection whose announced signed Baseline is not exactly
+  // the published one - an older revision, a newer unpublished revision, an
+  // incompatible descriptor, or a same-revision manifest/descriptor change -
+  // must not keep acquiring edit authority or committing realtime edits
+  // against it (#652). Seed ranking is deliberately not part of this: a peer
+  // that announced the current Baseline stays admitted even when it cannot
+  // serve baseline bytes. Connections that never announced a peer (legacy
+  // standalone realtime) are unaffected.
   realtimeWriteBlockReason(connection) {
     const peer = this.activeRecord(connection)?.record.peer;
+    if (!peer) return "";
     const baseline = this.projects.get(connection.projectId)?.baseline;
-    if (!peer || !baseline) return "";
-    const reason = projectSyncReason(peer, baseline);
-    return reason === "baseline_outdated" || reason === "manifest_mismatch" ? reason : "";
+    return baseline ? baselineMismatchReason(peer, baseline) : "";
   }
 
   dispatch(command) {
@@ -380,7 +390,7 @@ export class ProjectCoordinatorCore {
         if (member.connection.projectId !== projectId || !member.peer) continue;
         const effect = this.#syncRequiredEffect(
           member,
-          projectSyncReason(member.peer, project.baseline),
+          baselineMismatchReason(member.peer, project.baseline),
           "",
           timestamp,
         );
@@ -480,7 +490,7 @@ export class ProjectCoordinatorCore {
     ));
     const syncEffect = this.#syncRequiredEffect(
       active.record,
-      projectSyncReason(peer, project.baseline),
+      baselineMismatchReason(peer, project.baseline),
       message.requestId,
       timestamp,
     );
