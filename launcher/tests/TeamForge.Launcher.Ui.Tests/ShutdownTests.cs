@@ -28,6 +28,8 @@ internal static class ShutdownTests
         var retryInspectionCount = 0;
         var retryStartCount = 0;
         var retryMode = args[4] is "retry-keep" or "retry-retire";
+        var normalCancel = args[4] == "normal-cancel-ack-first";
+        string? normalCancelReceiveId = null;
         string? invalidTrustReceiveId = null;
         var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
@@ -101,6 +103,31 @@ internal static class ShutdownTests
                     id, @event = "error", code = "unexpected_retry_fixture_frame",
                     message = "The synthetic retry did not preserve the expected invite and credential policy.",
                 }));
+                continue;
+            }
+            if (normalCancel && type is ("inspect" or "start" or "cancel"))
+            {
+                var id = document.RootElement.GetProperty("id").GetString();
+                if (type == "inspect")
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete", result = new { includesRealtimeSession = true },
+                    }));
+                else if (type == "start") normalCancelReceiveId = id;
+                else
+                {
+                    if (normalCancelReceiveId is null) return 4;
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete", result = new { accepted = true, state = "Cancelling" },
+                    }));
+                    if (!release.WaitOne(TimeSpan.FromSeconds(15))) return 3;
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id = normalCancelReceiveId, @event = "error",
+                        error = new { code = "guest_cancelled", userMessage = "Public terminal body must not reach the UI" },
+                    }));
+                }
                 continue;
             }
             if (invalidTrustMode && type == "inspect")
@@ -922,8 +949,44 @@ internal static class ShutdownTests
         Require(GetField(fixture.Window, "_paused") is false, "Late pause ACK must not restore pause during cancellation.");
         Require(!((Button)fixture.Window.FindName("PauseButton")).IsEnabled,
             "An acknowledged cancellation cannot offer Resume while receiving retires.");
-        Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("cancelled", StringComparison.Ordinal),
-            "Cancellation feedback was lost to the old pause.");
+        Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("Cancellation acknowledged", StringComparison.Ordinal),
+            "Pending cancellation feedback was lost to the old pause.");
+    }
+
+    public static void OrdinaryCancelWaitsForTerminalResult(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-normal-cancel-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: "normal-cancel-ack-first");
+            var window = fixture.Window;
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(window, "_userPaths", paths);
+            SetField(window, "_stateStore", new LauncherStateStore(paths));
+            SetField(window, "_runtimeReady", true);
+            ((TextBox)window.FindName("InviteTextBox")).Text = "public synthetic ordinary cancellation";
+            ((TextBox)window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            var receive = (Task)Invoke(window, "ReceiveAsync")!;
+            var status = (TextBlock)window.FindName("StatusText");
+            WaitUntil(() => status.Text == "Receiving the approved project…", pump, "Receive did not start.");
+            var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
+            WaitUntil(() => cancel.IsCompleted, pump, "Cancel acknowledgement did not arrive.");
+            cancel.GetAwaiter().GetResult();
+            Require(!receive.IsCompleted && status.Text == "Cancellation acknowledged. Waiting for receive to stop…",
+                "An acknowledgement was shown as the terminal cancellation.");
+            Require(!((Button)window.FindName("ReceiveButton")).IsEnabled, "The previous receive still owns this operation.");
+
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted, pump, "Terminal cancellation did not settle.");
+            receive.GetAwaiter().GetResult();
+            Require(status.Text == "Receive cancelled. Verified progress is preserved for next time.",
+                "Confirmed cancellation was misreported as a generic receive failure.");
+            Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Collapsed,
+                "Expected cancellation should not show a failure panel.");
+            Require(((Button)window.FindName("ReceiveButton")).IsEnabled && PendingCount(fixture.Bridge) == 0,
+                "Terminal cancellation must release ownership and permit another receive.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
     public static void QueuedReceiveProgress(Action pump)

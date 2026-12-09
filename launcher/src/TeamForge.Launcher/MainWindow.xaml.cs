@@ -524,7 +524,13 @@ public partial class MainWindow : Window
                 SetReceiving(false);
                 // Cancellation already retired the transient secret; never
                 // present untrusted runtime details without its redaction key.
-                if (wasCancelling)
+                if (wasCancelling && exception.Code == "guest_cancelled")
+                {
+                    ClearFailure();
+                    _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
+                    StatusText.Text = "Receive cancelled. Verified progress is preserved for next time.";
+                }
+                else if (wasCancelling)
                     ShowFailure("Receive stopped during cancellation. Verify project state before retrying.",
                         "receive_interrupted", "The runtime receive ended while cancellation was pending.");
                 else ShowBridgeFailure(exception);
@@ -666,7 +672,15 @@ public partial class MainWindow : Window
                 StatusText.Text = "Project activation is already committing. Cancellation was not accepted; completing the verified receive…";
                 return;
             }
-            if (cancel) StatusText.Text = "Receive cancelled. Verified progress is preserved for a later resume.";
+            if (cancel)
+            {
+                if (acknowledgement.ValueKind == JsonValueKind.Object &&
+                    acknowledgement.TryGetProperty("accepted", out var cancelAccepted) &&
+                    cancelAccepted.ValueKind == JsonValueKind.True)
+                    StatusText.Text = "Cancellation acknowledged. Waiting for receive to stop…";
+                else ShowFailure("TeamForge could not confirm cancellation safely.",
+                    "receive_control_failed", "The runtime did not confirm the cancellation request.");
+            }
             else
             {
                 // A runtime event may precede its ACK; apply the requested state.
