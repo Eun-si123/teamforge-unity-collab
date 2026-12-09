@@ -1,11 +1,7 @@
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { fail, TeamForgePeerError } from "./errors.mjs";
-
-function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
+import { sha256 } from "./hash.mjs";
 
 function sortedPreview(values) {
   return Object.freeze([...values].sort().slice(0, 20));
