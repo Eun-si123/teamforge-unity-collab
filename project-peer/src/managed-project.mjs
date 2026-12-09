@@ -20,6 +20,7 @@ import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
@@ -333,8 +334,7 @@ export class ManagedProjectStore {
       }
       throw error;
     }
-    if (!pointer || typeof pointer !== "object" || Array.isArray(pointer) ||
-        JSON.stringify(Object.keys(pointer).sort()) !== JSON.stringify([...CURRENT_POINTER_KEYS].sort()) ||
+    if (!hasExactOwnKeys(pointer, CURRENT_POINTER_KEYS) ||
         pointer.schemaVersion !== 1 || pointer.projectUuid !== this.projectUuid ||
         !Number.isSafeInteger(pointer.baselineRevision) || pointer.baselineRevision < 1 ||
         !SHA256_PATTERN.test(pointer.manifestHash ?? "") ||

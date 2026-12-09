@@ -746,6 +746,7 @@ export class ProjectPeerEngine {
       baselineRevision,
       ...(chunkSize === undefined ? {} : { chunkSize }),
       store,
+      checkPublicationBudget: true,
     });
     const descriptor = createDescriptor({
       projectId: project.projectId,
