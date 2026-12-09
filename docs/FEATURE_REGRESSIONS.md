@@ -29,7 +29,9 @@ agent_regression_evidence.py runner selects impacted, checked-in Node regression
 files and runs them with the existing locked project dependencies inside the
 read-only GitHub PR workflow. It writes an exit-code-, SHA- and log-hash-bearing
 receipt for the actual checked-out commit, fails the PR check if a selected
-test fails or times out, and keeps manual/Unity/physical evidence NOT RUN.
+file fails, times out, or runs no passing test cases, and keeps
+manual/Unity/physical evidence NOT RUN. An exit code of zero alone does not
+count: skipped/TODO cases and Node's file wrapper are not test passes.
 It does not claim to test unmapped features. For local reproduction use:
 python3 scripts/agent_regression_evidence.py run --base BASE_SHA --head HEAD_SHA.
 

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { environmentRequirements, inspectEnvironment } from "./test-lab-environment.mjs";
 import { resolveTestLabCommand } from "./test-lab-command.mjs";
@@ -317,26 +318,39 @@ function printStepName(step) {
 
 async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.log`) {
   const startedAt = new Date();
+  // Keep UTC evidence timestamps, but measure elapsed time independently.
+  const startedElapsed = performance.now();
   const logPath = path.join(directory, logName);
   const writer = fs.createWriteStream(logPath, { encoding: "utf8", flags: "wx" });
   let writtenBytes = 0;
   let truncated = false;
+  let logWriteError = null;
+  let stopAfterLogError = () => {};
+  const logClosed = new Promise(resolve => writer.once("close", resolve));
+  const bestEffortStderr = message => {
+    try { fs.writeSync(2, message); } catch { /* Keep cleanup independent of a failing output sink. */ }
+  };
+  writer.once("error", (error) => {
+    logWriteError = typeof error?.code === "string" ? error.code : "EIO";
+    stopAfterLogError();
+    bestEffortStderr("\n[Test Lab could not write step evidence]\n");
+  });
 
   function record(chunk, target) {
-    if (truncated) return;
+    if (truncated || logWriteError) return;
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     const remaining = maxLogBytes - writtenBytes;
     const slice = buffer.subarray(0, Math.max(0, remaining));
     if (slice.length > 0) {
       writer.write(slice);
-      target.write(slice);
+      if (target.writable) target.write(slice);
       writtenBytes += slice.length;
     }
     if (slice.length < buffer.length) {
       truncated = true;
       const marker = "\n[TeamForge Test Lab: log truncated at 2 MiB]\n";
       writer.write(marker);
-      target.write(marker);
+      if (target.writable) target.write(marker);
     }
   }
 
@@ -363,7 +377,9 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
       if (onSigint) process.off("SIGINT", onSigint);
       if (onSigterm) process.off("SIGTERM", onSigterm);
       if (onSighup) process.off("SIGHUP", onSighup);
-      writer.end(() => resolve({ code, signal, spawnError, timedOut, interruptedSignal }));
+      if (!writer.destroyed) writer.end();
+      // Include errors reported during final flush; never mark a lost log as retained.
+      void logClosed.then(() => resolve({ code, signal, spawnError, timedOut, interruptedSignal, logWriteError }));
     };
     const recordSpawnError = (error) => {
       spawnError = error;
@@ -403,12 +419,19 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
       }, process.platform === "win32" ? windowsTimeoutCleanupGraceMs : timeoutCleanupGraceMs);
       if (process.platform === "win32") {
         stopWindowsCommandTree(child.pid, launchedAtMs, commandExitedAtMs, () => {
-          if (!settled) record(Buffer.from("\n[Test Lab Windows " + errorLabel + " cleanup could not be verified]\n"), process.stderr);
+          if (settled) return;
+          const warning = "\n[Test Lab Windows " + errorLabel + " cleanup could not be verified]\n";
+          if (logWriteError) bestEffortStderr(warning);
+          else record(Buffer.from(warning), process.stderr);
         });
       } else {
         try { process.kill(-child.pid, "SIGKILL"); }
         catch { try { child.kill("SIGKILL"); } catch {} }
       }
+    };
+    stopAfterLogError = () => {
+      clearTimeout(deadline);
+      beginCleanup("LOG_WRITE_ERROR", "log-write");
     };
     const interrupt = (signal) => {
       if (settled || interruptedSignal) return;
@@ -434,10 +457,22 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
   });
 
   const endedAt = new Date();
-  const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError && result.code === 0;
+  const durationMs = Math.round(performance.now() - startedElapsed);
+  const passed = !result.timedOut && !result.interruptedSignal && !result.spawnError &&
+    !result.logWriteError && result.code === 0;
+  let logCleanupError = null;
+  let retainedAfterCleanupFailure = false;
   if (passed && !keepLogs) {
-    fs.rmSync(logPath, { force: true });
+    try {
+      fs.rmSync(logPath, { force: true });
+    } catch (error) {
+      logCleanupError = typeof error?.code === "string" && /^E[A-Z0-9_]{1,31}$/u.test(error.code)
+        ? error.code : "UNKNOWN";
+      retainedAfterCleanupFailure = fs.existsSync(logPath);
+      bestEffortStderr(`Test Lab could not remove an optional passed log (${logCleanupError}). Check the evidence folder.\n`);
+    }
   }
+  const logRetained = !result.logWriteError && (!passed || keepLogs || retainedAfterCleanupFailure);
 
   return {
     id: step.id,
@@ -453,9 +488,11 @@ async function runCommandStep(step, directory, keepLogs, logName = `${step.id}.l
     interruptedSignal: result.interruptedSignal,
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
-    durationMs: endedAt.getTime() - startedAt.getTime(),
-    logRetained: !passed || keepLogs,
-    logFile: !passed || keepLogs ? path.basename(logPath) : null,
+    durationMs,
+    ...(result.logWriteError ? { logWriteError: result.logWriteError } : {}),
+    ...(logCleanupError ? { logCleanupError } : {}),
+    logRetained,
+    logFile: logRetained ? path.basename(logPath) : null,
     logTruncated: truncated,
   };
 }
@@ -527,6 +564,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
 
   const sourceBefore = observeSource();
   const startedAt = new Date();
+  const startedElapsed = performance.now();
   const results = [];
   let commandFailed = false;
   let stopBatch = false;
@@ -558,7 +596,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
         blockedSteps.add(step);
         // After timeout, interruption or an abnormal process exit, leave remaining checks unrun.
         stopBatch = !keepGoing || result.timedOut || Boolean(
-          result.interruptedSignal || result.signal || result.spawnError || result.exitCode === null
+          result.interruptedSignal || result.signal || result.spawnError || result.logWriteError || result.exitCode === null
         );
       }
       continue;
@@ -580,6 +618,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   }
 
   const endedAt = new Date();
+  const durationMs = Math.round(performance.now() - startedElapsed);
   const source = describeSource(sourceBefore, observeSource());
   const status = commandFailed ? "failed" : incomplete ? "incomplete" : "passed";
   const summary = {
@@ -591,7 +630,7 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
     status,
     startedAtUtc: startedAt.toISOString(),
     endedAtUtc: endedAt.toISOString(),
-    durationMs: endedAt.getTime() - startedAt.getTime(),
+    durationMs,
     keepLogs,
     policy: {
       automaticRetries: false,
@@ -619,6 +658,34 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   process.exitCode = status === "passed" ? 0 : status === "failed" ? 1 : 2;
 }
 
+function parseScenarioArguments(command, args) {
+  const scenarioIds = [];
+  const unityRoots = [];
+  const flags = new Set();
+  let editor;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("-")) {
+      scenarioIds.push(arg);
+    } else if (command === "doctor" && (arg === "--unity-root" || arg === "--editor")) {
+      const value = args[++index];
+      if (!value || value.startsWith("--")) fail(`${arg} requires a path.`);
+      if (arg === "--editor") {
+        if (editor !== undefined) fail("--editor may only be specified once.");
+        editor = value;
+      } else unityRoots.push(path.resolve(value));
+    } else if ((command === "doctor" && arg === "--json") ||
+               (command === "run" && (arg === "--keep-logs" || arg === "--keep-going"))) {
+      flags.add(arg);
+    } else {
+      fail(`Unknown Test Lab option for ${command}: ${arg}`);
+    }
+  }
+  if (scenarioIds.length === 0) fail(`${command} requires a scenario id.`);
+  return { scenarioIds, unityRoots, editor, flags };
+}
+
 function usage() {
   console.log("TeamForge Test Lab");
   console.log("");
@@ -628,6 +695,7 @@ function usage() {
   console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
   console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs] [--keep-going]");
   console.log("  node scripts/test-lab.mjs validate");
+  console.log("Options may appear before, between, or after scenario names.");
 }
 
 const config = loadConfig();
@@ -641,38 +709,22 @@ if (command === "validate") {
     console.log(`${id.padEnd(18)} ${scenario.description}`);
   }
 } else if (["plan", "doctor", "run"].includes(command)) {
-  const firstOption = arguments_.findIndex(arg => arg.startsWith("-"));
-  const scenarioIds = firstOption < 0 ? arguments_ : arguments_.slice(0, firstOption);
-  const options = firstOption < 0 ? [] : arguments_.slice(firstOption);
-  if (scenarioIds.length === 0) fail(`${command} requires a scenario id.`);
+  const { scenarioIds, unityRoots, editor, flags } = parseScenarioArguments(command, arguments_);
   const selection = selectScenarios(config, scenarioIds);
   const batch = selection.scenarioId === null;
   const requirements = selectedRequirements(config, selection.scenarioIds);
   const physical = requirements.includes("physical-field");
 
   if (command === "plan") {
-    if (options.length > 0) fail(`Unknown Test Lab plan option(s): ${options.join(", ")}`);
     printPlan(selection, physical);
   } else if (command === "doctor") {
-    const unityRoots = [];
-    let editor;
-    let json = false;
-    for (let index = 0; index < options.length; index += 1) {
-      const option = options[index];
-      if (option === "--json") { json = true; continue; }
-      if (option !== "--unity-root" && option !== "--editor") fail(`Unknown Test Lab doctor option: ${option}`);
-      const value = options[++index];
-      if (!value || value.startsWith("--")) fail(`${option} requires a path.`);
-      if (option === "--editor") editor = value;
-      else unityRoots.push(path.resolve(value));
-    }
     const report = inspectEnvironment({
       repoRoot, scenario: selection.scenarioId, steps: selection.steps, requirements,
       selections: batch ? selection.scenarioIds.map(id => ({ id, requirements: selectedRequirements(config, [id]) })) : undefined,
       unityRoots: unityRoots.length ? unityRoots : undefined, editor,
     });
     if (batch) report.scenarios = selection.scenarioIds;
-    if (json) console.log(JSON.stringify(report, null, 2));
+    if (flags.has("--json")) console.log(JSON.stringify(report, null, 2));
     else {
       const label = batch ? selection.scenarioIds.join(", ") : selection.scenarioId;
       console.log(`Test Lab preflight: ${report.status.toUpperCase()} (${label}; tests NOT RUN)`);
@@ -688,14 +740,17 @@ if (command === "validate") {
     }
     process.exitCode = report.status === "ready" ? 0 : 2;
   } else {
-    const unknown = options.filter(arg => !["--keep-logs", "--keep-going"].includes(arg));
-    if (unknown.length > 0) fail(`Unknown Test Lab option(s): ${unknown.join(", ")}`);
     if (batch && physical) {
       fail("Test Lab batch run cannot include physical-field scenarios. Plan the batch or run a field scenario separately.");
     }
-    const keepGoing = options.includes("--keep-going");
+    const keepGoing = flags.has("--keep-going");
     if (keepGoing && selection.scenarioIds.length < 2) fail("--keep-going requires two distinct Test Lab scenarios.");
-    await runScenario(selection, options.includes("--keep-logs"), keepGoing);
+    // Terminal output mirrors the step log. A closed pipe or failed redirect
+    // must not abandon an owned command or prevent the on-disk result.
+    for (const stream of [process.stdout, process.stderr]) {
+      stream.on("error", () => { /* Stream failure does not invalidate the evidence file. */ });
+    }
+    await runScenario(selection, flags.has("--keep-logs"), keepGoing);
   }
 } else {
   usage();

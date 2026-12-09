@@ -36,6 +36,36 @@ These commands are for source development and advanced diagnostics. Normal packa
 
 Exact supported Node/npm/dependency selections belong to [`../release-contract.json`](../release-contract.json).
 
+## Owner-key backup and verified recovery (source CLI)
+
+Back up the existing Owner key of a managed Project to a new file in private
+storage, outside the Unity Project and any shared folder:
+
+~~~text
+node project-peer/src/cli.mjs owner-key backup --managed-root MANAGED_ROOT --project-id PROJECT_ID --output PRIVATE_BACKUP_FILE
+~~~
+
+The backup contains the private signing key. Do not commit it, share it, or
+include it in diagnostics. Keep the existing managed Project state and
+approved signed metadata as well; the key file alone is not a Project backup.
+
+If the managed Owner key is missing, but the original Project and verified
+Owner identity remain available, use that matching backup on the next
+intended publication:
+
+~~~text
+node project-peer/src/cli.mjs publish --project-root SOURCE_PROJECT --project-id PROJECT_ID --session SESSION_ID --server COORDINATOR_URL --managed-root MANAGED_ROOT --owner-key PRIVATE_BACKUP_FILE
+~~~
+
+Use the original Project, managed root, session and Coordinator, and the same
+connection options as usual. Project Peer checks the backup against the
+existing trusted Owner fingerprint before restoring the key locally. It can
+restore the key before the normal publish confirmation; no new revision is
+published until you approve the review. Declining publication does not undo an
+already completed local key restore. This is not a restore-only command. Stop if the fingerprint does not
+match; do not generate a replacement key for an existing share. This does not
+rotate the Owner, replace Publisher keys, or recover a lost managed store.
+
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
 
 After Project Peer completes a signed Active revision, this local-only
@@ -362,6 +392,16 @@ node project-peer/src/cli.mjs sync --invite <signed-project-invite-file>
 ```
 
 Publishing remains an explicit action. Secrets/private keys/access codes should not be embedded into public Collaboration Invite/launch-setting data or logs.
+
+Publisher approval and revision review are separate decisions. Source
+`sync` with `--approve-publisher` approves the matching Publisher for that
+invocation; the flag does not select a particular Manifest or revision.
+In a non-interactive receive that requires approval, omitting the flag can
+leave the verified download in `AwaitingTrust` (exit code 3), without
+replacing the current Active Project. Reusing the Publisher flag in a script
+can activate a later verified revision from the same Publisher without a
+separate review of its changes. Use the Guest Launcher for an explicit review
+of the signed update before replacing an existing Active Project.
 
 ## Runtime-only package boundary
 

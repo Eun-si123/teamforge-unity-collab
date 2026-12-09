@@ -25,8 +25,12 @@ namespace EunSung.TeamForge
             public TeamForgeVector3Dto localPosition, localScale;
             public TeamForgeQuaternionDto localRotation;
         }
+        internal static string TransformRecoveryArchiveError { get; private set; } = string.Empty;
         private static void InitializeTransformRecovery()
-        { if (!_transformRecovery.Load(out var error)) TeamForgeDiagnostics.Warning(error); }
+        {
+            if (!_transformRecovery.Load(out var error)) TeamForgeDiagnostics.Warning(error);
+            TransformRecoveryArchiveError = error;
+        }
         internal static IReadOnlyList<TeamForgeTransformRecoveryRow> RecoveryRows() => _transformRecovery.Rows();
         internal static bool TryReparentRecoveryRevision(string sceneId, string objectId, out long revision)
         {
