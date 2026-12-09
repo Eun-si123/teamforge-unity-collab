@@ -355,6 +355,31 @@ try
         True(stateRoot.GetProperty("pathSummary").GetProperty("activePathLength").GetInt32() > 0, "path length retained without path value");
     }
 
+    // Both spellings of an IPv4 host should give the same operator guidance.
+    // These are literal strings in local disposable archives: nothing connects.
+    foreach (var (address, hostClass) in new[]
+    {
+        ("[::ffff:192.168.1.7]", "private-ip"),
+        ("[::ffff:127.0.0.1]", "loopback"),
+        ("[::ffff:198.51.100.8]", "public-ip"),
+        ("[fd12:3456::1234]", "private-ip"),
+        ("[::1]", "loopback"),
+    })
+    {
+        var endpointOutput = Path.Combine(root, $"endpoint-{Guid.NewGuid():N}.zip");
+        var mappedEndpoint = $"ws://{address}:5080";
+        DiagnosticSupportBundle.Create(endpointOutput, context with { Endpoint = mappedEndpoint }, new DiagnosticHistory());
+        using var endpointArchive = ZipFile.OpenRead(endpointOutput);
+        var endpointState = Read(endpointArchive, "state.json");
+        NotContains(endpointState, address, "endpoint literal stays redacted");
+        using var endpointDoc = JsonDocument.Parse(endpointState);
+        var endpointSummary = endpointDoc.RootElement.GetProperty("endpoint");
+        Equal(hostClass, endpointSummary.GetProperty("hostClass").GetString(), $"class of {address}");
+        Equal(5080, endpointSummary.GetProperty("port").GetInt32(), "explicit endpoint port");
+        Equal("ws", endpointSummary.GetProperty("scheme").GetString(), "WebSocket scheme");
+    }
+    Console.WriteLine("PASS TeamForge diagnostics endpoint classification preserves mapped IPv4 semantics.");
+
     Console.WriteLine("PASS TeamForge diagnostics support bundle is bounded, local-only by contract, and privacy-safe by default.");
 }
 finally
