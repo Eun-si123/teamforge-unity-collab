@@ -63,6 +63,7 @@ internal static class Program
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
             ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
+            ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
@@ -130,6 +131,7 @@ internal static class Program
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
+            ("failed automatic Editor probe preserves offline Active and offers manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsExistingActive(Pump)),
             ("existing Active recovery survives exact Editor selection without joining", () => UnityLaunchTests.ExistingRecoveryAfterEditorSelection(Pump)),
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
@@ -301,6 +303,29 @@ internal static class Program
             Require(host.Input.Password.Length == 8192, "Rejected replacement must preserve valid prior input.");
             RequireMasked(host.Input);
         }
+    }
+
+    private static void MainWindowDeclinedPublisherRecovery()
+    {
+        WithMainWindow(window =>
+        {
+            Invoke(window, "ShowFailure", "Publisher fingerprint approval was declined.",
+                "publisher_not_trusted", "Public synthetic declined approval.");
+            Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Visible,
+                "The recovery card itself must be visible.");
+            Require(((TextBlock)window.FindName("FailureTitleText")).Text == "Publisher approval declined",
+                "The recovery card should distinguish a declined Publisher from a generic failure.");
+            Require(((TextBlock)window.FindName("FailureMessageText")).Text.Contains("Confirm it with the Host before approving", StringComparison.Ordinal),
+                "Retry must keep the fingerprint comparison explicit.");
+            Require(((Button)window.FindName("RetryButton")).Visibility == Visibility.Visible,
+                "Retry should repeat the receive flow rather than trusting this Publisher.");
+            Require(((Button)window.FindName("PasteNewInviteButton")).Visibility == Visibility.Visible,
+                "A Guest must be able to replace an unexpected invite.");
+            Require(((Button)window.FindName("UseLatestProjectButton")).Visibility == Visibility.Collapsed,
+                "Declining a Publisher is not a Project update decision.");
+            Require(((Button)window.FindName("OpenExistingProjectButton")).Visibility == Visibility.Collapsed,
+                "Do not offer an existing project until independently verified.");
+        });
     }
 
     private static void DiagnosticsClipboardFailure()
