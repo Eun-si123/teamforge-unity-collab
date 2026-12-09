@@ -441,6 +441,9 @@ def build_page(
     toc = '<details class="doc-toc" open><summary>' + html.escape(toc_title) + '</summary><div>' + ''.join(
         f'<a href="#{anchor}">{label}</a>' for anchor, label in headings
     ) + '</div></details>' if headings else ''
+    shared_sections_attr = (
+        ' data-locale-shared-sections="machine-resources more-resources"' if page["slug"] == "docs" else ""
+    )
     notice = stale_notice(registry, locale, route, metadata)
 
     json_ld = json.dumps(
@@ -494,7 +497,7 @@ def build_page(
   <script type="module" src="{BASE_URL}doc-diagrams.js"></script>
 {locale_ui_script(locale)}
 </head>
-<body class="site-reading doc-{html.escape(page["slug"], quote=True)}">
+<body class="site-reading doc-{html.escape(page["slug"], quote=True)}"{shared_sections_attr}>
 <a class="skip-link" href="#main">{html.escape(str(ui.get("skipLabel") or "Skip to content"))}</a>
 <nav class="site-nav" aria-label="{html.escape(nav_label, quote=True)}"><div class="wrap nav-inner">
   <a class="brand" href="{BASE_URL + str(locale.get('path') or '')}">TeamForge</a><div class="nav-links">{nav_items(registry, locale)}
