@@ -177,6 +177,7 @@ Architecturally:
 ## State lifetime
 
 - Server Session Authority state is memory-resident by default. Optional M4 durable mode transactionally persists confirmed supported Hierarchy, Transform and Collider state and operation outcomes to local SQLite before acknowledgement.
+- A retained Collider Session ledger is never dropped implicitly. When its signed Project baseline or admitted Scene diverges, every operation and recovery is refused with the exact retained ledger identity, and only an explicit opt-in retirement that repeats that identity and content digest releases the ledger and its capacity slot after returning a bounded preservation receipt. Durable Sessions are refused because their SQLite checkpoint still pins the previous signed Project. This does not make baseline rotation atomic or supported by default: a different signed baseline stays refused while any ledger retains accepted work, and retired values are never merged into the new baseline. See [M5 Collider ledger retirement](work-state/M5_COLLIDER_LEDGER_RETIREMENT_2026-12-07.md).
 - Project Coordinator registries are currently memory-resident.
 - Unity Authority View is transient to the live connection.
 - Project Peer content/staging/immutable Active revisions provide the implemented durable Project-data path.

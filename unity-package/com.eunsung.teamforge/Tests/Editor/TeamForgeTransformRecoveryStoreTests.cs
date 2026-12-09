@@ -22,6 +22,32 @@ namespace EunSung.TeamForge.Tests
         public void TearDown() { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
 
         [Test]
+        public void MissingCheckpointIsEmptyButDirectoryAtCheckpointRequiresRepair()
+        {
+            var empty = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(empty.Load(out var error), Is.True, error);
+            Assert.That(empty.Rows(), Is.Empty);
+
+            Directory.CreateDirectory(recoveryPath);
+            var retained = Path.Combine(recoveryPath, "기존 기록.txt");
+            var retainedBytes = new byte[] { 0x00, 0x53, 0xC3, 0xA9, 0x0D, 0x0A, 0xFF };
+            File.WriteAllBytes(retained, retainedBytes);
+            var blocked = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(blocked.Load(out error), Is.False);
+            Assert.That(error, Does.Contain("could not be verified"));
+
+            var row = NewRow();
+            Assert.That(blocked.Put(row, out _), Is.False);
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Put must preserve the unrelated file.");
+            Assert.That(blocked.Remove(row.Key, out error), Is.False);
+            Assert.That(error, Does.Contain("requires repair or export"));
+            CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained), "Remove must preserve exact bytes too.");
+            Assert.That(blocked.Rows(), Is.Empty);
+            CollectionAssert.AreEquivalent(new[] { retained }, Directory.GetFiles(recoveryPath));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
+
+        [Test]
         public void ReloadPreservesDesiredPoseAndRequiresReviewOfRetiredRequest()
         {
             var row = NewRow();
@@ -52,7 +78,12 @@ namespace EunSung.TeamForge.Tests
             File.WriteAllText(recoveryPath, existing);
             var store = new TeamForgeTransformRecoveryStore(recoveryPath);
             Assert.That(store.Load(out _), Is.False);
-            Assert.That(store.Put(NewRow(), out _), Is.False);
+            var row = NewRow();
+            Assert.That(store.Put(row, out var putError), Is.False);
+            Assert.That(putError, Does.Contain("requires repair or export"));
+            Assert.That(store.Remove(row.Key, out var removeError), Is.False);
+            Assert.That(removeError, Is.EqualTo(putError));
+            Assert.That(store.Rows(), Is.Empty);
             Assert.That(File.ReadAllText(recoveryPath), Is.EqualTo(existing));
         }
 

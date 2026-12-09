@@ -1,5 +1,6 @@
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import { performance } from "node:perf_hooks";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { configFromEnv } from "./config.mjs";
@@ -239,6 +240,9 @@ export function createTeamForgeServer(options = {}) {
   // Explicitly application-only opt-in; no environment variable or
   // package default can silently expose the experimental read-only path.
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
+  // Releasing a retained Collider ledger is destructive authority state, so it
+  // is also application-only and off unless the operator opts in explicitly.
+  const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
   const enableComponentPropertySync = config.enableComponentPropertySync === true &&
     typeof config.componentProjectManagedRoot === "string" && config.componentProjectManagedRoot.trim() !== "";
   const enableComponentStructureSync = config.enableComponentStructureSync === true;
@@ -247,6 +251,8 @@ export function createTeamForgeServer(options = {}) {
   const enablePrimitiveTemplateSync = config.enablePrimitiveTemplateSync === true;
   if (enablePrimitiveTemplateSync && (!enableComponentPropertySync || !enableComponentStructureSync))
     throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
+  if (enableComponentLedgerRetirement && !enableComponentPropertySync)
+    throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -259,6 +265,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
+  delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
   // A snapshot budget wider than the wire message budget still runs, but the
@@ -291,7 +298,7 @@ export function createTeamForgeServer(options = {}) {
     prepare:(...args)=>componentCollaboration.prepareHierarchyTopology(...args),
     replay:(...args)=>componentCollaboration.replayHierarchyTopology(...args),
   };
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   let lockSweepTimer = null;
   let connectionSweepTimer = null;
   let stopping = false;
@@ -398,6 +405,23 @@ export function createTeamForgeServer(options = {}) {
     });
   }
 
+  // The one projection from a Component rejection to the wire (#751). Domain
+  // modules keep their own result shapes; only the socket envelope, its bounded
+  // identity echoes and the default repair directive are shared here. Consumers
+  // must pass the exact error/reason/repair they own: a domain directive such as
+  // "none" is preserved, and only a missing one becomes "resnapshot_required".
+  function componentRejectedMessage(state, message, {error, reason, repair, epoch, ledger, stale}) {
+    return {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
+      requestId:typeof message.requestId === "string" ? message.requestId : "",
+      operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
+      sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
+      epoch:epoch ?? "",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
+      error,reason,repair:repair ?? "resnapshot_required",
+      // Domain extras a Component module already reported (retained-ledger
+      // identity and stale view, #560) are passed through, never invented here.
+      ...(ledger ? {ledger} : {}),...(stale ? {stale} : {})};
+  }
+
   function admitRealtimeRequest(socket, state, message) {
     if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
         (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
@@ -410,13 +434,9 @@ export function createTeamForgeServer(options = {}) {
     if (!blocked) return true;
     const requestId = typeof message.requestId === "string" ? message.requestId : "";
     safeSend(socket, message.type.startsWith("component_")
-      ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
-        operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-        sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-        epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
-        error:"project_sync_required",
+      ? componentRejectedMessage(state, message, {error:"project_sync_required",
         reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
-        repair:"resnapshot_required"}
+        repair:"resnapshot_required"})
       : errorMessage("project_sync_required",
         `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
     return false;
@@ -664,7 +684,7 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
-    const now = Date.now();
+    const now = performance.now();
     for (const socket of clients) {
       const state = socket[CLIENT_STATE];
       if (!state) {
@@ -774,7 +794,7 @@ export function createTeamForgeServer(options = {}) {
         wsPath: config.wsPath,
         authenticationRequired: Boolean(config.authToken),
         lifecycleInstanceId: lifecycleInstanceId || null,
-        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1_000),
+        uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
         connections: clients.size,
         sessions: aggregateSessionCount(sessions, projectSessions),
         presenceMembers: countMembers(sessions),
@@ -825,7 +845,9 @@ export function createTeamForgeServer(options = {}) {
   });
 
   webSocketServer.on("connection", (socket) => {
-    const connectedAt = Date.now();
+    // Transport deadlines and message windows measure elapsed time. Protocol
+    // timestamps and authority leases keep using Unix time.
+    const connectedAt = performance.now();
     const state = {
       connectionId: randomUUID(),
       helloAccepted: false,
@@ -870,7 +892,7 @@ export function createTeamForgeServer(options = {}) {
         socket.close(1011,"durable_storage_unavailable");
         return;
       }
-      const now = Date.now();
+      const now = performance.now();
       if (now - state.rateWindowStartedAt >= 1_000) {
         state.rateWindowStartedAt = now;
         state.messagesInWindow = 0;
@@ -1003,7 +1025,7 @@ export function createTeamForgeServer(options = {}) {
         // Never send a frame larger than this client announced it can receive.
         socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
           clientReceiveBudget(message.maxReceivedMessageBytes));
-        state.lastPongAt = Date.now();
+        state.lastPongAt = performance.now();
         state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
         state.supportsPresence = wantsPresence;
         state.supportsTransformSync = wantsTransformSync;
@@ -1139,20 +1161,32 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
+      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report", "component_ledger_retire"].includes(message.type)) {
         const rejectComponent = result => {
           const live = authority.activeSession(state)?.session;
           const ledger = live && componentCollaboration?.ledgers.get(live);
-          safeSend(socket, {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
-            requestId:typeof message.requestId === "string" ? message.requestId : "",
-            operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-            sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-            epoch:ledger?.epoch ?? "",serverRevision:live?.revision ?? 0,
-            error:result.error,reason:result.reason,repair:result.repair ?? "resnapshot_required"});
+          safeSend(socket, componentRejectedMessage(state, message, {error:result.error,
+            reason:result.reason,repair:result.repair,epoch:ledger?.epoch ?? "",
+            ledger:result.ledger,stale:result.stale}));
         };
         if (!componentCollaboration || !state.supportsComponentPropertySync) {
           rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
           return;
+        }
+        if (message.type === "component_ledger_retire") {
+          // Retiring a retained ledger releases accepted work and reclaims a
+          // capacity slot. It stays off unless the operator opts in, and a
+          // durable Session is never released behind its SQLite checkpoint.
+          if (!enableComponentLedgerRetirement) {
+            rejectComponent({error:"component_ledger_retire_not_enabled",
+              reason:"Collider ledger retirement is not enabled on this Coordinator."});
+            return;
+          }
+          if (durable) {
+            rejectComponent({error:"component_ledger_retire_durable_session",
+              reason:"A durable Session retains its Collider ledger on disk; retire it only through its durable Project checkpoint transition."});
+            return;
+          }
         }
         const deliverComponent = result => {
           if (!isLiveRealtimeConnection(socket, state)) return;
@@ -1191,6 +1225,19 @@ export function createTeamForgeServer(options = {}) {
             }));
         } else inConnectionOrder(socket, state, message, () => {
           if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
+          if (message.type === "component_ledger_retire") {
+            const retired = componentCollaboration.retire(state,message,Date.now());
+            if (!retired.message) { rejectComponent(retired); return; }
+            // Every other Editor that still points at the released ledger must
+            // stop using it; the receipt names exactly what was released.
+            for (const id of retired.connectionIds) {
+              if (id === state.connectionId) continue;
+              const peer = clientsByConnectionId.get(id);
+              if (peer) safeSend(peer.socket, {...retired.message,requestId:""});
+            }
+            safeSend(socket, retired.message);
+            return;
+          }
           const result = message.type === "component_property_set"
             ? componentCollaboration.commit(state,message,Date.now())
             : message.type === "component_structure_set"
@@ -1363,7 +1410,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = Date.now();
+      state.lastPongAt = performance.now();
     });
 
     socket.on("close", () => {
