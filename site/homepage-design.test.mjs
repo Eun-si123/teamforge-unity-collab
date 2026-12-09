@@ -643,3 +643,36 @@ test('hero has balanced div tags and readable light quiet text', () => {
     assert.ok((luminance(bg)+.05)/(luminance(quiet)+.05)>=4.5,bg);
   }
 });
+
+test('a failed repaint does not hold back the next diagram or move keyboard focus', async () => {
+  const attempts=[];
+  let failFirst=true;
+  const mermaid={
+    initialize(config){this.theme=config.theme;},
+    async render(_id,source){
+      attempts.push([source,this.theme]);
+      if(failFirst && source==='First' && this.theme==='neutral') throw Error('fixture repaint failed');
+      return {svg:`<svg data-theme="${this.theme}"></svg>`};
+    }
+  };
+  const page=await loadDiagramPage({sources:['First','Second'],mermaid});
+  const [first,second]=page.results;
+  page.buttons[0].click();page.buttons[1].click();await tick();
+  first.focus();
+  const setTheme=async theme=>{
+    page.document.documentElement.dataset.theme=theme;page.fire();await tick();
+  };
+  await setTheme('light');
+  assert.equal(first.innerHTML,'<svg data-theme="dark"></svg>');
+  assert.equal(second.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(page.document.activeElement,first);
+  assert.ok(page.buttons.every(button=>!button.disabled && !('aria-busy' in button.attributes)));
+  await setTheme('light');
+  assert.deepEqual(attempts,[['First','dark'],['Second','dark'],['First','neutral'],['Second','neutral']]);
+  await setTheme('dark');
+  failFirst=false;
+  await setTheme('light');
+  assert.equal(first.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(second.innerHTML,'<svg data-theme="neutral"></svg>');
+  assert.equal(page.document.activeElement,first);
+});
