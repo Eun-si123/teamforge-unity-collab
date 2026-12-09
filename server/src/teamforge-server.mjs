@@ -576,7 +576,7 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
-    const now = Date.now();
+    const now = performance.now();
     for (const socket of clients) {
       const state = socket[CLIENT_STATE];
       if (!state) {
@@ -737,7 +737,9 @@ export function createTeamForgeServer(options = {}) {
   });
 
   webSocketServer.on("connection", (socket) => {
-    const connectedAt = Date.now();
+    // Transport deadlines and message windows measure elapsed time. Protocol
+    // timestamps and authority leases keep using Unix time.
+    const connectedAt = performance.now();
     const state = {
       connectionId: randomUUID(),
       helloAccepted: false,
@@ -778,7 +780,7 @@ export function createTeamForgeServer(options = {}) {
         socket.close(1011,"durable_storage_unavailable");
         return;
       }
-      const now = Date.now();
+      const now = performance.now();
       if (now - state.rateWindowStartedAt >= 1_000) {
         state.rateWindowStartedAt = now;
         state.messagesInWindow = 0;
@@ -899,7 +901,7 @@ export function createTeamForgeServer(options = {}) {
         }
 
         state.helloAccepted = true;
-        state.lastPongAt = Date.now();
+        state.lastPongAt = performance.now();
         state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
         state.supportsPresence = wantsPresence;
         state.supportsTransformSync = wantsTransformSync;
@@ -1253,7 +1255,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = Date.now();
+      state.lastPongAt = performance.now();
     });
 
     socket.on("close", () => {
