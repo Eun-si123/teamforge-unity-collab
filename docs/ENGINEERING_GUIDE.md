@@ -144,6 +144,7 @@ maps these rules to their current regressions, including
 - Fail-closed checks must not be weakened only to make a workflow succeed.
 - Credentials, access codes, tokens, private keys, and private machine-local data must not enter public logs, invites, artifacts, or diagnostics.
 - Untrusted network/project input must be bounded and validated before use.
+- The opt-in local pre-push hook may narrow a scan to the commits a push newly introduces, but only when it can prove that range. It must never exclude local-only refs, must widen to the pushed tip's full history when the range is unprovable, must state what it skipped, and must leave the independent full-history CI scan in place. See `.githooks/README.md`.
 
 ### Release identity
 
