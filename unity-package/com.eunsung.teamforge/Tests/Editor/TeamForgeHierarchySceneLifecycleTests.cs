@@ -220,6 +220,103 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void NativeCubeShareFailureNamesTheExactReasonAndPreservesTheObject()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                if (cube.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(cube, scenario.SecondRoot.scene);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "A Cube must never be published through the Transform-only wire.");
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("NOT shared"));
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Cube and Sphere"),
+                    "A normal Unity Cube that cannot be shared must name the shared Cube/Sphere capability instead of the generic Component notice.");
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Share Selected Local Primitive"),
+                    "The user needs the exact recovery command for the preserved object.");
+                Assert.That(cube.GetComponent<MeshRenderer>(), Is.Not.Null);
+                Assert.That(cube.GetComponent<BoxCollider>(), Is.Not.Null);
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+            }
+        }
+
+        [Test]
+        public void UnchangedNativeShareFailureIsNotRepeatedOnEveryScan()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                if (cube.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(cube, scenario.SecondRoot.scene);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("NOT shared"));
+
+                scenario.SetStatus("scan two");
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo("scan two"),
+                    "One unchanged native share failure must not be re-reported on every scan.");
+                Assert.That(scenario.SentOperations, Is.Empty);
+                Assert.That(cube, Is.Not.Null, "The local object must never be discarded by a report.");
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void RefusedNativeShareStaysBlockedAfterAFailedExplicitRetry(PrimitiveType primitiveType)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var shape = GameObject.CreatePrimitive(primitiveType);
+                if (shape.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(shape, scenario.SecondRoot.scene);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(shape, out var objectId), Is.True,
+                    "The ordinary capture must bind the session identity the retry reuses.");
+
+                scenario.NativeShares.Refuse(scenario.SecondSceneId, objectId, "authority_epoch_stale");
+                scenario.SetStatus("after refusal");
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("authority_epoch_stale"),
+                    "The Coordinator's refusal must reach the user with the preserved object.");
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "A refused share must not be resubmitted automatically under a new operation ID.");
+
+                scenario.SetStatus("quiet scan");
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo("quiet scan"),
+                    "The same refusal must not be reported again on the next scan.");
+
+                var previousSelection = Selection.objects;
+                try
+                {
+                    Selection.activeGameObject = shape;
+                    Assert.That(TeamForgeHierarchySyncService.ShareSelectedLocalPrimitive(out var error), Is.False);
+                    Assert.That(error, Does.Contain("Cube and Sphere"),
+                        "A retry must report the current capability precondition, not the old refusal.");
+                    Assert.That(scenario.NativeShares.TryGetRefusal(scenario.SecondSceneId, objectId, out var refusal), Is.True,
+                        "A failed retry did not queue a request and must not lift automatic retry suppression.");
+                    Assert.That(refusal, Is.EqualTo("authority_epoch_stale"));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(shape.GetComponent<Collider>(), Is.Not.Null);
+                }
+                finally
+                {
+                    Selection.objects = previousSelection;
+                }
+            }
+        }
+
         private static FieldInfo Field(Type type, string name)
         {
             return type.GetField(name, BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic)
@@ -255,6 +352,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     Field(hierarchy, "_wasConnected").SetValue(null, false);
                     Field(hierarchy, "_componentOnlyCreationWarningIssued").SetValue(null, false);
+                    NativeShares = (TeamForgeNativePrimitiveShareLedger)Field(hierarchy, "_nativePrimitiveShares").GetValue(null);
+                    NativeShares.Clear();
                     Field(typeof(TeamForgeTransformSyncService), "_wasConnected").SetValue(null, false);
                     Field(typeof(TeamForgeConnectionService), "<State>k__BackingField")
                         .SetValue(null, TeamForgeConnectionState.Disconnected);
@@ -311,6 +410,7 @@ namespace EunSung.TeamForge.Tests
             internal string FirstRootId { get; }
             internal string SecondRootId { get; }
             internal TeamForgeHierarchyRegistry Registry { get; }
+            internal TeamForgeNativePrimitiveShareLedger NativeShares { get; }
             internal List<HierarchyOperationMessage> SentOperations => _transport.Operations;
 
             private void SaveAndClear(object collection)
@@ -351,6 +451,9 @@ namespace EunSung.TeamForge.Tests
 
             internal void Update() => Invoke(typeof(TeamForgeHierarchySyncService), "Update");
 
+            internal void SetStatus(string status) =>
+                Field(typeof(TeamForgeHierarchySyncService), "_status").SetValue(null, status);
+
             public void Dispose()
             {
                 if (_disposed) return;
@@ -367,6 +470,7 @@ namespace EunSung.TeamForge.Tests
                 finally
                 {
                     foreach (var snapshot in _collections) snapshot.Restore();
+                    NativeShares.Clear();
                     _shared.Dispose();
                     Field(typeof(TeamForgeHierarchySyncService), "_status").SetValue(null, _oldStatus);
                     Field(typeof(TeamForgeHierarchySyncService), "_componentOnlyCreationWarningIssued").SetValue(null, _oldUnsupportedCreationNotice);
