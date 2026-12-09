@@ -53,5 +53,70 @@ namespace EunSung.TeamForge.Tests
                 setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
             }
         }
+
+        [TestCase(TeamForgeConnectionState.Connecting)]
+        [TestCase(TeamForgeConnectionState.Handshaking)]
+        [TestCase(TeamForgeConnectionState.Connected)]
+        [TestCase(TeamForgeConnectionState.Reconnecting)]
+        [TestCase(TeamForgeConnectionState.Disconnecting)]
+        public void DelayedEditsInBothWindowsKeepTheExistingTargetWhileConnectionOwnsIt(
+            TeamForgeConnectionState connectionState)
+        {
+            var originalState = TeamForgeConnectionService.State;
+            if (originalState != TeamForgeConnectionState.Disconnected ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setState = typeof(TeamForgeConnectionService)
+                .GetProperty(nameof(TeamForgeConnectionService.State)).GetSetMethod(true);
+            var home = new TextField { isDelayed = true, value = "current-home-session" };
+            var advanced = new TextField { isDelayed = true, value = "current-advanced-session" };
+            var savedHome = home.value;
+            var savedAdvanced = advanced.value;
+            var homeCommits = 0;
+            var advancedWrites = 0;
+            var advancedSaves = 0;
+
+            void DeliverPendingEdits(string value)
+            {
+                home.SetValueWithoutNotify(value);
+                advanced.SetValueWithoutNotify(value);
+                TeamForgeHomeWindow.ApplyDelayedConfigurationEdit(home, () => savedHome,
+                    next => { savedHome = next; homeCommits++; }, home.value);
+                TeamForgeWindow.ApplyConfigurationEdit(advanced, () => savedAdvanced,
+                    next => { savedAdvanced = next; advancedWrites++; },
+                    () => advancedSaves++, advanced.value);
+            }
+
+            try
+            {
+                // Only change lifecycle state. No real connection, automatic
+                // reconnect request, Host transition or settings write is involved.
+                setState.Invoke(null, new object[] { connectionState });
+                DeliverPendingEdits("stale-session");
+                Assert.That(savedHome, Is.EqualTo("current-home-session"));
+                Assert.That(savedAdvanced, Is.EqualTo("current-advanced-session"));
+                Assert.That(home.value, Is.EqualTo(savedHome));
+                Assert.That(advanced.value, Is.EqualTo(savedAdvanced));
+                Assert.That(homeCommits, Is.Zero);
+                Assert.That(advancedWrites, Is.Zero);
+                Assert.That(advancedSaves, Is.Zero);
+
+                setState.Invoke(null, new object[] { originalState });
+                DeliverPendingEdits("next-session");
+                Assert.That(savedHome, Is.EqualTo("next-session"));
+                Assert.That(savedAdvanced, Is.EqualTo("next-session"));
+                Assert.That(home.value, Is.EqualTo(savedHome));
+                Assert.That(advanced.value, Is.EqualTo(savedAdvanced));
+                Assert.That(homeCommits, Is.EqualTo(1));
+                Assert.That(advancedWrites, Is.EqualTo(1));
+                Assert.That(advancedSaves, Is.EqualTo(1));
+            }
+            finally
+            {
+                setState.Invoke(null, new object[] { originalState });
+            }
+        }
     }
 }

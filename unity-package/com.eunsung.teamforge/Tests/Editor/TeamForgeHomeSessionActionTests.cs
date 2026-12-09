@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using NUnit.Framework;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -193,6 +195,92 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 setHostState.Invoke(null, new object[] { originalState });
+            }
+        }
+
+        [Test]
+        public void HomeConfigurationIsLockedWhileAnUnconfirmedHostMayStillOwnLiveChildren()
+        {
+            foreach (TeamForgeConnectionState connection in Enum.GetValues(typeof(TeamForgeConnectionState)))
+            foreach (TeamForgeHostFlowState host in Enum.GetValues(typeof(TeamForgeHostFlowState)))
+            foreach (var desired in new[] { false, true })
+            foreach (var busy in new[] { false, true })
+            foreach (var mayOwnLiveChildren in new[] { false, true })
+            {
+                var expected = !desired && !busy && !mayOwnLiveChildren &&
+                    (connection == TeamForgeConnectionState.Disconnected || connection == TeamForgeConnectionState.Faulted) &&
+                    (host == TeamForgeHostFlowState.Idle || host == TeamForgeHostFlowState.NeedsAction);
+                Assert.That(
+                    TeamForgeHomeWindow.CanEditConnectionConfiguration(connection, desired, host, busy, mayOwnLiveChildren),
+                    Is.EqualTo(expected),
+                    $"{connection}/{host}/{desired}/{busy}/{mayOwnLiveChildren}");
+            }
+        }
+
+        [Test]
+        public void NeedsActionHostThatMayStillServeGuestsKeepsConnectionSettingsLocked()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var ownedChildren = typeof(TeamForgeHostFlow).GetField("_bridgeMayOwnChildren",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.That(ownedChildren, Is.Not.Null, "Host ownership tracking changed; review this regression fixture.");
+            var field = new TextField { isDelayed = true, value = "saved-host" };
+            var saved = field.value;
+            var commits = 0;
+            var applied = new List<string>();
+            void Commit(string value)
+            {
+                saved = value;
+                commits++;
+            }
+
+            try
+            {
+                // A Host that failed before owning children stays editable, so a broken
+                // start can still be repaired without a Stop round-trip.
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
+                Assert.That(TeamForgeHostFlow.MayOwnLiveHostChildren, Is.False);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(), Is.True);
+
+                // An unconfirmed stop or revoked health proof keeps the owned Seed alive
+                // while the Editor disconnects and reports NeedsAction.
+                ownedChildren.SetValue(null, true);
+                Assert.That(TeamForgeHostFlow.MayOwnLiveHostChildren, Is.True);
+                Assert.That(TeamForgeHostFlow.IsBusy, Is.False,
+                    "NeedsAction is not a transitional state; ownership alone must lock settings.");
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(), Is.False,
+                    "Editing host, routing or credential settings can invalidate the live Guest session.");
+
+                field.SetValueWithoutNotify("late-host");
+                TeamForgeHomeWindow.ApplyDelayedConfigurationEdit(field, () => saved, Commit, field.value);
+                Assert.That(field.value, Is.EqualTo("saved-host"));
+                Assert.That(commits, Is.Zero);
+
+                Assert.That(TeamForgeHomeWindow.TrySelectHostLanAddress(
+                    "http://127.0.0.1:6021", "192.168.10.25", applied.Add, out var selectionError), Is.False);
+                Assert.That(selectionError, Is.Empty);
+                Assert.That(TeamForgeHomeWindow.TryRegenerateHostAccessCode(false, null, applied.Add), Is.False);
+                Assert.That(TeamForgeHomeWindow.TryBeginHomeSessionAction(null, () => applied.Add("action")), Is.False);
+                Assert.That(applied, Is.Empty);
+
+                ownedChildren.SetValue(null, false);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(), Is.True,
+                    "Settings reopen once the ownership is released.");
+                field.SetValueWithoutNotify("next-host");
+                TeamForgeHomeWindow.ApplyDelayedConfigurationEdit(field, () => saved, Commit, field.value);
+                Assert.That(saved, Is.EqualTo("next-host"));
+                Assert.That(commits, Is.EqualTo(1));
+            }
+            finally
+            {
+                ownedChildren.SetValue(null, false);
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
             }
         }
     }

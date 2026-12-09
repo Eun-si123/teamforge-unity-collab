@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
   assessWindowsUnityActivePath,
@@ -57,4 +62,25 @@ test("transfer rate options reject blank values rather than silently disabling l
   assert.equal(transferRateOption({ "max-bytes-per-second": "0" }), 0);
   assert.equal(transferRateOption({ "max-bytes-per-second": " 65536 " }), 65536);
   assert.equal(transferRateOption({ "partial-seed-max-bytes-per-second": "65536" }, { sync: true }), 65536);
+});
+
+test("invalid upload rate options fail before the CLI initializes a managed root", (t) => {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "teamforge-rate-preflight-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  for (const [label, command, options, code] of [
+    ["publish", "publish", ["--max-bytes-per-second", "1"], "invalid_cli_option"],
+    ["seed", "seed", ["--max-bytes-per-second", " "], "invalid_cli_option"],
+    ["sync", "sync", ["--partial-seed-max-bytes-per-second", "65535"], "invalid_cli_option"],
+    ["alias-conflict", "sync", ["--max-bytes-per-second", "65536",
+      "--partial-seed-max-bytes-per-second", "131072"], "conflicting_cli_options"],
+  ]) {
+    const managedRoot = path.join(scratch, label);
+    const result = spawnSync(process.execPath, [cli, command, "--managed-root", managedRoot, ...options],
+      { cwd: scratch, encoding: "utf8", timeout: 5000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(`^${code}:`, "m"), label);
+    assert.equal(existsSync(managedRoot), false, `${label} wrote a managed peer identity`);
+  }
 });

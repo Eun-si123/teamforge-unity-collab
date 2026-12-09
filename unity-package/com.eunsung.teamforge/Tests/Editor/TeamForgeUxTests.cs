@@ -1000,6 +1000,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void AdvancedConfigurationEditCannotCommitWhileTheHostMayStillOwnLiveChildren()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("This fixture preserves any active collaboration.");
+
+            var setHostState = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var ownedChildren = typeof(TeamForgeHostFlow).GetField("_bridgeMayOwnChildren",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.That(ownedChildren, Is.Not.Null, "Host ownership tracking changed; review this regression fixture.");
+            var field = new TextField { isDelayed = true, value = "saved-address" };
+            var assigned = new System.Collections.Generic.List<string>();
+            var saves = 0;
+            try
+            {
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
+                ownedChildren.SetValue(null, true);
+                Assert.That(TeamForgeHomeWindow.CanEditConnectionConfiguration(), Is.False);
+
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => "saved-address", assigned.Add,
+                    () => saves++, "http://192.168.10.25:6021", true);
+                Assert.That(assigned, Is.Empty,
+                    "The Advanced window must not write endpoint settings while its Host may still serve Guests.");
+                Assert.That(saves, Is.Zero);
+                Assert.That(field.value, Is.EqualTo("saved-address"));
+
+                ownedChildren.SetValue(null, false);
+                TeamForgeWindow.ApplyConfigurationEdit(field, () => "saved-address", assigned.Add,
+                    () => saves++, "http://192.168.10.25:6021", true);
+                Assert.That(assigned, Is.EqualTo(new[] { "http://192.168.10.25:6021" }));
+                Assert.That(saves, Is.EqualTo(1));
+            }
+            finally
+            {
+                ownedChildren.SetValue(null, false);
+                setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting, "Host", true)]
         [TestCase(TeamForgeHostFlowState.Preflighting, "Guest", true)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation, "Host", true)]
@@ -1310,6 +1352,21 @@ namespace EunSung.TeamForge.Tests
             Assert.That(port.Title, Does.Contain("already using this port"));
             Assert.That(port.Message, Does.Contain("not terminated"));
             Assert.That(port.Message, Does.Not.Contain("kill").IgnoreCase);
+        }
+
+        [Test]
+        public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
+        {
+            var capacity = TeamForgeRecoveryUx.FromStableCode("project_registry_limit");
+            Assert.That(capacity.Code, Is.EqualTo("project_registry_limit"));
+            Assert.That(capacity.Title, Does.Contain("registry is full"));
+            Assert.That(capacity.Message, Does.Contain("did not register"));
+            Assert.That(capacity.Message, Does.Contain("administrator to review capacity before retrying"));
+            Assert.That(capacity.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+
+            var temporaryFailure = TeamForgeRecoveryUx.FromStableCode("seed_start_timeout");
+            Assert.That(temporaryFailure.Title, Is.EqualTo("TeamForge needs attention"));
+            Assert.That(temporaryFailure.Message, Does.Not.Contain("registry"));
         }
 
         [Test]
