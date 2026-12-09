@@ -17,7 +17,7 @@
   sync();
   desktop.addEventListener('change', sync);
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
     const panel = event.target.closest?.('.site-menu[open], .doc-toc[open], .locale-menu[open]');
     if (!panel || (desktop.matches && panel.classList.contains('site-menu'))) return;
     event.preventDefault();
