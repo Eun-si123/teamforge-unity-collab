@@ -876,6 +876,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(review, Is.Not.Null);
             CollectionAssert.AreEqual(new[] { "Assets/Added.unity" }, review.addedPreview);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"revision\":7", "\"revision\":8"), baseline), Is.Null);
+            var ambiguousReview = response.Replace("\"added\":1", "\"added\":1,\"added\":1");
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(ambiguousReview, baseline), Is.Null);
             var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
             Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
@@ -900,6 +902,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(previewState.ToString(), Is.EqualTo(expected));
         }
 
+        [TestCase("{\"state\":\"needs_action\",\"baseline\":null,\"failure\":{\"rawCode\":\"source_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\",\"rawCode\":\"host_preview_baseline_changed\"}}")]
+        [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"}} trailing")]
         [TestCase("{\"state\":\"needs_action\"}")]
         [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"},\"review\":{}}")]
         [TestCase("not-json")]

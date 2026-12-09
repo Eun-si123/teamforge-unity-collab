@@ -27,15 +27,6 @@ namespace EunSung.TeamForge
             internal TeamForgeRuntimeResolution Runtime;
         }
 
-        [Serializable]
-        private sealed class CheckpointReply
-        {
-            public string state;
-            public BaselinePart baseline;
-            public Review review;
-            public Failure failure;
-        }
-
         private static CheckpointContext _checkpointContext;
         private static CancellationTokenSource _checkpointPreviewCancellation;
         internal static TeamForgeCheckpointPreviewState CheckpointPreviewState { get; private set; }
@@ -207,16 +198,19 @@ namespace EunSung.TeamForge
         {
             previewState = TeamForgeCheckpointPreviewState.Failed;
             if (expected == null || string.IsNullOrWhiteSpace(json) || Encoding.UTF8.GetByteCount(json) > CheckpointReplyBytes) return null;
-            // FromJson may materialize missing nested serializable classes.
-            // Overwrite a fresh envelope so fields absent on the wire stay null.
-            var result = new CheckpointReply();
-            try { JsonUtility.FromJsonOverwrite(json, result); }
-            catch (ArgumentException) { return null; }
+            // Unity may allocate nested DTOs for absent fields. Determine which
+            // objects are actually on the wire before decoding any DTO.
+            if (!TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(json, CheckpointReplyBytes, out var fields) ||
+                !TeamForgeColliderPropertyWire.TryReadStringField(fields, "state", out var state)) return null;
+
             // Only the runtime's two actionable codes select local guidance.
             // Never display its message or trust a mixed success/failure reply.
-            if (result?.state == "needs_action" && result.baseline == null && result.review == null)
+            if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review"))
             {
-                previewState = result.failure?.rawCode switch
+                if (!fields.TryGetValue("failure", out var failureJson) ||
+                    !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(failureJson, CheckpointReplyBytes, out var failure) ||
+                    !TeamForgeColliderPropertyWire.TryReadStringField(failure, "rawCode", out var code)) return null;
+                previewState = code switch
                 {
                     "source_changed" => TeamForgeCheckpointPreviewState.SourceChanged,
                     "host_preview_baseline_changed" => TeamForgeCheckpointPreviewState.BaselineChanged,
@@ -224,9 +218,20 @@ namespace EunSung.TeamForge
                 };
                 return null;
             }
-            var baseline = result?.baseline;
-            var review = result?.review;
-            if (result?.state != "preview_ready" || result.failure != null || baseline == null || review == null ||
+            if (state != "preview_ready" || fields.ContainsKey("failure") ||
+                !fields.TryGetValue("baseline", out var baselineJson) ||
+                !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(baselineJson, CheckpointReplyBytes, out _) ||
+                !fields.TryGetValue("review", out var reviewJson) ||
+                !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(reviewJson, CheckpointReplyBytes, out _)) return null;
+            BaselinePart baseline;
+            Review review;
+            try
+            {
+                baseline = JsonUtility.FromJson<BaselinePart>(baselineJson);
+                review = JsonUtility.FromJson<Review>(reviewJson);
+            }
+            catch (ArgumentException) { return null; }
+            if (baseline == null || review == null ||
                 baseline.revision != expected.revision || baseline.projectUuid != expected.projectUuid ||
                 baseline.manifestHash != expected.manifestHash || baseline.descriptorHash != expected.descriptorHash ||
                 review.firstPublish || review.added < 0 || review.changed < 0 || review.deleted < 0 || review.unchanged < 0 ||
