@@ -7,7 +7,10 @@ import { WebSocket } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
-import { ProjectCoordinatorCore } from "../src/project-coordinator-core.mjs";
+import { ProjectCoordinatorCore, createProjectCoordinatorCore } from "../src/project-coordinator-core.mjs";
+import { createSessionAuthority, makeSessionKey } from "../src/session-authority.mjs";
+import { ComponentCollaboration } from "../src/component-collaboration.mjs";
+import { DEFAULTS } from "../src/config.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
@@ -35,6 +38,21 @@ const sceneBytes = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
   `--- !u!1 &11\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: 21}\n` +
   `--- !u!135 &21\nSphereCollider:\n${prefabFields}  m_GameObject: {fileID: 11}\n  m_IsTrigger: 0\n  m_Center: {x: 0, y: 0, z: 0}\n  m_Radius: 0.5\n`);
 const metaBytes = Buffer.from(`fileFormatVersion: 2\nguid: ${sceneId}\nDefaultImporter:\n  externalObjects: {}\n`);
+// A second signed Scene in the same Project proves that an admitted Session
+// can release its ledger and admit a different verified Scene.
+const scene2Id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const scene2Path = "Assets/Scenes/Other.unity";
+const gid2 = n => `GlobalObjectId_V1-2-${scene2Id}-${n}-0`;
+const scene2Components = [{ objectId: gid2(10), componentId: gid2(20), typeName: boxType }];
+const scene2Properties = [
+  { ...scene2Components[0], propertyPath: "m_IsTrigger", valueKind: "boolean", value: false },
+  { ...scene2Components[0], propertyPath: "m_Center", valueKind: "vector3", value: { x: 0, y: 0, z: 0 } },
+  { ...scene2Components[0], propertyPath: "m_Size", valueKind: "vector3", value: { x: 1, y: 2, z: 3 } },
+];
+const scene2Bytes = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
+  `--- !u!1 &10\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: 20}\n` +
+  `--- !u!65 &20\nBoxCollider:\n${prefabFields}  m_GameObject: {fileID: 10}\n  m_IsTrigger: 0\n  m_Center: {x: 0, y: 0, z: 0}\n  m_Size: {x: 1, y: 2, z: 3}\n`);
+const scene2MetaBytes = Buffer.from(`fileFormatVersion: 2\nguid: ${scene2Id}\nDefaultImporter:\n  externalObjects: {}\n`);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let sequence = 0;
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `m1-${++sequence}`, ...fields });
@@ -87,10 +105,12 @@ async function openClient(url) {
   return client;
 }
 
-async function fixture(t, { enabled = true, maximumOperations = 4096, maximumProjectPeers = 32 } = {}) {
+async function fixture(t, { enabled = true, maximumOperations = 4096, maximumProjectPeers = 32,
+  durable = false, retirement = true } = {}) {
   const root = await temporaryRoot("teamforge-m1-wire-");
   const publication = await publicationFixture(root, {
-    projectId, projectUuid, assetFiles: { [scenePath]: sceneBytes, [scenePath + ".meta"]: metaBytes },
+    projectId, projectUuid, assetFiles: { [scenePath]: sceneBytes, [scenePath + ".meta"]: metaBytes,
+      [scene2Path]: scene2Bytes, [scene2Path + ".meta"]: scene2MetaBytes },
   });
   const managedRoot = path.join(root, "managed");
   const metadataRoot = path.join(managedRoot,projectUuid,"metadata");
@@ -121,6 +141,8 @@ async function fixture(t, { enabled = true, maximumOperations = 4096, maximumPro
     host: "127.0.0.1", port: 0, enableComponentPropertySync: enabled,
     componentProjectManagedRoot: managedRoot, maxRecentOperations: maximumOperations,
     maxProjectPeersPerSession: maximumProjectPeers,
+    ...(retirement ? { enableComponentLedgerRetirement: true } : {}),
+    ...(durable ? { durableSessionDatabasePath: path.join(root,"sessions.sqlite") } : {}),
     logger: { info() {}, warn() {}, error() {} },
   });
   const address = await server.start();
@@ -130,8 +152,26 @@ async function fixture(t, { enabled = true, maximumOperations = 4096, maximumPro
     await server.stop();
     await cleanup(root);
   });
+  // Fixture storage only; the server still verifies the exact signed bytes.
+  async function installRevision(manifest, descriptor) {
+    for (const file of manifest.files) {
+      for (const chunk of file.chunks) await store.put(await publication.store.read(chunk.hash, chunk.size), chunk.hash);
+    }
+    for (const [directory, hash, value] of [
+      ["manifests", manifest.manifestHash, manifest],
+      ["descriptors", descriptor.descriptorHash, descriptor],
+    ]) {
+      await mkdir(path.join(metadataRoot, directory), { recursive: true });
+      await writeFile(path.join(metadataRoot, directory, hash + ".json"), JSON.stringify(value));
+    }
+    await writeFile(path.join(metadataRoot,"published.json"), JSON.stringify({
+      schemaVersion: 1, projectUuid, baselineRevision: manifest.baselineRevision,
+      manifestHash: manifest.manifestHash, descriptorHash: descriptor.descriptorHash,
+      ownerKeyId: descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
+    }));
+  }
   const f = {
-    server, publication, store,
+    server, publication, store, managedRoot, installRevision,
     async connect(userId = "editor-a", capability = true, sessionId = "m1-wire-session") {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
@@ -140,6 +180,7 @@ async function fixture(t, { enabled = true, maximumOperations = 4096, maximumPro
         projectId, sessionId, userId, userName: userId, userColor: "#AABBCC",
         supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
         supportsProjectTransfer: true, supportsComponentPropertySync: capability,
+        ...(durable ? { supportsDurableSessionRecovery: true } : {}),
       }));
       assert.equal(client.ack.type, "hello_ack");
       return client;
@@ -148,21 +189,43 @@ async function fixture(t, { enabled = true, maximumOperations = 4096, maximumPro
       const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = publication.descriptor;
       const published = await client.request(envelope("project_baseline_publish", { userId: client.userId, ...descriptor }));
       assert.equal(published.type, "project_baseline_changed");
+      return f.seedScene(client, sceneId, components, 0);
+    },
+    async seedScene(client, targetSceneId, targetComponents, baseRevision) {
       const seeded = await client.request(envelope("hierarchy_seed", {
-        userId: client.userId, sceneId, baseRevision: 0,
-        objects: components.map((row, index) => ({
-          objectId: row.objectId, name: index ? "Sphere" : "Box", parentObjectId: "", siblingIndex: index,
+        userId: client.userId, sceneId: targetSceneId, baseRevision,
+        ...(client.ack.authorityEpoch ? { authorityEpoch: client.ack.authorityEpoch } : {}),
+        objects: targetComponents.map((row, index) => ({
+          objectId: row.objectId, name: (index ? "Sphere" : "Box") + targetSceneId.slice(0, 4),
+          parentObjectId: "", siblingIndex: index,
           localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
           localScale: { x: 1, y: 1, z: 1 },
         })),
       }));
-      assert.equal(seeded.type, "hierarchy_seed_accepted");
+      assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
       return seeded.serverRevision;
     },
     join(client, baseRevision = 0, overrides = {}) {
       return client.request(envelope("component_scene_join", {
         sceneId, scenePath, sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
-        baseRevision, components, properties, ...overrides,
+        baseRevision, components, properties,
+        ...(client.ack.authorityEpoch ? { authorityEpoch: client.ack.authorityEpoch } : {}),
+        ...overrides,
+      }));
+    },
+    joinScene2(client, baseRevision = 0, overrides = {}) {
+      return client.request(envelope("component_scene_join", {
+        sceneId: scene2Id, scenePath: scene2Path,
+        sceneFileSha256: sha(scene2Bytes), sceneMetaSha256: sha(scene2MetaBytes),
+        baseRevision, components: scene2Components, properties: scene2Properties,
+        ...(client.ack.authorityEpoch ? { authorityEpoch: client.ack.authorityEpoch } : {}),
+        ...overrides,
+      }));
+    },
+    retire(client, ledger, overrides = {}) {
+      return client.request(envelope("component_ledger_retire", {
+        sceneId: ledger.sceneId, epoch: ledger.epoch, serverRevision: ledger.serverRevision,
+        snapshotHash: ledger.snapshotHash, confirm: "retire_ledger", ...overrides,
       }));
     },
     async lock(client, objectId = gid(10)) {
@@ -183,8 +246,7 @@ async function fixture(t, { enabled = true, maximumOperations = 4096, maximumPro
         baseRevision: snapshot.serverRevision, expectedRevision: target.serverRevision,
         expectedValue: target.value, compensatesOperationId: "", ...overrides,
       });
-    },
-    snapshot(client, current, overrides = {}) {
+    },    snapshot(client, current, overrides = {}) {
       return client.request(envelope("component_snapshot_request", { sceneId, epoch: current.epoch, ...overrides }));
     },
   };
@@ -750,4 +812,335 @@ test("M1 Scene readiness metadata precedes snapshots and reconnect Hello while p
   const spoof = await b.request(envelope("component_scene_required",{sceneId,serverRevision:0}));
   assert.equal(spoof.type,"error"); assert.equal(spoof.code,"unsupported_message");
   assert.equal((await f.snapshot(b,joinedB)).epoch,snapshot.epoch);
+});
+
+// Issue #560: a retained Collider Session ledger keeps its accepted work and a
+// bounded capacity slot. It is never dropped implicitly, and a signed baseline
+// change is refused until the exact live ledger is retired explicitly.
+test("M5 signed baseline rotation requires an explicit retirement receipt; stale operations and stale signed bytes stay refused", async t=>{
+  const f = await fixture(t);
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a); assertSnapshot(initial);
+  await f.lock(a);
+  const applied = await a.request(f.set(initial));
+  assert.equal(applied.type,"component_property_applied",JSON.stringify(applied));
+  const accepted = await f.snapshot(a, initial);
+  assert.equal(accepted.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger").value,true);
+  assert.equal(accepted.source.baselineRevision,1);
+  const peer = await f.connect("editor-b");
+  assertSnapshot(await f.join(peer,accepted.serverRevision));
+
+  // The next signed Scene saves a different Box size and does NOT contain the
+  // accepted runtime trigger edit.
+  const nextSceneBytes = Buffer.from(sceneBytes.toString("utf8")
+    .replace("m_Size: {x: 1, y: 2, z: 3}","m_Size: {x: 1, y: 2, z: 4}"));
+  await writeFile(path.join(f.publication.projectRoot,"Assets","Scenes","Shared.unity"),nextSceneBytes);
+  const {manifest:nextManifest} = await buildManifest({projectRoot:f.publication.projectRoot,
+    projectUuid,baselineRevision:2,chunkSize:65536,store:f.publication.store});
+  const nextDescriptor = createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:nextManifest.manifestHash,unityVersion:"6000.3.21f1",ownerIdentity:f.publication.owner});
+  const {descriptorSchemaVersion:_nextSchema,projectId:_nextProject,...wireNext} = nextDescriptor;
+  const publisher = await f.connect("publisher-other-session",true,"other-session");
+  const publish = () => publisher.request(envelope("project_baseline_publish",{userId:publisher.userId,...wireNext}));
+
+  // Rotation is still fail-closed while the ledger retains accepted work.
+  const blocked = await publish();
+  assert.equal(blocked.type,"error",JSON.stringify(blocked));
+  assert.equal(blocked.code,"component_checkpoint_required");
+  const untouched = await f.snapshot(a,initial);
+  assert.equal(untouched.epoch,accepted.epoch);
+  assert.equal(untouched.snapshotHash,accepted.snapshotHash);
+
+  // Retirement is never implicit: confirmation, exact identity and digest.
+  assertRejected(await f.retire(a,accepted,{confirm:"drop_ledger"}),/confirm/);
+  const wrongView = await f.retire(a,{...accepted,snapshotHash:"f".repeat(64)});
+  assertRejected(wrongView,/stale_view/);
+  assert.equal(wrongView.ledger.snapshotHash,accepted.snapshotHash);
+  assert.equal(wrongView.ledger.epoch,accepted.epoch);
+
+  const retired = await f.retire(a,accepted);
+  assert.equal(retired.type,"component_ledger_retired",JSON.stringify(retired));
+  assert.equal(retired.status,"checkpoint_handoff");
+  assert.equal(retired.sceneId,sceneId);
+  assert.equal(retired.epoch,accepted.epoch);
+  assert.equal(retired.serverRevision,accepted.serverRevision);
+  assert.equal(retired.snapshotHash,accepted.snapshotHash);
+  assert.deepEqual(retired.source,accepted.source);
+  assert.equal(retired.source.baselineRevision,1);
+  assert.equal(retired.currentBaseline.baselineRevision,1);
+  assert.deepEqual(retired.counts,{properties:6,components:0,tombstones:0});
+  assert.deepEqual(retired.capacity,{retainedLedgers:0,maximumLedgers:128});
+  assert.equal(retired.preservedAcceptedWork,true);
+  assert.equal(retired.serverCommitted,true);
+  assert.equal(retired.editorApplyVerified,false);
+  assert.equal(retired.diskSaved,false);
+
+  // The other joined Editor receives the same receipt and loses edit authority.
+  const peerReceipt = await peer.next(message=>message.type==="component_ledger_retired");
+  assert.equal(peerReceipt.requestId,"");
+  assert.equal(peerReceipt.epoch,retired.epoch);
+  assert.equal(peerReceipt.snapshotHash,retired.snapshotHash);
+  assert.equal(peerReceipt.status,"checkpoint_handoff");
+  assertRejected(await peer.request({...f.set(accepted),requestId:`peer-op-${++sequence}`}),/join|epoch/);
+
+  // The released epoch can no longer mutate anything.
+  const staleOperation = await a.request({...f.set(accepted),requestId:`retired-op-${++sequence}`});
+  assertRejected(staleOperation,/join|epoch/);
+
+  await f.installRevision(nextManifest,nextDescriptor);
+  const published = await publish();
+  assert.equal(published.type,"project_baseline_changed",JSON.stringify(published));
+  assert.equal(published.baseline.baselineRevision,2);
+  assert.equal(published.idempotent,false);
+
+  // Baseline A's signed bytes can never be admitted again.
+  assertRejected(await f.join(a,accepted.serverRevision),/source|hash/);
+
+  // Fresh admission of the exact signed B bytes; the retired runtime edit is
+  // never merged silently into the new baseline.
+  const propertiesB = properties.map(row=>row.componentId===gid(20)&&row.propertyPath==="m_Size"
+    ? {...row,value:{x:1,y:2,z:4}} : row);
+  const rejoined = await f.join(a,accepted.serverRevision,
+    {sceneFileSha256:sha(nextSceneBytes),properties:propertiesB});
+  assertSnapshot(rejoined);
+  assert.notEqual(rejoined.epoch,accepted.epoch);
+  assert.equal(rejoined.source.baselineRevision,2);
+  assert.equal(rejoined.source.manifestHash,nextManifest.manifestHash);
+  assert.equal(rejoined.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger").value,false);
+  assert.deepEqual(rejoined.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_Size").value,
+    {x:1,y:2,z:4});
+
+  // A replayed pre-rotation operation never applies to the new baseline.
+  assertRejected(await a.request({...f.set(accepted),epoch:rejoined.epoch,
+    baseRevision:rejoined.serverRevision,requestId:`replay-${++sequence}`}),/conflict|revision|operation|join/);
+
+  const late = await f.connect("editor-late");
+  const lateState = await f.join(late,rejoined.serverRevision,{sceneFileSha256:sha(nextSceneBytes),properties:propertiesB});
+  assertSnapshot(lateState);
+  assert.equal(lateState.snapshotHash,rejoined.snapshotHash);
+  assert.deepEqual(lateState.properties,rejoined.properties);
+});
+
+test("M5 a Scene-divergent ledger is released explicitly and the same Session admits another signed Scene", async t=>{
+  const f = await fixture(t);
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a); assertSnapshot(initial);
+  await f.lock(a);
+  assert.equal((await a.request(f.set(initial))).type,"component_property_applied");
+  const accepted = await f.snapshot(a,initial);
+  await f.seedScene(a,scene2Id,scene2Components,accepted.serverRevision);
+  const refusal = await f.joinScene2(a,accepted.serverRevision);
+  assertRejected(refusal,/component_source_epoch_changed/);
+  assert.equal(refusal.stale,"scene_changed");
+  assert.equal(refusal.ledger.snapshotHash,accepted.snapshotHash);
+  assert.equal(refusal.ledger.epoch,accepted.epoch);
+  assert.equal(refusal.ledger.counts.properties,6);
+
+  const retired = await f.retire(a,refusal.ledger);
+  assert.equal(retired.type,"component_ledger_retired",JSON.stringify(retired));
+  assert.equal(retired.status,"checkpoint_handoff");
+  assert.equal(retired.sceneId,sceneId);
+  assert.equal(retired.source.scenePath,scenePath);
+  assert.equal(retired.counts.properties,6);
+
+  const joined = await f.joinScene2(a,accepted.serverRevision);
+  assert.equal(joined.type,"component_snapshot",JSON.stringify(joined));
+  assert.notEqual(joined.epoch,accepted.epoch);
+  assert.equal(joined.sceneId,scene2Id);
+  assert.equal(joined.source.scenePath,scene2Path);
+  assert.equal(joined.properties.length,3);
+  assertRejected(await a.request({...f.set(accepted),epoch:accepted.epoch,requestId:`scene2-${++sequence}`}),/join|epoch|scene/);
+});
+
+test("M5 explicit retirement reclaims the bounded retained-ledger capacity", async t=>{
+  const f = await fixture(t);
+  let first;
+  for (let index=0;index<128;index++) {
+    const client = await f.connect("capacity-owner",true,"retained-"+index);
+    await f.bootstrap(client);
+    const snapshot = await f.join(client);
+    if (index===0) first = snapshot;
+    await client.close();
+  }
+  const extra = await f.connect("capacity-extra",true,"capacity-extra");
+  await f.bootstrap(extra);
+  assertRejected(await f.join(extra),/component_session_capacity/);
+  const owner = await f.connect("capacity-owner",true,"retained-0");
+  const recovered = await f.join(owner,first.serverRevision);
+  assertSnapshot(recovered);
+  const retired = await f.retire(owner,recovered);
+  assert.equal(retired.type,"component_ledger_retired",JSON.stringify(retired));
+  assert.deepEqual(retired.capacity,{retainedLedgers:127,maximumLedgers:128});
+  const admitted = await f.join(extra);
+  assertSnapshot(admitted);
+});
+
+test("M5 ledger retirement stays operator opt-in and never releases a durable Session", async t=>{
+  const off = await fixture(t,{retirement:false});
+  const client = await off.connect();
+  await off.bootstrap(client);
+  const snapshot = await off.join(client); assertSnapshot(snapshot);
+  assertRejected(await off.retire(client,snapshot),/not_enabled/);
+  const stillThere = await off.snapshot(client,snapshot);
+  assert.equal(stillThere.snapshotHash,snapshot.snapshotHash);
+
+  const durable = await fixture(t,{durable:true});
+  const lasting = await durable.connect();
+  assert.match(lasting.ack.authorityEpoch,/^[a-f0-9-]{36}$/);
+  await durable.bootstrap(lasting);
+  const durableState = await durable.join(lasting); assertSnapshot(durableState);
+  assertRejected(await durable.retire(lasting,durableState),/durable/);
+  const retained = await durable.snapshot(lasting,durableState);
+  assert.equal(retained.snapshotHash,durableState.snapshotHash);
+});
+
+// The exact failure path in issue #560 at the authority layer: a signed
+// baseline replacement happens outside the server's Collider rotation gate
+// (here the real Coordinator verifies and accepts the next signed baseline), so
+// the retained ledger's sourcePin diverges. Every operation and recovery is
+// then refused, the ledger still holds a capacity slot, and only an explicit
+// retirement of its frozen exact identity preserves the statement of accepted
+// work before the Session admits the new signed bytes.
+test("M5 a ledger stranded by an authority-verified baseline replacement is retired without losing its accepted identity", async t=>{
+  const root = await temporaryRoot("teamforge-m5-rotate-");
+  t.after(()=>cleanup(root));
+  const publication = await publicationFixture(root,{projectId,projectUuid,
+    assetFiles:{[scenePath]:sceneBytes,[scenePath+".meta"]:metaBytes}});
+  const managedRoot = path.join(root,"managed");
+  const metadataRoot = path.join(managedRoot,projectUuid,"metadata");
+  await mkdir(metadataRoot,{recursive:true});
+  await writeFile(path.join(metadataRoot,"project.json"),JSON.stringify({
+    schemaVersion:1,productVersion:"0.5.1",projectId,projectUuid,createdAtUnixMs:Date.now()}));
+  const store = new ChunkStore(path.join(metadataRoot,"chunks"));
+  async function installRevision(manifest,descriptor) {
+    for (const file of manifest.files) {
+      for (const chunk of file.chunks) await store.put(await publication.store.read(chunk.hash,chunk.size),chunk.hash);
+    }
+    for (const [directory,hash,value] of [
+      ["manifests",manifest.manifestHash,manifest],["descriptors",descriptor.descriptorHash,descriptor],
+    ]) {
+      await mkdir(path.join(metadataRoot,directory),{recursive:true});
+      await writeFile(path.join(metadataRoot,directory,hash+".json"),JSON.stringify(value));
+    }
+    await writeFile(path.join(metadataRoot,"published.json"),JSON.stringify({
+      schemaVersion:1,projectUuid,baselineRevision:manifest.baselineRevision,
+      manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,
+      ownerKeyId:descriptor.ownerKeyId,approvedAtUnixMs:Date.now()}));
+  }
+  await installRevision(publication.manifest,publication.descriptor);
+
+  const config = {...DEFAULTS};
+  const coordinator = createProjectCoordinatorCore(config);
+  const authority = createSessionAuthority(config);
+  const connection = {connectionId:"m5-connection-a",userId:"editor-a",userName:"Editor A",
+    userColor:"#AABBCC",projectId,sessionId:"m5-rotate-session",
+    supportsComponentPropertySync:true,supportsProjectTransfer:true,
+    supportsHierarchySync:true,supportsTransformSync:true,supportsPresence:true};
+  connection.sessionKey = makeSessionKey(projectId,connection.sessionId);
+  assert.equal(coordinator.dispatch({type:"register_client",connection,nowUnixMs:1000}).error,null);
+  authority.dispatch({type:"register_presence",connection,requestId:"presence",nowUnixMs:1000});
+  const publish = (descriptor,requestId) => coordinator.dispatch({type:"baseline_publish",connection,
+    message:{type:"project_baseline_publish",protocolVersion:1,requestId,userId:connection.userId,...descriptor},nowUnixMs:2000});
+  const {descriptorSchemaVersion:_schema,projectId:_project,...firstDescriptor} = publication.descriptor;
+  const firstPublished = publish(firstDescriptor,"publish-1").effects
+    .find(effect=>effect.message?.type==="project_baseline_changed");
+  assert.equal(firstPublished.message.baseline.baselineRevision,1);
+  const seeded = authority.dispatch({type:"hierarchy_seed",connection,nowUnixMs:3000,
+    message:{type:"hierarchy_seed",protocolVersion:1,requestId:"seed",userId:"editor-a",
+      sceneId,baseRevision:0,objects:components.map((row,index)=>({
+        objectId:row.objectId,name:["Box","Sphere"][index],parentObjectId:"",siblingIndex:index,
+        localPosition:{x:0,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}}))}});
+  assert.equal(seeded.effects[0].message.type,"hierarchy_seed_accepted");
+
+  const collaboration = new ComponentCollaboration({coordinator,authority,managedRoot,
+    maximumBytes:1024*1024,maximumOperations:4096});
+  collaboration.connections = new Map();
+  const joined = await collaboration.join(connection,{type:"component_scene_join",protocolVersion:1,
+    requestId:"join-1",sceneId,scenePath,sceneFileSha256:sha(sceneBytes),
+    sceneMetaSha256:sha(metaBytes),baseRevision:0,components,properties},()=>true);
+  assert.equal(joined.type,"component_snapshot",JSON.stringify(joined));
+  const locked = authority.dispatch({type:"lock_request",connection,nowUnixMs:4000,
+    message:{type:"lock_request",protocolVersion:1,requestId:"lock",userId:"editor-a",sceneId,objectId:gid(10)}});
+  assert.equal(locked.effects[0].message.type,"lock_granted",JSON.stringify(locked.effects[0]?.message));
+  const target = joined.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger");
+  const edited = collaboration.commit(connection,{type:"component_property_set",protocolVersion:1,
+    requestId:"set-1",operationId:"m5-accepted-operation",epoch:joined.epoch,sceneId,
+    objectId:gid(10),componentId:gid(20),typeName:boxType,propertyPath:"m_IsTrigger",
+    valueKind:"boolean",value:true,baseRevision:joined.serverRevision,
+    expectedRevision:target.serverRevision,expectedValue:target.value,compensatesOperationId:""},5000);
+  assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+  const accepted = collaboration.snapshot(collaboration.ledgers.get(authority.activeSession(connection).session));
+  assert.equal(accepted.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger").value,true);
+
+  // The real Coordinator verifies and accepts the next signed baseline. In the
+  // workspace server this publish is refused while the ledger retains work; this
+  // test reproduces the stranded ledger such a replacement leaves behind.
+  const nextSceneBytes = Buffer.from(sceneBytes.toString("utf8")
+    .replace("m_Size: {x: 1, y: 2, z: 3}","m_Size: {x: 1, y: 2, z: 4}"));
+  await writeFile(path.join(publication.projectRoot,"Assets","Scenes","Shared.unity"),nextSceneBytes);
+  const {manifest:nextManifest} = await buildManifest({projectRoot:publication.projectRoot,
+    projectUuid,baselineRevision:2,chunkSize:65536,store:publication.store});
+  const nextDescriptor = createDescriptor({projectId,projectUuid,baselineRevision:2,
+    manifestHash:nextManifest.manifestHash,unityVersion:"6000.3.21f1",ownerIdentity:publication.owner});
+  await installRevision(nextManifest,nextDescriptor);
+  const {descriptorSchemaVersion:_nextSchema,projectId:_nextProject,...wireNext} = nextDescriptor;
+  const nextPublished = publish(wireNext,"publish-2").effects
+    .find(effect=>effect.message?.type==="project_baseline_changed");
+  assert.equal(nextPublished.message.baseline.baselineRevision,2);
+
+  // Every operation and recovery now names the exact frozen ledger instead of
+  // dropping it.
+  const stranded = collaboration.recover(connection,{type:"component_snapshot_request",
+    protocolVersion:1,requestId:"recover-1",sceneId,epoch:joined.epoch});
+  assert.equal(stranded.error,"component_source_epoch_changed");
+  assert.equal(stranded.stale,"signed_baseline_replaced");
+  assert.equal(stranded.ledger.sceneId,sceneId);
+  assert.equal(stranded.ledger.epoch,joined.epoch);
+  assert.equal(stranded.ledger.snapshotHash,accepted.snapshotHash);
+  assert.equal(collaboration.ledgers.size,1,"A stranded ledger is never dropped implicitly.");
+  assert.equal(collaboration.retire(connection,{type:"component_ledger_retire",protocolVersion:1,
+    requestId:"retire-wrong",sceneId,epoch:joined.epoch,serverRevision:accepted.serverRevision,
+    snapshotHash:"f".repeat(64),confirm:"retire_ledger"},6000).error,"component_ledger_retire_stale_view");
+
+  const retired = collaboration.retire(connection,{type:"component_ledger_retire",protocolVersion:1,
+    requestId:"retire-1",sceneId,epoch:joined.epoch,serverRevision:accepted.serverRevision,
+    snapshotHash:accepted.snapshotHash,confirm:"retire_ledger"},6000);
+  assert.equal(retired.message?.type,"component_ledger_retired",JSON.stringify(retired));
+  assert.equal(retired.message.status,"stale_ledger_retired");
+  assert.equal(retired.message.epoch,joined.epoch);
+  assert.equal(retired.message.snapshotHash,accepted.snapshotHash);
+  assert.deepEqual(retired.message.counts,{properties:6,components:0,tombstones:0});
+  assert.equal(retired.message.source.baselineRevision,1);
+  assert.equal(retired.message.currentBaseline.baselineRevision,2);
+  assert.equal(retired.message.preservedAcceptedWork,true);
+  assert.deepEqual(retired.message.capacity,{retainedLedgers:0,maximumLedgers:128});
+  assert.equal(collaboration.ledgers.size,0);
+
+  // The released epoch and the retired signed bytes cannot mutate or re-admit.
+  assert.match(collaboration.commit(connection,{type:"component_property_set",protocolVersion:1,
+    requestId:"set-2",operationId:"m5-stale-operation",epoch:joined.epoch,sceneId,
+    objectId:gid(10),componentId:gid(20),typeName:boxType,propertyPath:"m_IsTrigger",
+    valueKind:"boolean",value:false,baseRevision:accepted.serverRevision,
+    expectedRevision:target.serverRevision,expectedValue:true,compensatesOperationId:""},7000)
+    .error,/component_(?:scene_join_required|epoch_mismatch)/);
+  const staleBytes = await collaboration.join(connection,{type:"component_scene_join",protocolVersion:1,
+    requestId:"join-stale",sceneId,scenePath,sceneFileSha256:sha(sceneBytes),
+    sceneMetaSha256:sha(metaBytes),baseRevision:accepted.serverRevision,components,properties},()=>true);
+  assert.equal(staleBytes.error,"component_join_source_mismatch");
+
+  const propertiesB = properties.map(row=>row.componentId===gid(20)&&row.propertyPath==="m_Size"
+    ? {...row,value:{x:1,y:2,z:4}} : row);
+  const readmitted = await collaboration.join(connection,{type:"component_scene_join",protocolVersion:1,
+    requestId:"join-2",sceneId,scenePath,sceneFileSha256:sha(nextSceneBytes),
+    sceneMetaSha256:sha(metaBytes),baseRevision:accepted.serverRevision,
+    components,properties:propertiesB},()=>true);
+  assert.equal(readmitted.type,"component_snapshot",JSON.stringify(readmitted));
+  assert.notEqual(readmitted.epoch,joined.epoch);
+  assert.equal(readmitted.source.baselineRevision,2);
+  assert.equal(readmitted.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_IsTrigger").value,false);
+  assert.deepEqual(readmitted.properties.find(row=>row.componentId===gid(20)&&row.propertyPath==="m_Size").value,
+    {x:1,y:2,z:4});
+  assert.equal(collaboration.ledgers.size,1);
 });

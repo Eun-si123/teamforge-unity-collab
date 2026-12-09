@@ -107,11 +107,16 @@ namespace EunSung.TeamForge
         internal bool Load(out string error)
         {
             error = string.Empty;
-            if (!File.Exists(path)) return true;
             try
             {
-                if (!SafeDirectory(Path.GetDirectoryName(path), false) ||
-                    (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                // File.Exists reports false for directories and access errors too.
+                // Only a genuinely missing checkpoint is an empty recovery store.
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(path); }
+                catch (FileNotFoundException) { return true; }
+                catch (DirectoryNotFoundException) { return true; }
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    !SafeDirectory(Path.GetDirectoryName(path), false)) throw new IOException();
                 string json;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
