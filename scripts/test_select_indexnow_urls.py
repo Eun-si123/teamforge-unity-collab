@@ -133,6 +133,14 @@ class IndexNowSelectionTests(unittest.TestCase):
                 self.assertEqual(self.urls(path), [BASE, BASE + "ko/"])
         self.assertEqual(self.urls("site/assets/unrelated-video.mp4"), [])
 
+    def test_retired_demo_does_not_route_homepage_notifications(self):
+        retired = ("site/editor-demo-v2.js", "site/editor-demo-v4.js",
+                   "site/editor-demo-localize.js")
+        for path in retired:
+            with self.subTest(path=path):
+                self.assertEqual(self.urls(path), [])
+        self.assertEqual(self.urls(*retired, "site/homepage-capture.js"), [BASE, BASE + "ko/"])
+
     def test_localized_hub_change_is_scoped(self):
         self.assertEqual(self.urls("site/i18n/docs-hub.ko.json"), [BASE + "ko/docs/"])
         self.assertEqual(self.urls("site/i18n/docs-hub.ja.json"), [])
