@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -155,3 +162,83 @@ for (const [name, reverse] of [
     assert.equal(fixture.proof.playCount, 2);
   });
 }
+
+test('local Pages preview serves byte ranges for the evidence video', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'tf-pages-preview-'));
+  let child;
+  try {
+    const built = path.join(directory, '.pages-site');
+    await mkdir(built);
+    await writeFile(path.join(built, 'index.html'), '<a href="https://eun-si123.github.io/teamforge-unity-collab/docs/">Docs</a>');
+    const video = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]);
+    await writeFile(path.join(built, 'demo.mp4'), video);
+    const executable = fileURLToPath(new URL('../scripts/preview-site.mjs', import.meta.url));
+    child = spawn(process.execPath, [executable, '--port', '0'], {
+      cwd: directory, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const lines = createInterface({ input: child.stdout });
+    const [started] = await Promise.race([
+      once(lines, 'line', { signal: AbortSignal.timeout(3_000) }),
+      once(child, 'exit').then(([code]) => { throw new Error(`Preview exited before listening: ${code}`); }),
+    ]);
+    lines.close();
+    const port = Number(started.match(/listening on (\d+)$/u)?.[1]);
+    assert(port > 0);
+    const url = `http://127.0.0.1:${port}`;
+    const request = (range, method = 'GET') => fetch(`${url}/demo.mp4`, {
+      method, headers: range ? { range } : {}, signal: AbortSignal.timeout(2_000),
+    });
+
+    const partial = await request('bytes=2-4');
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('content-range'), 'bytes 2-4/8');
+    assert.equal(partial.headers.get('content-length'), '3');
+    assert.equal(partial.headers.get('accept-ranges'), 'bytes');
+    assert.deepEqual(Buffer.from(await partial.arrayBuffer()), video.subarray(2, 5));
+    const suffix = await request('bytes=-2');
+    assert.equal(suffix.headers.get('content-range'), 'bytes 6-7/8');
+    assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), video.subarray(6));
+    const open = await request('bytes=7-');
+    assert.equal(open.headers.get('content-range'), 'bytes 7-7/8');
+    assert.deepEqual(Buffer.from(await open.arrayBuffer()), video.subarray(7));
+    const oversized = await request('bytes=8-');
+    assert.equal(oversized.status, 416);
+    assert.equal(oversized.headers.get('content-range'), 'bytes */8');
+    assert.equal((await oversized.arrayBuffer()).byteLength, 0);
+
+    const all = await request();
+    assert.equal(all.status, 200);
+    assert.deepEqual(Buffer.from(await all.arrayBuffer()), video);
+    const multiple = await request('bytes=0-1,4-5');
+    assert.equal(multiple.status, 200);
+    assert.deepEqual(Buffer.from(await multiple.arrayBuffer()), video);
+    const head = await request('bytes=2-4', 'HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-length'), '8');
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+    // A rebuild replaced the media after the client cached the old prefix.
+    const rebuilt = Buffer.from([8, 9, 10, 11, 12]);
+    await writeFile(path.join(built, 'demo.mp4'), rebuilt);
+    for (const ifRange of ['"old-media"', 'Wed, 01 Jan 2025 00:00:00 GMT']) {
+      const replaced = await fetch(`${url}/demo.mp4`, {
+        headers: { range: 'bytes=2-', 'if-range': ifRange },
+        signal: AbortSignal.timeout(2_000),
+      });
+      assert.equal(replaced.status, 200);
+      assert.equal(replaced.headers.get('content-range'), null);
+      assert.deepEqual(Buffer.from(await replaced.arrayBuffer()), rebuilt);
+    }
+    const ordinarySeek = await request('bytes=2-');
+    assert.equal(ordinarySeek.status, 206);
+    assert.deepEqual(Buffer.from(await ordinarySeek.arrayBuffer()), rebuilt.subarray(2));
+    const page = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+    assert.equal(await page.text(), '<a href="/docs/">Docs</a>');
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(2_000) });
+      child.kill();
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
