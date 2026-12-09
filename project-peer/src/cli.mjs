@@ -53,6 +53,7 @@ function sendLifecycle(type, payload = {}) {
 function parseArguments(argv) {
   const positional = [];
   const options = {};
+  let valuedVerbose = false;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--") {
@@ -65,18 +66,21 @@ function parseArguments(argv) {
     }
     const equals = argument.indexOf("=");
     if (equals >= 0) {
-      options[argument.slice(2, equals)] = argument.slice(equals + 1);
+      const name = argument.slice(2, equals);
+      if (name === "verbose") valuedVerbose = true;
+      options[name] = argument.slice(equals + 1);
       continue;
     }
     const name = argument.slice(2);
     if (argv[index + 1] !== undefined && !argv[index + 1].startsWith("--")) {
+      if (name === "verbose") valuedVerbose = true;
       options[name] = argv[index + 1];
       index += 1;
     } else {
       options[name] = true;
     }
   }
-  return { positional, options };
+  return { positional, options, valuedVerbose };
 }
 
 function endgameModeOption(options) {
@@ -328,7 +332,7 @@ Key rotation and ownership transfer are unsupported and fail closed in v0.5.1.
 }
 
 async function main() {
-  const { positional, options } = parseArguments(process.argv.slice(2));
+  const { positional, options, valuedVerbose } = parseArguments(process.argv.slice(2));
   const command = positional[0];
   if (!command || command === "help" || command === "-h" || options.help) {
     help();
@@ -341,6 +345,9 @@ async function main() {
       .includes(command) ? 1 : Infinity;
   if (positional.length > positionalLimit) {
     fail("invalid_cli_argument", "Unexpected positional argument. Use --help for supported command syntax.");
+  }
+  if (command === "status" && valuedVerbose) {
+    fail("invalid_cli_option", "--verbose does not take a value.");
   }
   let launch = null;
   if (options["launch-settings"] !== undefined) {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { cleanup, temporaryRoot } from "./helpers.mjs";
+import { ProjectPeerEngine } from "../src/project-peer.mjs";
 
 const entrypoint = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 
@@ -115,4 +116,65 @@ test("option terminator with no trailing words preserves required option checks"
     assert.equal(status, 1);
     assert.match(stderr, /^missing_cli_option: /u);
   });
+});
+
+test("status rejects a value for its bare verbose flag without repeating the value", async () => {
+  for (const args of [
+    ["--verbose", "stray-label"],
+    ["--verbose=stray-label"],
+    ["--verbose="],
+    ["--verbose=stray-label", "--verbose"],
+  ]) {
+    await runCli(["status", "--project-id", "sample", ...args], ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.equal(stderr.trim(), "invalid_cli_option: --verbose does not take a value.");
+    });
+  }
+});
+
+test("status accepts absent and bare verbose flags, including before the terminator", async () => {
+  for (const args of [[], ["--verbose"], ["--verbose", "--"]]) {
+    await runCli(["status", "--project-id", "sample", ...args], ({ status, stdout, stderr }) => {
+      assert.equal(status, 0, stderr);
+      assert.equal(stderr, "");
+      assert.deepEqual(JSON.parse(stdout), { initialized: false, projectId: "sample" });
+    });
+  }
+  await runCli(["status", "--verbose=ignored", "--help"], ({ status, stdout, stderr }) => {
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /status --project-id NAME.*\[--verbose\]/u);
+  });
+});
+
+test("bare verbose output keeps actual initialized Project details read-only", async () => {
+  const root = await temporaryRoot();
+  try {
+    const engine = new ProjectPeerEngine({ managedRoot: root });
+    const project = await engine.ensureProject({ projectId: "sample" });
+    const record = path.join(engine.metadataRoot(project.projectUuid), "project.json");
+    const before = await readFile(record);
+    function status(...options) {
+      const result = spawnSync(process.execPath, [
+        entrypoint, "status", "--project-id", "sample", "--managed-root", root, ...options,
+      ], { cwd: root, encoding: "utf8", timeout: 10_000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      return JSON.parse(result.stdout);
+    }
+    const quiet = status();
+    assert.equal(quiet.initialized, true);
+    assert.equal("projectUuid" in quiet, false);
+    assert.equal("metadataRoot" in quiet, false);
+    const verbose = status("--verbose");
+    assert.deepEqual(verbose, {
+      ...quiet, projectUuid: project.projectUuid, metadataRoot: engine.metadataRoot(project.projectUuid),
+      manifestHash: "", publisherKeyId: "",
+    });
+    assert.deepEqual(status("--verbose", "--"), verbose);
+    assert.deepEqual(await readFile(record), before);
+  } finally {
+    await cleanup(root);
+  }
 });
