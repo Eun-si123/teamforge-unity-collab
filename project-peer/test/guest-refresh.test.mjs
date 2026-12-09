@@ -197,7 +197,7 @@ async function receive({ session, managedRoot, stateRoot, approved = true, revie
   return { result, events };
 }
 
-async function updateFixture(t, { publisher = null, onConnect } = {}) {
+async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0 } = {}) {
   const root = await temporaryRoot();
   const seeds = [];
   t.after(async () => {
@@ -220,6 +220,9 @@ async function updateFixture(t, { publisher = null, onConnect } = {}) {
   await rm(path.join(assets, "Removed.txt"));
   await writeFile(path.join(assets, "Added.txt"), "new approved Asset\n");
   await writeFile(path.join(assets, "Added.txt.meta"), "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
+  for (let index = 0; index < additionalFiles; index += 1) {
+    await writeFile(path.join(assets, `NewAsset-${index}.txt`), "new imported asset\n");
+  }
   const revision2 = await publish(host, 2, "revision 2\n", publisher);
   const chunkReads = new Set();
   const secondSession = await sessionFixture(revision2, "session-two", {
@@ -486,6 +489,23 @@ test("rev2 signed refresh activates a new immutable Active and preserves rev1", 
   } finally {
     for (const seed of seeds) await seed.stop();
     await cleanup(root);
+  }
+});
+
+test("Guest update preview includes modified and removed paths even after many additions", { timeout: 10_000 }, async (t) => {
+  const fixture = await updateFixture(t, { additionalFiles: 15 });
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  try {
+    assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [17, 1, 1]);
+    assert.equal(review.changes.length, 12);
+    assert.deepEqual(review.changes.filter(({ kind }) => kind !== "added"), [
+      { kind: "modified", path: "Assets/Guest.txt" },
+      { kind: "removed", path: "Assets/Removed.txt" },
+    ]);
+    await assertNoUpdateWrites(fixture);
+  } finally {
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+    await assert.rejects(completion, { code: "project_update_declined" });
   }
 });
 
@@ -1161,7 +1181,7 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
   send({ id: "cancel", type: "cancel" });
   const cancelled = await terminal("cancel");
   assert.equal(cancelled.event, "complete");
-  assert.equal(cancelled.result.accepted, true);
+  assert.deepEqual(cancelled.result, { accepted: true, state: "Cancelling" });
   const stopped = await terminal("start-cancel");
   assert.equal(stopped.event, "error");
   assert.equal(stopped.error.code, "guest_cancelled");

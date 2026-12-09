@@ -122,35 +122,36 @@ function countLinesAt(ref, path) {
   return buffer.at(-1) === 10 ? lines : lines + 1;
 }
 
-function statsFor(base, head, path) {
-  const output = git(["diff", "--numstat", base, head, "--", path], { allowFailure: true }).stdout?.trim();
-  if (!output) return { additions: 0, deletions: 0 };
-  const [added, deleted] = output.split("\n", 1)[0].split("\t", 3);
-  if (added === "-" || deleted === "-") return { additions: 0, deletions: 0 };
-  return { additions: Number(added) || 0, deletions: Number(deleted) || 0 };
-}
-
 export function collectChanges(base, head) {
   const effectiveBase = resolveBase(base, head);
-  const paths = git([
-    "diff", "--name-only", "--diff-filter=ACMR", effectiveBase, head, "--",
-    "*.cs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.xaml",
-  ]).stdout.split(/\r?\n/u).filter(Boolean);
-  const newPaths = new Set(git([
-    "diff", "--name-only", "--diff-filter=A", effectiveBase, head, "--",
-    "*.cs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.xaml",
-  ]).stdout.split(/\r?\n/u).filter(Boolean));
-
-  return {
-    base: effectiveBase,
-    head,
-    changes: paths.map((path) => ({
+  const pathspec = ["*.cs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.xaml"];
+  const diff = ["diff", "-z", "--find-renames"];
+  const range = [effectiveBase, head, "--", ...pathspec];
+  const entries = git([...diff, "--numstat", "--diff-filter=ACMR", ...range]).stdout.split("\0");
+  const newPaths = new Set(git([...diff, "--name-only", "--diff-filter=A", ...range]).stdout.split("\0"));
+  const changes = [];
+  for (let index = 0; index < entries.length - 1; index += 1) {
+    const entry = entries[index];
+    const firstTab = entry.indexOf("\t");
+    const secondTab = entry.indexOf("\t", firstTab + 1);
+    const added = entry.slice(0, firstTab);
+    const deleted = entry.slice(firstTab + 1, secondTab);
+    // With -z a rename/copy has an empty path field, then separate old/new paths.
+    let path = entry.slice(secondTab + 1);
+    if (!path) {
+      index += 2;
+      path = entries[index];
+    }
+    const binary = added === "-" || deleted === "-";
+    changes.push({
       path,
       lines: countLinesAt(head, path),
-      ...statsFor(effectiveBase, head, path),
+      additions: binary ? 0 : Number(added),
+      deletions: binary ? 0 : Number(deleted),
       isNew: newPaths.has(path),
-    })),
-  };
+    });
+  }
+  return { base: effectiveBase, head, changes };
 }
 
 function parseArgs(argv) {

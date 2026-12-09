@@ -279,6 +279,10 @@ code,kbd,.mono {
   background:var(--bg)!important;
   color:var(--text)!important
 }
+.locale-picker-search::placeholder {
+  color:var(--quiet);
+  opacity:1
+}
 .locale-picker-badge {
   color:var(--muted)!important;
   border-color:var(--line-strong)!important

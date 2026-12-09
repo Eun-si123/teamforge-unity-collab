@@ -234,14 +234,18 @@ public static class UnityPathStrategy
     {
         PathSafety.RequireNoReparsePointsOnExistingPath(activePath);
         var original = PathBudgetAnalyzer.AssessActivePath(activePath);
-        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var root = aliasRoot;
-        if (string.IsNullOrWhiteSpace(root))
+        string root;
+        try
         {
-            if (string.IsNullOrWhiteSpace(profile)) throw new InvalidDataException("A safe user profile path is unavailable for Unity path optimization.");
-            root = Path.Combine(profile, "TFX");
+            root = ResolveAliasRoot(aliasRoot);
         }
-        root = PathSafety.NormalizeAbsolute(root, "Execution alias root");
+        catch (Exception error) when (!original.HighRisk &&
+            error is InvalidDataException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Canonical launch uses Unity's normal cache independently of the
+            // optional alias root. Empty marks an unavailable cache hint.
+            return new PreparedUnityLaunchPath(activePath, activePath, string.Empty, PathStrategy.Canonical, null);
+        }
         var cache = Path.Combine(root, "cache");
 
         if (!original.HighRisk)
@@ -265,6 +269,17 @@ public static class UnityPathStrategy
         var result = new PreparedUnityLaunchPath(activePath, prepared.AliasPath, cache, PathStrategy.ExecutionAlias, prepared);
         result.VerifyImmediatelyBeforeLaunch();
         return result;
+    }
+
+    private static string ResolveAliasRoot(string? aliasRoot)
+    {
+        if (string.IsNullOrWhiteSpace(aliasRoot))
+        {
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(profile)) throw new InvalidDataException("A safe user profile path is unavailable for Unity path optimization.");
+            aliasRoot = Path.Combine(profile, "TFX");
+        }
+        return PathSafety.NormalizeAbsolute(aliasRoot, "Execution alias root");
     }
 }
 
