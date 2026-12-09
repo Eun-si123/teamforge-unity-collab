@@ -25,6 +25,59 @@ export const EDITOR_OUTBOUND_MESSAGE_BUDGETS = Object.freeze([
   "maxMessageBytes", "maxHierarchySnapshotBytes", "maxSnapshotBytes",
 ]);
 
+// Snapshot budgets and maxMessageBytes bound the same single WebSocket frame,
+// so a snapshot message is only receivable when it fits both (#658).
+export const SNAPSHOT_MESSAGE_BUDGETS = Object.freeze([
+  "maxHierarchySnapshotBytes", "maxSnapshotBytes",
+]);
+
+// The largest single client-to-server message the server reads. A Unity Editor
+// can send far more than it can receive (one large Scene seed of a multi-Scene
+// project), so the inbound budget is kept separate from the Editor receive
+// budget instead of forcing one knob to serve both directions (#658).
+export const MAX_INBOUND_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+// A client may announce the receive budget it can actually handle in its Hello
+// (maxReceivedMessageBytes). Connections that do not announce one are bounded
+// by the Unity Editor limit, which is what every current Editor honours.
+export function clientReceiveBudget(announced) {
+  if (announced === undefined || announced === null) return UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES;
+  return announced;
+}
+
+// Legacy configs predate maxInboundMessageBytes and used maxMessageBytes for
+// both directions; keep that meaning until an operator sets it explicitly.
+export function inboundMessageBudget(config) {
+  if (Number.isSafeInteger(config?.maxInboundMessageBytes)) return config.maxInboundMessageBytes;
+  if (Number.isSafeInteger(config?.maxMessageBytes)) return config.maxMessageBytes;
+  return UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES;
+}
+
+// The effective budget for one outbound snapshot message. Both the snapshot's
+// own budget and the wire message budget apply to the same serialized frame, so
+// the smaller one wins and no admitted snapshot can exceed what it can be sent
+// as (#658). A config that omits either value is bounded by the one present.
+// The serialized frame's envelope, UTF-8 bytes and requestId escapes are
+// already part of that measurement; see exceedsSnapshotAdmission().
+export function effectiveSnapshotBudget(config, budgetName) {
+  const own = Number.isSafeInteger(config?.[budgetName]) ? config[budgetName] : Number.MAX_SAFE_INTEGER;
+  const wire = Number.isSafeInteger(config?.maxMessageBytes) ? config.maxMessageBytes : Number.MAX_SAFE_INTEGER;
+  return Math.min(own, wire);
+}
+
+// One sentence a refusal can carry: how large the operation needs to be, which
+// budget applied, and the one client limit neither may exceed (#658).
+export function snapshotBudgetRefusal(label, requiredBytes, config, budgetName) {
+  const budget = effectiveSnapshotBudget(config, budgetName);
+  const own = config?.[budgetName];
+  const wire = config?.maxMessageBytes;
+  const limited = Number.isSafeInteger(own) && Number.isSafeInteger(wire) && own > wire
+    ? ` (${budgetName} ${own} is limited by maxMessageBytes ${wire})` : "";
+  return `${label} would need a ${requiredBytes}-byte snapshot message, above the ${budget}-byte effective budget${limited}. ` +
+    "Each snapshot is sent as one WebSocket message and Unity Editors receive at most " +
+    `${UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES} bytes.`;
+}
+
 export function assertEditorReceivableBudgets(config) {
   for (const name of EDITOR_OUTBOUND_MESSAGE_BUDGETS) {
     if (config[name] > UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES) {
@@ -32,6 +85,30 @@ export function assertEditorReceivableBudgets(config) {
         "limit Unity Editors can receive; Editors could never load such a snapshot.");
     }
   }
+  const inbound = config.maxInboundMessageBytes;
+  if (inbound !== undefined &&
+      (!Number.isSafeInteger(inbound) || inbound < 1_024 || inbound > MAX_INBOUND_MESSAGE_BYTES)) {
+    throw new Error(`maxInboundMessageBytes (${inbound}) must be an integer between 1024 and ` +
+      `${MAX_INBOUND_MESSAGE_BYTES} bytes.`);
+  }
+}
+
+// Configurations whose snapshot budget is wider than the wire message budget
+// still run, but the smaller value is what actually applies. Say so at startup
+// instead of failing later with a snapshot the server cannot send (#658).
+export function budgetAlignmentWarnings(config) {
+  const warnings = [];
+  for (const name of SNAPSHOT_MESSAGE_BUDGETS) {
+    const own = config?.[name];
+    const wire = config?.maxMessageBytes;
+    if (Number.isSafeInteger(own) && Number.isSafeInteger(wire) && own > wire) {
+      warnings.push(`${name} (${own}) is above maxMessageBytes (${wire}); the effective limit is ` +
+        `${effectiveSnapshotBudget(config, name)} bytes because each snapshot is one WebSocket message. ` +
+        "Lower the snapshot budget or raise TEAMFORGE_MAX_MESSAGE_BYTES up to the " +
+        `${UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES}-byte Unity Editor receive limit.`);
+    }
+  }
+  return warnings;
 }
 
 export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
@@ -40,6 +117,7 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   wsPath: "/ws",
   healthPath: "/health",
   maxMessageBytes: 1_048_576,
+  maxInboundMessageBytes: 1_048_576,
   maxConnections: 32,
   rateLimitPerSecond: 60,
   lockLeaseMilliseconds: 15_000,

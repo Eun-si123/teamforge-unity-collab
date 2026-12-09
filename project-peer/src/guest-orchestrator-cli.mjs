@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { isCliEntry } from "./cli-entry.mjs";
 import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
@@ -239,8 +238,7 @@ export async function runGuestBridge({
   orchestrator.off("guestEvent", guestEvent);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isCliEntry(import.meta.url)) {
   runGuestBridge().catch((error) => {
     process.stderr.write(`TeamForge Guest bridge stopped: ${error?.code ?? "guest_bridge_failed"}\n`);
     process.exitCode = 1;
