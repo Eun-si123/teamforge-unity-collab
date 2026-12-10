@@ -1460,15 +1460,41 @@ namespace EunSung.TeamForge
             _lastRecoveryDetail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
             var presentation = TeamForgeRecoveryUx.FromStableCode(_lastRecoveryCode);
             TeamForgeRecoveryUx.Record("guest_join", _lastRecoveryCode, _lastRecoveryDetail);
+            var sceneMismatch = string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal);
+            var windowsEditor = Application.platform == RuntimePlatform.WindowsEditor;
+            var primaryAction = sceneMismatch
+                ? windowsEditor
+                    ? T("Switch to Guest Launcher", "Guest Launcher로 전환")
+                    : T("Open Project Tools", "프로젝트 도구 열기")
+                : presentation.PrimaryAction;
             var action = EditorUtility.DisplayDialogComplex(
                 presentation.Title,
                 presentation.Message + "\n\nCode: " + presentation.Code,
-                presentation.PrimaryAction,
+                primaryAction,
                 T("Close", "닫기"),
                 T("Copy diagnostics", "진단 복사"));
-            if (action == 0 &&
-                (string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal) ||
-                 string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal)))
+            if (action == 0 && sceneMismatch)
+            {
+                if (!windowsEditor)
+                {
+                    TeamForgeWindow.Open();
+                }
+                else if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
+                {
+                    ShowNotification(new GUIContent(T(
+                        "Guest Launcher activation requested. If it does not appear, switch to it manually.",
+                        "Guest Launcher 창 열기를 요청했습니다. 창이 나타나지 않으면 직접 전환하세요.")));
+                }
+                else
+                {
+                    EditorUtility.DisplayDialog(
+                        T("Review the Project update", "프로젝트 업데이트 검토"),
+                        T("Save or back up your local work. On Windows, open the standalone Guest Launcher, paste a signed Collaboration Invite from the Host, preview it, and choose Receive and open in Unity. Review any update before accepting it. This does not close the current Scene.",
+                            "로컬 작업을 저장하거나 백업하세요. Windows에서 독립 실행형 Guest Launcher를 열고 Host가 보낸 서명된 협업 초대를 붙여넣으세요. 미리보기 후 Unity에서 받기 및 열기를 선택하고 업데이트를 검토한 뒤 승인하세요. 이 안내는 현재 씬을 닫지 않습니다."),
+                        T("Close", "닫기"));
+                }
+            }
+            else if (action == 0 && string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal))
             {
                 TeamForgeWindow.Open();
             }

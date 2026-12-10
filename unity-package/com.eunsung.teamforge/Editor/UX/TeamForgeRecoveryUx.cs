@@ -36,8 +36,8 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Saved Scene does not match the current Host baseline",
-                        "Update or open the latest verified project. TeamForge will not bypass Scene baseline validation.",
-                        "Update Project");
+                        "Save or back up your local work, then use the matching verified Project. On Windows, use a signed Collaboration Invite in the standalone Guest Launcher to review an update. TeamForge will not bypass Scene baseline validation.",
+                        "Switch to Guest Launcher");
                 case "project_identity_mismatch":
                     return new TeamForgeRecoveryPresentation(
                         code,

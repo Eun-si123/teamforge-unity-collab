@@ -1346,13 +1346,39 @@ namespace EunSung.TeamForge.Tests
             var scene = TeamForgeRecoveryUx.FromStableCode("scene_baseline_mismatch", true);
             Assert.That(scene.Title, Does.Contain("Saved Scene"));
             Assert.That(scene.Message, Does.Contain("will not bypass"));
-            Assert.That(scene.PrimaryAction, Is.EqualTo("Update Project"));
+            Assert.That(scene.PrimaryAction, Is.EqualTo("Switch to Guest Launcher"));
+            Assert.That(scene.Message, Does.Contain("Save or back up your local work"));
+            Assert.That(scene.Message, Does.Contain("signed Collaboration Invite"));
 
             var port = TeamForgeRecoveryUx.FromStableCode("port_conflict");
             Assert.That(port.Title, Does.Contain("already using this port"));
             Assert.That(port.Message, Does.Contain("not terminated"));
             Assert.That(port.Message, Does.Not.Contain("kill").IgnoreCase);
         }
+
+        [Test]
+        public void GuestLauncherActivationDoesNotRunForAnotherEditorPlatform()
+        {
+            Assert.That(TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(false), Is.False);
+        }
+
+#if UNITY_EDITOR_WIN
+        [Test]
+        public void GuestLauncherActivationOpensOnlyAnExistingWindowsSignal()
+        {
+            var name = @"Local\TeamForge.Launcher.Guest-Test-" + Guid.NewGuid().ToString("N") + ".Activate";
+            Assert.That(TeamForgeGuestLauncherActivation.TrySetExistingLauncherEvent(name), Is.False);
+            using (var activation = new System.Threading.EventWaitHandle(
+                false, System.Threading.EventResetMode.AutoReset, name, out var created))
+            {
+                Assert.That(created, Is.True);
+                Assert.That(activation.WaitOne(0), Is.False);
+                Assert.That(TeamForgeGuestLauncherActivation.TrySetExistingLauncherEvent(name), Is.True);
+                Assert.That(activation.WaitOne(0), Is.True);
+                Assert.That(activation.WaitOne(0), Is.False);
+            }
+        }
+#endif
 
         [Test]
         public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
