@@ -8,6 +8,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const runner = fileURLToPath(new URL("./test-lab.mjs", import.meta.url));
 
+test("checked-in field plan keeps clean Windows Launcher and two-PC acceptance separate and unverified", () => {
+  const plan = spawnSync(process.execPath, [runner, "plan", "field"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /^1\. \[manual\] clean-windows-portable-launcher: docs\/STATUS\.md$/mu);
+  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/STATUS\.md$/mu);
+
+  const doctor = spawnSync(process.execPath, [runner, "doctor", "field", "--json"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(doctor.status, 2, doctor.stderr);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.status, "incomplete");
+  assert.equal(report.testsExecuted, false);
+  assert.deepEqual(report.external.map(({ id, kind, status }) => [id, kind, status]), [
+    ["clean-windows-portable-launcher", "manual", "not-run"],
+    ["physical-field-run", "manual", "not-run"],
+  ]);
+});
+
 // A Test Lab runner can exit before Windows releases a terminated descendant's
 // working-directory or output handles. Node's native rmSync maxRetries does not
 // reliably retry this root-level EPERM/EBUSY, so retry those errors explicitly.
