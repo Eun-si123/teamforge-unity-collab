@@ -848,10 +848,85 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
                 "Normal Unity Cube exact shared deletion after M3 adoption");
+            Selection.activeObject = null;
+            yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
             Assert.That(EditorSceneManager.SaveScene(scene, scene.path), Is.True);
             _primitiveReconnectDelete = true;
             _durableRestartVerified = _durableEnabled;
+        }
+
+        // Unity's own Hierarchy right-click > 3D Object > Cube makes the new
+        // Cube a child of the clicked object. It must be shared in place under
+        // that same shared parent, and the TeamForge menu must honour a parent
+        // the same way. Neither path may move the object to the Scene root.
+        private IEnumerator ExerciseParentedPrimitives(string sceneId, Scene scene, GameObject parent)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parent, out var parentId), Is.True);
+            var accepted = new List<HierarchyAppliedMessage>();
+            Action<string, string> captureCreate = (type, json) =>
+            {
+                if (type != "hierarchy_applied") return;
+                var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
+                if (applied.kind == "create_object" && applied.componentTopologyChanged && !applied.replayed)
+                    accepted.Add(applied);
+            };
+            TeamForgeConnectionService.HierarchyMessageReceived += captureCreate;
+            try
+            {
+                var childIndex = parent.transform.childCount;
+                var nativeIds = CatalogIds();
+                var nativeChild = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var nativeBox = nativeChild.GetComponent<BoxCollider>();
+                nativeChild.transform.SetParent(parent.transform, false);
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(2), 20,
+                    "Normal Unity Cube created under a shared parent receives signed M3 admission");
+                var nativeRow = NewlyCreatedPrimitive(nativeIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(nativeRow), Is.SameAs(nativeChild),
+                    "Approval must reuse the exact child GameObject the user made through Unity.");
+                Assert.That(Resolve<BoxCollider>(nativeRow), Is.SameAs(nativeBox));
+                Assert.That(nativeChild.transform.parent, Is.SameAs(parent.transform),
+                    "Sharing must keep the native Cube under its parent.");
+                var nativeRecord = accepted.Single(message => message.objectId == nativeRow.objectId)
+                    .changedObjects.Single(record => record.objectId == nativeRow.objectId);
+                Assert.That(nativeRecord.sceneId, Is.EqualTo(sceneId));
+                Assert.That(nativeRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(nativeRecord.siblingIndex, Is.EqualTo(childIndex));
+                Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
+
+                var menuIds = CatalogIds();
+                Assert.That(TeamForgeHierarchySyncService.CreateSharedPrimitive(
+                    TeamForgePrimitiveTemplateRuntime.Sphere, out var error, parent), Is.True, error);
+                yield return Wait(() => CatalogReady(2), 20, "TeamForge Sphere created under a shared parent");
+                var menuRow = NewlyCreatedPrimitive(menuIds, SphereType);
+                var menuSphere = ResolvePrimitiveOwner(menuRow);
+                AssertPrimitive(menuSphere, menuRow, "Sphere");
+                Assert.That(menuSphere.transform.parent, Is.SameAs(parent.transform),
+                    "The authoritative Sphere must be materialized under the requested parent.");
+                var menuRecord = accepted.Single(message => message.objectId == menuRow.objectId)
+                    .changedObjects.Single(record => record.objectId == menuRow.objectId);
+                Assert.That(menuRecord.parentObjectId, Is.EqualTo(parentId));
+                yield return DeleteSharedPrimitive(menuSphere, menuRow, 1, "Parented TeamForge Sphere");
+                Assert.That(parent.transform.childCount, Is.EqualTo(childIndex));
+            }
+            finally
+            {
+                TeamForgeConnectionService.HierarchyMessageReceived -= captureCreate;
+                Selection.activeObject = null;
+            }
+        }
+
+        private IEnumerator DeleteSharedPrimitive(GameObject target, TeamForgeColliderComponentCatalogRow row,
+            int remaining, string label)
+        {
+            Selection.activeGameObject = target;
+            yield return Wait(OwnsSelectedLock, 15, label + " exact shared deletion lease");
+            Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out var error), Is.True, error);
+            yield return Wait(() => CatalogReady(remaining) && FindRow(row.componentId) == null &&
+                !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20, label + " exact shared deletion");
+            Selection.activeObject = null;
         }
 
         private IEnumerator ExerciseReviewedRename(string sceneId, string objectId, GameObject target, string confirmedName,

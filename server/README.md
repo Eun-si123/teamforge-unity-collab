@@ -216,7 +216,9 @@ menu does. No material is sent over the wire. Editors that participate in Hierar
 collaboration must negotiate the shared primitive capability on this server.
 
 Join Collider collaboration in the active Scene and choose **GameObject →
-TeamForge → Create Shared Cube** or **Create Shared Sphere**. When the Coordinator
+TeamForge → Create Shared Cube** or **Create Shared Sphere**. The same items are in
+the Hierarchy Create menu; a right-click on a shared GameObject creates the
+primitive as its child. When the Coordinator
 accepts the operation, each Editor applies the built-in Mesh and Renderer and
 the exact shared BoxCollider or SphereCollider. Use the usual GameObject lock
 to move the object or edit its Collider. A late join or reconnect reads the same
@@ -234,11 +236,13 @@ references. Current verification and package status are in [STATUS](../docs/STAT
 
 In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
 through the same signed operation as the TeamForge menu above when the object is an
-unmodified built-in primitive at the Scene root and every participating Editor has
+unmodified built-in primitive at the Scene root or under a GameObject that is
+already shared (for example after a right-click on it), and every participating Editor has
 negotiated the shared primitive capability. The local object, its built-in Mesh,
 material, Collider and Undo state stay in place while the Coordinator approves the
 Scene identity and Component catalog. Anything else (another 3D Object primitive,
-a modified Cube, a child or a Prefab instance) is never guessed from its name: the
+a modified Cube, a child of a Prefab instance or of an object that is not shared yet,
+or a Prefab instance) is never guessed from its name: the
 Editor reports why it was not shared in the TeamForge status and preserves the
 local object, including every Component.
 
