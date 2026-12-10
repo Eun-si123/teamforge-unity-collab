@@ -9,6 +9,7 @@ import { assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax, isP
 import { ManagedProjectStore, materializeProjectFiles } from "./managed-project.mjs";
 import { assertPortableSourceTree, buildManifest, validateManifest } from "./manifest.mjs";
 import { readPublicationMetadata } from "./publication-metadata.mjs";
+import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
 // Byte-level comparison, deliberately not a semantic Unity merge. Keep an
@@ -28,7 +29,7 @@ function ancestors(value) {
   return result;
 }
 
-function draftFiles(baseManifest, localManifest, hostManifest) {
+function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
   const base = byPath(baseManifest), local = byPath(localManifest), host = byPath(hostManifest);
   const localChanges = changedPaths(base, local);
   const hostChanges = changedPaths(base, host);
@@ -37,38 +38,67 @@ function draftFiles(baseManifest, localManifest, hostManifest) {
   const overlapsHost = key => hostUnits.has(key) || hostAncestors.has(key) ||
     ancestors(key).some(parent => hostUnits.has(parent));
 
-  // Unity commonly moves an asset and its .meta without changing the
-  // metadata bytes. Treat those exact fingerprints as related paths, so
-  // competing renames or a rename versus edit do not create a second copy.
-  // This is conservative evidence, not a complete GUID/reference analysis.
-  const aliases = new Map();
-  for (const manifest of [baseManifest, localManifest, hostManifest]) {
+  // GUIDs connect renamed assets even when importer settings change.
+  // Use verified .meta hashes as a fallback where the canonical GUID is
+  // unknown. Connect overlapping alias groups transitively (a path can
+  // change GUID across revisions), without quadratic rescanning.
+  const aliases = new Map(), parents = new Map();
+  const rootOf = key => {
+    let root = key;
+    while (parents.has(root) && parents.get(root) !== root) root = parents.get(root);
+    while (parents.has(key) && parents.get(key) !== root) {
+      const next = parents.get(key);
+      parents.set(key, root);
+      key = next;
+    }
+    return root;
+  };
+  function relate(alias, key) {
+    if (!parents.has(key)) parents.set(key, key);
+    if (!aliases.has(alias)) aliases.set(alias, key);
+    else parents.set(rootOf(key), rootOf(aliases.get(alias)));
+  }
+  const { snapshots, byHash } = identityReview;
+  for (const [name, manifest] of [["base", baseManifest], ["local", localManifest], ["host", hostManifest]]) {
     for (const file of manifest.files) {
-      if (!file.path.startsWith("Assets/") || !file.path.endsWith(".meta") || file.size === 0) continue;
-      if (!aliases.has(file.fileHash)) aliases.set(file.fileHash, new Set());
-      aliases.get(file.fileHash).add(unit(file.path));
+      if (!isAssetMetadata(file) || file.size === 0) continue;
+      const key = unit(file.path);
+      relate("hash:" + file.fileHash, key);
+      const guid = snapshots[name].identities.get(file.path) ?? byHash.get(file.fileHash)?.guid;
+      if (guid) relate("guid:" + guid, key);
     }
   }
-  const renamedHostUnits = new Set();
-  for (const related of aliases.values()) {
-    if (related.size > 1 && [...related].some(overlapsHost))
-      for (const key of related) renamedHostUnits.add(key);
+  const groups = new Map();
+  for (const key of parents.keys()) {
+    const root = rootOf(key);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(key);
   }
-
+  const relatedHostUnits = new Set();
+  for (const related of groups.values()) {
+    if (related.length > 1 && related.some(overlapsHost))
+      for (const key of related) relatedHostUnits.add(key);
+  }
+  // A duplicate already present in the local snapshot must not be applied
+  // as a new independent asset. Existing Host duplicates are reported,
+  // not silently repaired or discarded.
+  const duplicateUnits = new Set();
+  for (const name of ["local", "host"]) {
+    for (const duplicate of duplicateAssetGuids(snapshots[name].identities))
+      for (const file of duplicate.paths) duplicateUnits.add(rootOf(unit(file)));
+  }
   const conflictingUnits = new Set();
   for (const name of localChanges) {
     const key = unit(name);
     if (!bytesEqual(local.get(name), host.get(name)) &&
-        (overlapsHost(key) || renamedHostUnits.has(key) ||
-          ancestors(key).some(parent => renamedHostUnits.has(parent)))) {
+        (overlapsHost(key) || relatedHostUnits.has(key) ||
+          ancestors(key).some(parent => relatedHostUnits.has(parent)) || duplicateUnits.has(rootOf(key)))) {
       conflictingUnits.add(key);
     }
   }
-  // The same asset and .meta may have multiple local changes. If either is
-  // in conflict, leave the whole unit in the Host version. Also keep the
-  // local folder metadata/descendants together if their unit is conflicted.
-  for (const related of aliases.values()) {
-    if (related.size > 1 && [...related].some(key => conflictingUnits.has(key)))
+  const conflictRoots = new Set([...conflictingUnits].map(rootOf));
+  for (const related of groups.values()) {
+    if (conflictRoots.has(rootOf(related[0])))
       for (const key of related) conflictingUnits.add(key);
   }
   const conflictAncestors = new Set([...conflictingUnits].flatMap(ancestors));
@@ -177,15 +207,34 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     throwIfDownloadCancelled(signal);
     const oldAfter = await readUnityProjectDescriptor(oldPath, { expectedProjectUuid: projectUuid, required: true });
     if (oldAfter.digest !== digest) fail("recovery_source_changed", "The retained Project identity changed during capture.");
-    const plan = draftFiles(previous.manifest, local, current.manifest);
-    rejectProjectIdentity(plan.files);
-    rejectProjectIdentity(plan.recovery);
     // Host bytes come only from the independently verified chunk cache;
     // local bytes come from the pinned capture. Equal hashes are equivalent.
     const captured = new Set(local.files.flatMap(file => file.chunks.map(chunk => chunk.hash)));
     const combinedStore = { read(hash, size) {
       return captured.has(hash) ? localStore.read(hash, size) : store.read(hash, size);
     } };
+    const identityReview = await inspectRecoveryAssetIdentities({
+      host: current.manifest, local, base: previous.manifest,
+    }, combinedStore, signal);
+    const plan = draftFiles(previous.manifest, local, current.manifest, identityReview);
+    rejectProjectIdentity(plan.files);
+    rejectProjectIdentity(plan.recovery);
+    const candidateIdentities = new Map(), candidateUnidentified = [];
+    for (const file of plan.files) {
+      if (!isAssetMetadata(file)) continue;
+      const identity = identityReview.byHash.get(file.fileHash);
+      if (identity?.guid) candidateIdentities.set(file.path, identity.guid);
+      else candidateUnidentified.push({ path: file.path, reason: identity?.reason ?? "metadata_bytes_unavailable" });
+    }
+    const guidReview = {
+      checkedMetadata: candidateIdentities.size,
+      unidentifiedMetadata: candidateUnidentified,
+      duplicateGuids: duplicateAssetGuids(candidateIdentities),
+      inputCoverage: Object.fromEntries(Object.entries(identityReview.snapshots).map(([name, snapshot]) => [name, {
+        checkedMetadata: snapshot.identities.size, unidentifiedMetadata: snapshot.unidentified,
+        duplicateGuids: duplicateAssetGuids(snapshot.identities),
+      }])),
+    };
     await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, combinedStore, signal);
     if (plan.recovery.length) {
       await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, localStore, signal);
@@ -202,8 +251,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentRevision: current.baselineRevision, currentManifestHash: current.manifestHash,
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
-      // No semantic merge, GUID/dependency validation, import, compile,
-      // automatic launch, activation or publication is implied.
+      guidReview,
+      // Canonical GUID coverage is partial evidence, not a semantic merge,
+      // dependency/fileID validation, import, compile, launch or activation.
       requiresUnityReview: true,
       // Current Active may contain edits too. The draft uses its signed
       // manifest, not its mutable saved files; both original folders remain.
@@ -217,7 +267,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     throwIfDownloadCancelled(signal);
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
-      applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length };
+      applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
+      guidReview: { checkedMetadata: guidReview.checkedMetadata,
+        unidentifiedMetadata: guidReview.unidentifiedMetadata.length, duplicateGuids: guidReview.duplicateGuids.length } };
   } catch (error) {
     // Only remove our newly created staging directory; source and current
     // Active were read-only. A process crash may leave incomplete staging,

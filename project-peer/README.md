@@ -82,8 +82,15 @@ file bytes with the retained signed baseline and the current signed revision.
 It builds `candidate/` from the latter and non-overlapping local changes;
 `unmerged-local/` preserves changed local files and their available asset/meta
 companions for detected conflicts. `recovery-review.json` records applied paths,
-equal changes, conflicts and deletions. Exact matching .meta bytes are used to
-recognize related moved paths; this is not complete GUID or dependency analysis.
+equal changes, conflicts and deletions. Canonical GUIDs are read from verified
+metadata chunks, with exact .meta hashes as a fallback. This relates moved
+assets even when importer settings change and keeps detected duplicate GUID
+changes out of the candidate. The report lists recognized, unidentified and
+duplicate identities in included metadata, including duplicates already present
+in the signed Host revision. It does not verify missing metadata, external
+packages, fileIDs, references or Unity import/compile behavior. The CLI summary
+includes GUID coverage and duplicate counts; inspect the detailed report before
+using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/Manual/AssetMetadata.html).
 
 Both original Project folders and the managed Active pointer remain unchanged.
 The candidate has no signed TeamForge Project identity and is **not** an Active

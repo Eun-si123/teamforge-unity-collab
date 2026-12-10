@@ -13,7 +13,7 @@ import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const run = promisify(execFile);
-async function fixture(t, extra = false) {
+async function fixture(t, extra = false, guidCases = false) {
   const root = await temporaryRoot("teamforge-detached-recovery-");
   t.after(() => cleanup(root));
   const source = path.join(root, "Host");
@@ -34,6 +34,13 @@ async function fixture(t, extra = false) {
         "Assets/Moved.mat.meta": meta("e"),
         "Assets/Folder.meta": "fileFormatVersion: 2\nguid: " + "f".repeat(32) + "\nfolderAsset: yes\n",
         "Assets/Folder/Child.txt": "old child",
+      } : {}),
+      ...(guidCases ? {
+        "Assets/Solo.mat": "solo",
+        "Assets/Solo.mat.meta": meta("8"),
+        "Assets/SharedFolder.meta": "fileFormatVersion: 2\nguid: " + "7".repeat(32) + "\nfolderAsset: yes\n",
+        "Assets/SharedFolder/A.txt": "old A",
+        "Assets/SharedFolder/B.txt": "old B",
       } : {}),
     },
     dependencies: { "com.eunsung.teamforge": "file:com.eunsung.teamforge" },
@@ -68,6 +75,34 @@ async function fixture(t, extra = false) {
     // Host edits a descendant, Guest changes the folder metadata.
     await edit(source, "Folder/Child.txt", "host child");
     await edit(old.activePath, "Folder.meta", "fileFormatVersion: 2\nguid: " + "1".repeat(32) + "\nfolderAsset: yes\n");
+  }
+  if (guidCases) {
+    // Same GUID, different importer bytes: exact metadata hashes cannot
+    // recognize this competing rename.
+    await edit(old.activePath, "GuestMove.mat.meta", meta("e") + "NativeFormatImporter:\n  userData: local\n");
+    await edit(source, "HostMove.mat.meta", meta("e") + "NativeFormatImporter:\n  userData: host\n");
+    // Local copied an existing metadata GUID under an unrelated path.
+    await edit(old.activePath, "Duplicate.mat", "duplicate");
+    await edit(old.activePath, "Duplicate.mat.meta", meta("a") + "NativeFormatImporter:\n  userData: copied\n");
+    // Both sides create different files with the same GUID.
+    await edit(old.activePath, "GuestNew.mat", "new local");
+    await edit(old.activePath, "GuestNew.mat.meta", meta("9") + "NativeFormatImporter:\n  userData: local\n");
+    await edit(source, "HostNew.mat", "new host");
+    await edit(source, "HostNew.mat.meta", meta("9") + "NativeFormatImporter:\n  userData: host\n");
+    // A genuine local-only rename should still work.
+    for (const suffix of ["", ".meta"])
+      await rename(path.join(old.activePath, "Assets", "Solo.mat" + suffix),
+        path.join(old.activePath, "Assets", "SoloRenamed.mat" + suffix));
+    // Different children of an ordinary shared folder are independent.
+    await edit(old.activePath, "SharedFolder/A.txt", "local A");
+    await edit(source, "SharedFolder/B.txt", "host B");
+    // Malformed metadata is not a verified identity.
+    await edit(old.activePath, "Unknown.mat", "unknown local");
+    await edit(old.activePath, "Unknown.mat.meta", meta("2") + "guid: " + "3".repeat(32) + "\n");
+    if (guidCases === "host-duplicates") {
+      await edit(source, "HostDuplicate.mat", "host duplicate");
+      await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
+    }
   }
   const second = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture",
     projectUuid, baselineRevision: 2 });
@@ -148,5 +183,50 @@ test("competing asset renames and folder metadata versus descendant edits are no
   const report = JSON.parse(await readFile(path.join(result.output, "recovery-review.json"), "utf8"));
   assert.ok(report.conflicts.some(row => row.path === "Assets/GuestMove.mat"));
   assert.ok(report.conflicts.some(row => row.path === "Assets/Folder.meta"));
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+});
+
+test("GUID-aware recovery preserves conflicting importer edits, detects duplicate identities and retains ordinary independent edits", async t => {
+  const d = await fixture(t, true, true);
+  const result = await recoverDetachedSavedWork(d.args);
+  const candidate = path.join(result.output, "candidate");
+  const unmerged = path.join(result.output, "unmerged-local");
+  const read = (root, file) => readFile(path.join(root, "Assets", file), "utf8");
+  assert.equal(await read(candidate, "HostMove.mat"), "original moved");
+  assert.match(await read(candidate, "HostMove.mat.meta"), /userData: host/u);
+  assert.match(await read(unmerged, "GuestMove.mat.meta"), /userData: local/u);
+  assert.equal(await read(unmerged, "Duplicate.mat"), "duplicate");
+  assert.equal(await read(candidate, "Local.mat"), "old material");
+  assert.equal(await read(candidate, "HostNew.mat"), "new host");
+  assert.equal(await read(unmerged, "GuestNew.mat"), "new local");
+  for (const name of ["GuestMove.mat", "Duplicate.mat", "GuestNew.mat", "Solo.mat"])
+    await assert.rejects(access(path.join(candidate, "Assets", name)), { code: "ENOENT" });
+  assert.equal(await read(candidate, "SoloRenamed.mat"), "solo");
+  assert.equal(await read(candidate, "SoloRenamed.mat.meta"), meta("8"));
+  assert.equal(await read(candidate, "SharedFolder/A.txt"), "local A");
+  assert.equal(await read(candidate, "SharedFolder/B.txt"), "host B");
+  assert.equal(await read(candidate, "Unknown.mat"), "unknown local");
+  const report = JSON.parse(await readFile(path.join(result.output, "recovery-review.json"), "utf8"));
+  assert.deepEqual(report.guidReview.duplicateGuids, []);
+  assert.deepEqual(result.guidReview, { checkedMetadata: report.guidReview.checkedMetadata, unidentifiedMetadata: 1, duplicateGuids: 0 });
+  assert.ok(report.guidReview.inputCoverage.local.duplicateGuids.some(row =>
+    row.guid === "a".repeat(32) && row.paths.includes("Assets/Duplicate.mat.meta")));
+  assert.deepEqual(report.guidReview.unidentifiedMetadata, [
+    { path: "Assets/Unknown.mat.meta", reason: "unrecognized_metadata_identity" },
+  ]);
+  assert.ok(report.guidReview.checkedMetadata > 5);
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+});
+
+test("pre-existing signed Host duplicate identities are reported, not silently deleted", async t => {
+  const d = await fixture(t, true, "host-duplicates");
+  const result = await recoverDetachedSavedWork(d.args);
+  const report = JSON.parse(await readFile(path.join(result.output, "recovery-review.json"), "utf8"));
+  const duplicates = [{ guid: "b".repeat(32), paths: ["Assets/Conflict.prefab.meta", "Assets/HostDuplicate.mat.meta"] }];
+  assert.deepEqual(report.guidReview.duplicateGuids, duplicates);
+  assert.deepEqual(report.guidReview.inputCoverage.host.duplicateGuids, duplicates);
+  assert.equal(result.guidReview.duplicateGuids, 1);
+  assert.equal(await readFile(path.join(result.output, "candidate/Assets/HostDuplicate.mat"), "utf8"), "host duplicate");
+  assert.equal(report.requiresUnityReview, true);
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
 });
