@@ -527,7 +527,8 @@ namespace EunSung.TeamForge
                 {
                     // A locally created native primitive is already present
                     // when its server-side create is approved. Validate the
-                    // *complete* sibling group membership/order plus its exact before
+                    // *complete* sibling group (Scene root or its shared
+                    // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
                     var canApply = IsPendingNativeCreationReceipt(message)
@@ -821,11 +822,6 @@ namespace EunSung.TeamForge
                     }
                     if (ParentLockedByOther(state.SceneId, state.ParentObjectId))
                     {
-                        if (TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _))
-                        {
-                            ReportNativePrimitiveShareFailure(state, target, "The destination parent is locked by another Editor.");
-                            continue;
-                        }
                         RevertUnsafeLocalChange(
                             "Create was reverted because the destination parent is locked by another editor.",
                             state.SceneId,
@@ -1739,12 +1735,6 @@ namespace EunSung.TeamForge
                     error = $"Authoritative parent {ShortId(state.ParentObjectId)} is not loaded.";
                     return false;
                 }
-                if (TeamForgePrimitiveTemplateRuntime.IsTemplate(state.PrimitiveTemplate) &&
-                    (parent.scene != scene || IsUnsafePrefabContext(parent)))
-                {
-                    error = "The shared primitive parent is no longer an ordinary object in the authoritative Scene.";
-                    return false;
-                }
                 if (exists && (parent == target || parent.transform.IsChildOf(target.transform)))
                 {
                     error = "Authoritative parent would create a local Hierarchy cycle.";
@@ -1773,6 +1763,7 @@ namespace EunSung.TeamForge
                 {
                     return false;
                 }
+                else target.layer = TeamForgePrimitiveTemplateRuntime.CreationLayer(parentTransform);
                 SceneManager.MoveGameObjectToScene(target, scene);
                 TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                 EditorSceneManager.MarkSceneDirty(scene);

@@ -21,6 +21,7 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
+import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
 import { effectiveSnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
@@ -100,18 +101,7 @@ function sourcePin(coordinator, connection) {
     manifestHash: b.manifestHash, descriptorHash: b.descriptorHash, ownerKeyId: project.ownerKeyId });
 }
 function samePin(a, b) { return b && Object.keys(a).every(k => a[k] === b[k]); }
-function propertyPolicy() {
-  return { maxProperties: 1536, allowedProperties: new Map([
-    ["UnityEngine.BoxCollider", new Map([
-      ["m_IsTrigger", {kind:"boolean"}], ["m_Center", {kind:"vector3",maximumAbsolute:100}],
-      ["m_Size", {kind:"vector3",maximumAbsolute:100}],
-    ])],
-    ["UnityEngine.SphereCollider", new Map([
-      ["m_IsTrigger", {kind:"boolean"}], ["m_Center", {kind:"vector3",maximumAbsolute:100}],
-      ["m_Radius", {kind:"float",minimum:0,maximum:100}],
-    ])],
-  ]) };
-}
+const propertyPolicy = colliderPropertyPolicy;
 function canonicalIdentities(records) {
   return JSON.stringify([...records].sort((a,b)=>a.componentId.localeCompare(b.componentId))
     .map(x=>[x.objectId,x.componentId,x.typeName]));
@@ -462,12 +452,10 @@ export class ComponentCollaboration {
     const invalid = validateComponentPropertyCandidate(intent,{allowLogicalComponentId:this.enableStructure});
     const expectedInvalid = validateComponentPropertyCandidate({...intent,value:message.expectedValue},{allowLogicalComponentId:this.enableStructure});
     if (invalid || expectedInvalid) return denied("component_operation_invalid", invalid ?? expectedInvalid);
-    const rangeValid = value => {
-      if (message.valueKind === "boolean") return true;
-      const minimum = ["m_Size","m_Radius"].includes(message.propertyPath) ? 0 : -100;
-      const axes = message.valueKind === "vector3" ? [value.x,value.y,value.z] : [value];
-      return axes.every(axis=>axis>=minimum && axis<=100);
-    };
+    // Unknown paths and kind mismatches keep their own downstream rejection.
+    const entry = colliderProperty(message.typeName, message.propertyPath);
+    const rangeValid = value => entry?.kind !== message.valueKind ||
+      colliderValueInRange(message.typeName, message.propertyPath, message.valueKind, value);
     if (!rangeValid(message.value) || !rangeValid(message.expectedValue))
       return denied("component_property_range_exceeded", "Raw Collider values must be within their exact property bounds.");
     message = {...message,value:canonicalValue(message.valueKind,message.value),
