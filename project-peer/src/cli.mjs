@@ -7,7 +7,7 @@ import { ProjectPeerEngine, CoordinatorClient } from "./project-peer.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { inspectWp6ActiveSceneProvenance } from "./wp6-active-scene-provenance.mjs";
-import { PRODUCT_VERSION } from "./constants.mjs";
+import { DOWNLOAD_STATES, PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { peerIdentity } from "./peer-client-identity.mjs";
@@ -684,6 +684,17 @@ async function main() {
       ),
     );
     const snapshot = await coordinator.connect();
+    let progressWidth = 0;
+    function writeProgress(message) {
+      if (!process.stdout.isTTY) return;
+      process.stdout.write(`\r${message.padEnd(progressWidth)}`);
+      progressWidth = message.length;
+    }
+    function finishProgress() {
+      if (progressWidth === 0) return;
+      process.stdout.write("\n");
+      progressWidth = 0;
+    }
     try {
       if (snapshot?.baseline) {
         const pathPreflight = assessWindowsUnityActivePath({
@@ -719,16 +730,25 @@ async function main() {
         retryBaseMilliseconds,
         retryMaximumMilliseconds,
         maxBytesPerSecond,
-        trustApproval: (summary) => trustApproval(options, summary),
-        onProgress: (progress) => {
-          if (process.stdout.isTTY) {
-            process.stdout.write(
-              `\r${progress.state}: ${progress.completedChunks}/${progress.totalChunks} chunks, ` +
-              `${progress.remainingBytes} bytes remaining   `,
-            );
-          }
+        trustApproval: (summary) => {
+          finishProgress();
+          return trustApproval(options, summary);
         },
+        onProgress: (progress) => writeProgress(
+          `${progress.state}: ${progress.completedChunks}/${progress.totalChunks} chunks, ` +
+          `${progress.remainingBytes} bytes remaining`,
+        ),
+        onActivationProgress: process.stdout.isTTY ? ({ state, completedFiles, totalFiles }) => {
+          if (state === DOWNLOAD_STATES.Materializing) {
+            writeProgress(`Materializing: ${completedFiles}/${totalFiles} files`);
+          } else if (state === DOWNLOAD_STATES.Verifying) {
+            writeProgress("Verifying materialized project files");
+          } else if (state === DOWNLOAD_STATES.Activating) {
+            writeProgress("Activating verified project");
+          }
+        } : undefined,
         onDiagnostic: (diagnostic) => {
+          finishProgress();
           process.stderr.write(
             `[transfer] operation=${diagnostic.operation} chunk=${diagnostic.chunkHashPrefix || "-"} ` +
             `peer=${diagnostic.peerId || "-"} endpoint=${diagnostic.peerEndpoint || "-"} ` +
@@ -739,9 +759,7 @@ async function main() {
           );
         },
       });
-      if (process.stdout.isTTY) {
-        process.stdout.write("\n");
-      }
+      finishProgress();
       print({
         state: synced.activation.state,
         projectId: invite.projectId,
@@ -770,6 +788,7 @@ async function main() {
         process.exitCode = 3;
       }
     } finally {
+      finishProgress();
       coordinator.close();
     }
     return;

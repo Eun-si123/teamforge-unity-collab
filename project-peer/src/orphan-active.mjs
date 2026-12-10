@@ -6,7 +6,7 @@ import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { sha256 } from "./hash.mjs";
 import { sameSourceIdentity } from "./path-policy.mjs";
-import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
+import { assetFolderCandidates, unityFolderMetadataLayout, UNITY_FOLDER_LAYOUT_WITH_LEGACY } from "./unity-asset-folders.mjs";
 import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "./unity-project-descriptor.mjs";
 
 const POSIX = process.platform !== "win32";
@@ -152,6 +152,7 @@ export async function verifyOrphanActive({ activePath, descriptor, manifest, sig
     const buffer = Buffer.allocUnsafe(64 * 1024);
     const rootIdentity = await entryIdentity(candidate);
     const assetFolders = [];
+    let foundLegacyAssetFolder = false;
     if (restoredAssetFolders) {
       const folderCandidates = assetFolderCandidates(manifest);
       for (const file of manifest.files) {
@@ -164,9 +165,16 @@ export async function verifyOrphanActive({ activePath, descriptor, manifest, sig
         if (identity.dev !== rootIdentity.dev) refuseOrphanActive();
         const captured = Buffer.allocUnsafe(file.size);
         await verifyFile(destination, file, identity, buffer, captured, signal);
-        if (isUnityFolderMetadata(captured)) assetFolders.push(folder);
+        const layout = unityFolderMetadataLayout(captured);
+        if (layout === 1) assetFolders.push(folder);
+        if (layout === UNITY_FOLDER_LAYOUT_WITH_LEGACY &&
+            restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY) {
+          foundLegacyAssetFolder = true;
+          assetFolders.push(folder);
+        }
       }
-      if (assetFolders.length === 0) refuseOrphanActive();
+      if (assetFolders.length === 0 ||
+          (restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY && !foundLegacyAssetFolder)) refuseOrphanActive();
     }
     const pending = [{
       relativePath: "", destination: candidate, entry: expectedTree(descriptor, manifest, assetFolders, signal),

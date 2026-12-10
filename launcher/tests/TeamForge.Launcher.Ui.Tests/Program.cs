@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
@@ -67,12 +68,14 @@ internal static class Program
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
+            ("opening an invalid invite file preserves input and allows retry", InviteFileRecoversFromInvalidEncoding),
+            ("opening a share file preserves the current invite and directs to explicit import", InviteFileRejectsSensitiveShare),
             ("one-paste shared invite imports masked code only after replacing old invite", MainWindowImportsGuestShare),
             ("pasting a plaintext share into ordinary invite field retires it before inspection", MainWindowRejectsPlaintextSharePaste),
             ("MainWindow shutdown forgets pending and input copies", MainWindowShutdown),
             ("receive verification remains visibly busy after all bytes arrive", MainWindowProgress),
             ("late progress preserves paused feedback until resume", MainWindowPausedProgress),
-            ("late pause and resume acknowledgements preserve confirmed runtime events", () => ShutdownTests.PauseAcknowledgement(Pump)),
+            ("pause and resume wait for confirmed runtime events in either ACK order", () => ShutdownTests.PauseAcknowledgement(Pump)),
             ("duplicate receive controls send one pending command", () => ShutdownTests.DuplicateReceiveControls(Pump)),
             ("old receive controls cannot change a replacement workflow", () => ShutdownTests.ReplacedReceiveControls(Pump)),
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
@@ -387,6 +390,79 @@ internal static class Program
             ((TextBox)window.FindName("InviteTextBox")).Text = "changed-placeholder-invite";
             Require(input.Password.Length == 0 && PendingCode(window) is null, "Invite edit must forget old credentials.");
             RequireMasked(input);
+        });
+    }
+
+    private static void InviteFileRecoversFromInvalidEncoding()
+    {
+        WithMainWindow(window =>
+        {
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var open = (Button)window.FindName("OpenInviteButton");
+            var status = (TextBlock)window.FindName("StatusText");
+            var failure = (Border)window.FindName("FailureBorder");
+            invite.Text = "previous signed invite";
+            var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".teamforge");
+            try
+            {
+                // A benign text file with a CP949 Hangul character, not valid UTF-8.
+                File.WriteAllBytes(file, [0x7b, 0x22, 0xc7, 0xd1, 0x22, 0x7d]);
+                window.OpenInviteFile(file);
+                Require(invite.Text == "previous signed invite", "Invalid encoding must not overwrite the current invite.");
+                Require(failure.Visibility == Visibility.Visible && open.IsEnabled,
+                    "The failure must be visible without preventing an invite-file retry.");
+                Require(status.Text.Contains("UTF-8", StringComparison.Ordinal),
+                    "Tell the user what text format to use on retry.");
+
+                foreach (var withBom in new[] { false, true })
+                {
+                    var ordinaryInvite = withBom ? "{\"label\":\"보내기\"}" : "{\"label\":\"받기\"}";
+                    File.WriteAllText(file, ordinaryInvite, new System.Text.UTF8Encoding(withBom));
+                    window.OpenInviteFile(file);
+                    Require(invite.Text == ordinaryInvite && failure.Visibility == Visibility.Collapsed,
+                        "A corrected UTF-8 file with or without a BOM must load and clear the failure.");
+                    Require(status.Text.StartsWith("Invite loaded.", StringComparison.Ordinal),
+                        "Loading text should direct to preview, not claim that the invite was verified.");
+                }
+            }
+            finally { File.Delete(file); }
+        });
+    }
+
+    private static void InviteFileRejectsSensitiveShare()
+    {
+        WithMainWindow(window =>
+        {
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var status = (TextBlock)window.FindName("StatusText");
+            var input = (AccessCodeInput)window.FindName("AccessCodeBox");
+            var preview = (Border)window.FindName("PreviewBorder");
+            var diagnostics = (TextBox)window.FindName("DiagnosticsTextBox");
+            invite.Text = "{\"label\":\"ordinary public invite fixture\"}";
+            input.Password = "previous-code";
+            preview.Visibility = Visibility.Visible;
+            var share = JsonSerializer.Serialize(new
+            {
+                format = GuestShareEnvelope.Format,
+                signedInvite = "{\"label\":\"replacement public invite fixture\"}",
+                accessCode = SampleCode,
+            });
+            var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".teamforge");
+            try
+            {
+                File.WriteAllText(file, share);
+                window.OpenInviteFile(file);
+                Require(invite.Text == "{\"label\":\"ordinary public invite fixture\"}" &&
+                        preview.Visibility == Visibility.Visible && input.Password == "previous-code",
+                    "Refusing a sensitive file must preserve the previous invite, preview and code.");
+                Require(status.Text.Contains("Paste invite + code", StringComparison.Ordinal) &&
+                        !status.Text.Contains("Invite loaded.", StringComparison.Ordinal),
+                    "Point to the deliberate share operation; never report that the file was loaded.");
+                Require(!diagnostics.Text.Contains(SampleCode, StringComparison.Ordinal) &&
+                        !status.Text.Contains(SampleCode, StringComparison.Ordinal),
+                    "Never publish the synthetic reusable code from a refused file.");
+            }
+            finally { File.Delete(file); }
         });
     }
 

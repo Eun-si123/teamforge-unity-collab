@@ -30,15 +30,28 @@ class ComponentEvidenceTests(unittest.TestCase):
     def write(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
-    def verify(self):
-        MODULE.verify(self.xml, self.root, "a" * 40)
+    def verify(self, **options):
+        MODULE.verify(self.xml, self.root, "a" * 40, "6000.3.21f1", **options)
+
+    def test_expected_editor_binds_both_receipts_to_matrix(self):
+        for version in ("6000.3.28f1", "", "latest"):
+            with self.subTest(version=version):
+                self.write("result.json", {**self.editor, "unityVersion": version})
+                self.write("fixture-result.json", {**self.peer, "unityVersion": version})
+                with self.assertRaisesRegex(ValueError, "expected Unity Editor"):
+                    self.verify()
+                if version == "6000.3.28f1":
+                    MODULE.verify(self.xml, self.root, "a" * 40, version)
+                else:
+                    with self.assertRaisesRegex(ValueError, "exact Unity Editor"):
+                        MODULE.verify(self.xml, self.root, "a" * 40, version)
 
     def test_matching_editor_and_peer_pass(self):
         self.verify()
 
     def test_primary_requires_editor_and_relay_automatic_reconnect_evidence(self):
         def verify_required():
-            MODULE.verify(self.xml, self.root, "a" * 40, require_automatic_reconnect=True)
+            self.verify(require_automatic_reconnect=True)
 
         self.verify()  # Existing nonprimary evidence is accepted.
         with self.assertRaises(ValueError):
