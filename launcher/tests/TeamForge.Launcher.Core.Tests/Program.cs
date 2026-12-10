@@ -1007,6 +1007,17 @@ static Task TestWp5RecoveryModelAsync()
     Equal("Unity version check timed out", slowEditor.Title);
     True(slowEditor.Message.Contains("could not verify Unity 6000.3.21f1 in time", StringComparison.Ordinal));
     True(slowEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    var inaccessibleEditor = RecoveryUx.Resolve("unity_executable_unavailable", new DiagnosticContext
+    {
+        UnityVersion = "6000.3.21f1",
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    Equal("Unity Editor could not be checked", inaccessibleEditor.Title);
+    True(inaccessibleEditor.Message.Contains("accessible Unity.exe for Unity 6000.3.21f1", StringComparison.Ordinal));
+    True(inaccessibleEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    True(inaccessibleEditor.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
     var wrongEditor = RecoveryUx.Resolve("unity_version_mismatch", new DiagnosticContext());
     False(string.Equals(wrongEditor.Title, slowEditor.Title, StringComparison.Ordinal));
 

@@ -2,6 +2,7 @@ import { TeamForgePeerError } from "./errors.mjs";
 import { normalizeRelativePath } from "./path-policy.mjs";
 
 const MAXIMUM_FOLDER_META_BYTES = 64 * 1024;
+export const UNITY_FOLDER_LAYOUT_WITH_LEGACY = 2;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 // File parents already materialize as directories. Only consider standalone
@@ -35,15 +36,26 @@ export function assetFolderCandidates(manifest) {
   return candidates;
 }
 
-// Recognize only Unity's canonical folder header and optional DefaultImporter
-// block. Contradictory top-level fields and other formats stay opaque files.
-export function isUnityFolderMetadata(bytes) {
+// Return 0 for unrecognized metadata, 1 for the original canonical
+// layout, and 2 for Unity's historical DefaultImporter header.
+export function unityFolderMetadataLayout(bytes) {
   let text;
   try { text = decoder.decode(bytes); }
-  catch { return false; }
+  catch { return 0; }
   const [format, guid, kind, importer, ...fields] = text.split(/\r?\n/u);
   if (format !== "fileFormatVersion: 2" || !/^guid: (?!0{32}$)[0-9a-f]{32}$/u.test(guid ?? "") ||
-      kind !== "folderAsset: yes") return false;
-  if (!importer) return fields.every(line => line.trim() === "");
-  return importer === "DefaultImporter:" && fields.every(line => line === "" || line.startsWith("  "));
+      kind !== "folderAsset: yes") return 0;
+  if (!importer) return fields.every(line => line.trim() === "") ? 1 : 0;
+  const importerFields = lines => lines.every(line => line === "" || line.startsWith("  "));
+  if (importer === "DefaultImporter:")
+    return importerFields(fields) ? 1 : 0;
+  const [license, legacyImporter, ...legacyFields] = fields;
+  // Accept only this documented-in-projects ordering and known license values,
+  // with no other unindented entries. No YAML interpretation is performed.
+  if (/^timeCreated: (?:0|[1-9][0-9]{0,12})$/u.test(importer) &&
+      (license === "licenseType: Free" || license === "licenseType: Pro") &&
+      legacyImporter === "DefaultImporter:" && importerFields(legacyFields)) {
+    return UNITY_FOLDER_LAYOUT_WITH_LEGACY;
+  }
+  return 0;
 }

@@ -1077,6 +1077,9 @@ export class ProjectPeerEngine {
       // the attempt reports its own failure instead of a stale Revision.
       const closed = () => finish({ changed: false });
       const inspect = () => {
+        // A close event may already have cleared the snapshot before we
+        // subscribed. A lost registry is not evidence of a new Baseline.
+        if (coordinator.snapshot == null) return closed();
         let latest;
         try {
           latest = availableSeeds();
@@ -1096,6 +1099,11 @@ export class ProjectPeerEngine {
       signal?.addEventListener("abort", cancelled, { once: true });
       timer = setTimeout(() => finish({ changed: false }), timeoutMilliseconds);
       timer.unref?.();
+      // A replacement may already be in the live snapshot by the time the
+      // previous source fails. Register first, then check the current view
+      // so we miss neither the earlier event nor any subsequent change.
+      inspect();
+      if (settled) return;
       if (!registryWaitDiagnosed) {
         registryWaitDiagnosed = true;
         try {
