@@ -1510,6 +1510,54 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     await cleanup(root);
   }
 });
+test("Host rejects a changed reviewed Project descriptor before archiving the prior Session", { timeout: 120_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-review-archive-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  try {
+    const fixture = await hostFixture(root);
+    const plan = () => orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    const commit = review => orchestrator.commitHost({
+      planId: review.planId, reviewFingerprint: review.reviewFingerprint, confirmation: "PUBLISH",
+    });
+    const first = await commit(await plan());
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    const originalDatabase = await readFile(database);
+    const archiveRoot = path.join(path.dirname(path.dirname(database)), "archived-sessions");
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "reviewed changed asset");
+    const review = await plan();
+    assert.equal(review.state, "awaiting_publish_confirmation", JSON.stringify(review.failure));
+    assert.equal(review.review.reuseExistingBaseline, false);
+    const descriptor = path.join(fixture.projectRoot, "ProjectSettings", "TeamForgeProject.json");
+    const before = await readFile(descriptor, "utf8");
+    // The same parsed JSON but different reviewed bytes: decision must use the exact digest.
+    const after = before + " ";
+    await writeFile(descriptor, after);
+
+    const stale = await commit(review);
+    assert.equal(stale.state, "needs_action", JSON.stringify(stale.failure));
+    assert.equal(stale.failure.previousSessionArchived, undefined, JSON.stringify(stale.failure));
+    assert.equal(stale.failure.rawCode, "unity_descriptor_changed");
+    assert.deepEqual(await readFile(database), originalDatabase);
+    await assert.rejects(readdir(archiveRoot), { code: "ENOENT" });
+    assert.equal(await readFile(descriptor, "utf8"), after);
+
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const next = await commit(await plan());
+    assert.equal(next.state, "host_ready", JSON.stringify(next.failure));
+    assert.equal(next.previousSessionArchived, true);
+    assert.equal(next.baseline.revision, first.baseline.revision + 1);
+  } finally {
+    await orchestrator.stop().catch(() => {});
+    if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+    await cleanup(root);
+  }
+});
+
 test("Host reports the preserved Session archive when Coordinator startup fails", {timeout:120000}, async () => {
   const root=await temporaryRoot("teamforge-june-host-start-");
   const orchestrator=new TeamForgeHostOrchestrator({workspaceRoot});
