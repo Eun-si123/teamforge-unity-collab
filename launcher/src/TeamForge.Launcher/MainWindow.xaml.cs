@@ -246,12 +246,33 @@ public partial class MainWindow : Window
             return;
         }
 
+        OpenInviteFile(dialog.FileName);
+    }
+
+    internal void OpenInviteFile(string fileName)
+    {
+        if (!CanMutateRecovery) return;
+
         try
         {
-            var fullPath = Path.GetFullPath(dialog.FileName);
+            var fullPath = Path.GetFullPath(fileName);
             PathSafety.RequireRegularFile(fullPath, 64 * 1024);
-            InviteTextBox.Text = File.ReadAllText(fullPath, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
+            var text = File.ReadAllText(fullPath, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
+            // Keep the previous invite and preview. Putting a sensitive share
+            // in the textbox would fire Invite_Changed and discard both.
+            if (text.Contains(GuestShareEnvelope.Format, StringComparison.Ordinal))
+            {
+                StatusText.Text = "Sensitive share detected. For a trusted share, use 'Paste invite + code…' instead.";
+                return;
+            }
+
+            InviteTextBox.Text = text;
             StatusText.Text = "Invite loaded. Preview it before receiving the project.";
+        }
+        catch (DecoderFallbackException)
+        {
+            ShowFailure("That invite file could not be read as text. Save it as UTF-8 or ask the Host for a new invite.",
+                "invite_file_invalid", "Invite file text encoding was not readable.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
