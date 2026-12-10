@@ -127,9 +127,9 @@ export function browserMatches(locale, rawTag) {
 
   return candidates.some((candidate) => {
     if (tag === candidate) return true;
-    // A base-language rule such as `ko` may match `ko-KR`. Script/region-specific
-    // rules only match exactly, so `zh-Hans` never guesses for `zh-Hant`.
-    return !candidate.includes('-') && tag.startsWith(`${candidate}-`);
+    // Match complete subtags from the start. A known script may carry a
+    // region (zh-Hant-TW); a bare zh still does not imply Hans or Hant.
+    return tag.startsWith(`${candidate}-`);
   });
 }
 
