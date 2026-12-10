@@ -16,6 +16,7 @@ import {
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
+import { assertUnityProjectDescriptorUnchanged } from "./unity-project-descriptor.mjs";
 import { hasMalformedNumericIpv4Host } from "./url-policy.mjs";
 import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
@@ -603,9 +604,17 @@ export class TeamForgeHostOrchestrator {
         componentStructureSync,
         primitiveTemplateSync,
       });
-      archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
-        ? await archiveHostDurableSessions(plan.launch.managedRoot)
-        : null;
+      if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
+        // Check the bounded reviewed descriptor before moving the live store.
+        // The publishing child still checks the complete review, including assets.
+        const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
+        await assertUnityProjectDescriptorUnchanged({
+          projectRoot: sourceProjectRoot,
+          explicitPath: sourceDescriptorState.destination,
+          expectedDigest: sourceDescriptorState.digest,
+        });
+        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot);
+      }
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
