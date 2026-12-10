@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 const cliPath = fileURLToPath(new URL("../src/host-checkpoint-preview-cli.mjs", import.meta.url));
 const runProcess = promisify(execFile);
 
-async function fixture(t) {
+async function fixture(t, extraAssets = {}) {
   const root = await temporaryRoot("teamforge-host-preview-");
   t.after(() => cleanup(root));
   const source = path.join(root, "Source");
@@ -25,7 +25,7 @@ async function fixture(t) {
   const projectUuid = randomUUID();
   const projectId = "fixture-host-preview";
   await createUnityProject(source, {
-    assetFiles: { "Assets/Change.txt": "before", "Assets/Remove.txt": "old", "Assets/Stable.txt": "keep" },
+    assetFiles: { "Assets/Change.txt": "before", "Assets/Remove.txt": "old", "Assets/Stable.txt": "keep", ...extraAssets },
   });
   const engine = new ProjectPeerEngine({ managedRoot });
   const initial = await engine.preparePublication({ projectRoot: source, projectId, projectUuid, baselineRevision: 1 });
@@ -234,4 +234,66 @@ test("Host checkpoint fills rows after more than twenty earlier 641-byte Unicode
   assert.deepEqual(review.addedPreview, [eligible]);
   assert.equal(review.previewTruncated, true);
   assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
+test("Host preview identifies exact asset and metadata moves, and counts changes outside the displayed paths", async t => {
+  const meta = guid => `fileFormatVersion: 2\nguid: ${guid.repeat(32)}\n`;
+  const d = await fixture(t, {
+    "Assets/Original.prefab": "synthetic prefab bytes",
+    "Assets/Original.prefab.meta": meta("a"),
+    "Assets/Edited.mat": "original material",
+    "Assets/Edited.mat.meta": meta("b"),
+    "Assets/Old.cs": "class Old {}",
+    "Assets/Old.cs.meta": meta("c"),
+    "Assets/Ambiguous.txt": "same",
+    "Assets/Ambiguous.txt.meta": meta("d"),
+    "Assets/Other.txt": "other",
+    "Assets/Other.txt.meta": meta("d"),
+  });
+  const asset = name => path.join(d.source, "Assets", name);
+  const initial = await runCli(cliOptions(d.input));
+  assert.deepEqual(initial.assetReview, { metaFiles: 0, codeFiles: 0, packageFiles: 0,
+    settingsFiles: 0, moveCount: 0, moves: [] });
+
+  for (const [from, to] of [["Original.prefab", "Renamed.prefab"], ["Edited.mat", "New.mat"],
+    ["Ambiguous.txt", "Moved.txt"]]) {
+    await rename(asset(from), asset(to));
+    await rename(asset(from + ".meta"), asset(to + ".meta"));
+  }
+  // Same metadata but changed asset bytes is not an exact move.
+  await writeFile(asset("New.mat"), "different bytes");
+  await unlink(asset("Old.cs"));
+  await unlink(asset("Old.cs.meta"));
+  await writeFile(asset("New.dll"), "synthetic library");
+  await writeFile(path.join(d.source, "Packages", "manifest.json"), JSON.stringify({ dependencies: { "com.unity.test-framework": "1.4.6" } }));
+  await writeFile(path.join(d.source, "ProjectSettings", "TagManager.asset"), "synthetic settings");
+  for (let index = 0; index < 24; index++) await writeFile(asset(`0-other-${index}.txt`), "new");
+  const before = await treeSnapshot(d.root);
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.state, "preview_ready");
+  assert.deepEqual(result.assetReview, { metaFiles: 7, codeFiles: 2, packageFiles: 1,
+    settingsFiles: 1, moveCount: 1, moves: [{ from: "Assets/Original.prefab", to: "Assets/Renamed.prefab" }] });
+  assert.equal(result.review.previewTruncated, true);
+  assert.ok(!result.review.addedPreview.includes("Assets/Renamed.prefab"));
+  assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
+test("Host preview keeps total exact move count when the move list is capped", async t => {
+  const assets = {};
+  for (let i = 0; i < 11; i++) {
+    assets[`Assets/Old-${i}.txt`] = "same bytes";
+    assets[`Assets/Old-${i}.txt.meta`] = `fileFormatVersion: 2\nguid: ${String(i + 1).padStart(32, "0")}\n`;
+  }
+  const d = await fixture(t, assets);
+  for (let i = 0; i < 11; i++) {
+    for (const suffix of ["", ".meta"]) await rename(
+      path.join(d.source, "Assets", `Old-${i}.txt${suffix}`),
+      path.join(d.source, "Assets", `New-${i}.txt${suffix}`));
+  }
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.assetReview.moveCount, 11);
+  assert.equal(result.assetReview.metaFiles, 22);
+  assert.equal(result.assetReview.moves.length, 8);
+  for (const { from, to } of result.assetReview.moves)
+    assert.equal(to, from.replace("/Old-", "/New-"));
 });
