@@ -330,6 +330,27 @@ static Task TestProjectUpdateReviewAsync()
     True(review.Changes[2].Path.EndsWith('…'));
     Equal("Path hidden", review.Changes[3].Path);
     Equal("Path hidden", review.Changes[4].Path);
+    True(review.SavedWork is null);
+    var withSavedWork = new Dictionary<string, object?>(data)
+    {
+        ["savedWork"] = new { state = "compared", localOnly = 4, sameAsHost = 1, differentOnBoth = 2 },
+    };
+    Equal(new GuestSavedWorkReview(4, 1, 2),
+        ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    withSavedWork["savedWork"] = new { state = "unavailable" };
+    True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
+    foreach (var invalidSavedWork in new object[]
+    {
+        new { state = "compared", localOnly = -1, sameAsHost = 0, differentOnBoth = 0 },
+        new { state = "compared", localOnly = 0, sameAsHost = 5, differentOnBoth = 1 },
+        new { state = "compared", localOnly = 1, sameAsHost = 0 },
+        new { state = "unavailable", localOnly = 0 },
+        new { state = "unknown" },
+    })
+    {
+        withSavedWork["savedWork"] = invalidSavedWork;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)));
+    }
 
     foreach (var (key, value) in new (string, object)[]
     {
