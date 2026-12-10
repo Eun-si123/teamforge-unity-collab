@@ -35,7 +35,7 @@ async function publishRevision(fixture, baselineRevision) {
   return { manifest, descriptor };
 }
 
-async function activationFixture(t, { interruption = "after rename", withAssetFolder = false } = {}) {
+async function activationFixture(t, { interruption = "after rename", withAssetFolder = false, withLegacyFolder = false } = {}) {
   const root = await temporaryRoot("teamforge-orphan-active-");
   t.after(() => cleanup(root));
   const fixture = await publicationFixture(root);
@@ -53,6 +53,13 @@ async function activationFixture(t, { interruption = "after rename", withAssetFo
     await mkdir(folder);
     await writeFile(`${folder}.meta`,
       "fileFormatVersion: 2\nguid: 4de54eeac9fc4819a65da2bfc951242c\nfolderAsset: yes\nDefaultImporter:\n");
+  }
+  if (withLegacyFolder) {
+    const folder = path.join(fixture.projectRoot, "Assets", "Older");
+    await mkdir(folder);
+    await writeFile(`${folder}.meta`,
+      "fileFormatVersion: 2\nguid: 81e0a3e634d640d39c7f7a79d7cdf1e5\nfolderAsset: yes\n" +
+      "timeCreated: 1488201031\nlicenseType: Pro\nDefaultImporter:\n  userData:\n");
   }
   const next = await publishRevision(fixture, 2);
   const activeName = `2-${next.manifest.manifestHash.slice(0, 12)}`;
@@ -190,6 +197,50 @@ test("a pristine legacy Active revision without an interrupted transaction stays
   await assertPriorActive(fixture);
   assert.equal(await readFile(assetPath, "utf8"), nextAsset);
   await assertNoStagedProject(fixture);
+});
+
+test("interrupted activation retains the exact folder layout of its recorded version", async (t) => {
+  for (const mode of ["old mixed layout", "new mixed layout", "new missing legacy folder", "unknown layout"]) {
+    await t.test(mode, async (t) => {
+      const f = await activationFixture(t, { withAssetFolder: true, withLegacyFolder: true });
+      const older = path.join(f.activePath, "Assets", "Older");
+      const canonical = path.join(f.activePath, "Assets", "Empty");
+      const signedMetadata = await readFile(older + ".meta");
+      const intent = JSON.parse(await readFile(f.intentPath, "utf8"));
+      assert.equal(intent.restoredAssetFolders, 2);
+      assert.deepEqual(await readdir(older), []);
+      if (mode === "old mixed layout" || mode === "new missing legacy folder") await rmdir(older);
+      if (mode === "old mixed layout" || mode === "unknown layout") {
+        // Earlier builds created the canonical folder but not the historical one.
+        intent.restoredAssetFolders = mode === "old mixed layout" ? true : 3;
+        await writeFile(f.intentPath, JSON.stringify(intent));
+      }
+      if (mode === "new missing legacy folder" || mode === "unknown layout") {
+        await assert.rejects(f.retry.activate({ ...f.next, trustApproval: approve }), { code: "active_revision_exists" });
+        await assertPriorActive(f);
+      } else {
+        const recovered = await f.retry.activate({ ...f.next, trustApproval: approve });
+        assert.equal(recovered.activePath, f.activePath);
+        if (mode === "old mixed layout") await assert.rejects(lstat(older), { code: "ENOENT" });
+        else assert.deepEqual(await readdir(older), []);
+      }
+      assert.deepEqual(await readdir(canonical), []);
+      assert.deepEqual(await readFile(older + ".meta"), signedMetadata);
+      assert.equal(f.cacheReads(), 0);
+    });
+  }
+});
+
+test("a legacy-capable intent requires historical folder metadata in its signed baseline", async (t) => {
+  const f = await activationFixture(t, { withAssetFolder: true });
+  const intent = JSON.parse(await readFile(f.intentPath, "utf8"));
+  assert.equal(intent.restoredAssetFolders, true);
+  intent.restoredAssetFolders = 2;
+  await writeFile(f.intentPath, JSON.stringify(intent));
+  await assert.rejects(f.retry.activate({ ...f.next, trustApproval: approve }), { code: "active_revision_exists" });
+  await assertPriorActive(f);
+  assert.deepEqual(await readdir(path.join(f.activePath, "Assets", "Empty")), []);
+  assert.equal(f.cacheReads(), 0);
 });
 
 test("interrupted activation verifies signed empty folders and accepts the legacy layout (#674)", async (t) => {
