@@ -267,6 +267,7 @@ jobs:
           python3 scripts/build-agent-web.py .pages-site
           python3 scripts/build-update-feeds.py . .pages-site
           python3 scripts/add-update-feed-discovery.py .pages-site
+          python3 scripts/add-site-favicon.py .pages-site
           python3 scripts/build-sitemap.py . .pages-site
 
       - name: Verify agent-readable outputs and discovery coverage
