@@ -378,6 +378,9 @@ jobs:
       - name: Verify bounded Host NDJSON bridge on Windows
         run: node --test --test-reporter=spec project-peer/test/host-orchestrator-cli-json-error.test.mjs
 
+      - name: Verify Host Session archive after a real SQLite writer loss on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "Host archives the committed SQLite WAL after writer loss and leaves the next Session independent" project-peer/test/host-durable-archive-wal.test.mjs
+
       - name: Verify owned Host and Seed startup cleanup on Windows
         run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs project-peer/test/host-stop-unconfirmed-child.test.mjs
 
