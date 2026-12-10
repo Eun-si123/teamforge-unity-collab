@@ -311,6 +311,8 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     fingerprint,
     launch,
     mode,
+    // Only this reviewed no-content-change publication needs the CLI opt-in.
+    forceNoOpPublish: forceNewRevision && !review.firstPublish && !hasChanges,
   };
 }
 
@@ -518,6 +520,9 @@ export class TeamForgeHostOrchestrator {
     // attempt cannot produce a review. A busy/still-owned request is not admitted.
     this.plans.clear();
     try {
+      if (typeof forceNewRevision !== "boolean") {
+        throw new TeamForgePeerError("invalid_cli_option", "forceNewRevision must be a boolean.");
+      }
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
         return Object.freeze({ ...preflight, operationId, operation: "planHost" });
@@ -643,6 +648,7 @@ export class TeamForgeHostOrchestrator {
           this.lifecycle.ensurePublishingSeed({
             arguments: [
               "publish",
+              ...(plan.forceNoOpPublish ? ["--force-new-revision"] : []),
               "--launch-settings", plan.launch.filePath,
               "--server", controlAddress,
               "--host", endpoint.host,
