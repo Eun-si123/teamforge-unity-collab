@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
@@ -17,16 +17,19 @@ import {
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { CoordinatorClient, descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
 import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
+import { sha256 } from "../src/hash.mjs";
 import { readGuestTrustPin } from "../src/guest-trust.mjs";
 import { createInvite } from "../src/invite.mjs";
 import { generateIdentity, saveIdentity } from "../src/identity.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
+import { unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 function sessionCode({ projectId, projectUuid, sessionId, serverAddress, realtimePath }) {
@@ -200,7 +203,58 @@ async function receive({ session, managedRoot, stateRoot, approved = true, revie
   return { result, events };
 }
 
-async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0 } = {}) {
+async function previewHostChanges(root, host, approved) {
+  const sourceDescriptorPath = path.join(host.sourceRoot, "ProjectSettings", "TeamForgeProject.json");
+  const approvedPath = host.engine.publishedPointerPath(host.projectUuid);
+  const { descriptor } = approved;
+  const sourceBytes = JSON.stringify(unityProjectDescriptorFromBaseline(descriptor));
+  const approvedBytes = JSON.stringify({
+    schemaVersion: 1,
+    projectUuid: host.projectUuid,
+    baselineRevision: descriptor.baselineRevision,
+    manifestHash: descriptor.manifestHash,
+    descriptorHash: descriptor.descriptorHash,
+    ownerKeyId: descriptor.ownerKeyId,
+    approvedAtUnixMs: 1000,
+  });
+  await writeFile(sourceDescriptorPath, sourceBytes);
+  await writeFile(approvedPath, approvedBytes);
+  const launchPath = path.join(root, "host-preview-launch.json");
+  const portableRelativeToRoot = filename => path.relative(root, filename).split(path.sep).join("/");
+  const launchBytes = JSON.stringify({
+    schemaVersion: 1,
+    serverAddress: "http://127.0.0.1:1",
+    realtimePath: "ws",
+    projectId: host.projectId,
+    projectUuid: host.projectUuid,
+    sessionId: "host-preview",
+    sourceProjectRelativePath: portableRelativeToRoot(host.sourceRoot),
+    projectDescriptorRelativePath: portableRelativeToRoot(sourceDescriptorPath),
+    managedProjectsRelativePath: portableRelativeToRoot(host.engine.managedRoot),
+    realtimeProtocolVersion: 1,
+    transferProtocolVersion: 1,
+    manifestSchemaVersion: 1,
+    authenticationTokenEnvironmentVariable: "TF_TEST_HOST_CODE",
+    ownerKeyEnvironmentVariable: "TF_TEST_HOST_KEY",
+    allowCurrentProjectAsSeedSource: true,
+  });
+  await writeFile(launchPath, launchBytes);
+
+  const cli = fileURLToPath(new URL("../src/host-checkpoint-preview-cli.mjs", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    cli, "--launch-settings", launchPath, "--launch-digest", sha256(launchBytes),
+    "--project-uuid", host.projectUuid, "--baseline-revision", String(descriptor.baselineRevision),
+    "--manifest-hash", descriptor.manifestHash, "--descriptor-hash", descriptor.descriptorHash,
+  ], { timeout: 10_000, maxBuffer: 131_072 });
+  const preview = JSON.parse(stdout);
+  assert.equal(preview.state, "preview_ready", stdout);
+  assert.equal(preview.review.previewTruncated, false);
+  assert.equal(await readFile(approvedPath, "utf8"), approvedBytes);
+  assert.equal(await readFile(sourceDescriptorPath, "utf8"), sourceBytes);
+  return preview;
+}
+
+async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false } = {}) {
   const root = await temporaryRoot();
   const seeds = [];
   t.after(async () => {
@@ -226,6 +280,11 @@ async function updateFixture(t, { publisher = null, onConnect, additionalFiles =
   for (let index = 0; index < additionalFiles; index += 1) {
     await writeFile(path.join(assets, `NewAsset-${index}.txt`), "new imported asset\n");
   }
+  let hostPreview;
+  if (includeHostPreview) {
+    await writeFile(path.join(assets, "Guest.txt"), "revision 2\n");
+    hostPreview = await previewHostChanges(root, host, revision1);
+  }
   const revision2 = await publish(host, 2, "revision 2\n", publisher);
   const chunkReads = new Set();
   const secondSession = await sessionFixture(revision2, "session-two", {
@@ -238,7 +297,7 @@ async function updateFixture(t, { publisher = null, onConnect, additionalFiles =
   const currentBefore = await readFile(currentPath);
   const publishedBefore = await readFile(publishedPath);
   return {
-    seeds, host, revision1, revision2, first, secondSession, chunkReads, managedRoot, stateRoot,
+    seeds, host, revision1, revision2, first, secondSession, chunkReads, managedRoot, stateRoot, hostPreview,
     metadataRoot, currentPath, publishedPath, currentBefore, publishedBefore,
   };
 }
@@ -512,14 +571,28 @@ test("Guest update preview includes modified and removed paths even after many a
   }
 });
 
-test("reviewed refresh shows signed changes, reuses verified chunks and keeps local edits in the old Active", { timeout: 10_000 }, async (t) => {
-  const fixture = await updateFixture(t);
+test("Host checkpoint and signed Guest review agree; refresh reuses chunks and keeps local edits", { timeout: 15_000 }, async (t) => {
+  const fixture = await updateFixture(t, { includeHostPreview: true });
   const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
   assert.equal(review.currentRevision, 1);
   assert.equal(review.proposedRevision, 2);
   assert.equal(review.currentManifestHash, fixture.revision1.manifest.manifestHash);
   assert.equal(review.proposedManifestHash, fixture.revision2.manifest.manifestHash);
   assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [2, 1, 1]);
+  const { baseline: hostBaseline, review: hostReview } = fixture.hostPreview;
+  assert.equal(hostBaseline.revision, review.currentRevision);
+  assert.equal(hostBaseline.manifestHash, review.currentManifestHash);
+  assert.deepEqual(
+    [hostReview.added, hostReview.changed, hostReview.deleted],
+    [review.addedCount, review.modifiedCount, review.removedCount],
+  );
+  assert.deepEqual(
+    [...hostReview.addedPreview.map(path => ({ kind: "added", path })),
+      ...hostReview.changedPreview.map(path => ({ kind: "modified", path })),
+      ...hostReview.deletedPreview.map(path => ({ kind: "removed", path }))],
+    review.changes,
+  );
+
   assert.deepEqual(review.changes, [
     { kind: "added", path: "Assets/Added.txt" },
     { kind: "added", path: "Assets/Added.txt.meta" },
