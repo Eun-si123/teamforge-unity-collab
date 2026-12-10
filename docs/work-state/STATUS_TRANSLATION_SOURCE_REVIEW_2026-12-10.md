@@ -1,0 +1,31 @@
+# TeamForge 2026-12-10 multilingual source-delta review
+
+Review scope: the English STATUS change for the 2026-12-10 source checkpoint. This is not a product release.
+
+Facts checked against GitHub and the source before writing:
+
+- #620 was closed unmerged on 2026-12-05 and consolidated into #817.
+- #817 was closed unmerged on 2026-12-08.
+- #815 merged on 2026-12-02.
+- r11 (2026-11-21) is still the latest published release, and r10 (2026-11-04) is still the latest physical two-PC evidence.
+- `handleProjectBaselinePublish` still refuses a changed Baseline with `durable_checkpoint_required` while a durable Session retains the previous one.
+- The packaged Host flow on `main` and at the r11 tag calls `ensureCoordinator` without any M1–M4 environment.
+
+The Korean STATUS received the same checkpoint paragraph and M5 table correction.
+
+The 14 other published long-form locales received a localized dated correction at the top. It covers the closed integration candidates, the missing M4→M5 transition, the packaged Host configuration gap, Draft #1124, and no new package or physical test. The correction is marked as taking precedence over the older snapshot below it. Older text was not rewritten. These are AI-assisted factual-delta translations, not native-speaker certification.
+
+The 20 homepage manifests contain no references to #620, #817, M4, M5, SQLite or r11. Their copy was preserved, and only the exact STATUS review pin advanced. The 15 STATUS reviewed-source pins in the locale registry advanced to the edited English blob.
+
+No Pages deployment, native-speaker review, packaged release, Unity or physical Windows testing is claimed.
+
+## Follow-up after #1124 merged (2026-12-10)
+
+[#1124](https://github.com/Eun-si123/teamforge-unity-collab/pull/1124) merged into `main` on 2026-12-10. Its required CI and Unity Tests passed on the merged head; the EditMode results were 914 total, 910 passed, 0 failed and 4 environment skips.
+
+- The English and Korean checkpoint paragraphs now say that the packaged Host flow on `main` turns M1–M4 on by default. When it publishes a changed Baseline, it moves the previous Session store into an archive instead of hitting `durable_checkpoint_required`. r11 still lacks this.
+- The English and Korean capability rows for M1–M3 and M4 no longer call them source opt-ins.
+- The 14 other locales had their single "Draft #1124 proposes" clause replaced with the merged behavior, again as an AI-assisted factual delta.
+- The homepage copy is unchanged; only the STATUS review pins advanced again.
+
+M1–M4 default-on still has no Unity Editor pair, packaged-ZIP or physical two-PC evidence.
