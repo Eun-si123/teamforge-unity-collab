@@ -12,6 +12,7 @@ class Page(HTMLParser):
         self.duplicate_ids = set()
         super().__init__()
         self.links, self.assets, self.ids, self.videos, self.h1 = [], [], set(), [], 0
+        self.icons = []
         self.feed(text)
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -25,6 +26,10 @@ class Page(HTMLParser):
         if tag == 'video':
             self.videos.append(attrs)
             if attrs.get('poster'): self.assets.append(attrs['poster'])
+        if tag == 'link' and 'icon' in attrs.get('rel', '').split():
+            self.icons.append((attrs.get('type'), attrs.get('href')))
+            if attrs.get('href'):
+                self.assets.append(attrs['href'])
         if tag == 'link' and attrs.get('rel') == 'stylesheet': self.assets.append(attrs['href'])
 
 def verify(root):
@@ -35,6 +40,8 @@ def verify(root):
     for path, page in routes.items():
         label = str(path.relative_to(root))
         if page.h1 != 1: errors.append(f'{label}: expected one h1, got {page.h1}')
+        if page.icons != [('image/svg+xml', BASE + 'assets/teamforge-cube.svg')]:
+            errors.append(f'{label}: expected one project-scoped TeamForge SVG favicon')
         for href in page.links + page.assets:
             url = urlsplit(href)
             if url.scheme and not href.startswith(BASE): continue

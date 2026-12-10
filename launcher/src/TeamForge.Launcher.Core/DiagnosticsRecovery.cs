@@ -213,6 +213,11 @@ public static class RecoveryUx
                 message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
                 AddExistingAction(actions, state);
                 break;
+            case "metadata_too_large":
+                title = "Project sharing metadata is too large";
+                message = "This limit applies to sharing metadata, not the total project size. Ask the Host to check the revision. If the file list is too large, review which files need to be shared before publishing a new revision.";
+                AddExistingAction(actions, state);
+                break;
             case "invalid_project_metadata":
                 title = "The local Project identity is damaged or incompatible";
                 message = "Restore that Project's verified backup or select a separate TeamForge Projects folder.";
