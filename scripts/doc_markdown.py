@@ -11,8 +11,7 @@ REPOSITORY_URL = "https://github.com/Eun-si123/teamforge-unity-collab"
 
 FENCE_RE = re.compile(r"^\s*```(?P<lang>[\w.+#-]*)\s*$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-UL_RE = re.compile(r"^\s*[-*+]\s+(.+)$")
-OL_RE = re.compile(r"^\s*\d+[.)]\s+(.+)$")
+LIST_ITEM_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>[-*+]|\d+[.)])[ \t]+(?P<item>.+)$")
 TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
 
 
@@ -83,6 +82,42 @@ def inline_markup(text: str, repo_source: str) -> str:
 def split_table_row(line: str) -> list[str]:
     value = line.strip().strip("|")
     return [cell.strip() for cell in value.split("|")]
+
+
+def render_list(lines: list[str], start: int, repo_source: str, out: list[str]) -> int:
+    # Keep each parent <li> open until its more-indented lists are closed.
+    levels: list[tuple[int, str]] = []
+
+    def close_item() -> None:
+        if out[-1].startswith("<li>"):
+            out[-1] += "</li>"
+        else:
+            out.append("</li>")
+
+    def close_level() -> None:
+        close_item()
+        out.append(f"</{levels.pop()[1]}>")
+
+    index = start
+    while index < len(lines) and (match := LIST_ITEM_RE.match(lines[index])):
+        indent = len(match["indent"].expandtabs(4))
+        tag = "ul" if match["marker"] in "-*+" else "ol"
+        while levels and levels[-1][0] > indent:
+            close_level()
+        if levels and levels[-1][0] == indent:
+            if levels[-1][1] == tag:
+                close_item()
+            else:
+                close_level()
+        if not levels or levels[-1] != (indent, tag):
+            levels.append((indent, tag))
+            out.append(f"<{tag}>")
+        out.append(f"<li>{inline_markup(match['item'], repo_source)}")
+        index += 1
+
+    while levels:
+        close_level()
+    return index
 
 
 def render_markdown(markdown: str, repo_source: str) -> str:
@@ -165,32 +200,9 @@ def render_markdown(markdown: str, repo_source: str) -> str:
                 out.append(f"<blockquote><p>{body}</p></blockquote>")
             continue
 
-        ul = UL_RE.match(line)
-        if ul:
-            items: list[str] = []
-            while i < len(lines):
-                match = UL_RE.match(lines[i])
-                if not match:
-                    break
-                items.append(match.group(1))
-                i += 1
-            out.append("<ul>")
-            out.extend(f"<li>{inline_markup(item, repo_source)}</li>" for item in items)
-            out.append("</ul>")
-            continue
-
-        ol = OL_RE.match(line)
-        if ol:
-            items: list[str] = []
-            while i < len(lines):
-                match = OL_RE.match(lines[i])
-                if not match:
-                    break
-                items.append(match.group(1))
-                i += 1
-            out.append("<ol>")
-            out.extend(f"<li>{inline_markup(item, repo_source)}</li>" for item in items)
-            out.append("</ol>")
+        item = LIST_ITEM_RE.match(line)
+        if item:
+            i = render_list(lines, i, repo_source, out)
             continue
 
         paragraph = [stripped]
@@ -203,8 +215,7 @@ def render_markdown(markdown: str, repo_source: str) -> str:
             if (
                 FENCE_RE.match(candidate)
                 or HEADING_RE.match(candidate)
-                or UL_RE.match(candidate)
-                or OL_RE.match(candidate)
+                or LIST_ITEM_RE.match(candidate)
                 or candidate_stripped.startswith(">")
                 or candidate_stripped in {"---", "***", "___"}
                 or (
