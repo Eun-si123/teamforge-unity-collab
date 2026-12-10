@@ -876,13 +876,18 @@ namespace EunSung.TeamForge.Tests
                     accepted.Add(applied);
             };
             TeamForgeConnectionService.HierarchyMessageReceived += captureCreate;
+            var parentLayer = parent.layer;
             try
             {
+                // Level geometry often lives on its own layer; Unity's creation
+                // under it gives the child that layer.
+                parent.layer = 4;
                 var childIndex = parent.transform.childCount;
                 var nativeIds = CatalogIds();
                 var nativeChild = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 var nativeBox = nativeChild.GetComponent<BoxCollider>();
-                nativeChild.transform.SetParent(parent.transform, false);
+                GameObjectUtility.SetParentAndAlign(nativeChild, parent);
+                Assert.That(nativeChild.layer, Is.EqualTo(4));
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => CatalogReady(2), 20,
                     "Normal Unity Cube created under a shared parent receives signed M3 admission");
@@ -909,6 +914,8 @@ namespace EunSung.TeamForge.Tests
                 AssertPrimitive(menuSphere, menuRow, "Sphere");
                 Assert.That(menuSphere.transform.parent, Is.SameAs(parent.transform),
                     "The authoritative Sphere must be materialized under the requested parent.");
+                Assert.That(menuSphere.layer, Is.EqualTo(4),
+                    "A shared primitive is materialized with its parent's layer, as Unity's own creation does.");
                 var menuRecord = accepted.Single(message => message.objectId == menuRow.objectId)
                     .changedObjects.Single(record => record.objectId == menuRow.objectId);
                 Assert.That(menuRecord.parentObjectId, Is.EqualTo(parentId));
@@ -918,6 +925,7 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 TeamForgeConnectionService.HierarchyMessageReceived -= captureCreate;
+                if (parent != null) parent.layer = parentLayer;
                 Selection.activeObject = null;
             }
         }

@@ -220,10 +220,11 @@ active pipeline's own default 3D material, as Unity's GameObject → 3D Object
 menu does. No material is sent over the wire. Editors that participate in Hierarchy or Transform
 collaboration must negotiate the shared primitive capability on this server.
 
-Join Collider collaboration in the active Scene and choose **GameObject →
+With the active Scene joined (automatic once connected), choose **GameObject →
 TeamForge → Create Shared Cube** or **Create Shared Sphere**. The same items are in
 the Hierarchy Create menu; a right-click on a shared GameObject creates the
-primitive as its child. When the Coordinator
+primitive as its child, with that parent's layer as Unity's own creation gives
+it. When the Coordinator
 accepts the operation, each Editor applies the built-in Mesh and Renderer and
 the exact shared BoxCollider or SphereCollider. Use the usual GameObject lock
 to move the object or edit its Collider. A late join or reconnect reads the same

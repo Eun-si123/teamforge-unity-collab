@@ -121,6 +121,37 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
+        {
+            const int water = 4;
+            var parent = new GameObject("TeamForge layered parent") { layer = water };
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                // What Unity's Hierarchy right-click > 3D Object does with the clicked parent.
+                UnityEditor.GameObjectUtility.SetParentAndAlign(cube, parent);
+                Assert.That(cube.layer, Is.EqualTo(water));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True,
+                    "A child that took its parent's layer is still Unity's unmodified Cube.");
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                cube.layer = 0;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False,
+                    "A layer changed away from Unity's creation default stays local.");
+                cube.transform.SetParent(null, false);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.True);
+                cube.layer = water;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.CreationLayer(parent.transform), Is.EqualTo(water));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.CreationLayer(null), Is.Zero);
+            }
+            finally
+            {
+                Object.DestroyImmediate(cube);
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
         public void BuiltInPipelineStillRequiresTheEngineDefaultMaterial()
         {
             Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.True);

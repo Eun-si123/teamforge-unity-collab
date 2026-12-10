@@ -1763,6 +1763,7 @@ namespace EunSung.TeamForge
                 {
                     return false;
                 }
+                else target.layer = TeamForgePrimitiveTemplateRuntime.CreationLayer(parentTransform);
                 SceneManager.MoveGameObjectToScene(target, scene);
                 TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                 EditorSceneManager.MarkSceneDirty(scene);

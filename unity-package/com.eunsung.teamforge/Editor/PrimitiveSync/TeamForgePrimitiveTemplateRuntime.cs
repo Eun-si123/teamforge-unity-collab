@@ -101,7 +101,7 @@ namespace EunSung.TeamForge
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
                 target.transform.childCount != 0 || !IsSupportedEditor(out _) ||
-                !target.activeSelf || target.isStatic || target.layer != 0 ||
+                !target.activeSelf || target.isStatic || target.layer != CreationLayer(target.transform.parent) ||
                 target.tag != "Untagged")
                 return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
@@ -130,6 +130,11 @@ namespace EunSung.TeamForge
             template = candidate;
             return true;
         }
+
+        // Unity's own creation under a parent gives the child that parent's
+        // layer (GameObjectUtility.SetParentAndAlign); at the root it is Default.
+        // A shared primitive is materialized the same way in every Editor.
+        internal static int CreationLayer(Transform parent) => parent == null ? 0 : parent.gameObject.layer;
 
         private static bool DefaultNativeCollider(Component component, string template)
         {
