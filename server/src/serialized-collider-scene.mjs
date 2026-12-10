@@ -1,6 +1,8 @@
 // Pure, narrow saved-Unity-text Scene value comparator used at signed Collider admission.
 // No filesystem, networking, native Unity Editor, authority, or writes here.
 // Reject unsupported YAML rather than treating unknown Scene fields as values.
+import { COLLIDER_VALUE_LIMIT } from "./component-collider-contract.mjs";
+
 const MAX_YAML_BYTES = 16 * 1024 * 1024;
 const MAX_DOCS = 65_536;
 const MAX_LINES = 131_072;
@@ -32,13 +34,13 @@ function globalId(text, sceneGuid) {
 function finiteFloat(text, nonnegative = false) {
   if (typeof text !== "string" || text.length > 32 || !NUMBER.test(text)) return null;
   const n = Number(text);
-  if (!Number.isFinite(n) || n < (nonnegative ? 0 : -100) || n > 100) return null;
+  if (!Number.isFinite(n) || n < (nonnegative ? 0 : -COLLIDER_VALUE_LIMIT) || n > COLLIDER_VALUE_LIMIT) return null;
   const f = Math.fround(n);
   return Number.isFinite(f) ? f : null;
 }
 function sameScalar(actual, wanted) {
   return Number.isFinite(wanted) && Math.fround(wanted) === actual &&
-    wanted >= -100 && wanted <= 100;
+    wanted >= -COLLIDER_VALUE_LIMIT && wanted <= COLLIDER_VALUE_LIMIT;
 }
 function vector(text, nonnegative = false) {
   const m = typeof text === "string" ? VECTOR.exec(text) : null;

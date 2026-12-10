@@ -88,8 +88,9 @@ See [architecture.md](../docs/architecture.md) for the complete topology and aut
 
 The Unity Host flow starts its own Coordinator with M1–M4 enabled. It passes
 the Host Editor's own capabilities, so the Coordinator never requires one the
-Host cannot offer. A Project outside the built-in render pipeline runs without
-shared Cube/Sphere (M3). Turning a capability off in **Window → TeamForge →
+Host cannot offer. Shared Cube/Sphere (M3) works in Built-in, URP and HDRP
+Projects. Only a custom scriptable pipeline that defines no default 3D
+material runs without it. Turning a capability off in **Window → TeamForge →
 Collider Collaboration** before **Start collaboration** also turns it off for
 that Host's Coordinator; the toggles reset to on when the Editor restarts.
 
@@ -130,13 +131,18 @@ In each source Unity Editor:
 1. Open **Window → TeamForge → Collider Collaboration** and check that
    **Enable when connecting** is on (the default), then connect to the same
    signed Project and Session using the existing TeamForge connection flow.
-2. Open the saved Scene containing direct BoxCollider/SphereCollider Components
-   and choose **Join active Scene / reconnect**. The first admission requires a
-   clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes.
+2. Open the saved Scene. A connected Editor joins it automatically once its
+   Project and Hierarchy snapshot are current; **Join active Scene / reconnect**
+   is only needed after a paused request. The first admission requires a
+   clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes;
+   a Scene with unsaved changes is joined after it is saved. A refused first
+   admission leaves the Scene unjoined, so ordinary edits continue.
 3. Select the owning GameObject and acquire its normal TeamForge lock. Edit
    Is Trigger, Center and Size/Radius repeatedly in the Inspector. Subsequent
-   edits do not require saving. Finite Center values are bounded to ±100;
-   Size/Radius are bounded to 0–100.
+   edits do not require saving. Center values must be finite and within
+   ±100,000; Size/Radius within 0–100,000. That is where Unity's Inspector
+   starts warning about float precision, so ordinary level geometry (a
+   500-unit floor) is admitted and edited normally.
 4. Use **Undo my shared edit / Redo my shared edit** for conditional own
    compensation. A newer edit to the same property prevents compensation.
 5. After a rejection or reconnect, review the recovery inbox's local/shared
@@ -208,12 +214,17 @@ The Editor reports the conflict and preserves local state for reconciliation.
 Set `TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC=1` alongside both Collider settings and
 the managed signed Project store. In each participating Editor, enable
 **Enable shared Cube and Sphere** in **Collider Collaboration** before
-connecting. This path uses the Built-in Render Pipeline and a saved Scene
-outside Prefab Mode. Editors that participate in Hierarchy or Transform
+connecting. This path needs a saved Scene outside Prefab Mode. It works with the
+Built-in Render Pipeline, URP and HDRP: each Editor gives the primitive the
+active pipeline's own default 3D material, as Unity's GameObject → 3D Object
+menu does. No material is sent over the wire. Editors that participate in Hierarchy or Transform
 collaboration must negotiate the shared primitive capability on this server.
 
-Join Collider collaboration in the active Scene and choose **GameObject →
-TeamForge → Create Shared Cube** or **Create Shared Sphere**. When the Coordinator
+With the active Scene joined (automatic once connected), choose **GameObject →
+TeamForge → Create Shared Cube** or **Create Shared Sphere**. The same items are in
+the Hierarchy Create menu; a right-click on a shared GameObject creates the
+primitive as its child, with that parent's layer as Unity's own creation gives
+it. When the Coordinator
 accepts the operation, each Editor applies the built-in Mesh and Renderer and
 the exact shared BoxCollider or SphereCollider. Use the usual GameObject lock
 to move the object or edit its Collider. A late join or reconnect reads the same
@@ -231,11 +242,13 @@ references. Current verification and package status are in [STATUS](../docs/STAT
 
 In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
 through the same signed operation as the TeamForge menu above when the object is an
-unmodified built-in primitive at the Scene root and every participating Editor has
+unmodified built-in primitive at the Scene root or under a GameObject that is
+already shared (for example after a right-click on it), and every participating Editor has
 negotiated the shared primitive capability. The local object, its built-in Mesh,
 material, Collider and Undo state stay in place while the Coordinator approves the
 Scene identity and Component catalog. Anything else (another 3D Object primitive,
-a modified Cube, a child or a Prefab instance) is never guessed from its name: the
+a modified Cube, a child of a Prefab instance or of an object that is not shared yet,
+or a Prefab instance) is never guessed from its name: the
 Editor reports why it was not shared in the TeamForge status and preserves the
 local object, including every Component.
 

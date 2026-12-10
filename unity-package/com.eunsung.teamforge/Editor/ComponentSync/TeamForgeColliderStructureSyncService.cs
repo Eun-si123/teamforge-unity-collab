@@ -478,7 +478,7 @@ namespace EunSung.TeamForge
             _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _structureRevision = message.structureRevision; _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
             _awaitingJoinSnapshot = false; _snapshotRequest = string.Empty; _requestDeadline = 0;
-            _manualRetryRequired = false; _rejoinRequested = false; _ready = true; _pending = null;
+            _manualRetryRequired = false; _rejoinRequested = false; _joinRetries = 0; _ready = true; _pending = null;
             if (requested) _structurePending = null;
             StructureRecovery.RemoveAll(intent => intent.sceneId == _sceneId &&
                 (intent.kind == "add_component" ? Catalog.ContainsKey(intent.componentId)
@@ -574,6 +574,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
         {
+            _admissionEpoch++;
             if (scene.path != _scenePath || _source == null) { RaiseChanged(); return; }
             if (_structureVersion == 1 &&
                 !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var error))
