@@ -17,7 +17,7 @@ import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
 } from "./orchestrator-contract.mjs";
-import { validateUnityPackageMetadataShape } from "./path-policy.mjs";
+import { packageMetadataBomMessage, validateUnityPackageMetadataShape } from "./path-policy.mjs";
 
 export const PREFLIGHT_MINIMUM_NODE_MAJOR = 22;
 export const PREFLIGHT_SUPPORTED_NODE_MAJORS = Object.freeze([22, 24]);
@@ -423,7 +423,8 @@ async function inspectUnityPackageMetadata(projectRoot) {
     const invalid = code === "invalid_packages_manifest" ? "Packages/manifest.json"
       : code === "invalid_packages_lock" ? "Packages/packages-lock.json" : null;
     return failureCheck("project.packages", missing || invalid ? code : "project_package_metadata_unavailable",
-      missing ? error.message : invalid ? invalid + " must be a readable JSON object."
+      missing ? error.message : invalid && error.details?.reason === "utf8_bom" ? packageMetadataBomMessage(invalid)
+        : invalid ? invalid + " must be a readable JSON object."
         : "Required Unity package metadata could not be inspected.");
   }
 }

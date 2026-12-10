@@ -140,6 +140,29 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         tree.write(self.xml)
         self.assertNotEqual(self.run_check().returncode, 0)
 
+    def test_failed_run_or_fixture_rejected_even_if_all_cases_passed(self):
+        for scope, result, failure in (
+            ("test-run", "Failed", False),
+            ("test-suite", "Failed", False),
+            ("test-suite", "Failed:Error", False),
+            ("test-suite", "Passed", True),
+        ):
+            with self.subTest(scope=scope, result=result, failure=failure):
+                self.set_xml()
+                tree = ET.parse(self.xml)
+                root = tree.getroot()
+                node = root if scope == "test-run" else root.find("test-suite")
+                node.set("result", result)
+                if failure:
+                    ET.SubElement(ET.SubElement(node, "failure"), "message").text = (
+                        "fixture teardown failed; private path must not be shown"
+                    )
+                tree.write(self.xml)
+                check = self.run_check()
+                self.assertEqual(check.returncode, 1, check.stdout)
+                self.assertIn(f"{scope} reports a failure", check.stderr)
+                self.assertNotIn("private path", check.stderr)
+
     def test_run_summary_must_reconcile_unrelated_case_outcomes(self):
         cases = [*METHODS, "UnrelatedEditorTest"]
         for outcome in ["Failed", "Inconclusive", "Skipped", ""]:
