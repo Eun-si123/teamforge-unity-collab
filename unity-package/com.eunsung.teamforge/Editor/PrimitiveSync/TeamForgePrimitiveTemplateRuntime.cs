@@ -14,9 +14,23 @@ namespace EunSung.TeamForge
         internal static bool IsTemplate(string value) => value == Cube || value == Sphere;
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
-        // A Project property: every Editor of the same Project agrees on it, so a
-        // default-on Editor can omit the capability instead of failing to connect.
-        internal static bool SupportsRenderPipeline => GraphicsSettings.currentRenderPipeline == null;
+        // The normal Unity Editor menu uses the active pipeline's default material.
+        // Use only that local asset (including a Quality override), never a
+        // remote asset ID, a shader-name guess, or a replacement for a custom material.
+        internal static bool SupportsRenderPipeline => TryResolvePipelineDefault(out _);
+
+        private static bool TryResolvePipelineDefault(out Material material)
+        {
+            material = null;
+            try
+            {
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                if (pipeline == null) return true; // Keep Built-in engine material.
+                material = pipeline.defaultMaterial;
+                return material != null && material.shader != null && EditorUtility.IsPersistent(material);
+            }
+            catch (Exception) { material = null; return false; }
+        }
 
         internal static bool IsSupportedEditor(out string error)
         {
@@ -24,7 +38,7 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             { error = "Shared primitives are available in Edit Mode only."; return false; }
             if (!SupportsRenderPipeline)
-            { error = "Shared Cube/Sphere templates currently require the built-in render pipeline."; return false; }
+            { error = "The active render pipeline has no usable local default 3D material for shared Cube/Sphere templates."; return false; }
             return true;
         }
 
@@ -37,6 +51,11 @@ namespace EunSung.TeamForge
             try
             {
                 created = GameObject.CreatePrimitive(template == Cube ? PrimitiveType.Cube : PrimitiveType.Sphere);
+                if (!TryResolvePipelineDefault(out var material))
+                    throw new InvalidOperationException("The active render pipeline default material is unavailable.");
+                // Only initialize this newly materialized remote object. Do not
+                // register a local Undo entry or reset materials on replay.
+                if (material != null) created.GetComponent<MeshRenderer>().sharedMaterial = material;
                 var generated = created.GetComponents<Collider>();
                 var expectedCollider = template == Cube ? typeof(BoxCollider) : typeof(SphereCollider);
                 if (generated.Length != 1 || generated[0] == null || generated[0].GetType() != expectedCollider)
@@ -91,6 +110,9 @@ namespace EunSung.TeamForge
             var materials = renderer.sharedMaterials;
             var material = renderer.sharedMaterial;
             if (materials.Length != 1 || material == null || !renderer.enabled ||
+                !TryResolvePipelineDefault(out var pipelineDefault))
+                return false;
+            if (pipelineDefault != null ? material != pipelineDefault :
                 material.name != "Default-Material" ||
                 AssetDatabase.GetAssetPath(material) != "Resources/unity_builtin_extra")
                 return false;

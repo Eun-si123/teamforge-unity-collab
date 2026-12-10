@@ -166,9 +166,9 @@ namespace EunSung.TeamForge
 
         // The capabilities this Editor offers in Hello, and the ones its owned
         // Host Coordinator must enable: a Coordinator that requires shared
-        // primitives refuses an Editor that cannot offer them. A Project outside
-        // the built-in render pipeline therefore omits primitives instead of
-        // failing every connection.
+        // primitives refuses an Editor that cannot offer them. A pipeline
+        // without a usable local default material omits the primitive offer;
+        // Built-in and pipelines with a local default can offer the same templates.
         internal static void ResolveComponentOffers(out bool property, out bool structure, out bool primitive)
         {
             property = ComponentPropertySyncOptIn;

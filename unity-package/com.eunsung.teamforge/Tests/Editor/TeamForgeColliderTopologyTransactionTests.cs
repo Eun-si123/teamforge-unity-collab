@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge.Tests
@@ -130,6 +131,75 @@ namespace EunSung.TeamForge.Tests
                     "Edited Collider geometry needs its own authoritative property operation.");
             }
             finally { UnityEngine.Object.DestroyImmediate(cube); }
+        }
+
+        // A real Editor pipeline override without depending on URP/HDRP packages.
+        // The package-specific Editor projects must also exercise this workflow.
+        private sealed class PrimitiveDefaultMaterialPipeline : RenderPipelineAsset
+        {
+            internal Material Material;
+            public override Material defaultMaterial => Material;
+            protected override RenderPipeline CreatePipeline() => new FixtureRenderPipeline();
+
+            private sealed class FixtureRenderPipeline : RenderPipeline
+            {
+                protected override void Render(ScriptableRenderContext context, List<Camera> cameras) { }
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube, TeamForgePrimitiveTemplateRuntime.Cube)]
+        [TestCase(PrimitiveType.Sphere, TeamForgePrimitiveTemplateRuntime.Sphere)]
+        public void NativeAndReceivedPrimitivesUseTheActivePipelineDefaultMaterial(PrimitiveType type, string template)
+        {
+            var previousOverride = QualitySettings.renderPipeline;
+            var fixture = ScriptableObject.CreateInstance<PrimitiveDefaultMaterialPipeline>();
+            var shader = Shader.Find("Standard");
+            var materialPath = Folder + "/" + Guid.NewGuid().ToString("N") + ".mat";
+            GameObject native = null, received = null;
+            Material material = null, localOverride = null;
+            try
+            {
+                Assert.That(shader, Is.Not.Null, "The fixture needs a Shader asset.");
+                material = new Material(shader);
+                AssetDatabase.CreateAsset(material, materialPath);
+                fixture.Material = material;
+                QualitySettings.renderPipeline = fixture;
+                Assert.That(GraphicsSettings.currentRenderPipeline == fixture, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.True);
+
+                native = ObjectFactory.CreatePrimitive(type);
+                Assert.That(native.GetComponent<MeshRenderer>().sharedMaterial == material, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var identified), Is.True);
+                Assert.That(identified, Is.EqualTo(template));
+
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out received, out var error), Is.True, error);
+                Assert.That(received.GetComponent<MeshRenderer>().sharedMaterial == material, Is.True);
+                Assert.That(received.GetComponents<Collider>(), Is.Empty, "The subsequent catalog owns the Collider identity.");
+
+                // Identical name and Shader do not establish that this is the local default.
+                localOverride = new Material(material) { name = material.name };
+                native.GetComponent<MeshRenderer>().sharedMaterial = localOverride;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out _), Is.False);
+                received.GetComponent<MeshRenderer>().sharedMaterial = localOverride;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, received, out error), Is.True, error);
+                Assert.That(received.GetComponent<MeshRenderer>().sharedMaterial == localOverride, Is.True,
+                    "A replay must not replace the existing local override.");
+
+                fixture.Material = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out var refused, out _), Is.False);
+                Assert.That(refused, Is.Null);
+            }
+            finally
+            {
+                QualitySettings.renderPipeline = previousOverride;
+                if (native != null) UnityEngine.Object.DestroyImmediate(native);
+                if (received != null) UnityEngine.Object.DestroyImmediate(received);
+                if (localOverride != null) UnityEngine.Object.DestroyImmediate(localOverride);
+                if (!AssetDatabase.DeleteAsset(materialPath) && material != null)
+                    UnityEngine.Object.DestroyImmediate(material);
+                UnityEngine.Object.DestroyImmediate(fixture);
+            }
         }
 
         private static string DescribePrimitive(GameObject target)
