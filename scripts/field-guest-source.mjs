@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 function fieldFailure(code){return Object.assign(new Error(code),{code});}
-export function cleanFieldGuestHead(repoRoot){return cleanFieldSourceHead(repoRoot, "guest");}
-export function cleanFieldSourceHead(repoRoot, side){
+export function cleanFieldGuestHead(repoRoot){return inspectFieldSourceHead(repoRoot, "guest");}
+export function inspectFieldSourceHead(repoRoot, side, {allowUntracked=false}={}){
   if(side!=="host"&&side!=="guest")throw fieldFailure("source_head_unavailable");
   // Show that this script belongs to this checkout, not an enclosing checkout
   // or one selected by inherited Git environment variables.
@@ -23,7 +23,7 @@ export function cleanFieldSourceHead(repoRoot, side){
       throw fieldFailure("source_head_unavailable");
     }
     head=git("rev-parse","--verify","HEAD").trim();
-    changes=git("status","--porcelain=v1","--untracked-files=normal","--ignore-submodules=none");
+    changes=git("status","--porcelain=v1",allowUntracked?"--untracked-files=no":"--untracked-files=normal","--ignore-submodules=none");
     checkedHead=git("rev-parse","--verify","HEAD").trim();
   }catch{
     throw fieldFailure("source_head_unavailable");

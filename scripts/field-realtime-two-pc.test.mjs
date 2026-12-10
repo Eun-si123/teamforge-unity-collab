@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import path from "node:path";
 import { parseConfig, readNunitResult, validateGuestMachine, session, gatherRealtimeFieldEvidence } from "./field-realtime-two-pc.mjs";
@@ -19,8 +19,8 @@ const ips={lan:[{family:"IPv4",address:"192.168.1.5",internal:false}]};
 const frame={version:1,mode:"authority",head,hostName:"host-pc",
   token:"A".repeat(48),endpoint:"ws://192.168.1.5:5080/ws"};
 
-test("Host lanes only certify one unchanged clean checkout", async t=>{
-  for(const variant of ["clean","dirty-before","untracked-during","commit-between","missing-checkout"]){
+test("Host lanes retain the starting commit and require unchanged tracked files", async t=>{
+  for(const variant of ["clean","dirty-before","untracked-before","tracked-during","unity-output","commit-between","missing-checkout"]){
     await t.test(variant,async t=>{
       const repo=mkdtempSync(path.join(tmpdir(),"teamforge-field-source-"));
       t.after(()=>rmSync(repo,{recursive:true,force:true}));
@@ -36,13 +36,19 @@ test("Host lanes only certify one unchanged clean checkout", async t=>{
         original=git("rev-parse","HEAD");
       }
       if(variant==="dirty-before")writeFileSync(path.join(repo,"source.txt"),"uncommitted");
+      if(variant==="untracked-before")writeFileSync(path.join(repo,"unexpected.txt"),"uncommitted");
       const observed=[];
       const summary=await gatherRealtimeFieldEvidence(null,repo,{
         sourceRoot:repo,
         async run(_config,mode,_directory,sourceHead){
           observed.push({mode,sourceHead});
-          if(variant==="untracked-during"&&mode==="contention")
-            writeFileSync(path.join(repo,"unexpected.txt"),"uncommitted");
+          if(variant==="tracked-during"&&mode==="contention")
+            writeFileSync(path.join(repo,"source.txt"),"uncommitted");
+          if(variant==="unity-output"&&mode==="authority"){
+            const packages=path.join(repo,"unity-project","Packages");
+            mkdirSync(packages,{recursive:true});
+            writeFileSync(path.join(packages,"packages-lock.json"),"{}");
+          }
           if(variant==="commit-between"&&mode==="authority"){
             writeFileSync(path.join(repo,"source.txt"),"changed");
             git("add","source.txt");
@@ -53,7 +59,8 @@ test("Host lanes only certify one unchanged clean checkout", async t=>{
         },
       });
       assert.equal(summary.fieldGateComplete,false);
-      if(variant==="missing-checkout"||variant==="dirty-before"){
+      assert.equal(summary.hostSourceCheck,"clean-at-start-tracked-at-lane-boundaries");
+      if(["missing-checkout","dirty-before","untracked-before"].includes(variant)){
         assert.equal(summary.status,"failed");
         assert.equal(summary.error,variant==="missing-checkout"?"source_head_unavailable":"host_source_dirty");
         assert.equal(summary.sourceHead,null);
@@ -64,7 +71,7 @@ test("Host lanes only certify one unchanged clean checkout", async t=>{
       assert.equal(summary.sourceHead,original);
       const authority={mode:"authority",sourceHead:original};
       const contention={mode:"contention",sourceHead:original};
-      if(variant==="clean"){
+      if(variant==="clean"||variant==="unity-output"){
         assert.equal(summary.status,"passed");
         assert.equal(summary.error,null);
         assert.deepEqual(observed,[authority,contention]);

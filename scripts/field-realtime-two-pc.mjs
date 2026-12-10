@@ -9,7 +9,7 @@ import { isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanFieldSourceHead } from "./field-guest-source.mjs";
+import { inspectFieldSourceHead } from "./field-guest-source.mjs";
 
 const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const scenarios=Object.freeze({
@@ -203,14 +203,17 @@ export async function gatherRealtimeFieldEvidence(config,dir,{sourceRoot=repoRoo
   const results=[],started=new Date().toISOString();
   let sourceHead=null,status="passed",error=null;
   try{
-    sourceHead=cleanFieldSourceHead(sourceRoot,"host");
+    sourceHead=inspectFieldSourceHead(sourceRoot,"host");
     const requirePinnedHead=()=>{
-      if(cleanFieldSourceHead(sourceRoot,"host")!==sourceHead)fail("host_source_changed");
+      // Unity can generate untracked package locks and settings under its
+      // project. The manual idle-checkout requirement still applies.
+      if(inspectFieldSourceHead(sourceRoot,"host",{allowUntracked:true})!==sourceHead)
+        fail("host_source_changed");
     };
     for(const mode of Object.keys(scenarios)){
       requirePinnedHead();
       // Keep the pin in the Guest handshake and refuse to record a passing
-      // lane unless the same clean checkout still exists after child cleanup.
+      // lane unless HEAD and tracked files still match after child cleanup.
       const result=await run(config,mode,dir,sourceHead);
       requirePinnedHead();
       results.push(result);
@@ -218,6 +221,7 @@ export async function gatherRealtimeFieldEvidence(config,dir,{sourceRoot=repoRoo
   }catch(e){status="failed";error=e?.code??"field_realtime_failed";}
   return {schemaVersion:1,scenario:"field-realtime-two-pc",
     sourceHead,status,startedAtUtc:started,endedAtUtc:new Date().toISOString(),
+    hostSourceCheck:"clean-at-start-tracked-at-lane-boundaries",
     scope:"Host Windows Unity EditMode vs physical remote Node peer over authenticated LAN",
     fieldGateComplete:false,physicalGuestUnityEditor:false,packagedLauncher:false,
     results,error};
