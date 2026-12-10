@@ -210,3 +210,58 @@ test("a local HTML fallback retains the content-type error regardless of its siz
     });
   }
 });
+
+test("signed chunk size bounds declared response length before reading", async () => {
+  let cancellations = 0;
+  let requestSignal;
+  const stream = unresponsiveCancellationStream({ byteCount: 1, onCancel: () => { cancellations += 1; } });
+  const client = new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async (_url, { signal }) => {
+      requestSignal = signal;
+      return new Response(stream, {
+        headers: { "content-type": "application/octet-stream", "content-length": "5" },
+      });
+    },
+  });
+  await assert.rejects(within(client.chunk("a".repeat(64), 4)), { code: "peer_response_too_large" });
+  assert.equal(cancellations, 1);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(stream.locked, false);
+});
+
+test("signed chunk size bounds streamed bytes even without Content-Length", async () => {
+  let cancellations = 0;
+  let requestSignal;
+  const stream = unresponsiveCancellationStream({ byteCount: 5, onCancel: () => { cancellations += 1; } });
+  const client = new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async (_url, { signal }) => {
+      requestSignal = signal;
+      return new Response(stream, { headers: { "content-type": "application/octet-stream" } });
+    },
+  });
+  await assert.rejects(within(client.chunk("a".repeat(64), 4)), { code: "peer_response_too_large" });
+  assert.equal(cancellations, 1);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(stream.locked, false);
+});
+
+test("small chunk bounds preserve exact content verification and HTTP error diagnostics", async () => {
+  const { createHash } = await import("node:crypto");
+  const payload = Buffer.from("abcd");
+  const hash = createHash("sha256").update(payload).digest("hex");
+  const makeClient = (body, status = 200) => new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async () => new Response(body, {
+      status,
+      headers: { "content-type": status === 200 ? "application/octet-stream" : "application/json" },
+    }),
+  });
+  assert.deepEqual(await makeClient(payload).chunk(hash, 4), payload);
+  await assert.rejects(makeClient(Buffer.from("abc")).chunk(hash, 4), { code: "peer_chunk_invalid" });
+  await assert.rejects(makeClient(Buffer.from("abce")).chunk(hash, 4), { code: "peer_chunk_invalid" });
+  await assert.rejects(makeClient(JSON.stringify({ error: "seed_busy" }), 503).chunk(hash, 4),
+    (error) => error?.code === "peer_http_error" && error?.details?.retryable === true &&
+      error?.details?.serverErrorCode === "seed_busy");
+});
