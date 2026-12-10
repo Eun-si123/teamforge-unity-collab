@@ -1048,13 +1048,26 @@ export class ProjectPeerEngine {
       return !old || old.endpoint !== peer.endpoint || old.transferToken !== peer.transferToken ||
         peer.availableChunkCount > old.availableChunkCount || (peer.completeBaseline && !old.completeBaseline);
     });
+    // Compare the registry view now with the Seeds already offered. A lost
+    // registry is not evidence of a new Baseline; a changed Baseline cannot be
+    // resolved by retrying the selected one.
+    const currentSeedView = (previous) => {
+      if (coordinator && coordinator.snapshot == null) return { closed: true };
+      try {
+        return { changed: seedViewChanged(previous, availableSeeds()) };
+      } catch (error) {
+        return error?.code === "project_update_stale" ? { error } : { changed: false };
+      }
+    };
     let registryWaitDiagnosed = false;
     const awaitLiveSeedChange = (previous, timeoutMilliseconds) => new Promise((resolve) => {
-      // A static snapshot, or a Coordinator stand-in without an event stream,
-      // has no in-flight source of change, so the attempt fails now.
+      // A static snapshot, or a Coordinator view without an event stream, has
+      // nothing to wait for. Its current view can still show a replacement
+      // registered while the failed attempt ran; retry only for that change.
       if (!coordinator || timeoutMilliseconds <= 0 ||
           typeof coordinator.on !== "function" || typeof coordinator.off !== "function") {
-        resolve({ changed: false });
+        const view = currentSeedView(previous);
+        resolve(view.error ? { error: view.error } : { changed: view.changed === true });
         return;
       }
       const liveRegistryEvents = [
@@ -1077,15 +1090,12 @@ export class ProjectPeerEngine {
       // the attempt reports its own failure instead of a stale Revision.
       const closed = () => finish({ changed: false });
       const inspect = () => {
-        let latest;
-        try {
-          latest = availableSeeds();
-        } catch (error) {
-          // A changed or unreachable Baseline cannot be resolved by waiting.
-          if (error?.code === "project_update_stale") finish({ error });
-          return;
-        }
-        if (seedViewChanged(previous, latest)) finish({ changed: true });
+        // A close event may already have cleared the snapshot before we
+        // subscribed.
+        const view = currentSeedView(previous);
+        if (view.closed) closed();
+        else if (view.error) finish({ error: view.error });
+        else if (view.changed) finish({ changed: true });
       };
       if (signal?.aborted) {
         resolve({ cancelled: true });
@@ -1096,6 +1106,11 @@ export class ProjectPeerEngine {
       signal?.addEventListener("abort", cancelled, { once: true });
       timer = setTimeout(() => finish({ changed: false }), timeoutMilliseconds);
       timer.unref?.();
+      // A replacement may already be in the live snapshot by the time the
+      // previous source fails. Register first, then check the current view
+      // so we miss neither the earlier event nor any subsequent change.
+      inspect();
+      if (settled) return;
       if (!registryWaitDiagnosed) {
         registryWaitDiagnosed = true;
         try {
@@ -1129,10 +1144,11 @@ export class ProjectPeerEngine {
             "baseline_unavailable", "Published baseline has no direct Project Peer.",
           );
         }
+        // At most two follow-up rounds, even if the registry keeps changing.
+        if (round >= LIVE_SEED_ATTEMPT_ROUNDS - 1) throw failure;
         // The downloader reuses its verified cache and obtains fresh
         // inventories for each round, so only the source set is new here.
-        const waited = await awaitLiveSeedChange(offered,
-          round < LIVE_SEED_ATTEMPT_ROUNDS - 1 ? seedRegistryWaitMilliseconds : 0);
+        const waited = await awaitLiveSeedChange(offered, seedRegistryWaitMilliseconds);
         if (waited.error) throw waited.error;
         if (waited.cancelled) throwIfDownloadCancelled(signal);
         if (!waited.changed) throw failure;

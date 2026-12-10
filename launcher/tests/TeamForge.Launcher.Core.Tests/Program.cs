@@ -990,6 +990,24 @@ static Task TestWp5RecoveryModelAsync()
     True(version.Message.Contains("Invite: TeamForge 0.5.1", StringComparison.Ordinal));
     True(version.Message.Contains("Launcher: TeamForge 0.5.0", StringComparison.Ordinal));
 
+    var metadata = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext());
+    Equal("Project sharing metadata is too large", metadata.Title);
+    True(metadata.Message.Contains("not the total project size", StringComparison.Ordinal));
+    True(metadata.Message.Contains("If the file list is too large", StringComparison.Ordinal));
+    True(metadata.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
+    var metadataWithActive = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    True(metadataWithActive.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.OpenExistingVerifiedProject,
+        RecoveryActionKind.CopyDiagnostics,
+    }));
+    False(RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext { PreviousVerifiedActiveAvailable = true })
+        .Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
     var staleScene = RecoveryUx.Resolve("scene_baseline_mismatch", new DiagnosticContext
     {
         PreviousVerifiedActiveAvailable = true,
@@ -1007,6 +1025,17 @@ static Task TestWp5RecoveryModelAsync()
     Equal("Unity version check timed out", slowEditor.Title);
     True(slowEditor.Message.Contains("could not verify Unity 6000.3.21f1 in time", StringComparison.Ordinal));
     True(slowEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    var inaccessibleEditor = RecoveryUx.Resolve("unity_executable_unavailable", new DiagnosticContext
+    {
+        UnityVersion = "6000.3.21f1",
+        PreviousVerifiedActiveAvailable = true,
+        ActivePath = @"C:\TF\project\active\1-abcdefabcdef",
+    });
+    Equal("Unity Editor could not be checked", inaccessibleEditor.Title);
+    True(inaccessibleEditor.Message.Contains("accessible Unity.exe for Unity 6000.3.21f1", StringComparison.Ordinal));
+    True(inaccessibleEditor.Actions.Contains(RecoveryActionKind.ChooseUnityExecutable));
+    True(inaccessibleEditor.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
     var wrongEditor = RecoveryUx.Resolve("unity_version_mismatch", new DiagnosticContext());
     False(string.Equals(wrongEditor.Title, slowEditor.Title, StringComparison.Ordinal));
 

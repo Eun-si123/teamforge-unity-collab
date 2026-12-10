@@ -178,6 +178,124 @@ test("Guest fails over to a replacement Seed announced after a mid-transfer sour
   }
 });
 
+for (const [change, testName] of [
+  ["replacement", "Guest retries a replacement already observed while the selected Seed was still failing (#668)"],
+  ["replacement-without-events",
+    "Guest retries an already registered replacement through a Coordinator view without events (#668)"],
+  ["disconnect", "Guest preserves the transfer failure when the Coordinator closes before the selected Seed fails (#668)"],
+  ["revision", "Guest rejects a new Baseline observed before the selected Seed fails (#668)"],
+]) test(testName, {
+  timeout: 20_000,
+}, async () => {
+  const context = await fixture({ assetFiles: { "Assets/Replacement.txt": "replacement bytes\n" } });
+  const seeds = [];
+  const { promise: failedChunkRequested, resolve: entered } = Promise.withResolvers();
+  const { promise: allowFailure, resolve: release } = Promise.withResolvers();
+  let observer;
+  let transfer;
+  let received;
+  try {
+    const servingStore = context.publication.store;
+    const asset = context.publication.manifest.files.find(file => file.path === "Assets/Replacement.txt");
+    const missingHash = asset.chunks[0].hash;
+    context.publication.store = {
+      has: (...args) => servingStore.has(...args),
+      inventory: (...args) => servingStore.inventory(...args),
+      async read(hash, size) {
+        if (hash === missingHash) {
+          entered();
+          await allowFailure;
+          throw new Error("selected Seed lost a chunk after accepting the request");
+        }
+        return servingStore.read(hash, size);
+      },
+    };
+    const initial = await context.host.startSeed({
+      publication: context.publication, sessionId: "editors",
+      coordinatorOptions: context.options("initial"), publish: true,
+    });
+    seeds.push(initial);
+    context.publication.store = servingStore;
+
+    observer = new CoordinatorClient(context.options("guest"));
+    const selected = await observer.connect();
+    assert.deepEqual(selected.peers.map(peer => peer.connectionId), [initial.coordinator.connectionId]);
+    const guest = new ProjectPeerEngine({ managedRoot: path.join(context.root, "guest") });
+    const diagnostics = [];
+    // A caller may pass a view of the live registry without on/off. It has
+    // nothing to wait for, but must still retry a source already registered
+    // when the selected Seed fails, as before the bounded wait existed.
+    const coordinator = change === "replacement-without-events" ? {
+      get snapshot() { return observer.snapshot; },
+      get sessionId() { return observer.sessionId; },
+      get connectionId() { return observer.connectionId; },
+      connect: () => observer.connect(),
+      announce: update => observer.announce(update),
+      close: () => observer.close(),
+    } : observer;
+    transfer = guest.syncFromSnapshot({
+      projectId: context.projectId, snapshot: selected, coordinator,
+      maxConcurrency: 1, retryRounds: 0, seedRegistryWaitMilliseconds: 250,
+      trustApproval: async () => true, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    });
+    await Promise.race([failedChunkRequested, transfer.then(() => assert.fail("receive finished before the Seed request"))]);
+
+    if (!change.startsWith("replacement")) {
+      if (change === "disconnect") {
+        const closed = once(observer, "close", { signal: AbortSignal.timeout(5_000) });
+        observer.close();
+        await closed;
+        assert.equal(observer.snapshot, null);
+      } else {
+        const changed = once(observer, "project_baseline_changed", { signal: AbortSignal.timeout(5_000) });
+        void changed.catch(() => {}); // startSeed can fail before the event.
+        const next = await context.host.preparePublication({
+          projectRoot: path.join(context.root, "source"), projectId: context.projectId, baselineRevision: 2,
+        });
+        seeds.push(await context.host.startSeed({
+          publication: next, sessionId: "editors", coordinatorOptions: context.options("revision-2"), publish: true,
+        }));
+        await changed;
+        assert.equal(observer.snapshot.baseline.baselineRevision, 2);
+      }
+      assert.equal(diagnostics.some(row => row.operation === "chunk"), false);
+      release();
+      await assert.rejects(transfer, { code: change === "disconnect" ? "direct_transfer_unavailable" : "project_update_stale" });
+      assert.equal(diagnostics.some(row => row.operation === "seed_registry_wait"), false);
+      return;
+    }
+
+    const joined = once(observer, "project_peer_joined", { signal: AbortSignal.timeout(5_000) });
+    void joined.catch(() => {}); // startSeed can fail before the event.
+    const replacement = await context.host.startSeed({
+      publication: context.publication, sessionId: "editors",
+      coordinatorOptions: context.options("replacement"),
+    });
+    seeds.push(replacement);
+    const [event] = await joined;
+    assert.equal(event.peer.connectionId, replacement.coordinator.connectionId);
+    assert.ok(observer.snapshot.peers.some(peer => peer.connectionId === replacement.coordinator.connectionId));
+    assert.equal(diagnostics.some(diagnostic => diagnostic.operation === "chunk"), false,
+      "the real registry event arrived before the original attempt ended");
+    release();
+
+    received = await transfer;
+    assert.equal(received.activation.state, "Complete");
+    assert.ok(diagnostics.some(diagnostic => diagnostic.operation === "chunk" && diagnostic.errorKind));
+    assert.equal(await readFile(path.join(received.activation.activePath, "Assets", "Replacement.txt"), "utf8"),
+      "replacement bytes\n");
+    assert.equal(diagnostics.some(diagnostic => diagnostic.operation === "seed_registry_wait"), false,
+      "a Seed already present in the registry does not require waiting for a second event");
+  } finally {
+    release();
+    await transfer?.catch(() => {});
+    await received?.partialServer.stop();
+    observer?.close();
+    for (const seed of seeds.reverse()) await seed.stop();
+    await context.close();
+  }
+});
+
 test("Guest stops waiting at the bounded limit when no replacement Seed appears (#668)", {
   timeout: 20_000,
 }, async () => {

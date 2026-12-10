@@ -145,8 +145,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
                 break;
-            case "unity_editor_missing":
             case "unity_executable_unavailable":
+                title = "Unity Editor could not be checked";
+                message = $"Choose an accessible Unity.exe for Unity {state.UnityVersion} and try again.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
+            case "unity_editor_missing":
             case "unity_version_mismatch":
                 title = "Unity version is not installed or cannot be found";
                 message = $"Install Unity {state.UnityVersion}, or choose its exact Unity.exe.";
@@ -206,6 +211,11 @@ public static class RecoveryUx
             case "active_teamforge_package_incompatible":
                 title = "The received revision cannot open with TeamForge";
                 message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
+                AddExistingAction(actions, state);
+                break;
+            case "metadata_too_large":
+                title = "Project sharing metadata is too large";
+                message = "This limit applies to sharing metadata, not the total project size. Ask the Host to check the revision. If the file list is too large, review which files need to be shared before publishing a new revision.";
                 AddExistingAction(actions, state);
                 break;
             case "invalid_project_metadata":

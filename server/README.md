@@ -84,6 +84,25 @@ Current Project Peer payload transfer requires direct peer reachability. The Ser
 
 See [architecture.md](../docs/architecture.md) for the complete topology and authority/trust boundaries.
 
+## Packaged Host defaults (M1–M4)
+
+The Unity Host flow starts its own Coordinator with M1–M4 enabled. It passes
+the Host Editor's own capabilities, so the Coordinator never requires one the
+Host cannot offer. A Project outside the built-in render pipeline runs without
+shared Cube/Sphere (M3). Turning a capability off in **Window → TeamForge →
+Collider Collaboration** before **Start collaboration** also turns it off for
+that Host's Coordinator; the toggles reset to on when the Editor restarts.
+
+The Host keeps its durable Session database in
+`TeamForgeProjects/.teamforge-coordinator/sessions/`. A Host restart with
+unchanged saved source resumes that Session. Publishing a changed Baseline
+first moves the whole directory to `.teamforge-coordinator/archived-sessions/`,
+because a running M4 to M5 checkpoint transition does not exist yet. Nothing
+is deleted, and confirmed edits that were not saved in the Host's Scene stay
+only in that archive. Setting `TEAMFORGE_DURABLE_SESSION_DB` in the Editor's
+environment makes the database an operator decision: the Host never archives
+it, and an empty value turns M4 off.
+
 ## M1 Collider collaboration: explicit source operation
 
 Use the same source revision on the Coordinator and both Editors. Publish and
@@ -108,9 +127,9 @@ by the source change.
 
 In each source Unity Editor:
 
-1. Open **Window → TeamForge → Collider Collaboration**, enable **Enable when
-   connecting** while disconnected, then connect to the same signed Project and
-   Session using the existing TeamForge connection flow.
+1. Open **Window → TeamForge → Collider Collaboration** and check that
+   **Enable when connecting** is on (the default), then connect to the same
+   signed Project and Session using the existing TeamForge connection flow.
 2. Open the saved Scene containing direct BoxCollider/SphereCollider Components
    and choose **Join active Scene / reconnect**. The first admission requires a
    clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes.
@@ -279,6 +298,16 @@ order, restore shared order if needed, acquire the moved object's current
 lock and explicitly resubmit. The operation preserves local poses. If the
 shared group changed since capture, the saved order remains available for
 manual review.
+
+The **Delete Selected Shared Primitive** command preserves a deletion request
+for a childless shared Cube or Sphere in a durable Session. When disconnected
+from a previously verified Session it records the request in the Project
+Library and keeps the native object. Rejoin the same Session and open
+**Session Recovery** to select the exact primitive, acquire its current lock,
+and submit at the reviewed Session revision. The Coordinator commits the
+GameObject and Collider deletion together. If the connection drops after that
+commit, the next authoritative snapshots reconcile the deletion and resolve
+the preserved request.
 
 ## Disconnected WP6 Component identity experiment
 

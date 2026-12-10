@@ -270,7 +270,10 @@ export class DirectTransferClient {
           : "Peer metadata response is not JSON.");
       }
       if (isChunk) renewProgress();
-      return await Promise.race([readBounded(response, maximumBytes, {
+      // Successful chunk responses have a manifest-bound size, not merely
+      // the configured global ceiling. Keep the separate HTTP error-body
+      // budget above so even a tiny chunk can retain retry diagnostics.
+      return await Promise.race([readBounded(response, chunkBytes ?? maximumBytes, {
         signal: controller.signal,
         onProgress: isChunk ? renewProgress : undefined,
       }), interrupted]);

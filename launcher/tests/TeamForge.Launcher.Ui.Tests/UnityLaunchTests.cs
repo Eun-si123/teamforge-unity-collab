@@ -409,6 +409,42 @@ internal static class UnityLaunchTests
         }
     }
 
+    public static void MetadataFailureRecovery(Action pump)
+    {
+        using var f = new Fixture(pump);
+        Set(f.Window, "_readyProject", null);
+        Set(f.Window, "_readyResult", null);
+        var show = typeof(MainWindow).GetMethod("ShowBridgeFailure", Private)!;
+        foreach (var (reported, verified) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            Set(f.Window, "_existingVerifiedProject", verified ? f.Existing : null);
+            using var diagnostics = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                previousVerifiedActiveAvailable = reported,
+                activePath = f.Existing.ActivePath,
+            }));
+            var error = new BridgeException("metadata_too_large", "Project metadata exceeds its limit.",
+                "", "fixture: metadata response rejected", diagnostics.RootElement);
+            show.Invoke(f.Window, new object[] { error });
+            var retry = (Button)f.Window.FindName("RetryButton");
+            var invite = (Button)f.Window.FindName("PasteNewInviteButton");
+            var copy = (Button)f.Window.FindName("CopyDiagnosticsRecoveryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var guidance = (TextBlock)f.Window.FindName("FailureMessageText");
+            var failure = (Border)f.Window.FindName("FailureBorder");
+            Require(retry.Visibility == Visibility.Collapsed && invite.Visibility == Visibility.Collapsed &&
+                copy.Visibility == Visibility.Visible && failure.Visibility == Visibility.Visible, "Metadata rejection must not suggest a blind retry or new invite.");
+            var canOpen = reported && verified;
+            Require(reopen.Visibility == (canOpen ? Visibility.Visible : Visibility.Collapsed) &&
+                reopen.IsEnabled == canOpen, "The previous-copy action requires a locally verified project.");
+            Require(guidance.Text.Contains("metadata", StringComparison.OrdinalIgnoreCase) &&
+                guidance.Text.Contains("not the total project size", StringComparison.OrdinalIgnoreCase),
+                "The actual recovery UI must name the sharing metadata limit, not the total project size.");
+            Require(f.Starts == 0 && Directory.Exists(f.Existing.ActivePath),
+                "Displaying recovery must neither start Unity nor remove the existing project.");
+        }
+    }
+
     public static void EditorSelection(Action pump, bool changeContext)
     {
         using var f = new Fixture(pump);
@@ -478,7 +514,7 @@ internal static class UnityLaunchTests
 
     public static void ExistingRecoveryAfterEditorSelection(Action pump)
     {
-        foreach (var mode in new[] { "success", "failure", "timeout", "replacement", "ready" })
+        foreach (var mode in new[] { "success", "failure", "timeout", "denied", "win32-denied", "replacement", "ready" })
         {
             using var f = new Fixture(pump);
             if (mode != "ready")
@@ -504,6 +540,8 @@ internal static class UnityLaunchTests
             if (mode == "replacement") f.ChangeContext();
             if (mode == "failure") gate.SetException(new InvalidDataException("public wrong editor fixture"));
             else if (mode == "timeout") gate.SetException(new TimeoutException("public slow editor fixture"));
+            else if (mode == "denied") gate.SetException(new UnauthorizedAccessException("public denied editor fixture"));
+            else if (mode == "win32-denied") gate.SetException(new Win32Exception(5, "public denied process fixture"));
             else gate.SetResult(f.Editor);
             f.Wait(task);
             if (mode == "replacement")
@@ -520,14 +558,31 @@ internal static class UnityLaunchTests
                 continue;
             }
             Require(action.Visibility == Visibility.Visible && action.IsEnabled, "Existing recovery action disappeared after editor selection.");
-            if (mode is "failure" or "timeout")
+            if (mode is "failure" or "timeout" or "denied" or "win32-denied")
             {
                 Require(failure.Visibility == Visibility.Visible && f.Starts == 0, "Failed editor probe must retain recovery.");
                 var code = ((TextBlock)f.Window.FindName("FailureCodeText")).Text;
                 var choose = (Button)f.Window.FindName("ChooseUnityRecoveryButton");
                 Require(choose.Visibility == Visibility.Visible && choose.IsEnabled, "A failed probe must allow another Editor selection.");
-                Require(code == (mode == "timeout" ? "Code: unity_version_probe_timeout" : "Code: unity_version_mismatch"),
-                    "A probe timeout does not establish a version mismatch.");
+                var expectedCode = mode switch
+                {
+                    "timeout" => "unity_version_probe_timeout",
+                    "denied" or "win32-denied" => "unity_executable_unavailable",
+                    _ => "unity_version_mismatch",
+                };
+                Require(code == $"Code: {expectedCode}", "The probe must report only the cause it established.");
+                if (mode is "denied" or "win32-denied")
+                {
+                    Require(((TextBlock)f.Window.FindName("FailureTitleText")).Text == "Unity Editor could not be checked" &&
+                        ((TextBlock)f.Window.FindName("StatusText")).Text.Contains("Windows denied access", StringComparison.Ordinal),
+                        "The selected Editor was inaccessible, not necessarily the wrong version.");
+                    f.VerifyEditor = (_, _, _) => Task.FromResult(f.Editor);
+                    f.Install();
+                    f.Wait(f.VerifyChosenEditor());
+                    Require(failure.Visibility == Visibility.Collapsed && action.Visibility == Visibility.Visible &&
+                        action.IsEnabled && f.Starts == 0,
+                        "A successful retry must clear the error and keep the same verified Active available.");
+                }
                 continue;
             }
             Require(failure.Visibility == Visibility.Collapsed && f.Starts == 0, "Successful editor probe must clear only the failure panel.");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { configFromEnv, fixture, sshGuest, verifyGuestReceipt } from "./field-two-pc.mjs";
 
 import { uniqueManifestChunks } from "../project-peer/src/manifest.mjs";
@@ -212,5 +212,59 @@ test("transfer SSH adapter rejects duplicate completion instead of accepting the
   } finally {
     process.env.PATH = originalPath;
     await Promise.all([rm(dir,{recursive:true,force:true}),rm(fixtureData.dir,{recursive:true,force:true})]);
+  }
+});
+
+test("transfer SSH deadline rejects a buffered receipt before late clean shutdown", {
+  skip: process.platform === "win32" ? "POSIX fake ssh fixture" : false,
+  timeout: 15_000,
+}, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "tf-field-transfer-timeout-"));
+  const originalPath = process.env.PATH, ssh = path.join(dir, "ssh");
+  const schedule = globalThis.setTimeout;
+  let expire, childPid;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms === 120_000) expire = fn;
+    return schedule(fn, ms, ...args);
+  });
+  try {
+    await writeFile(ssh, [
+      "#!/usr/bin/env node",
+      'process.on("SIGTERM", () => process.exit(0));',
+      'setInterval(() => {}, 60_000);',
+      'process.stdout.write(\'TF_FIELD_RESULT {"ok":true}\\n\', () => {',
+      '  const fs = require("node:fs");',
+      '  fs.writeFileSync(__filename+".tmp", String(process.pid));',
+      '  fs.renameSync(__filename+".tmp", __filename+".ready");',
+      '});',
+      "",
+    ].join("\n"), {mode:0o700});
+    process.env.PATH = dir + path.delimiter + originalPath;
+    const result = sshGuest({guest:"test@localhost",script:"unused"}, {});
+    // Arm rejection handling before any work can fail; fire the real deadline
+    // callback only after the owned subprocess has flushed an otherwise valid receipt.
+    const checked = assert.rejects(result, {code:"ssh_guest_timeout"});
+    checked.catch(()=>{});
+    const until = performance.now() + 8_000;
+    while (!childPid && performance.now() < until) {
+      try { childPid = Number(await readFile(ssh+".ready","utf8")); }
+      catch (e) { if(e.code !== "ENOENT") throw e; }
+      if(!childPid) await new Promise(r => schedule(r, 20));
+    }
+    assert.ok(Number.isSafeInteger(childPid) && childPid > 0, "child did not flush its receipt");
+    assert.equal(typeof expire, "function");
+    expire();
+    await checked;
+    const retiredBy = performance.now() + 2_000;
+    for (;;) {
+      try { process.kill(childPid, 0); }
+      catch (e) { if(e.code === "ESRCH") break; throw e; }
+      assert.ok(performance.now() < retiredBy, "owned SSH process was not retired");
+      await new Promise(r => schedule(r, 20));
+    }
+  } finally {
+    if (expire) expire(); // also retire the fixture if an assertion above failed
+    process.env.PATH = originalPath;
+    await rm(dir, {recursive:true,force:true});
   }
 });
