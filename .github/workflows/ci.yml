@@ -372,6 +372,12 @@ jobs:
       - name: Verify opt-in Guest copy reuse and Publisher approval on Windows
         run: node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust" project-peer/test/matching-copy-preview.test.mjs
 
+      - name: Verify the Launcher matching-copy receive and stale Host gate on Windows
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "Guest bridge preflights a transient chosen copy before any Guest state writes and retains trust and handoff" project-peer/test/guest-refresh.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "a real Host republish while the selected copy is being read blocks cache reuse and activation" project-peer/test/guest-refresh.test.mjs
+
       - name: Verify bounded Guest Launcher NDJSON input on Windows
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
 

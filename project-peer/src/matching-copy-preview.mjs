@@ -155,19 +155,19 @@ async function inspectMatchingProjectCopy({
 // Check before any receive writes, including creation of a future managed root.
 export async function validateMatchingCopySource(selectedProjectRoot, ...writableRoots) {
   const safety = { code: "matching_copy_path_unavailable", message: "The selected Project must be separate from receive storage." };
-  const [source, ...roots] = await Promise.all([selectedProjectRoot, ...writableRoots].map(async value => {
-    assertOrdinaryLocalPathSyntax(value, safety);
-    const verified = await assertNoRedirectedDirectorySegments(value, safety);
-    return await canonicalizeThroughExistingDirectory(verified, safety);
-  }));
-  const sourceEntry = await lstat(source).catch(error => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!sourceEntry?.isDirectory() || sourceEntry.isSymbolicLink() || roots.some(root => isPathInsideOrEqual(root, source) || isPathInsideOrEqual(source, root))) {
-    fail(safety.code, safety.message);
-  }
-  return source;
+  try {
+    const [source, ...roots] = await Promise.all([selectedProjectRoot, ...writableRoots].map(async value => {
+      assertOrdinaryLocalPathSyntax(value, safety);
+      const verified = await assertNoRedirectedDirectorySegments(value, safety);
+      return await canonicalizeThroughExistingDirectory(verified, safety);
+    }));
+    const sourceEntry = await lstat(source);
+    if (sourceEntry.isDirectory() && !sourceEntry.isSymbolicLink() &&
+        !roots.some(root => isPathInsideOrEqual(root, source) || isPathInsideOrEqual(source, root))) {
+      return source;
+    }
+  } catch { /* Do not return platform path errors or canonical aliases to the caller. */ }
+  fail(safety.code, safety.message);
 }
 
 // Internal receive helper: the caller must have explicit donor consent and an

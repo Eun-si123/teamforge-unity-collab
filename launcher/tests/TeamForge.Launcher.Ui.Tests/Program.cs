@@ -94,6 +94,7 @@ internal static class Program
             ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
             ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
             ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),
+            ("matching copy is sent only on explicit receive and not on retry", () => ShutdownTests.MatchingCopyIsNotSentOnAutomaticRetry(Pump)),
             ("failed receive redacts an opt-out synthetic access code before retiring it", () => ShutdownTests.FailedReceiveRedactsOptOutSecret(Pump)),
             ("repeated Close waits for real bridge cleanup", () => ShutdownTests.RepeatedClose(Pump)),
             ("shutdown cancels pending requests and disables new input", () => ShutdownTests.PendingRequestAndInput(Pump)),
