@@ -2,13 +2,14 @@
 // Physical Windows Host Unity EditMode vs remote real-LAN Node authority peer.
 // This is stronger than a loopback CI test, but NOT two Unity Editors or packaged Launcher proof.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanFieldSourceHead } from "./field-guest-source.mjs";
 
 const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const scenarios=Object.freeze({
@@ -25,15 +26,6 @@ const scenarios=Object.freeze({
   },
 });
 function fail(code){throw Object.assign(new Error(code),{code});}
-function head(){
-  try {
-    const result=execFileSync("git",["rev-parse","--verify","HEAD"],{
-      cwd:repoRoot,encoding:"utf8",timeout:10000,windowsHide:true,stdio:["ignore","pipe","ignore"],
-    }).trim();
-    if(/^[0-9a-f]{40}$/u.test(result))return result;
-  }catch{}
-  fail("source_head_unavailable");
-}
 export function parseConfig(env=process.env,ips=networkInterfaces()){
   const ssh=env.TEAMFORGE_FIELD_GUEST_SSH??"",ipv4=env.TEAMFORGE_FIELD_HOST_IPV4??"",
     script=env.TEAMFORGE_FIELD_GUEST_REALTIME_SCRIPT??"",
@@ -185,8 +177,8 @@ async function runUnity(editor,mode,httpPort,token,dir){
   if(!fs.existsSync(testResults))fail("unity_result_file_missing");
   return readNunitResult(fs.readFileSync(testResults,"utf8"),scene.test);
 }
-async function runOne(config,mode,dir){
-  const token=randomBytes(32).toString("base64url"),id=head();
+async function runOne(config,mode,dir,id){
+  const token=randomBytes(32).toString("base64url");
   const {createTeamForgeServer}=await import("../server/src/teamforge-server.mjs");
   const coordinator=createTeamForgeServer({host:"0.0.0.0",port:0,authToken:token});
   let guest;
@@ -207,25 +199,38 @@ async function runOne(config,mode,dir){
     await coordinator.stop();
   }
 }
+export async function gatherRealtimeFieldEvidence(config,dir,{sourceRoot=repoRoot,run=runOne}={}){
+  const results=[],started=new Date().toISOString();
+  let sourceHead=null,status="passed",error=null;
+  try{
+    sourceHead=cleanFieldSourceHead(sourceRoot,"host");
+    const requirePinnedHead=()=>{
+      if(cleanFieldSourceHead(sourceRoot,"host")!==sourceHead)fail("host_source_changed");
+    };
+    for(const mode of Object.keys(scenarios)){
+      requirePinnedHead();
+      // Keep the pin in the Guest handshake and refuse to record a passing
+      // lane unless the same clean checkout still exists after child cleanup.
+      const result=await run(config,mode,dir,sourceHead);
+      requirePinnedHead();
+      results.push(result);
+    }
+  }catch(e){status="failed";error=e?.code??"field_realtime_failed";}
+  return {schemaVersion:1,scenario:"field-realtime-two-pc",
+    sourceHead,status,startedAtUtc:started,endedAtUtc:new Date().toISOString(),
+    scope:"Host Windows Unity EditMode vs physical remote Node peer over authenticated LAN",
+    fieldGateComplete:false,physicalGuestUnityEditor:false,packagedLauncher:false,
+    results,error};
+}
 async function main(){
   if(process.platform!=="win32")fail("windows_host_required");
   const config=parseConfig(),root=path.join(repoRoot,"test-results","field-realtime");
   fs.mkdirSync(root,{recursive:true});
   const dir=path.join(root,new Date().toISOString().replace(/[-:.]/gu,"")+"-"+randomUUID());
   fs.mkdirSync(dir,{recursive:true});
-  const results=[],started=new Date().toISOString();
-  let status="passed",error=null;
-  try{
-    for(const mode of Object.keys(scenarios)){
-      // Stop on the first failed exact scenario, never report later lanes as PASS.
-      results.push(await runOne(config,mode,dir));
-    }
-  }catch(e){status="failed";error=e?.code??"field_realtime_failed";process.exitCode=1;}
-  const summary={schemaVersion:1,scenario:"field-realtime-two-pc",
-    sourceHead:head(),status,startedAtUtc:started,endedAtUtc:new Date().toISOString(),
-    scope:"Host Windows Unity EditMode vs physical remote Node peer over authenticated LAN",
-    fieldGateComplete:false,physicalGuestUnityEditor:false,packagedLauncher:false,
-    results,error};
+  const summary=await gatherRealtimeFieldEvidence(config,dir);
+  const {status,error}=summary;
+  if(status!=="passed")process.exitCode=1;
   fs.writeFileSync(path.join(dir,"summary.json"),JSON.stringify(summary,null,2)+"\n");
   console.log("Two-PC Unity-vs-Node realtime E2E: "+status.toUpperCase());
   if(error)console.log("Stable failure: "+error);

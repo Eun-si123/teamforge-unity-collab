@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 function fieldFailure(code){return Object.assign(new Error(code),{code});}
-export function cleanFieldGuestHead(repoRoot){
+export function cleanFieldGuestHead(repoRoot){return cleanFieldSourceHead(repoRoot, "guest");}
+export function cleanFieldSourceHead(repoRoot, side){
+  if(side!=="host"&&side!=="guest")throw fieldFailure("source_head_unavailable");
   // Show that this script belongs to this checkout, not an enclosing checkout
   // or one selected by inherited Git environment variables.
   const env={...process.env};
@@ -27,7 +29,7 @@ export function cleanFieldGuestHead(repoRoot){
     throw fieldFailure("source_head_unavailable");
   }
   if(!/^[0-9a-f]{40}$/u.test(head))throw fieldFailure("source_head_unavailable");
-  if(head!==checkedHead)throw fieldFailure("guest_source_changed");
-  if(changes)throw fieldFailure("guest_source_dirty");
+  if(head!==checkedHead)throw fieldFailure(side+"_source_changed");
+  if(changes)throw fieldFailure(side+"_source_dirty");
   return head;
 }
