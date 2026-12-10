@@ -91,6 +91,9 @@ public static partial class UnityLaunchPolicy
 {
     private const long MaximumProjectVersionBytes = 16 * 1024;
     private const long MaximumHandoffBytes = 64 * 1024;
+    // The signed Project Peer identity contract uses JavaScript safe integers.
+    private const long MaximumActiveBaselineRevision = 9_007_199_254_740_991L;
+    internal const int MaximumVersionProbePipeBytes = 64 * 1024;
     private const int MaximumAuthenticationTokenLength = 8 * 1024;
     private const long MaximumHandoffFutureSkewMilliseconds = 5 * 60 * 1000;
     public const string GuestAuthenticationEnvironmentVariable = "TEAMFORGE_GUEST_AUTHENTICATION_TOKEN";
@@ -163,7 +166,7 @@ public static partial class UnityLaunchPolicy
         var projects = PathSafety.NormalizeAbsolute(projectsRoot, "Projects folder");
         var active = PathSafety.NormalizeAbsolute(activePath, "Existing verified Active project");
         var expectedProjectUuid = (projectUuid ?? string.Empty).Trim().ToLowerInvariant();
-        if (!UuidRegex().IsMatch(expectedProjectUuid) || baselineRevision < 1)
+        if (!UuidRegex().IsMatch(expectedProjectUuid) || !IsSupportedActiveBaselineRevision(baselineRevision))
         {
             throw new InvalidDataException("The existing verified Active identity is invalid.");
         }
@@ -330,37 +333,58 @@ public static partial class UnityLaunchPolicy
         return await ProbeEditorVersionAsync(editor, requiredVersion, info, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<VerifiedUnityEditor> ProbeEditorVersionAsync(
-        string editor, string requiredVersion, ProcessStartInfo info, CancellationToken cancellationToken)
+    private static Task<VerifiedUnityEditor> ProbeEditorVersionAsync(
+        string editor, string requiredVersion, ProcessStartInfo info, CancellationToken cancellationToken) =>
+        ProbeEditorVersionWithDeadlineAsync(editor, requiredVersion, info, TimeSpan.FromSeconds(45), cancellationToken);
+
+    internal static async Task<VerifiedUnityEditor> ProbeEditorVersionWithDeadlineAsync(
+        string editor, string requiredVersion, ProcessStartInfo info, TimeSpan deadline, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        using var outputLimit = new CancellationTokenSource();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, outputLimit.Token);
+        timeout.CancelAfter(deadline);
         using var process = new Process { StartInfo = info };
         if (!process.Start())
         {
             throw new InvalidOperationException("The selected Unity Editor could not be inspected.");
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var stdout = process.StandardOutput;
+        using var stderr = process.StandardError;
+        var stdoutTask = ReadVersionOutputAsync(stdout, outputLimit, timeout.Token);
+        var stderrTask = ReadVersionOutputAsync(stderr, outputLimit, timeout.Token);
+        var completion = Task.WhenAll(process.WaitForExitAsync(timeout.Token), stdoutTask, stderrTask);
         try
         {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            // Parent exit does not imply EOF: a descendant can retain a pipe.
+            // WaitAsync also bounds the wait if a platform reader ignores cancellation.
+            await completion.WaitAsync(timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
+            // Observe eventual reader faults without waiting for inherited handles.
+            _ = completion.ContinueWith(task => { _ = task.Exception; },
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    throw new IOException("The Unity version probe stopped and its process exit could not be confirmed.");
+                }
             }
 
-            // Observe both readers after reaping the child. Cancellation/timeout
-            // must not leave a version-probe process or unobserved pipe task behind.
-            try { await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false); }
-            catch (Exception exception) when (exception is OperationCanceledException or IOException) { }
+            // Do not discover or kill unrelated processes after the parent exits.
+            // The redirected local readers are disposed on return.
             cancellationToken.ThrowIfCancellationRequested();
+            if (outputLimit.IsCancellationRequested)
+                throw new InvalidDataException("The selected Unity Editor returned more than 64 KiB on a version probe output stream.");
             throw new TimeoutException("The selected Unity Editor did not report its version in time.");
         }
 
@@ -371,6 +395,28 @@ public static partial class UnityLaunchPolicy
         }
 
         return new VerifiedUnityEditor(editor, requiredVersion);
+    }
+
+    private static async Task<string> ReadVersionOutputAsync(StreamReader output, CancellationTokenSource outputLimit,
+        CancellationToken cancellationToken)
+    {
+        var buffer = new byte[MaximumVersionProbePipeBytes + 1];
+        var length = 0;
+        int count;
+        while ((count = await output.BaseStream.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false)) != 0)
+        {
+            length += count;
+            if (length > MaximumVersionProbePipeBytes)
+            {
+                // Wake the parent even if the other pipe or child is still open.
+                outputLimit.Cancel();
+                return string.Empty;
+            }
+        }
+
+        using var captured = new MemoryStream(buffer, 0, length, writable: false);
+        using var reader = new StreamReader(captured, output.CurrentEncoding, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     public static ProcessStartInfo CreateUnityVersionProbeStartInfo(string verifiedEditorPath)
@@ -538,6 +584,27 @@ public static partial class UnityLaunchPolicy
         return Regex.IsMatch(output, $@"(?<![0-9A-Za-z.]){Regex.Escape(requiredVersion)}(?![0-9A-Za-z.])", RegexOptions.CultureInvariant);
     }
 
+    private static async Task<JsonDocument> ParseHandoffDocumentAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonDocument.ParseAsync(stream, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 16,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            // Do not propagate parser details or untrusted handoff contents to the UI.
+            throw new InvalidDataException("The guest handoff contains invalid JSON.");
+        }
+    }
+
+    internal static bool IsSupportedActiveBaselineRevision(long revision) =>
+        revision is > 0 and <= MaximumActiveBaselineRevision;
+
     private static async Task<GuestHandoffSnapshot> ReadVerifiedHandoffAsync(
         string handoffPath,
         string expectedActivePath,
@@ -550,15 +617,7 @@ public static partial class UnityLaunchPolicy
             FileShare.Read,
             64 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using var document = await JsonDocument.ParseAsync(
-            stream,
-            new JsonDocumentOptions
-            {
-                AllowTrailingCommas = false,
-                CommentHandling = JsonCommentHandling.Disallow,
-                MaxDepth = 16,
-            },
-            cancellationToken).ConfigureAwait(false);
+        using var document = await ParseHandoffDocumentAsync(stream, cancellationToken).ConfigureAwait(false);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
         {
@@ -581,7 +640,7 @@ public static partial class UnityLaunchPolicy
         if (!root.TryGetProperty("schemaVersion", out var schema) ||
             !schema.TryGetInt32(out var schemaVersion) || schemaVersion != 1 ||
             !root.TryGetProperty("baselineRevision", out var revision) ||
-            !revision.TryGetInt64(out var baselineRevision) || baselineRevision <= 0 ||
+            !revision.TryGetInt64(out var baselineRevision) || !IsSupportedActiveBaselineRevision(baselineRevision) ||
             !root.TryGetProperty("createdAtUnixMs", out var timestamp) ||
             !timestamp.TryGetInt64(out var createdAtUnixMs) || createdAtUnixMs <= 0)
         {
@@ -663,7 +722,8 @@ public static partial class UnityLaunchPolicy
         string SessionJoinCode,
         long CreatedAtUnixMs);
 
-    [GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]
+    // Project Peer accepts RFC-variant Project UUID versions 1 through 8.
+    [GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]
     private static partial Regex UuidRegex();
 
     [GeneratedRegex("^[1-9][0-9]*-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]

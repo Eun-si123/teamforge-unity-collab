@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ChunkStore } from "../src/content-store.mjs";
@@ -528,6 +528,156 @@ test("manifest validator rejects case collision and malformed chunk coverage", a
     malformed.manifestHash = calculateManifestHash(malformed);
     assert.throws(() => validateManifest(malformed), { code: "invalid_manifest_chunk" });
     assert(uniqueManifestChunks(manifest).length > 0);
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("portable path rejects console device names without touching the filesystem", async () => {
+  const {assertOrdinaryLocalPathSyntax}=await import("../src/filesystem-safety.mjs");
+  for (const name of ["CONIN$","conout$","CoNiN$.txt","CONOUT$.meta"]) {
+    assert.throws(()=>normalizeRelativePath("Assets/"+name),{code:"windows_reserved_path"});
+    assert.throws(()=>normalizeRelativePath("Assets/"+name+"/file.txt"),{code:"windows_reserved_path"});
+    if(process.platform==="win32") assert.throws(()=>assertOrdinaryLocalPathSyntax("C:\\fixture\\"+name),{code:"unsafe_filesystem_path"});
+  }
+  for(const name of ["CONIN","CONOUT","CONIN$-asset.txt","myCONOUT$.txt","한글.txt"]) {
+    assert.equal(normalizeRelativePath("Assets/"+name),"Assets/"+name);
+    if(process.platform==="win32") assert.equal(assertOrdinaryLocalPathSyntax("C:\\fixture\\"+name),"C:\\fixture\\"+name);
+  }
+});
+
+test("both release archive verifiers reject reserved console entry names without extraction", {
+  skip: process.platform !== "win32", timeout: 60000,
+}, async t => {
+  const {execFile}=await import("node:child_process");
+  const {promisify}=await import("node:util");
+  const {fileURLToPath}=await import("node:url");
+  const root=await temporaryRoot("teamforge-archive-name-");
+  t.after(()=>cleanup(root));
+  const scripts=fileURLToPath(new URL("../../scripts/",import.meta.url));
+  const fixture=String.raw`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+foreach ($name in @('CONIN$', 'conout$.meta', 'CoNiN$/file.txt')) {
+    $archive=Join-Path $env:TF_NAME_FIXTURE ([Guid]::NewGuid().ToString('N')+'.zip')
+    $zip=[System.IO.Compression.ZipFile]::Open($archive,[System.IO.Compression.ZipArchiveMode]::Create)
+    try { [void]$zip.CreateEntry('fixture/Assets/'+$name) } finally { $zip.Dispose() }
+    foreach ($script in @('verify-current-release-archive.ps1','verify-wp4-archive.ps1')) {
+        $reason=''
+        try { & (Join-Path $env:TF_NAME_SCRIPTS $script) -ArchivePath $archive } catch { $reason=$_.Exception.Message }
+        if ($reason -notmatch '^Windows reserved ZIP entry name:') { throw "Unexpected result from $script : $reason" }
+        Write-Output 'PASS reserved ZIP metadata'
+    }
+}
+`;
+  const result=await promisify(execFile)("pwsh",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(fixture,"utf16le").toString("base64")],{
+    env:{...process.env,TF_NAME_FIXTURE:root,TF_NAME_SCRIPTS:scripts},timeout:45000,windowsHide:true,encoding:"utf8",
+  });
+  assert.equal((result.stdout.match(/PASS reserved ZIP metadata/g)||[]).length,6);
+});
+test("stored manifests with legacy folder casing remain readable (#674)", async () => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: {
+      "Assets/Vendor/Visuals/One.txt": "one",
+      "Assets/Vendor/Visuals/Two.txt": "two",
+    } });
+    const { manifest } = await buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => {} },
+    });
+    validateManifest(manifest);
+    const inconsistent = structuredClone(manifest);
+    inconsistent.files.find(file => file.path.endsWith("/Two.txt")).path = "Assets/Vendor/visuals/Two.txt";
+    inconsistent.manifestHash = calculateManifestHash(inconsistent);
+    assert.equal(validateManifest(inconsistent).manifestHash, inconsistent.manifestHash);
+  } finally { await cleanup(root); }
+});
+
+test("publication rejects differently cased Asset folders before storing chunks (#674)", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: {
+      "Assets/Vendor/Visuals/One.txt": "one",
+      "Assets/Vendor/visuals/Two.txt": "two",
+    } });
+    const folders = await readdir(path.join(project, "Assets", "Vendor"));
+    if (!folders.includes("Visuals") || !folders.includes("visuals")) {
+      return t.skip("This volume folds directory casing.");
+    }
+    let writes = 0;
+    await assert.rejects(() => buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    }), { code: "case_collision" });
+    assert.equal(writes, 0);
+    await rename(path.join(project, "Assets", "Vendor", "visuals"), path.join(project, "Assets", "Vendor", "Imported"));
+    const { manifest } = await buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    });
+    validateManifest(manifest);
+    assert(writes > 0);
+    assert(manifest.files.some(file => file.path === "Assets/Vendor/Visuals/One.txt"));
+    assert(manifest.files.some(file => file.path === "Assets/Vendor/Imported/Two.txt"));
+  } finally { await cleanup(root); }
+});
+
+test("publication rejects a file and directory with the same Windows name (#674)", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project, { assetFiles: { "Assets/Vendor/Art": "file" } });
+    try {
+      await mkdir(path.join(project, "Assets", "Vendor", "art"));
+    } catch (error) {
+      if (error.code === "EEXIST") return t.skip("This volume folds directory casing.");
+      throw error;
+    }
+    await writeFile(path.join(project, "Assets", "Vendor", "art", "Child.txt"), "child");
+    let writes = 0;
+    await assert.rejects(() => buildManifest({
+      projectRoot: project, projectUuid: randomUUID(), baselineRevision: 1,
+      store: { put: async () => { writes += 1; } },
+    }), { code: "case_collision" });
+    assert.equal(writes, 0);
+  } finally { await cleanup(root); }
+});
+
+test("embedded package totals isolate siblings with the same name prefix", async () => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project);
+    for (const [suffix, data] of [["", "small"], ["-extra", "longer"]]) {
+      const name = "com.example.prefix" + suffix;
+      const packageRoot = path.join(project, "Packages", name);
+      await mkdir(path.join(packageRoot, "nested"), { recursive: true });
+      await writeFile(path.join(packageRoot, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+      await writeFile(path.join(packageRoot, "nested", "package.json"), data);
+      await writeFile(path.join(project, "Packages", name + ".meta"), "fileFormatVersion: 2\n");
+    }
+    const result = await buildManifest({
+      projectRoot: project,
+      projectUuid: "01936cf0-672a-7123-8123-0123456789ab",
+      baselineRevision: 1,
+      store: new ChunkStore(path.join(root, "store")),
+    });
+    assert.deepEqual(result.embeddedPackages.map(item => item.name), ["com.example.prefix", "com.example.prefix-extra"]);
+    for (const pkg of result.embeddedPackages) {
+      const expected = result.manifest.files.filter(file => file.path.startsWith(pkg.path + "/"));
+      assert.equal(pkg.fileCount, 2);
+      assert.equal(pkg.totalBytes, expected.reduce((sum, file) => sum + file.size, 0));
+      assert.equal(pkg.totalChunks, 2);
+    }
+    assert.equal(calculateManifestHash(result.manifest), result.manifestHash);
   } finally {
     await cleanup(root);
   }

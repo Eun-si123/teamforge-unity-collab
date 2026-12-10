@@ -64,8 +64,10 @@ public static class RuntimeProcessPolicy
 
 public sealed class BridgeClient : IAsyncDisposable
 {
-    private const int MaximumBridgeLineCharacters = 1024 * 1024;
-    private const int MaximumBridgeFrameBytes = 1_048_576;
+    internal const int MaximumBridgeFrameBytes = 1_048_576;
+    private const int PipeBufferBytes = 4096;
+    private const string OversizedResponse = "The runtime response exceeds the 1 MiB UTF-8 frame limit.";
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly Process _process;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pending = new(StringComparer.Ordinal);
@@ -75,6 +77,7 @@ public sealed class BridgeClient : IAsyncDisposable
     private readonly Task _stderrTask;
     private readonly Task _exitTask;
     private BridgeException? _terminalFailure;
+    private int _inputFrameUncertain;
     private int _disposed;
 
     private BridgeClient(Process process)
@@ -175,8 +178,29 @@ public sealed class BridgeClient : IAsyncDisposable
             try
             {
                 ThrowIfUnavailable();
-                await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
-                await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
+                writeLifetime.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
+                    await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // The linked write token can resume this handler before the
+                    // caller's cancellation registration removes its pending
+                    // response. Settle only the active caller before FailAll.
+                    if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        pending.TrySetCanceled(cancellationToken);
+
+                    // A started write may have emitted a partial NDJSON frame.
+                    // Retire the transport while still owning the write gate.
+                    Volatile.Write(ref _inputFrameUncertain, 1);
+                    SetTerminalFailure(new BridgeException("runtime_protocol_error",
+                        "TeamForge's internal runtime communication was interrupted.",
+                        "Restart TeamForge Launcher and try again.",
+                        "A runtime request frame could not be confirmed complete."));
+                    throw;
+                }
             }
             finally
             {
@@ -208,60 +232,92 @@ public sealed class BridgeClient : IAsyncDisposable
 
     private async Task ReadStdoutAsync(CancellationToken cancellationToken)
     {
+        var output = _process.StandardOutput.BaseStream;
+        var buffer = new byte[PipeBufferBytes];
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
+            using var frame = new MemoryStream();
+            int count;
+            while ((count = await output.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
             {
-                var line = await _process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                if (line is null)
+                for (var offset = 0; offset < count;)
                 {
-                    if (Volatile.Read(ref _disposed) == 0)
-                        SetTerminalFailure(new BridgeException("runtime_protocol_error", "TeamForge's internal runtime stopped responding safely.", "Restart TeamForge Launcher and try again.", "The runtime response stream closed unexpectedly."));
-                    break;
-                }
+                    var newline = Array.IndexOf(buffer, (byte)'\n', offset, count - offset);
+                    var size = (newline < 0 ? count : newline) - offset;
+                    var length = (int)frame.Length + size;
+                    var trailingCr = size > 0 ? buffer[offset + size - 1] == '\r'
+                        : frame.Length > 0 && frame.GetBuffer()[(int)frame.Length - 1] == '\r';
+                    // The optional CR is part of the delimiter, even when CR and LF
+                    // arrive in separate reads. Refuse oversize before appending.
+                    if (length > MaximumBridgeFrameBytes + (trailingCr ? 1 : 0))
+                        throw new InvalidDataException(OversizedResponse);
 
-                if (line.Length == 0)
-                {
-                    continue;
-                }
+                    if (length > frame.Capacity)
+                    {
+                        var capacity = Math.Max(PipeBufferBytes, frame.Capacity * 2);
+                        frame.Capacity = Math.Min(MaximumBridgeFrameBytes + 1, Math.Max(length, capacity));
+                    }
+                    frame.Write(buffer, offset, size);
+                    if (newline < 0) break;
 
-                if (line.Length > MaximumBridgeLineCharacters)
-                {
-                    throw new InvalidDataException("The TeamForge runtime returned an oversized response.");
+                    var payloadLength = length - (trailingCr ? 1 : 0);
+                    if (payloadLength > 0) HandleLine(StrictUtf8.GetString(frame.GetBuffer(), 0, payloadLength));
+                    frame.SetLength(0);
+                    offset = newline + 1;
                 }
-
-                HandleLine(line);
             }
+            if (Volatile.Read(ref _disposed) == 0)
+                FailResponseStream(frame.Length > 0
+                    ? "The runtime response stream closed in the middle of a frame."
+                    : "The runtime response stream closed unexpectedly.");
+            return;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            FailResponseStream(exception switch
+            {
+                InvalidDataException when exception.Message == OversizedResponse => OversizedResponse,
+                DecoderFallbackException => "The runtime response contains invalid UTF-8.",
+                JsonException or InvalidDataException => "The runtime response is not a valid JSON object frame.",
+                _ => "The runtime response stream could not be read safely.",
+            });
+        }
+
+        // Settle pending requests immediately, then keep the owned pipe moving
+        // so a failing writer cannot prevent the existing shutdown handshake.
+        try
+        {
+            await output.CopyToAsync(Stream.Null, PipeBufferBytes, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
-        catch (Exception exception)
+        catch (IOException)
         {
-            SetTerminalFailure(new BridgeException("runtime_protocol_error", "TeamForge's internal runtime stopped responding safely.", "Restart TeamForge Launcher and try again.", exception.Message));
         }
     }
+
+    private void FailResponseStream(string detail) => SetTerminalFailure(new BridgeException("runtime_protocol_error",
+        "TeamForge's internal runtime stopped responding safely.", "Restart TeamForge Launcher and try again.", detail));
 
     private async Task ReadStderrAsync(CancellationToken cancellationToken)
     {
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
+            var output = _process.StandardError.BaseStream;
+            var buffer = new byte[PipeBufferBytes];
+            while (await output.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) != 0)
             {
-                var line = await _process.StandardError.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                if (line is null)
-                {
-                    break;
-                }
-
-                if (line.Length > 4096)
-                {
-                    line = line[..4096] + "…";
-                }
-
-                // stderr is deliberately not surfaced verbatim: even a trusted
-                // bridge must not accidentally echo an invite or access code.
-                DiagnosticReceived?.Invoke(this, "runtime_stderr");
+                if (DiagnosticReceived is not { } notify) continue;
+                // Report stderr once per runtime and discard its private bytes,
+                // keeping the pipe drained even when the UI is busy.
+                notify(this, "runtime_stderr");
+                await output.CopyToAsync(Stream.Null, PipeBufferBytes, cancellationToken).ConfigureAwait(false);
+                break;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -451,6 +507,8 @@ public sealed class BridgeClient : IAsyncDisposable
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _inputFrameUncertain) != 0)
+                throw new IOException("The runtime input frame boundary is uncertain.");
             await _process.StandardInput.WriteLineAsync(frame.AsMemory(), cancellationToken).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
         }

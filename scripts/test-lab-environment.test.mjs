@@ -109,6 +109,23 @@ test("runtime minimums and missing tools block preflight without running scenari
   }
 });
 
+test("Test Lab Node readiness follows the stable workspace engine range", (t) => {
+  const directory = fixture(t);
+  const cases = [
+    ["22.23.2-rc.1", "blocked"], ["22.24.0-nightly", "blocked"], ["24.19.0-rc.1", "blocked"],
+    ["24.20.0-nightly", "blocked"], ["24.19", "blocked"], ["024.19.0", "blocked"],
+    ["24.19.0.extra", "blocked"], ["24.19.0+build..7", "blocked"], ["24.19.0\n", "blocked"],
+    ["24.9007199254740993.0", "blocked"], ["25.0.0", "blocked"],
+    ["22.23.2+vendor.1", "available"], ["24.18.1+build.7", "available"],
+    ["24.19.0", "available"], ["24.20.0", "available"],
+  ];
+  for (const [nodeVersion, status] of cases) {
+    const report = inspect(directory, { nodeVersion });
+    assert.equal(report.checks.find((check) => check.id === "node").status, status, nodeVersion);
+    assert.equal(report.status, status === "available" ? "ready" : "blocked", nodeVersion);
+  }
+});
+
 test("core requires installed pinned dependencies in both workspaces", (t) => {
   const directory = fixture(t);
   const options = { requirements: ["locked-dependencies"] };
@@ -156,23 +173,94 @@ test("Windows Test Lab doctor rejects batch and script shims that shell-free spa
     steps: [{ id: "field-tool-step", kind: "command", command: "field-tool", args: [] }] }).status, "ready");
 });
 
-test(".NET SDK inventory is bounded and a missing, wrong, failed or timed-out probe stays blocked", (t) => {
+test(".NET SDK selection uses the checkout and blocks missing, wrong, failed or timed-out probes", (t) => {
   const directory = fixture(t);
   const bin = path.join(directory, "bin");
   fakeExecutable(path.join(bin, process.platform === "win32" ? "dotnet.exe" : "dotnet"));
   const options = { platform: process.platform, env: { PATH: bin }, requirements: ["dotnet-sdk"], probe: (file, args, config) => {
-    assert.deepEqual(args, ["--list-sdks"]);
+    assert.deepEqual(args, ["--version"]);
+    assert.equal(config.cwd, directory);
     assert.equal(config.shell, false);
     assert.equal(config.timeout, 5000);
     assert.equal(config.maxBuffer, 64 * 1024);
-    return { status: 0, stdout: "10.0.303 [/sdk]\n" };
+    return { status: 0, stdout: "10.0.303\n" };
   } };
   assert.equal(inspect(directory, options).status, "ready");
-  for (const result of [{ status: 0, stdout: "9.0.300 [/sdk]\n" }, { status: 1, stdout: "10.0.303 [/sdk]\n" },
-    { status: null, stdout: "10.0.303 [/sdk]\n", error: new Error("ETIMEDOUT") }]) {
+  for (const result of [{ status: 0, stdout: "9.0.300\n" }, { status: 0, stdout: "10.0.303 [/sdk]\n" },
+    { status: 0, stdout: "" }, { status: 1, stdout: "10.0.303\n" },
+    { status: null, stdout: "10.0.303\n", error: new Error("ETIMEDOUT") }]) {
     assert.equal(inspect(directory, { ...options, probe: () => result }).status, "blocked");
   }
   assert.equal(inspect(directory, { requirements: ["dotnet-sdk"] }).status, "blocked");
+});
+
+test("doctor resolves a relative SDK PATH from the checkout, not the caller", (t) => {
+  const directory = fixture(t);
+  assert.notEqual(process.cwd(), directory);
+  for (const platform of ["linux", "win32"]) {
+    const folder = `doctor-detached-sdk-fixture-${platform}`;
+    const name = platform === "win32" ? "dotnet.exe" : "dotnet";
+    const executable = fakeExecutable(path.join(directory, folder, name));
+    let called = 0;
+    const report = inspect(directory, {
+      platform, env: { PATH: folder }, requirements: ["dotnet-sdk"],
+      steps: [{ id: "launcher-core", kind: "command", command: "dotnet" }],
+      probe(file, args, config) {
+        called += 1;
+        assert.equal(file, executable);
+        assert.deepEqual(args, ["--version"]);
+        assert.equal(config.cwd, directory);
+        return { status: 0, stdout: "10.0.303\n" };
+      },
+    });
+    assert.equal(called, 1);
+    assert.equal(report.status, "ready");
+    assert.equal(report.checks.find(check => check.id === "command:dotnet").path, executable);
+  }
+});
+
+test("batch doctor distinguishes ready, blocked and incomplete lanes with only one shared SDK probe", (t) => {
+  const directory = fixture(t);
+  const bin = path.join(directory, "bin");
+  fakeExecutable(path.join(bin, "dotnet"));
+  let probes = 0;
+  const result = inspect(directory, {
+    scenario: null,
+    env: { PATH: bin },
+    requirements: ["dotnet-sdk", "windows", "physical-field"],
+    selections: [
+      { id: "portable", requirements: [] },
+      { id: "first-sdk", requirements: ["dotnet-sdk"] },
+      { id: "native-ui", requirements: ["windows", "dotnet-sdk"] },
+      { id: "hosted", requirements: [] },
+      { id: "field", requirements: ["physical-field"] },
+    ],
+    steps: [
+      { id: "shared", kind: "command", command: "node", requestedBy: ["portable", "hosted"] },
+      { id: "sdk", kind: "command", command: "dotnet", requestedBy: ["first-sdk", "native-ui"] },
+      { id: "gui", kind: "command", command: "missing-teamforge-fixture-executable", requestedBy: ["native-ui"] },
+      { id: "ci", kind: "external", reference: "synthetic", reason: "Remote.", requestedBy: ["hosted"] },
+      { id: "physical", kind: "manual", reference: "synthetic", reason: "Physical.", requestedBy: ["field"] },
+    ],
+    probe(file, args, config) {
+      assert.equal(config.cwd, directory);
+      probes += 1;
+      assert.equal(file, path.join(bin, "dotnet"));
+      assert.deepEqual(args, ["--version"]);
+      return { status: 0, stdout: "10.0.303\n" };
+    },
+  });
+  assert.equal(probes, 1);
+  assert.equal(result.checks.filter(check => check.id === "command:dotnet").length, 1);
+  assert.equal(result.status, "blocked");
+  assert.equal(result.testsExecuted, false);
+  assert.deepEqual(result.scenarioReadiness, [
+    { id: "portable", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "first-sdk", status: "ready", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "native-ui", status: "blocked", blockedChecks: ["command:missing-teamforge-fixture-executable", "windows"], unverifiedChecks: [], externalOrManualNotRun: 0 },
+    { id: "hosted", status: "incomplete", blockedChecks: [], unverifiedChecks: [], externalOrManualNotRun: 1 },
+    { id: "field", status: "blocked", blockedChecks: ["field-command:git", "field-command:ssh"], unverifiedChecks: ["physical-field-setup"], externalOrManualNotRun: 1 },
+  ]);
 });
 
 test("physical setup cannot be READY from tool discovery or disclose field configuration", (t) => {

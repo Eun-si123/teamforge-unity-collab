@@ -29,6 +29,11 @@
           "description": "Platform, Unity ve ağ gereksinimleri; henüz ölçülmemiş sınırlar."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Windows önizlemesini deneyin (İngilizce kılavuz)",
+          "description": "Windows x64 aday paketini bulun ve doğrulayın. Kaynak koddan derleme gerekmez."
+        },
+        {
           "href": "security/",
           "label": "Güven hakkında ne bilmeliyim?",
           "description": "Güvenlik sınırları ve açık bildirme."

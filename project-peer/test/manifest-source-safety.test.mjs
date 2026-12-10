@@ -62,6 +62,78 @@ test("stable source retains the existing manifest hash and keeps discovery metad
   } finally { await cleanup(f.root); }
 });
 
+test("manifest rejects transfer source changes after hashing an earlier file (#659)", async (t) => {
+  const scenarios = [
+    ["modified Asset", async (f) => {
+      await filesystem.writeFile(f.target, "later saved Asset contents");
+    }],
+    ["added Asset and .meta", async (f) => {
+      await filesystem.writeFile(path.join(f.project, "Assets", "New.txt"), "new Asset");
+      await filesystem.writeFile(path.join(f.project, "Assets", "New.txt.meta"), "guid: 1234567890abcdef1234567890abcdef\n");
+    }],
+    ["removed Asset", async (f) => {
+      await filesystem.unlink(f.target);
+    }],
+    ["renamed Asset and .meta", async (f) => {
+      const renamed = path.join(f.project, "Assets", "Renamed.txt");
+      await filesystem.rename(f.target, renamed);
+      await filesystem.rename(`${f.target}.meta`, `${renamed}.meta`);
+    }],
+    ["modified embedded package version", async (f) => {
+      await filesystem.writeFile(f.packageJson, '{"name":"com.example.capture","version":"2.0.0"}');
+    }],
+  ];
+  for (const [name, change] of scenarios) {
+    await t.test(name, async () => {
+      const f = await fixture("Assets/A.txt", "initial Asset bytes");
+      try {
+        await filesystem.writeFile(`${f.target}.meta`, "guid: abcdef1234567890abcdef1234567890\n");
+        const packageRoot = path.join(f.project, "Packages", "com.example.capture");
+        await filesystem.mkdir(packageRoot);
+        f.packageJson = path.join(packageRoot, "package.json");
+        await filesystem.writeFile(f.packageJson, '{"name":"com.example.capture","version":"1.0.0"}');
+        const previous = await publish(f);
+        let changed = false;
+        const attempt = publish(f, { put: async (bytes) => {
+          if (!changed && bytes.toString("utf8") === "m_EditorVersion: 6000.3.21f1\n") {
+            changed = true;
+            await change(f);
+          }
+        } });
+        await assert.rejects(attempt, sourceChanged(f));
+        assert.equal(changed, true);
+        const retried = await publish(f);
+        assert.notEqual(retried.manifestHash, previous.manifestHash);
+      } finally {
+        await cleanup(f.root);
+      }
+    });
+  }
+});
+
+test("manifest ignores excluded changes and rechecks unchanged JSON without reading its bytes again (#659)", async () => {
+  const f = await fixture("Assets/Stable.json", '{"label":"stable"}');
+  try {
+    const previous = await publish(f);
+    let opened = 0;
+    let changed = false;
+    const result = await withOperations({ open: async (original, ...args) => {
+      if (args[0] === f.target) opened += 1;
+      return original(...args);
+    } }, () => publish(f, { put: async (bytes) => {
+      if (bytes.toString("utf8") === "m_EditorVersion: 6000.3.21f1\n") {
+        changed = true;
+        await filesystem.writeFile(path.join(f.project, "Assets", "Generated.tmp"), "excluded");
+      }
+    } }));
+    assert.equal(changed, true);
+    assert.equal(opened, 2, "Open once for Owner-file detection and once for hashing.");
+    assert.deepEqual(result.manifest, previous.manifest);
+  } finally {
+    await cleanup(f.root);
+  }
+});
+
 test("manifest rejects a real file replacement immediately before open without storing replacement bytes", async () => {
   const f = await fixture();
   try {
@@ -342,3 +414,33 @@ for (const extension of ["bin", "json"]) {
     } finally { await cleanup(f.root); }
   });
 }
+
+test("Publish rejects a guaranteed oversized Manifest before hashing content (#674)", async () => {
+  const f = await fixture("Assets/큰 파일.bin", "");
+  try {
+    const { ProjectPeerEngine } = await import("../src/project-peer.mjs");
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(f.root, "managed") });
+    let contentOpens = 0;
+    await withOperations({
+      // Simulate the discovered size of a large regular Asset without
+      // reserving disk space on Windows or depending on sparse-file support.
+      lstat: async (original, candidate, ...rest) => {
+        const info = await original(candidate, ...rest);
+        if (candidate === f.target && typeof info.size === "bigint") info.size = 2n * 1024n * 1024n * 1024n;
+        return info;
+      },
+      open: async (original, candidate, ...rest) => {
+        if (candidate === f.target) {
+          contentOpens++;
+          throw new Error("A stat-only check must refuse before hashing this file.");
+        }
+        return original(candidate, ...rest);
+      },
+    }, async () => {
+      await assert.rejects(engine.preparePublication({
+        projectRoot: f.project, projectId: "local-budget-fixture", baselineRevision: 1, chunkSize: 65_536,
+      }), error => error.code === "metadata_too_large" && /Manifest needs at least/.test(error.message));
+    });
+    assert.equal(contentOpens, 0);
+  } finally { await cleanup(f.root); }
+});

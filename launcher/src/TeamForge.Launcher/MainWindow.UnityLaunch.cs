@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private async void ChooseUnity_Click(object sender, RoutedEventArgs e)
     {
-        if (_closing || _unityOperation is not null) return;
+        if (!CanMutateRecovery) return;
         var context = _unityProjectContext;
         var requiredUnityVersion = _readyProject?.UnityVersion ?? _existingVerifiedProject?.UnityVersion;
         if (string.IsNullOrWhiteSpace(requiredUnityVersion))
@@ -31,7 +31,7 @@ public partial class MainWindow
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true || _closing || !ReferenceEquals(context, _unityProjectContext)) return;
+        if (dialog.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
         await VerifyChosenUnityEditorAsync(dialog.FileName, requiredUnityVersion);
     }
 
@@ -50,13 +50,29 @@ public partial class MainWindow
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion, Operation = "unity_editor_verified" };
             AppendDiagnostic($"unity_editor_verified: {requiredUnityVersion}");
             ClearFailure();
+            if (_readyProject is null && _existingVerifiedProject is not null)
+            {
+                // The verified Editor resolves only the executable problem.
+                // The previous Active still needs an explicit offline open.
+                _offerExistingRecovery = true;
+                StatusText.Text = "Exact Unity Editor verified. Open the existing verified project without joining the failed session.";
+                UpdateExistingRecoveryAction();
+            }
         }
         catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
             _explicitlyVerifiedEditor = null;
-            ShowFailure($"That executable is not exactly Unity {requiredUnityVersion}.", "unity_version_mismatch", exception.Message);
+            _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
+            var status = exception switch
+            {
+                TimeoutException => (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout"),
+                UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 } =>
+                    (Message: "Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe.", Code: "unity_executable_unavailable"),
+                _ => (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch"),
+            };
+            ShowFailure(status.Message, status.Code, exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }
@@ -66,7 +82,7 @@ public partial class MainWindow
 
     private async Task TryOpenExistingProjectAsync()
     {
-        if (_closing || _unityOperation is not null) return;
+        if (_closing || _receiving || _unityOperation is not null) return;
         var source = _existingVerifiedProject;
         if (source is null)
         {
@@ -81,19 +97,14 @@ public partial class MainWindow
         {
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var editor = selectedEditor ?? await _unityLaunchOperations.FindEditor(existing.UnityVersion, operation.Token);
-            if (!IsCurrentUnityOperation(operation)) return;
-            if (editor is null)
-            {
-                ShowMissingUnityEditor(existing.UnityVersion);
-                return;
-            }
+            var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
+            if (!IsCurrentUnityOperation(operation) || editor is null) return;
             var preparedPath = await _unityLaunchOperations.PrepareExisting(existing, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
             using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
             ClearPendingAccessCode();
-            StatusText.Text = $"Opened the existing verified project in Unity {existing.UnityVersion} without joining the failed session. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.";
             _diagnosticContext = _diagnosticContext with { Operation = "existing_active_opened", StableErrorCode = "none" };
             AppendDiagnostic("existing_verified_active_open_started");
             ClearFailure();
@@ -102,7 +113,10 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
-            ShowFailure("Unity could not open the existing verified project safely.", "unity_open_failed", exception.Message);
+            var status = exception is ExecutionAliasUnavailableException
+                ? exception.Message
+                : "Unity could not open the existing verified project safely.";
+            ShowFailure(status, "unity_open_failed", exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }
@@ -122,13 +136,8 @@ public partial class MainWindow
             var sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var editor = selectedEditor ?? await _unityLaunchOperations.FindEditor(sourceProject.UnityVersion, operation.Token);
-            if (!IsCurrentUnityOperation(operation)) return;
-            if (editor is null)
-            {
-                ShowMissingUnityEditor(sourceProject.UnityVersion);
-                return;
-            }
+            var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
+            if (!IsCurrentUnityOperation(operation) || editor is null) return;
             launchProject = await _unityLaunchOperations.RefreshHandoff(sourceProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var preparedPath = await _unityLaunchOperations.PrepareActive(launchProject, operation.Token);
@@ -143,7 +152,7 @@ public partial class MainWindow
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
-            StatusText.Text = $"Opened the verified Active project in Unity {openedVersion}. TeamForge optimized the project path when required.";
+            StatusText.Text = $"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.";
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };
             AppendDiagnostic("unity_open_started");
             ClearFailure();
@@ -159,8 +168,10 @@ public partial class MainWindow
                 var safeDetail = DiagnosticHistory.Redact(exception.Message, _pendingAccessCode, AccessCodeBox.Password);
                 ClearPendingAccessCode();
                 InvalidateReadyProject();
-                ShowFailure("Unity could not open the verified Active project safely. Receive it again before retrying.",
-                    "unity_open_failed", safeDetail);
+                var status = exception is ExecutionAliasUnavailableException
+                    ? safeDetail
+                    : "Unity could not open the verified Active project safely. Receive it again before retrying.";
+                ShowFailure(status, "unity_open_failed", safeDetail);
             }
             finally
             {
@@ -202,6 +213,28 @@ public partial class MainWindow
         }
     }
 
+    private async Task<VerifiedUnityEditor?> FindVerifiedUnityEditorAsync(
+        string version, UnityLaunchOperation operation, bool existingProject)
+    {
+        try
+        {
+            var editor = await _unityLaunchOperations.FindEditor(version, operation.Token);
+            if (editor is null && IsCurrentUnityOperation(operation)) ShowMissingUnityEditor(version);
+            return editor;
+        }
+        catch (Exception exception) when (exception is TimeoutException or InvalidDataException or Win32Exception or UnauthorizedAccessException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return null;
+            // No launch preparation has begun; preserve the verified project
+            // and offer manual choice instead of treating this as a failed launch.
+            _diagnosticContext = _diagnosticContext with { UnityVersion = version };
+            var project = existingProject ? "existing verified project" : "received project";
+            ShowFailure($"The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the {project}.",
+                "unity_executable_unavailable", exception.Message);
+            return null;
+        }
+    }
+
     private void ShowMissingUnityEditor(string version)
     {
         _diagnosticContext = _diagnosticContext with { UnityVersion = version };
@@ -212,7 +245,7 @@ public partial class MainWindow
 
     private UnityLaunchOperation? BeginUnityOperation()
     {
-        if (_closing || _unityOperation is not null) return null;
+        if (!CanMutateRecovery) return null;
         var operation = new UnityLaunchOperation(_unityProjectContext);
         _unityOperation = operation;
         UpdateButtons();

@@ -2,6 +2,10 @@
   "schemaVersion": 1,
   "locale": "ja",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · 共同編集者",
+    "Editor A · Cube X": "Editor A · Cube · 位置 X",
+    "Editor B · Cube X": "Editor B · Cube · 位置 X",
     "Skip to content": "本文へ移動",
     "/ Unity collaboration": "/ Unity コラボレーション",
     "Explore": "見る",
@@ -175,8 +179,12 @@
   },
   "patterns": [
     {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · 位置 X {value}"
+    },
+    {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · 位置 X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

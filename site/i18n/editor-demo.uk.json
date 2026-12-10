@@ -2,6 +2,10 @@
   "schemaVersion": 1,
   "locale": "uk",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · Учасник",
+    "Editor A · Cube X": "Editor A · Cube · позиція X",
+    "Editor B · Cube X": "Editor B · Cube · позиція X",
     "Skip to content": "Перейти до вмісту",
     "/ Unity collaboration": "/ співпраця в Unity",
     "Explore": "Огляд",
@@ -175,8 +179,12 @@
   },
   "patterns": [
     {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · позиція X {value}"
+    },
+    {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · позиція X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

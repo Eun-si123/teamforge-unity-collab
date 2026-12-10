@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -29,7 +27,6 @@ namespace EunSung.TeamForge
         private static TeamForgeProjectInvitation _invitation;
         private static string _descriptorError = string.Empty;
         private static string _lastError = string.Empty;
-        private static string _registryProjectUuid = string.Empty;
         private static string _syncReason = string.Empty;
         private static bool _receivedRegistrySnapshot;
         private static bool _currentProjectSeedSourceSelected;
@@ -65,8 +62,7 @@ namespace EunSung.TeamForge
         {
             get
             {
-                var baseline = Registry.Baseline;
-                return baseline?.projectUuid ?? _registryProjectUuid;
+                return Registry.ProjectUuid;
             }
         }
 
@@ -182,10 +178,9 @@ namespace EunSung.TeamForge
         public static bool TryBuildLaunchSettingsJson(out string json, out string error)
         {
             json = string.Empty;
-            var baseline = Registry.Baseline;
             var projectUuid = _currentProjectSeedSourceSelected
                 ? _descriptor?.projectUuid
-                : baseline?.projectUuid ?? _registryProjectUuid;
+                : Registry.ProjectUuid;
             if (string.IsNullOrEmpty(projectUuid))
             {
                 projectUuid = _invitation?.projectUuid ?? _descriptor?.projectUuid;
@@ -227,7 +222,8 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (ContainsForbiddenSecretField(json) || !HasExactJsonFields(json, InvitationFields))
+            if (ContainsForbiddenSecretField(json) ||
+                !TeamForgeJsonFieldSet.HasExactFields(json, InvitationFields))
             {
                 error =
                     "Project invitation fields are missing, unknown, or contain credentials/private paths.";
@@ -402,7 +398,8 @@ namespace EunSung.TeamForge
                     else
                     {
                         var json = File.ReadAllText(descriptorPath, Encoding.UTF8);
-                        if (ContainsForbiddenSecretField(json) || !HasExactJsonFields(json, DescriptorFields))
+                        if (ContainsForbiddenSecretField(json) ||
+                            !TeamForgeJsonFieldSet.HasExactFields(json, DescriptorFields))
                         {
                             _descriptorError =
                                 "The TeamForge descriptor cannot contain credentials, private keys, or local paths.";
@@ -446,7 +443,6 @@ namespace EunSung.TeamForge
             {
                 _wasProjectConnected = projectConnected;
                 Registry.Clear();
-                _registryProjectUuid = string.Empty;
                 _receivedRegistrySnapshot = false;
                 _syncRequired = false;
                 _syncReason = string.Empty;
@@ -505,13 +501,12 @@ namespace EunSung.TeamForge
             }
 
             if (!TryValidateSnapshotProjectUuid(snapshot, out error) ||
-                !Registry.ReplaceAll(snapshot.baseline, snapshot.peers, out error))
+                !Registry.ReplaceAll(snapshot.baseline, snapshot.peers, snapshot.projectUuid ?? string.Empty, out error))
             {
                 RejectProjectMessage(error);
                 return;
             }
 
-            _registryProjectUuid = snapshot.projectUuid ?? string.Empty;
             _receivedRegistrySnapshot = true;
             _syncRequired = false;
             _syncReason = string.Empty;
@@ -593,7 +588,6 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _registryProjectUuid = changed.baseline.projectUuid;
             _syncRequired = false;
             _syncReason = string.Empty;
             _lastError = string.Empty;
@@ -612,7 +606,6 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _registryProjectUuid = required.baseline.projectUuid;
             _syncRequired = true;
             _syncReason = required.reason.Trim();
             _lastError = string.Empty;
@@ -685,7 +678,7 @@ namespace EunSung.TeamForge
             }
 
             var baseline = Registry.Baseline;
-            var remoteProjectUuid = baseline?.projectUuid ?? _registryProjectUuid;
+            var remoteProjectUuid = Registry.ProjectUuid;
             if (_invitation != null &&
                 (!string.Equals(_invitation.projectUuid, remoteProjectUuid, StringComparison.Ordinal) ||
                  (baseline != null &&
@@ -763,23 +756,6 @@ namespace EunSung.TeamForge
             }
 
             return false;
-        }
-
-        private static bool HasExactJsonFields(string json, IEnumerable<string> expectedFields)
-        {
-            var expected = new HashSet<string>(expectedFields, StringComparer.Ordinal);
-            var found = new HashSet<string>(StringComparer.Ordinal);
-            var matches = Regex.Matches(json ?? string.Empty, "\"(?<key>(?:\\\\.|[^\"\\\\])*)\"\\s*:");
-            foreach (Match match in matches)
-            {
-                var key = match.Groups["key"].Value;
-                if (!expected.Contains(key) || !found.Add(key))
-                {
-                    return false;
-                }
-            }
-
-            return found.SetEquals(expected);
         }
 
         private static TeamForgeProjectDescriptor CopyDescriptor(TeamForgeProjectDescriptor source)

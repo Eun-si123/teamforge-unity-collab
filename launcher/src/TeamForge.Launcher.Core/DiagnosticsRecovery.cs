@@ -73,6 +73,12 @@ public static class RecoveryUx
                 message = "Copy a new signed Collaboration Invite from the Host and paste it again.";
                 actions.Add(RecoveryActionKind.PasteNewInvite);
                 break;
+            case "realtime_session_missing":
+                title = "This invite is for transfer only";
+                message = "Ask the Host to start collaboration and send a new signed Collaboration Invite. Paste the new invite to receive and join the session.";
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "access_code_incorrect":
             case "invalid_authentication_token":
                 title = "Access code is incorrect";
@@ -108,6 +114,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "publisher_not_trusted":
+                title = "Publisher approval declined";
+                message = "Retry to view the Publisher fingerprint again. Confirm it with the Host before approving. If this is not the invite you expected, ask for a new signed Collaboration Invite.";
+                actions.Add(RecoveryActionKind.Retry);
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
@@ -120,13 +133,34 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
-            case "unity_editor_missing":
+            case "project_destination_name_too_long":
+                title = "A Project path is too long for this drive";
+                message = "Try a shorter Projects folder. If a file or folder name is too long for this drive, ask the Host to shorten it in Unity and publish again.";
+                actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                AddExistingAction(actions, state);
+                break;
+            case "unity_version_probe_timeout":
+                title = "Unity version check timed out";
+                message = $"The Launcher could not verify Unity {state.UnityVersion} in time. Select its exact Unity.exe again to retry.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
             case "unity_executable_unavailable":
+                title = "Unity Editor could not be checked";
+                message = $"Choose an accessible Unity.exe for Unity {state.UnityVersion} and try again.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
+            case "unity_editor_missing":
             case "unity_version_mismatch":
                 title = "Unity version is not installed or cannot be found";
                 message = $"Install Unity {state.UnityVersion}, or choose its exact Unity.exe.";
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
+                break;
+            case "destination_contains_unmanaged_content":
+                title = "TeamForge cannot verify this Projects folder";
+                message = "Choose a separate empty folder. If this folder contains a TeamForge Project you want to recover, restore that Project from a verified backup before trying again. Do not delete existing files just to continue.";
                 break;
             case "destination_is_project_directory":
                 title = "Select the TeamForge Projects folder";
@@ -144,16 +178,26 @@ public static class RecoveryUx
                 break;
             case "runtime_integrity_failed":
             case "runtime_missing":
-            case "runtime_protocol_error":
-            case "runtime_exited":
                 title = "TeamForge Runtime is damaged";
                 message = string.IsNullOrWhiteSpace(state.RuntimeVerificationStage)
                     ? "TeamForge stopped safely. Reinstall this exact Launcher package."
                     : $"Runtime verification stopped at: {state.RuntimeVerificationStage}. Reinstall this exact Launcher package.";
                 break;
+            case "runtime_protocol_error":
+            case "runtime_exited":
+                title = "TeamForge Runtime stopped responding";
+                message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
+                AddExistingAction(actions, state);
+                break;
+            case "guest_activation_failed":
+                title = "TeamForge could not prepare the project on this PC";
+                message = "Check that the TeamForge Projects folder is writable and the drive has enough free space. Then retry. Copy diagnostics if the problem persists." +
+                    (!string.IsNullOrWhiteSpace(state.ActivePath) && state.PreviousVerifiedActiveAvailable ? " If the Open existing verified project button is available, you can use it instead." : "");
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "direct_transfer_unavailable":
             case "peer_http_error":
-            case "guest_activation_failed":
             case "required_revision_download_failed":
                 title = "Required project revision could not be downloaded";
                 message = state.PreviousVerifiedActiveAvailable
@@ -161,6 +205,17 @@ public static class RecoveryUx
                     : "Keep the Host online and retry. Verified downloaded data will be reused where supported.";
                 actions.Add(RecoveryActionKind.Retry);
                 AddExistingAction(actions, state);
+                break;
+            case "active_teamforge_package_missing":
+            case "active_teamforge_package_invalid":
+            case "active_teamforge_package_incompatible":
+                title = "The received revision cannot open with TeamForge";
+                message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
+                AddExistingAction(actions, state);
+                break;
+            case "invalid_project_metadata":
+                title = "The local Project identity is damaged or incompatible";
+                message = "Restore that Project's verified backup or select a separate TeamForge Projects folder.";
                 break;
             case "port_conflict":
             case "lifecycle_identity_mismatch":
@@ -229,9 +284,10 @@ public sealed class DiagnosticHistory
     public string BuildCopyBundle(DiagnosticContext state, params string?[] secrets)
     {
         ArgumentNullException.ThrowIfNull(state);
+        secrets = ShareRedactionValues(state, secrets);
         var builder = new StringBuilder();
-        builder.AppendLine("TeamForge Diagnostics (current run, secrets redacted)");
-        Field(builder, "Timestamp UTC", DateTimeOffset.UtcNow.ToString("O"), secrets);
+        builder.AppendLine("TeamForge Diagnostics (current run, default privacy redaction)");
+        builder.Append("Timestamp UTC: ").AppendLine(DateTimeOffset.UtcNow.ToString("O"));
         Field(builder, "TeamForge product", state.ProductVersion, secrets);
         Field(builder, "Launcher", state.LauncherVersion, secrets);
         Field(builder, "Packaged Runtime", state.PackagedRuntimeVersion, secrets);
@@ -241,7 +297,7 @@ public sealed class DiagnosticHistory
         Field(builder, "Stable error code", state.StableErrorCode, secrets);
         Field(builder, "Detailed error", state.DetailedErrorMessage, secrets);
         Field(builder, "Role", state.Role, secrets);
-        Field(builder, "Project", ShortIdentity(state.ProjectIdentity), secrets);
+        Field(builder, "Project", ShortIdentity(RedactForShare(state.ProjectIdentity, secrets, MaximumDetailCharacters)), secrets);
         Field(builder, "Current Baseline revision", state.BaselineRevision.ToString(), secrets);
         Field(builder, "Selected Active revision", state.ActiveRevision.ToString(), secrets);
         Field(builder, "Selected Active path", state.ActivePath, secrets);
@@ -257,11 +313,11 @@ public sealed class DiagnosticHistory
         foreach (var entry in _entries)
         {
             builder.Append(entry.TimestampUtc.ToString("O"))
-                .Append(" | ").Append(Redact(entry.Operation, secrets))
-                .Append(" | ").Append(Redact(entry.Code, secrets))
-                .Append(" | ").AppendLine(Redact(entry.Detail, secrets));
+                .Append(" | ").Append(RedactForShare(entry.Operation, secrets, MaximumDetailCharacters))
+                .Append(" | ").Append(RedactForShare(entry.Code, secrets, MaximumDetailCharacters))
+                .Append(" | ").AppendLine(RedactForShare(entry.Detail, secrets, MaximumDetailCharacters));
         }
-        return RedactCore(builder.ToString(), secrets, 64 * 1024);
+        return Bound(builder.ToString(), 64 * 1024);
     }
 
     public static string ShortIdentity(string value)
@@ -275,7 +331,7 @@ public sealed class DiagnosticHistory
         return RedactCore(value, secrets, MaximumDetailCharacters);
     }
 
-    private static string RedactCore(string? value, string?[] secrets, int maximumCharacters)
+    private static string RedactCredentials(string? value, string?[] secrets)
     {
         var result = (value ?? string.Empty).Replace('\0', ' ');
         foreach (var secret in secrets)
@@ -287,14 +343,49 @@ public sealed class DiagnosticHistory
         result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
         // HTTP Cookie/Set-Cookie headers can carry session credentials, including folded values.
         result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|token|secret|private[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
+        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
+        return result;
+    }
+
+    private static string RedactCore(string? value, string?[] secrets, int maximumCharacters)
+    {
+        var result = RedactCredentials(value, secrets);
         result = Regex.Replace(result, @"(?i)([A-Z]:\\Users\\)[^\\\r\n]+", "$1[user]");
-        return result.Length <= maximumCharacters ? result : result[..maximumCharacters] + "…";
+        return Bound(result, maximumCharacters);
+    }
+
+    internal static string?[] ShareRedactionValues(DiagnosticContext state, string?[] secrets) =>
+        secrets.Concat(new[] { state.ActivePath, state.ManagedRoot, state.StagingPath, state.Endpoint })
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(value => value!.Length)
+            .ToArray();
+
+    internal static string RedactForShare(string? value, string?[] secrets, int maximumCharacters)
+    {
+        var result = RedactCredentials(value, secrets);
+        result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
+        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
+        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
+        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[A-F0-9]{1,4})?(?:%[A-Za-z0-9_.-]+)?(?![A-F0-9:])",
+            match => System.Net.IPAddress.TryParse(match.Value, out var address) &&
+                address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[ip]" : match.Value);
+        result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
+        result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
+        return Bound(result, maximumCharacters);
+    }
+
+    private static string Bound(string value, int maximumCharacters)
+    {
+        if (value.Length <= maximumCharacters) return value;
+        var end = maximumCharacters;
+        if (end > 0 && char.IsSurrogatePair(value[end - 1], value[end])) end--;
+        return value[..end] + "…";
     }
 
     private static void Field(StringBuilder builder, string label, string value, string?[] secrets)
     {
-        builder.Append(label).Append(": ").AppendLine(Redact(value, secrets));
+        builder.Append(label).Append(": ").AppendLine(RedactForShare(value, secrets, MaximumDetailCharacters));
     }
 }
 

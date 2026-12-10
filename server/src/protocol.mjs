@@ -10,7 +10,7 @@ export function validateText(value, name, maximumLength) {
   }
 
   const trimmed = value.trim();
-  if (trimmed.length === 0 || value.length > maximumLength || CONTROL_CHARACTERS.test(value)) {
+  if (trimmed.length === 0 || value.length > maximumLength || !value.isWellFormed() || CONTROL_CHARACTERS.test(value)) {
     return `${name} must contain 1-${maximumLength} printable characters.`;
   }
 
@@ -22,7 +22,7 @@ export function validateTextOrEmpty(value, name, maximumLength) {
     return `${name} must be a string.`;
   }
 
-  if (value.length > maximumLength || CONTROL_CHARACTERS.test(value)) {
+  if (value.length > maximumLength || !value.isWellFormed() || CONTROL_CHARACTERS.test(value)) {
     return `${name} must contain at most ${maximumLength} printable characters.`;
   }
 
@@ -86,7 +86,7 @@ export function validateEnvelope(message) {
     return "Message must be a JSON object.";
   }
 
-  if (typeof message.type !== "string" || message.type.length === 0 || message.type.length > 64 || CONTROL_CHARACTERS.test(message.type)) {
+  if (typeof message.type !== "string" || message.type.length === 0 || message.type.length > 64 || !message.type.isWellFormed() || CONTROL_CHARACTERS.test(message.type)) {
     return "Message type is invalid.";
   }
 

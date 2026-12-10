@@ -109,8 +109,20 @@ test("Unity Host settings identify the Host PC and surface malformed address inl
   ]);
   assert.match(home, /Host address \(Guests connect here\)/u);
   assert.match(home, /호스트 주소 \(참가자가 접속할 주소\)/u);
-  assert.match(home, /hostAddressField\.RegisterValueChangedCallback[\s\S]*settings\.ServerAddress = evt\.newValue[\s\S]*settings\.SaveSettings\(\)/u);
-  assert.match(home, /TryValidateBaseAddress\(settings\.ServerAddress[\s\S]*hostAddressError\.text = addressError/u);
+  const addressEdit = home.slice(
+    home.indexOf("RegisterDelayedConfigurationEdit(hostAddressField"),
+    home.indexOf("TrackConfigurationField(hostAddressField"),
+  );
+  assert.match(addressEdit, /RegisterDelayedConfigurationEdit\(hostAddressField,\s*\(\) => settings\.ServerAddress,\s*value =>/u);
+  assert.match(addressEdit, /settings\.ServerAddress = value;\s*settings\.SaveSettings\(\);/u);
+  assert.match(addressEdit, /TryValidateBaseAddress\(settings\.ServerAddress[\s\S]*DisplayStyle\.None[\s\S]*hostAddressError\.text = addressError;\s*hostAddressError\.style\.display = DisplayStyle\.Flex;/u);
+
+  const delayedEdit = home.slice(
+    home.indexOf("private static void RegisterDelayedConfigurationEdit("),
+    home.indexOf("private void AddDelayedTextField("),
+  );
+  assert.match(delayedEdit, /field\.RegisterValueChangedCallback\(evt =>\s*ApplyDelayedConfigurationEdit\(field, savedValue, commit, evt\.newValue\)\);/u);
+  assert.match(delayedEdit, /if \(!CanEditConnectionConfiguration\(\)\)\s*\{\s*field\.SetValueWithoutNotify\(savedValue\(\) \?\? string\.Empty\);\s*return;\s*\}\s*commit\(pendingValue \?\? string\.Empty\);/u);
   assert.match(hostFlow, /Use this Host address for Guests\?/u);
   assert.doesNotMatch(home, /T\("Guest address", "Guest 주소"\)/u);
 });
@@ -148,7 +160,24 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /Copy code/u);
   assert.match(home, /Regenerate Host access code\?/u);
   assert.match(home, /GUIUtility\.systemCopyBuffer = settings\.AuthenticationToken/u);
-  assert.match(home, /TeamForgeHostFlow\.IsBusy \|\| TeamForgeHostFlow\.State == TeamForgeHostFlowState\.Ready/u);
+  const generate = home.slice(home.indexOf("_generateHostAccessCodeButton = new Button"), home.indexOf("accessActions.Add(_generateHostAccessCodeButton)"));
+  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*TryRegenerateHostAccessCode\(\s*!string\.IsNullOrWhiteSpace\(settings\.AuthenticationToken\),\s*\(\) => EditorUtility\.DisplayDialog\("Regenerate Host access code\?"[\s\S]*settings\.AuthenticationToken = code;/u);
+  // Keep the static cross-surface wiring check in step with the shared guard;
+  // the Unity EditMode cases separately exercise the actual confirmation race.
+  const rotate = home.slice(home.indexOf("internal static bool TryRegenerateHostAccessCode("),
+    home.indexOf("private void TrackConfigurationField("));
+  assert.match(rotate, /\(!replacingExistingCode \|\| confirm != null\)\s*&&\s*TryBeginHomeSessionAction\(replacingExistingCode \? confirm : null,\s*\(\) => apply\(TeamForgeConnectionSettings\.GenerateHostAccessCode\(\)\)\);/u);
+  const guardedAction = home.slice(home.indexOf("internal static bool TryBeginHomeSessionAction("),
+    home.indexOf("internal static bool TryRegenerateHostAccessCode("));
+  assert.match(guardedAction, /if \(!CanEditConnectionConfiguration\(\)\) return false;[\s\S]*if \(confirm != null && \(!confirm\(\) \|\| !CanEditConnectionConfiguration\(\)\)\) return false;\s*apply\(\);/u);
+  assert.match(home, /!connectionDesired && !hostBusy/u);
+  assert.match(home, /connectionState == TeamForgeConnectionState\.Disconnected \|\| connectionState == TeamForgeConnectionState\.Faulted/u);
+  assert.match(home, /hostState == TeamForgeHostFlowState\.Idle \|\| hostState == TeamForgeHostFlowState\.NeedsAction/u);
+  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy, TeamForgeHostFlow\.MayOwnLiveHostChildren\)/u);
+  // A NeedsAction Host can still own a live Seed, so the shared guard must keep the
+  // connection settings locked while that ownership is unconfirmed.
+  assert.match(home, /bool hostMayOwnLiveChildren = false\) =>\s*!connectionDesired && !hostBusy && !hostMayOwnLiveChildren/u);
+  assert.match(flow, /internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;/u);
 });
 
 test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted copy action", async () => {
@@ -180,7 +209,8 @@ test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted cop
   assert.match(hostFlow, /failure\.message/u);
   assert.match(hostFlow, /DiagnosticDetail/u);
   assert.match(hostFlow, /FailureGeneration/u);
-  assert.match(hostFlow, /MaximumStandardErrorCharacters = 16384/u);
+  assert.match(hostFlow, /DrainBridgeDiagnosticsAsync[\s\S]*new byte\[TeamForgeHostBridgeOutput\.BufferBytes\][\s\S]*HandleBridgeError\(bridge\)/u);
+  assert.doesNotMatch(hostFlow, /Begin(Output|Error)ReadLine/u);
   assert.match(hostFlow, /DiagnosticDetail => BuildHostDiagnosticDetail\(_diagnosticDetail, StandardErrorSnapshot\(\)\)/u);
   assert.match(hostFlow, /failure\.message[\s\S]*backendDetail/u);
   assert.match(hostFlow, /exception\.Code,[\s\S]*exception\.Message/u);

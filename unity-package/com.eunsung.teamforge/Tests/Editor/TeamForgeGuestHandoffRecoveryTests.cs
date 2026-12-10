@@ -76,6 +76,21 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void SavedReconnectScenePathUsesTheSuppliedProjectInsteadOfProcessDirectory()
+        {
+            var resolve = typeof(TeamForgeVerifiedGuestReconnect).GetMethod(
+                "ResolveSavedReconnectScenePath",
+                StaticNonPublic);
+            Assert.That(resolve, Is.Not.Null);
+
+            var projectRoot = Path.Combine(Path.GetTempPath(), "TeamForge Reconnect " + Guid.NewGuid().ToString("N"));
+            var relativeScene = "Assets/Scenes/Shared Scene.unity";
+            var resolved = (string)resolve.Invoke(null, new object[] { Path.Combine(projectRoot, "Assets"), relativeScene });
+
+            Assert.That(resolved, Is.EqualTo(Path.GetFullPath(Path.Combine(projectRoot, relativeScene))));
+        }
+
+        [Test]
         public void VerifiedReconnectAllowsSavedSceneHashChangeButNormalJoinRemainsStrict()
         {
             var previous = SceneManager.GetActiveScene();
@@ -182,6 +197,31 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 #endif
+        }
+
+        public sealed class ConsumedHandoffParsingTests
+        {
+            [TestCase(9007199254740991L, true)]
+            [TestCase(9007199254740992L, false)]
+            public void ConsumedLauncherHandoffUsesPublishedRevisionRange(long revision, bool expected)
+            {
+                var handoff = CreateHandoff(Path.GetFullPath(Path.GetTempPath()), "session-a");
+                handoff.baselineRevision = revision;
+                var bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(handoff, false));
+
+                var parsed = TeamForgeGuestHandoff.TryParseConsumedHandoff(bytes, out var data, out var error);
+                Assert.That(parsed, Is.EqualTo(expected), error);
+                if (expected)
+                {
+                    Assert.That(data.baselineRevision, Is.EqualTo(revision));
+                    Assert.That(error, Is.Empty);
+                }
+                else
+                {
+                    Assert.That(data, Is.Null);
+                    Assert.That(error, Is.EqualTo("Launcher handoff identity or timestamp is invalid."));
+                }
+            }
         }
 
         private static TeamForgeGuestHandoffData CreateHandoff(string activePath, string sessionId)

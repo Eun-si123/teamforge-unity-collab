@@ -52,11 +52,12 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
             })
         ET.ElementTree(root).write(self.xml, encoding="utf-8", xml_declaration=True)
 
-    def run_check(self, path=None, directory=None, allow_empty_legacy=False):
+    def run_check(self, path=None, directory=None, allow_empty_legacy=False, required_method=None):
         return subprocess.run([
             sys.executable, str(SCRIPT), "--results", str(path or self.xml),
             "--tests-dir", str(directory or self.src),
             *(["--allow-empty-legacy"] if allow_empty_legacy else []),
+            *(["--require-method", required_method] if required_method else []),
         ], text=True, capture_output=True, timeout=5)
 
     def test_real_nunit_names_all_passed(self):
@@ -64,6 +65,21 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2 WP6 EditMode test methods", result.stdout)
+
+    def test_additional_required_method_must_execute(self):
+        method = "ExternalHostBridgeRegression"
+        required = ROOT + NAME + "." + method
+        self.set_xml()
+        self.assertIn("missing from Unity run", self.run_check(required_method=required).stderr)
+
+        cases = [*METHODS, method]
+        self.set_xml(cases, {**dict.fromkeys(METHODS, "Passed"), method: "Skipped"})
+        self.assertIn("not passed", self.run_check(required_method=required).stderr)
+
+        self.set_xml(cases)
+        result = self.run_check(required_method=required)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(required, result.stdout)
 
     def test_no_wp6_test_classes_on_older_main_is_skipped(self):
         empty = self.root / "legacy"
@@ -123,6 +139,44 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         tree.getroot().tag = "test-suite"
         tree.write(self.xml)
         self.assertNotEqual(self.run_check().returncode, 0)
+
+    def test_failed_run_or_fixture_rejected_even_if_all_cases_passed(self):
+        for scope, result, failure in (
+            ("test-run", "Failed", False),
+            ("test-suite", "Failed", False),
+            ("test-suite", "Failed:Error", False),
+            ("test-suite", "Passed", True),
+        ):
+            with self.subTest(scope=scope, result=result, failure=failure):
+                self.set_xml()
+                tree = ET.parse(self.xml)
+                root = tree.getroot()
+                node = root if scope == "test-run" else root.find("test-suite")
+                node.set("result", result)
+                if failure:
+                    ET.SubElement(ET.SubElement(node, "failure"), "message").text = (
+                        "fixture teardown failed; private path must not be shown"
+                    )
+                tree.write(self.xml)
+                check = self.run_check()
+                self.assertEqual(check.returncode, 1, check.stdout)
+                self.assertIn(f"{scope} reports a failure", check.stderr)
+                self.assertNotIn("private path", check.stderr)
+
+    def test_run_summary_must_reconcile_unrelated_case_outcomes(self):
+        cases = [*METHODS, "UnrelatedEditorTest"]
+        for outcome in ["Failed", "Inconclusive", "Skipped", ""]:
+            with self.subTest(outcome=outcome):
+                results = {**dict.fromkeys(METHODS, "Passed"), cases[-1]: outcome}
+                self.set_xml(cases, results, passed=3, failed=0, inconclusive=0, skipped=0)
+                result = self.run_check()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("summary", result.stderr)
+
+        self.set_xml(cases, {**dict.fromkeys(METHODS, "Passed"), cases[-1]: "Skipped"})
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=1", result.stdout)
 
     def test_unparsable_test_attribute_or_wrong_source_class_fails_closed(self):
         self.set_xml()

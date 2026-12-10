@@ -4,11 +4,33 @@ import test from 'node:test';
 import {
   browserMatches,
   localeCodeForStaticElement,
+  localeLinkWithSharedSection,
   normalizeSearch,
   normalizeTag,
   recommendLocaleFromPreferences,
   searchHaystack,
+  whenLocaleMenuClosed,
 } from './locale-picker.js';
+
+test('locale enhancement waits for the static disclosure to close, and runs once', () => {
+  const menu = new EventTarget();
+  let calls = 0;
+  menu.open = true;
+  whenLocaleMenuClosed(menu, () => calls++);
+  assert.equal(calls, 0);
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 0);
+  menu.open = false;
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 1);
+  menu.open = true;
+  menu.dispatchEvent(new Event('toggle'));
+  menu.open = false;
+  menu.dispatchEvent(new Event('toggle'));
+  assert.equal(calls, 1);
+  whenLocaleMenuClosed(menu, () => calls++);
+  assert.equal(calls, 2);
+});
 
 const locales = [
   {
@@ -106,6 +128,27 @@ test('current locale is never recommended back to the user', () => {
   assert.equal(recommendation, null);
 });
 
+test('a saved language already in use suppresses a different browser suggestion', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[1], 'ko', ['en-US', 'zh-CN'],
+  );
+  assert.equal(recommendation, null);
+});
+
+test('the first available browser preference decides even if already active', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[0], '', ['es-ES', 'en-US', 'ko-KR'],
+  );
+  assert.equal(recommendation, null);
+});
+
+test('an unavailable saved or browser language does not block a supported suggestion', () => {
+  const recommendation = recommendLocaleFromPreferences(
+    locales, locales[0], 'ja', ['es-ES', 'ko-KR', 'en-US'],
+  );
+  assert.equal(recommendation?.code, 'ko');
+});
+
 test('static locale links can be identified by hreflang before enhancement replaces them', () => {
   const fakeAnchor = {
     textContent: '한국어',
@@ -116,4 +159,21 @@ test('static locale links can be identified by hreflang before enhancement repla
     },
   };
   assert.equal(localeCodeForStaticElement(fakeAnchor, locales), 'ko');
+});
+
+test('locale links preserve only eligible Docs Hub sections on same-origin static targets', () => {
+  const origin = 'https://example.test';
+  const target = origin + '/ko/docs/?view=short';
+  const sections = new Set(['machine-resources', 'more-resources']);
+  for (const section of sections) {
+    assert.equal(localeLinkWithSharedSection(target, '#' + section, sections, origin), target + '#' + section);
+  }
+  for (const hash of ['', '#not-a-documented-anchor', '#machine%2Dresources', '#main']) {
+    assert.equal(localeLinkWithSharedSection(target, hash, sections, origin), target);
+  }
+  assert.equal(localeLinkWithSharedSection(target, '#machine-resources', new Set(), origin), target);
+  const foreign = 'https://other.example/ko/docs/';
+  assert.equal(localeLinkWithSharedSection(foreign, '#machine-resources', sections, origin), foreign);
+  const preset = target + '#language-specific';
+  assert.equal(localeLinkWithSharedSection(preset, '#machine-resources', sections, origin), preset);
 });

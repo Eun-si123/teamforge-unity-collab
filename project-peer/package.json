@@ -17,10 +17,11 @@
     "preflight": "node src/preflight-cli.mjs inspect",
     "smoke": "node scripts/smoke.mjs",
     "test": "node --test --test-concurrency=4 --test-reporter=spec",
+    "test:verified": "node ../scripts/test-lab-verified-node-tests.mjs 4",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.mjs' --test-reporter=lcov",
     "benchmark:transfer": "node scripts/benchmark-transfer.mjs"
   },
   "dependencies": {
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   }
 }

@@ -145,10 +145,17 @@ public sealed record PathStrategySelection(PathStrategy Strategy, string StableE
 
 public static class PathStrategyRouter
 {
-    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot capability, bool executionAliasAvailable)
+    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot capability, bool executionAliasAvailable) =>
+        Select(budget, capability, capability, executionAliasAvailable);
+
+    public static PathStrategySelection Select(PathBudgetAssessment budget, PathCapabilitySnapshot targetCapability,
+        PathCapabilitySnapshot aliasCapability, bool executionAliasAvailable)
     {
         if (!budget.HighRisk) return new(PathStrategy.Canonical, "path_strategy_selected");
-        if (executionAliasAvailable && capability.ExecutionJunctionSupported) return new(PathStrategy.ExecutionAlias, "path_strategy_selected");
+        // Keep the existing conservative target policy, and independently check
+        // the volume on which the junction will actually be created.
+        if (executionAliasAvailable && targetCapability.ExecutionJunctionSupported && aliasCapability.ExecutionJunctionSupported)
+            return new(PathStrategy.ExecutionAlias, "path_strategy_selected");
         return new(PathStrategy.Exhausted, "path_strategy_exhausted");
     }
 }
@@ -227,14 +234,18 @@ public static class UnityPathStrategy
     {
         PathSafety.RequireNoReparsePointsOnExistingPath(activePath);
         var original = PathBudgetAnalyzer.AssessActivePath(activePath);
-        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var root = aliasRoot;
-        if (string.IsNullOrWhiteSpace(root))
+        string root;
+        try
         {
-            if (string.IsNullOrWhiteSpace(profile)) throw new InvalidDataException("A safe user profile path is unavailable for Unity path optimization.");
-            root = Path.Combine(profile, "TFX");
+            root = ResolveAliasRoot(aliasRoot);
         }
-        root = PathSafety.NormalizeAbsolute(root, "Execution alias root");
+        catch (Exception error) when (!original.HighRisk &&
+            error is InvalidDataException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Canonical launch uses Unity's normal cache independently of the
+            // optional alias root. Empty marks an unavailable cache hint.
+            return new PreparedUnityLaunchPath(activePath, activePath, string.Empty, PathStrategy.Canonical, null);
+        }
         var cache = Path.Combine(root, "cache");
 
         if (!original.HighRisk)
@@ -244,10 +255,13 @@ public static class UnityPathStrategy
         if (string.IsNullOrWhiteSpace(projectUuid) || baselineRevision <= 0 || string.IsNullOrWhiteSpace(manifestSha256))
             throw new InvalidDataException("The verified Active identity is incomplete for path optimization.");
 
-        var capability = PathCapabilityProbe.Probe(activePath);
-        var route = PathStrategyRouter.Select(original, capability, executionAliasAvailable: true);
+        PathSafety.RequireNoReparsePointsOnExistingPath(root);
+        var targetCapability = PathCapabilityProbe.Probe(activePath);
+        var aliasCapability = PathCapabilityProbe.Probe(root);
+        var route = PathStrategyRouter.Select(original, targetCapability, aliasCapability, executionAliasAvailable: true);
         if (route.Strategy != PathStrategy.ExecutionAlias)
-            throw new InvalidDataException("This PC does not provide a safe TeamForge execution-alias strategy.");
+            throw new ExecutionAliasUnavailableException(
+                targetCapability.ExecutionJunctionSupported, aliasCapability.ExecutionJunctionSupported);
         var identity = new ExecutionAliasIdentity(projectUuid, baselineRevision, manifestSha256);
         var prepared = await ExecutionAliasManager.PrepareAsync(root, activePath, identity).ConfigureAwait(false);
         Directory.CreateDirectory(cache);
@@ -255,5 +269,36 @@ public static class UnityPathStrategy
         var result = new PreparedUnityLaunchPath(activePath, prepared.AliasPath, cache, PathStrategy.ExecutionAlias, prepared);
         result.VerifyImmediatelyBeforeLaunch();
         return result;
+    }
+
+    private static string ResolveAliasRoot(string? aliasRoot)
+    {
+        if (string.IsNullOrWhiteSpace(aliasRoot))
+        {
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(profile)) throw new InvalidDataException("A safe user profile path is unavailable for Unity path optimization.");
+            aliasRoot = Path.Combine(profile, "TFX");
+        }
+        return PathSafety.NormalizeAbsolute(aliasRoot, "Execution alias root");
+    }
+}
+
+public sealed class ExecutionAliasUnavailableException : IOException
+{
+    public ExecutionAliasUnavailableException(bool activeDriveSupported, bool aliasDriveSupported)
+        : base(DescribeUnavailableAlias(activeDriveSupported, aliasDriveSupported)) { }
+
+    private static string DescribeUnavailableAlias(bool activeDriveSupported, bool aliasDriveSupported)
+    {
+        const string shorter = "Choose a shorter Projects folder in Launcher and receive the project again.";
+        const string shorterLocal = "In Launcher, choose a shorter Projects folder on a local fixed NTFS or ReFS drive and receive the project again.";
+        const string preserve = "Leave the existing files untouched.";
+        return (activeDriveSupported, aliasDriveSupported) switch
+        {
+            (false, false) => $"Neither the verified Active project drive nor the execution alias drive supports a safe TeamForge execution alias. {shorterLocal} {preserve}",
+            (false, true) => $"The verified Active project drive does not support a safe TeamForge execution alias. {shorterLocal} {preserve}",
+            (true, false) => $"The execution alias drive does not support a safe TeamForge execution alias. {shorter} {preserve}",
+            _ => $"This PC does not provide a safe TeamForge execution-alias strategy. {shorter} {preserve}",
+        };
     }
 }

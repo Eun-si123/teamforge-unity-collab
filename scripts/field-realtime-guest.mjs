@@ -2,13 +2,13 @@
 // Physical-PC Guest adapter for existing, unmodified-in-purpose CI authority peers.
 // A dedicated SSH login transports only startup configuration and filenames.
 // Real collaboration messages travel directly over the Host LAN WebSocket.
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanFieldGuestHead } from "./field-guest-source.mjs";
 
 const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const modes=Object.freeze({
@@ -23,15 +23,8 @@ const required=Object.freeze({
     "peer-release.json","peer-saw-unity-recovery-transform.json"],
 });
 function fieldFailure(code){return Object.assign(new Error(code),{code});}
-function sourceHead(){
-  try {
-    const sha=execFileSync("git",["rev-parse","--verify","HEAD"],{
-      cwd:repoRoot,encoding:"utf8",timeout:10000,windowsHide:true,stdio:["ignore","pipe","ignore"],
-    }).trim();
-    if(/^[0-9a-f]{40}$/u.test(sha))return sha;
-  }catch{}
-  throw fieldFailure("source_head_unavailable");
-}
+const sourceHead=()=>cleanFieldGuestHead(repoRoot);
+
 export function validateFieldFrame(frame,localName=hostname(),head=sourceHead()){
   if(!frame||frame.version!==1||!Object.hasOwn(modes,frame.mode)||
     typeof frame.head!=="string"||frame.head!==head||
@@ -69,6 +62,7 @@ export function summarizeEvidence(mode,dir){
     "peer-release.json":["observedAt","serverRevision"],
     "peer-saw-unity-recovery-transform.json":["observedAt","operationId","serverRevision"],
   };
+  const revisions={}, authorityReceipts={}, operationIds=[];
   for(const name of required[mode]){
     let data;
     try{data=JSON.parse(fs.readFileSync(path.join(dir,name),"utf8"));}
@@ -87,7 +81,35 @@ export function summarizeEvidence(mode,dir){
       })){
       throw fieldFailure("peer_evidence_invalid");
     }
+    if(Object.hasOwn(data,"serverRevision"))revisions[name]=data.serverRevision;
+    if(expectedKeys[name].includes("operationId"))operationIds.push(data.operationId.trim());
+    if(mode==="authority")authorityReceipts[name]=data;
   }
+  if(mode==="authority"){
+    const target=authorityReceipts["peer-target.json"];
+    const unity=authorityReceipts["peer-saw-unity.json"];
+    const transforms=["peer-saw-unity-transform-before-takeover.json",
+      "peer-saw-unity-transform-after-takeover.json"];
+    // Only the Unity observations carry all three producer fields. Do not
+    // pretend the Peer-applied or contention schemas report this identity.
+    if(!transforms.every(name=>{
+      const receipt=authorityReceipts[name];
+      return receipt.sceneId===target.sceneId&&receipt.objectId===target.objectId&&receipt.userId===unity.userId;
+    }))throw fieldFailure("peer_evidence_target_mismatch");
+  }
+  // Receipts describe successive events from one authority session, not just
+  // independently valid JSON files. Release records the latest observed
+  // revision without necessarily advancing it; applied Transforms advance it.
+  const ordered=mode==="authority"
+    ? revisions["peer-saw-unity-transform-before-takeover.json"] < revisions["peer-applied-transform.json"]
+      && revisions["peer-applied-transform.json"] < revisions["peer-saw-unity-transform-after-takeover.json"]
+    : revisions["peer-authoritative-transform.json"] <= revisions["peer-release.json"]
+      && revisions["peer-release.json"] < revisions["peer-saw-unity-recovery-transform.json"];
+  if(!ordered)throw fieldFailure("peer_evidence_revision_order_invalid");
+  // A replay in one authority session does not produce another revision.
+  // Release is not a Transform and is deliberately excluded.
+  if(new Set(operationIds).size!==operationIds.length)
+    throw fieldFailure("peer_evidence_operation_reused");
   return {complete:true,mode,evidenceFiles:required[mode]};
 }
 // The SSH control frame is a single bounded JSON line. Keep watching the
@@ -144,13 +166,16 @@ export function readGuestFrame(input,{onUnexpectedData}={}){
 export async function runFieldGuest(input=process.stdin,output=process.stdout,
   startPeer=(mode)=>import(modes[mode])){
   if(process.platform!=="win32")throw fieldFailure("windows_guest_required");
-  let started=false,dir="",mode="",complete=false,inputEnded=false;
+  let started=false,dir="",mode="",head="",complete=false,inputEnded=false;
   function finish(){
     if(complete)return;
     complete=true;
     let result;
     try{
-      result=started?summarizeEvidence(mode,dir):{complete:false,code:"guest_never_started"};
+      if(started){
+        if(sourceHead()!==head)throw fieldFailure("guest_source_changed");
+        result=summarizeEvidence(mode,dir);
+      }else result={complete:false,code:"guest_never_started"};
     }catch(e){result={complete:false,code:e?.code??"peer_evidence_invalid"};}
     output.write("TF_FIELD_FINAL "+JSON.stringify(result)+"\n");
     if(!result.complete)process.exitCode=1;
@@ -161,7 +186,7 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
   // EOF before a complete frame belongs to the parser, not the field-result reporter.
   input.on("end",()=>{inputEnded=true;if(started)finish();});
   try{
-    const frame=validateFieldFrame(await readGuestFrame(input,{
+    const rawFrame=await readGuestFrame(input,{
       onUnexpectedData(error){
         if(complete)return;
         complete=true;
@@ -169,7 +194,9 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
         if(dir)fs.rmSync(dir,{recursive:true,force:true});
         process.exit(1);
       },
-    }));
+    });
+    head=sourceHead();
+    const frame=validateFieldFrame(rawFrame,hostname(),head);
     mode=frame.mode;
     dir=fs.mkdtempSync(path.join(tmpdir(),"tf-field-realtime-"));
     process.env.TEAMFORGE_CI_WS_URL=frame.endpoint;
@@ -177,7 +204,7 @@ export async function runFieldGuest(input=process.stdin,output=process.stdout,
     process.env.TEAMFORGE_CI_FIELD_EVENTS="1";
     process.env.TEAMFORGE_CI_EVIDENCE_DIR=dir;
     // No shell arguments or logs contain the token.
-    output.write("TF_FIELD_MACHINE "+JSON.stringify({name:hostname(),head:sourceHead(),mode})+"\n");
+    output.write("TF_FIELD_MACHINE "+JSON.stringify({name:hostname(),head,mode})+"\n");
     started=true;
     if(inputEnded)finish();
     await startPeer(mode);

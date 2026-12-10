@@ -11,12 +11,22 @@ public partial class MainWindow
     {
         var dialog = new SaveFileDialog
         {
-            Title = "Save TeamForge support bundle",
+            Title = "Save TeamForge support bundle (new file only)",
             Filter = "TeamForge support bundle (*.zip)|*.zip",
             DefaultExt = ".zip",
             AddExtension = true,
-            OverwritePrompt = true,
+            OverwritePrompt = false,
             FileName = $"TeamForge-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
+        };
+
+        // Keep the dialog open on an existing destination; CreateNew remains
+        // the authoritative race-safe no-overwrite guard at the actual write.
+        dialog.FileOk += (_, args) =>
+        {
+            if (!File.Exists(dialog.FileName) && !Directory.Exists(dialog.FileName)) return;
+            args.Cancel = true;
+            MessageBox.Show(this, "That destination already exists. Choose a new file name.",
+                "Save TeamForge support bundle", MessageBoxButton.OK, MessageBoxImage.Information);
         };
 
         if (dialog.ShowDialog(this) != true)
@@ -39,8 +49,9 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            StatusText.Text = "The support bundle could not be saved safely.";
-            AppendDiagnostic($"diagnostics_bundle_save_failed: {exception.Message}");
+            var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
+            StatusText.Text = failure.StatusText;
+            AppendDiagnostic($"{failure.DiagnosticCode}: {failure.StatusText}");
         }
     }
 }

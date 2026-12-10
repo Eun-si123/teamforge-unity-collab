@@ -62,9 +62,49 @@ internal static class BridgeClientTests
             if (type == "trigger")
             {
                 if (mode == "exit") return 0;
-                Console.WriteLine(mode == "oversized" ? new string('x', 1024 * 1024 + 1) : "{public malformed frame");
-                Console.Out.Flush();
-                continue;
+                var output = Console.OpenStandardOutput();
+                var response = "{\"id\":\"" + root.GetProperty("id").GetString() +
+                    "\",\"event\":\"complete\",\"result\":{\"text\":\"";
+                const string suffix = "\"}}";
+                if (mode == "invalid-utf8")
+                {
+                    await output.WriteAsync(Encoding.UTF8.GetBytes(response));
+                    await output.WriteAsync(new byte[] { 0xff });
+                    await output.WriteAsync(Encoding.UTF8.GetBytes(suffix + "\n"));
+                    await output.FlushAsync();
+                    continue;
+                }
+                if (mode == "unterminated-unicode")
+                {
+                    var oversized = new string('가', BridgeClient.MaximumBridgeFrameBytes / 3 + 1);
+                    await output.WriteAsync(Encoding.UTF8.GetBytes(response + oversized));
+                    await output.FlushAsync();
+                    continue;
+                }
+                if (mode == "exact-limit")
+                {
+                    var allowed = BridgeClient.MaximumBridgeFrameBytes - Encoding.UTF8.GetByteCount(response + suffix);
+                    var exact = new string('가', allowed / 3) + new string('x', allowed % 3);
+                    await output.WriteAsync(Encoding.UTF8.GetBytes(response + exact + suffix + "\r"));
+                    await output.FlushAsync();
+                    await output.WriteAsync(new byte[] { (byte)'\n' });
+                    await output.FlushAsync();
+                    continue;
+                }
+                if (mode == "stderr-burst")
+                {
+                    var errorOutput = Console.OpenStandardError();
+                    var privateLine = Encoding.UTF8.GetBytes(new string('x', 16_384));
+                    for (var index = 0; index < 80; index++) await errorOutput.WriteAsync(privateLine);
+                    await errorOutput.WriteAsync(Encoding.UTF8.GetBytes("\nfirst fixture line\nsecond fixture line\n"));
+                    await errorOutput.FlushAsync();
+                }
+                else
+                {
+                    Console.WriteLine(mode == "oversized" ? new string('x', 1024 * 1024 + 1) : "{public malformed frame");
+                    Console.Out.Flush();
+                    continue;
+                }
             }
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -148,28 +188,72 @@ internal static class BridgeClientTests
 
     public static Task MalformedAsync() => BrokenReaderAsync("malformed");
     public static Task OversizedAsync() => BrokenReaderAsync("oversized");
-    public static async Task EofAsync()
+    public static Task UnterminatedUnicodeAsync() => BrokenReaderAsync("unterminated-unicode", "1 MiB UTF-8 frame limit");
+    public static Task InvalidUtf8Async() => BrokenReaderAsync("invalid-utf8", "invalid UTF-8");
+
+    public static async Task ExactResponseBudgetAsync()
     {
-        await using var fixture = new Fixture("healthy", controlledOutput: true);
+        await using var fixture = new Fixture("exact-limit");
         using var timeout = new CancellationTokenSource(Deadline);
-        var request = fixture.Bridge.SendRequestAsync("hold", cancellationToken: timeout.Token);
-        Require(PendingCount(fixture.Bridge) == 1, "EOF fixture did not register its request.");
-        fixture.CloseOutput();
-        var failure = await ExpectBridgeFailureAsync(request);
-        Require(failure.Code == "runtime_protocol_error", "Unexpected stdout EOF must fail the pending request.");
-        Require(!fixture.Process.HasExited, "The EOF test must not rely on process exit.");
-        using var retryTimeout = new CancellationTokenSource(Deadline);
-        var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health", cancellationToken: retryTimeout.Token));
-        Require(retry.Code == failure.Code, "EOF must preserve the failure for subsequent requests.");
-        Require(PendingCount(fixture.Bridge) == 0, "EOF left a pending request.");
+        var result = await fixture.Bridge.SendRequestAsync("trigger", cancellationToken: timeout.Token);
+        var value = result.GetProperty("text").GetString()!;
+        Require(value.StartsWith('가') && Encoding.UTF8.GetByteCount(value) > 1_048_000,
+            "The exact-size multibyte frame was not delivered.");
+        var next = await fixture.Bridge.SendRequestAsync("health", cancellationToken: timeout.Token);
+        Require(next.GetProperty("publicFixture").GetBoolean(), "A frame after an exact-limit response was lost.");
     }
 
-    private static async Task BrokenReaderAsync(string mode)
+    public static async Task StderrBurstAsync()
+    {
+        await using var fixture = new Fixture("stderr-burst");
+        using var timeout = new CancellationTokenSource(Deadline);
+        var notification = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        fixture.Bridge.DiagnosticReceived += (_, diagnostic) =>
+        {
+            Interlocked.Increment(ref count);
+            notification.TrySetResult(diagnostic);
+        };
+        for (var index = 0; index < 2; index++)
+        {
+            var result = await fixture.Bridge.SendRequestAsync("trigger", cancellationToken: timeout.Token);
+            Require(result.GetProperty("publicFixture").GetBoolean(), "A private stderr burst blocked response delivery.");
+        }
+        Require(await notification.Task.WaitAsync(Deadline) == "runtime_stderr", "The stderr notice exposed private child output.");
+        Require(Volatile.Read(ref count) == 1, "Repeated child diagnostics were sent to the UI.");
+    }
+
+    public static async Task EofAsync()
+    {
+        foreach (var partial in new[] { false, true })
+        {
+            await using var fixture = new Fixture("healthy", controlledOutput: true);
+            using var timeout = new CancellationTokenSource(Deadline);
+            var request = fixture.Bridge.SendRequestAsync("hold", cancellationToken: timeout.Token);
+            Require(PendingCount(fixture.Bridge) == 1, "EOF fixture did not register its request.");
+            if (partial) await fixture.WriteOutputAsync("{\"event\":\"complete\"}", timeout.Token);
+            fixture.CloseOutput();
+            var failure = await ExpectBridgeFailureAsync(request);
+            Require(failure.Code == "runtime_protocol_error", "Unexpected stdout EOF must fail the pending request.");
+            if (partial)
+                Require(failure.AdvancedDetail.Contains("middle of a frame", StringComparison.Ordinal),
+                    "An unterminated frame reached JSON dispatch.");
+            Require(!fixture.Process.HasExited, "The EOF test must not rely on process exit.");
+            using var retryTimeout = new CancellationTokenSource(Deadline);
+            var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health", cancellationToken: retryTimeout.Token));
+            Require(retry.Code == failure.Code, "EOF must preserve the failure for subsequent requests.");
+            Require(PendingCount(fixture.Bridge) == 0, "EOF left a pending request.");
+        }
+    }
+
+    private static async Task BrokenReaderAsync(string mode, string? detail = null)
     {
         await using var fixture = new Fixture(mode);
         using var timeout = new CancellationTokenSource(Deadline);
         var failure = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("trigger", cancellationToken: timeout.Token));
         Require(failure.Code == "runtime_protocol_error", "A dead stdout reader must report a stable protocol failure.");
+        if (detail is not null)
+            Require(failure.AdvancedDetail.Contains(detail, StringComparison.Ordinal), "The local frame failure detail was lost.");
         Require(!fixture.Process.HasExited, "The fixture must stay alive after its stdout fails.");
         using var retryTimeout = new CancellationTokenSource(Deadline);
         var retryFailure = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health", cancellationToken: retryTimeout.Token));
@@ -226,6 +310,14 @@ internal static class BridgeClientTests
                 using var cancellation = new CancellationTokenSource();
                 var request = fixture.Bridge.SendRequestAsync(queued ? "health" : "hold", cancellationToken: cancellation.Token);
                 Require(PendingCount(fixture.Bridge) == 1, "Cancellation fixture did not register its request.");
+                // Pending registration alone does not mean the frame was sent.
+                // Acquire the gate after the writer to prove WriteLine/Flush finished.
+                if (!queued)
+                {
+                    Require(await writeLock.WaitAsync(Deadline), "Response-only fixture did not finish writing.");
+                    writeLock.Release();
+                    Require(PendingCount(fixture.Bridge) == 1, "Response-only fixture unexpectedly completed.");
+                }
                 cancellation.Cancel();
                 try
                 {
@@ -241,6 +333,129 @@ internal static class BridgeClientTests
             finally { if (queued) writeLock.Release(); }
             using var timeout = new CancellationTokenSource(Deadline);
             await fixture.Bridge.SendRequestAsync("health", cancellationToken: timeout.Token);
+        }
+    }
+
+    private sealed class InterruptedInput(bool blockFlush) : Stream
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Writes { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override void Write(byte[] buffer, int offset, int count) => Writes++;
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            Writes++;
+            if (!blockFlush)
+            {
+                await InterruptOnCancellationAsync(token);
+            }
+        }
+        public override async Task FlushAsync(CancellationToken token)
+        {
+            if (blockFlush)
+            {
+                await InterruptOnCancellationAsync(token);
+            }
+        }
+
+        private async Task InterruptOnCancellationAsync(CancellationToken token)
+        {
+            // Exercise inline write/flush cancellation, which may finish before
+            // the request's own cancellation registration is invoked.
+            var interrupted = new TaskCompletionSource();
+            using var registration = token.Register(() => interrupted.TrySetCanceled(token));
+            Entered.TrySetResult();
+            await interrupted.Task;
+        }
+    }
+
+    public static async Task InterruptedFrameAsync()
+    {
+        foreach (var blockFlush in new[] { false, true })
+        {
+            using var input = new InterruptedInput(blockFlush);
+            await using var fixture = new Fixture("healthy", controlledInput: input);
+            using var cancellation = new CancellationTokenSource();
+            using var queuedTimeout = new CancellationTokenSource(Deadline);
+            var active = fixture.Bridge.SendRequestAsync("inspect",
+                new Dictionary<string, object?> { ["fixture"] = new string('x', 65536) }, cancellation.Token);
+            await input.Entered.Task.WaitAsync(Deadline);
+            var queued = fixture.Bridge.SendRequestAsync("health", cancellationToken: queuedTimeout.Token);
+            cancellation.Cancel();
+            try
+            {
+                await active.WaitAsync(Deadline);
+                throw new InvalidOperationException("Interrupted request unexpectedly succeeded.");
+            }
+            catch (OperationCanceledException exception)
+            {
+                Require(exception.CancellationToken == cancellation.Token, "Caller cancellation lost its token.");
+            }
+            var failure = await ExpectBridgeFailureAsync(queued);
+            Require(failure.Code == "runtime_protocol_error", "Queued writer must observe interrupted transport failure.");
+            var writes = input.Writes;
+            var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health"));
+            Require(retry.Code == failure.Code && input.Writes == writes, "Retired transport accepted another frame.");
+            Require(PendingCount(fixture.Bridge) == 0, "Interrupted frame left pending requests.");
+            await fixture.Bridge.DisposeAsync().AsTask().WaitAsync(Deadline);
+            Require(input.Writes == writes, "Shutdown appended a frame to an uncertain stream.");
+        }
+    }
+
+    public static async Task PipeBackpressureCancellationAsync()
+    {
+        // Use an actual bounded, asynchronous OS pipe, not a Stream that
+        // cooperatively simulates cancellation. Keep the reader under test control.
+        var name = "teamforge-test-" + Guid.NewGuid().ToString("N");
+        using var readEnd = new NamedPipeServerStream(name, PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 4096, 4096);
+        using var writeEnd = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.Asynchronous);
+        using var deadline = new CancellationTokenSource(Deadline + Deadline);
+        var connected = readEnd.WaitForConnectionAsync(deadline.Token);
+        await writeEnd.ConnectAsync(deadline.Token);
+        await connected;
+        await using var fixture = new Fixture("healthy", controlledInput: writeEnd);
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var active = fixture.Bridge.SendRequestAsync("inspect",
+            new Dictionary<string, object?> { ["fixture"] = new string('x', 512 * 1024) }, cancellation.Token);
+        try
+        {
+            var prefix = new byte[512];
+            Require(await readEnd.ReadAsync(prefix, deadline.Token) > 0, "No frame bytes reached the OS pipe.");
+            // Intentionally stop draining. The gate must still be held by the
+            // unfinished frame, rather than an operation waiting for a reply.
+            Require(WriteLock(fixture.Bridge).CurrentCount == 0, "The fixture did not reach pipe backpressure.");
+            var queued = fixture.Bridge.SendRequestAsync("health", cancellationToken: deadline.Token);
+            cancellation.Cancel();
+            try
+            {
+                await active.WaitAsync(Deadline);
+                throw new InvalidOperationException("Interrupted pipe request unexpectedly succeeded.");
+            }
+            catch (OperationCanceledException exception)
+            {
+                Require(exception.CancellationToken == cancellation.Token, "Caller cancellation lost its token.");
+            }
+            var failure = await ExpectBridgeFailureAsync(queued);
+            Require(failure.Code == "runtime_protocol_error", "An interrupted OS write must retire the transport.");
+            var retry = await ExpectBridgeFailureAsync(fixture.Bridge.SendRequestAsync("health"));
+            Require(retry.Code == failure.Code && PendingCount(fixture.Bridge) == 0,
+                "A retired OS pipe must reject later writes and retire all requests.");
+        }
+        finally
+        {
+            // Release the OS handle before teardown, including assertion failure.
+            // Bridge must not attempt a graceful frame on the retired transport.
+            readEnd.Dispose();
         }
     }
 
@@ -290,11 +505,12 @@ internal static class BridgeClientTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly StreamReader? _originalOutput;
+        private readonly StreamWriter? _originalInput;
         private readonly AnonymousPipeClientStream? _outputWriter;
         public Process Process { get; }
         public BridgeClient Bridge { get; }
 
-        public Fixture(string mode, bool controlledOutput = false)
+        public Fixture(string mode, bool controlledOutput = false, Stream? controlledInput = null)
         {
             var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable is unavailable.");
             var info = new ProcessStartInfo(executable)
@@ -320,12 +536,21 @@ internal static class BridgeClientTests
                 _outputWriter = new AnonymousPipeClientStream(PipeDirection.Out, output.ClientSafePipeHandle);
                 typeof(Process).GetField("_standardOutput", PrivateInstance)!.SetValue(Process, new StreamReader(output));
             }
+            if (controlledInput is not null)
+            {
+                _originalInput = Process.StandardInput;
+                typeof(Process).GetField("_standardInput", PrivateInstance)!.SetValue(Process,
+                    new StreamWriter(controlledInput, new UTF8Encoding(false), 1024, leaveOpen: true));
+            }
             // Production Start still requires a pinned verified Runtime layout.
             Bridge = (BridgeClient)typeof(BridgeClient).GetConstructor(PrivateInstance, null,
                 new[] { typeof(Process) }, null)!.Invoke(new object[] { Process });
         }
 
         public void CloseOutput() => _outputWriter!.Dispose();
+
+        public ValueTask WriteOutputAsync(string frame, CancellationToken token) =>
+            _outputWriter!.WriteAsync(Encoding.UTF8.GetBytes(frame), token);
 
         public async ValueTask DisposeAsync()
         {
@@ -334,6 +559,7 @@ internal static class BridgeClientTests
             {
                 _outputWriter?.Dispose();
                 _originalOutput?.Dispose();
+                _originalInput?.Dispose();
             }
         }
     }

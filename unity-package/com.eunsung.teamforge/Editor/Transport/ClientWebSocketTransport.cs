@@ -17,6 +17,9 @@ namespace EunSung.TeamForge
         private readonly Uri _endpoint;
         private readonly ClientWebSocket _socket;
         private int _closedRaised;
+        private int _disconnectStarted;
+        private readonly TaskCompletionSource<bool> _disconnectCompletion =
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _connectStarted;
         private int _disposed;
 
@@ -49,6 +52,8 @@ namespace EunSung.TeamForge
         public async Task SendTextAsync(string text, CancellationToken cancellationToken)
         {
             ThrowIfDisposed();
+            if (Volatile.Read(ref _disconnectStarted) != 0)
+                throw new InvalidOperationException("WebSocket is disconnecting.");
             var socket = _socket;
             if (socket == null || socket.State != WebSocketState.Open)
             {
@@ -62,6 +67,12 @@ namespace EunSung.TeamForge
             await _sendGate.WaitAsync(operationToken).ConfigureAwait(false);
             try
             {
+                // Admission before disconnect permits the existing final-frame
+                // drain, but no waiter may write after the socket is retired.
+                operationToken.ThrowIfCancellationRequested();
+                ThrowIfDisposed();
+                if (socket.State != WebSocketState.Open)
+                    throw new InvalidOperationException("WebSocket is not open.");
                 await socket.SendAsync(
                         new ArraySegment<byte>(payload),
                         WebSocketMessageType.Text,
@@ -76,6 +87,25 @@ namespace EunSung.TeamForge
         }
 
         public async Task DisconnectAsync(CancellationToken cancellationToken)
+        {
+            // The first caller owns the close deadline; subsequent callers
+            // observe the same outcome instead of starting another close.
+            if (Interlocked.Exchange(ref _disconnectStarted, 1) == 0)
+            {
+                try
+                {
+                    await DisconnectCoreAsync(cancellationToken).ConfigureAwait(false);
+                    _disconnectCompletion.TrySetResult(true);
+                }
+                catch (Exception exception)
+                {
+                    _disconnectCompletion.TrySetException(exception);
+                }
+            }
+            await _disconnectCompletion.Task.ConfigureAwait(false);
+        }
+
+        private async Task DisconnectCoreAsync(CancellationToken cancellationToken)
         {
             var socket = _socket;
             if (socket == null)
@@ -108,16 +138,24 @@ namespace EunSung.TeamForge
             {
                 socket.Abort();
             }
+            catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+            {
+                // Synchronous Dispose may interrupt a graceful close.
+            }
             finally
             {
-                if (sendGateHeld)
+                try
                 {
-                    _sendGate.Release();
+                    // Retire lifetime while still owning the send gate. Queued
+                    // operations must observe cancellation before touching it.
+                    _lifetimeCancellation.Cancel();
+                    socket.Dispose();
                 }
-                // Retire lifetime only after the normal final-frame drain and close.
-                _lifetimeCancellation.Cancel();
-                socket.Dispose();
-                RaiseClosed("Disconnected.");
+                finally
+                {
+                    if (sendGateHeld) _sendGate.Release();
+                    RaiseClosed("Disconnected.");
+                }
             }
         }
 
@@ -174,7 +212,13 @@ namespace EunSung.TeamForge
                             message.Write(buffer, 0, result.Count);
                             if (message.Length > MaximumReceivedMessageBytes)
                             {
-                                throw new WebSocketException("Received message exceeds the client safety limit.");
+                                // Name the bytes and the remedy: an Editor that
+                                // only reports "safety limit" sends the operator
+                                // hunting for which server budget to lower (#658).
+                                throw new WebSocketException(
+                                    $"Received a {message.Length}-byte message, above the {MaximumReceivedMessageBytes}-byte " +
+                                    "client safety limit. Lower the server's outbound message and snapshot budgets so each " +
+                                    "snapshot fits one frame.");
                             }
                         }
                         while (!result.EndOfMessage);

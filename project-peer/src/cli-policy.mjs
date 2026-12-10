@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { fail } from "./errors.mjs";
+import { integerOption } from "./cli-numeric.mjs";
 
 const pathResilienceContract = JSON.parse(readFileSync(new URL("./path-resilience-contract.json", import.meta.url), "utf8"));
 if (pathResilienceContract.schemaVersion !== 1) {
@@ -28,15 +29,7 @@ export function enforceNoOpPublishPolicy(options, review) {
 }
 
 function numericOption(options, name) {
-  if (options[name] === undefined) return undefined;
-  // Number("") and Number(" ") are zero, which silently disables a rate limit.
-  if (typeof options[name] === "string" && options[name].trim() === "") {
-    fail("invalid_cli_option", `--${name} requires an explicit numeric value.`);
-  }
-  const value = Number(options[name]);
-  if (!Number.isInteger(value) || value < 0 || value > 1_073_741_824) {
-    fail("invalid_cli_option", `--${name} must be an integer between 0 and 1073741824.`);
-  }
+  const value = integerOption(options, name, undefined, 0, 1_073_741_824);
   if (value > 0 && value < 65_536) {
     fail("invalid_cli_option", `--${name} must be 0 or at least 65536.`);
   }

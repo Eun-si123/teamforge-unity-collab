@@ -46,13 +46,47 @@ for (const locale of published.filter(l=>l.runtimeTranslation)) {
     assert.equal(translator.translateValue('session / '),bundle.exact['session /']+' ');
     assert.notEqual(translator.translateValue('Editor B cannot edit: Cube is owned by Editor A'),'Editor B cannot edit: Cube is owned by Editor A');
     assert.notEqual(translator.translateValue('Cube locked by Editor A'),'Cube locked by Editor A');
-    assert.ok(translator.translateValue('Editor A ↔ Editor B · Cube X 1.25 · Owner A').includes('1.25'));
+    const editorPair = 'Editor A ↔ Editor B · Cube';
+    const mirrorIdentity = locale.direction === 'rtl' ? '\u2066' + editorPair + '\u2069' : editorPair;
+    for (const [coordinate, ownership] of [['0.00', 'shared'], ['1.25', 'Owner A'], ['-0.25', 'Owner B']]) {
+      const mirrored = translator.translateValue(`${editorPair} X ${coordinate} · ${ownership}`);
+      assert.equal(mirrored, `${mirrorIdentity} · ${bundle.attributes['position X']} ${coordinate} · ${bundle.terms.mirrorOwner[ownership]}`);
+      assert.equal(translator.translateValue(mirrored), mirrored, 'a translated mirror caption must remain stable');
+    }
     assert.ok(bundle.exact['Drag either Cube sideways, or use the buttons. Arrow keys also move a focused Cube.']);
     assert.equal(translator.translateValue('SerializedProperty'), 'SerializedProperty');
-    for (const editor of ['Editor A · Eun', 'Editor B · Peer']) {
+    for (const editor of ['Editor A', 'Editor B']) {
+      const sliderLabel = editor + ' · Cube X';
+      const localized = translator.translateValue(sliderLabel);
+      const axisName = bundle.attributes['position X'];
+      const visible = editor + ' · Cube · ' + axisName;
+      const expected = locale.direction === 'rtl' ? '\u2066' + editor + ' · Cube\u2069 · ' + axisName : visible;
+      assert.equal(localized, expected, 'localize the slider axis without changing editor or object names');
+      assert.equal(translator.translateValue(localized), localized, 'keep translated slider names stable');
+    }
+
+    assert.equal(
+      translator.translateValue(`${editorPair} X -0.25`),
+      `${mirrorIdentity} · ${bundle.attributes['position X']} -0.25`,
+      'localize the first position before ownership is shown',
+    );
+    const eas = translator.translateValue('Editor A · Eun');
+    const peer = translator.translateValue('Editor B · Peer');
+    assert.ok(eas.includes('Editor A · Eun'), 'preserve the personal name and Editor A');
+    assert.notEqual(peer,'Editor B · Peer');
+    assert.ok(peer.includes('Editor B'), 'preserve the Editor B identifier');
+    for (const [editor, caption] of [['Editor A · Eun', eas], ['Editor B · Peer', peer]]) {
       const label = translator.translateValue(`${editor} interactive Scene view`);
-      assert.ok(label.includes(editor), 'preserve the complete editor identity');
+      assert.ok(label.includes(caption), 'the accessible label uses the visible caption');
       assert.ok(!label.includes('interactive Scene view'), 'translate the live canvas accessible label');
     }
+    const mirrored = translator.translateValue('Editor B · Peer Transform mirrored from Editor B · Peer');
+    assert.ok(mirrored.includes('Editor B · Peer'), 'an object named like a UI role stays verbatim');
+    assert.ok(mirrored.includes(peer), 'only the editor role is localized in the status');
+    assert.equal(translator.translateValue(mirrored),mirrored);
+    const literal = translator.translateValue('Hero $& cube Transform mirrored from Editor B · Peer');
+    assert.ok(literal.includes('Hero $& cube'), 'replacement-like text in object names stays literal');
+    assert.ok(!literal.includes('Transform mirrored from'));
+    assert.equal(translator.translateValue(literal),literal);
   });
 }

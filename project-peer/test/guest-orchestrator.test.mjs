@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
 import { descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { prepareGuestDestination } from "../src/guest-destination.mjs";
@@ -115,6 +116,7 @@ async function transferFixture(root, { large = false, maxBytesPerSecond = 0 } = 
   };
   const coordinatorFactory = () => ({
     sessionId,
+    snapshot,
     async connect() { return snapshot; },
     async announce() { return {}; },
     close() {},
@@ -198,6 +200,7 @@ test("Guest rejects an individual managed Project UUID directory as the Projects
       productVersion: "0.5.1",
       projectId: fixture.projectInvite.projectId,
       projectUuid: fixture.projectInvite.projectUuid,
+      createdAtUnixMs: Date.now(),
     }));
     const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: fixture.coordinatorFactory });
     await assert.rejects(
@@ -506,6 +509,88 @@ test("Guest cancel leaves verified chunks resumable and never creates an Active 
   }
 });
 
+test("Guest cancels within a paced Chunk body and the same invite resumes verified data (#675)", {
+  timeout: 20_000,
+}, async (t) => {
+  const root = await temporaryRoot();
+  let fixture;
+  let first;
+  let resumed;
+  try {
+    fixture = await transferFixture(root, { large: true, maxBytesPerSecond: 65_536 });
+    const managedRoot = path.join(root, "projects");
+    const stateRoot = path.join(root, "state");
+    const metadataRoot = path.join(managedRoot, fixture.projectInvite.projectUuid, "metadata");
+    const cache = new ChunkStore(path.join(metadataRoot, "chunks"));
+    const assets = fixture.publication.manifest.files.filter(file => file.path.startsWith("Assets/Payload-"));
+    const [prior, interrupted] = assets.map(file => file.chunks[0]);
+    assert.equal(assets.length, 6);
+    assert.notEqual(prior.hash, interrupted.hash);
+    const request = { invite: JSON.stringify(fixture.bootstrapInvite), managedRoot, stateRoot };
+    const options = { coordinatorFactory: fixture.coordinatorFactory, syncOptions: { maxConcurrency: 1 } };
+    first = new TeamForgeGuestOrchestrator(options);
+    resumed = new TeamForgeGuestOrchestrator(options);
+
+    const fetch = globalThis.fetch;
+    const seed = new URL(fixture.snapshot.peers[0].endpoint);
+    const reads = new Map();
+    let interruptNext = true;
+    let firstBodySlice;
+    t.mock.method(globalThis, "fetch", async (input, init) => {
+      const url = new URL(input);
+      const prefix = seed.pathname + "/chunks/";
+      if (url.origin !== seed.origin || !url.pathname.startsWith(prefix)) return fetch(input, init);
+      const hash = url.pathname.slice(prefix.length);
+      reads.set(hash, (reads.get(hash) ?? 0) + 1);
+      const response = await fetch(input, init);
+      if (!interruptNext || hash !== interrupted.hash || !response.ok || !response.body) return response;
+      interruptNext = false;
+      // Signal on a streaming read of real localhost response bytes, not on a timer,
+      // response headers, or a Chunk that has already been fully stored.
+      const observed = response.body.pipeThrough(new TransformStream({
+        transform(bytes, stream) {
+          if (!firstBodySlice && bytes.length > 0) {
+            firstBodySlice = Buffer.from(bytes);
+            first.cancel();
+          }
+          stream.enqueue(bytes);
+        },
+      }));
+      return new Response(observed, { status: response.status, headers: response.headers });
+    });
+
+    await assert.rejects(first.start(request), { code: "guest_cancelled" });
+    assert.ok(firstBodySlice && firstBodySlice.length > 0 && firstBodySlice.length < interrupted.size);
+    const expected = await fixture.publication.store.read(interrupted.hash, interrupted.size);
+    assert.deepEqual(firstBodySlice, expected.subarray(0, firstBodySlice.length));
+    assert.equal(await cache.has(prior.hash, prior.size, true), true);
+    assert.equal(await cache.has(interrupted.hash, interrupted.size, true), false);
+    await assert.rejects(access(path.join(metadataRoot, "current.json")), { code: "ENOENT" });
+    assert.deepEqual(await readdir(path.join(managedRoot, fixture.projectInvite.projectUuid, "active")).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }), []);
+    assert.equal(reads.get(prior.hash), 1);
+    assert.equal(reads.get(interrupted.hash), 1);
+
+    const events = [];
+    approveTrust(resumed, events);
+    const result = await resumed.start(request);
+    assert.ok(events.some(event => event.event === "progress" && event.resumedChunks >= 1));
+    assert.equal(reads.get(prior.hash), 1, "retry must reuse the previously verified Chunk");
+    assert.equal(reads.get(interrupted.hash), 2, "retry must fetch the incomplete Chunk again");
+    for (const file of assets) {
+      const bytes = await readFile(path.join(result.activePath, file.path));
+      assert.deepEqual(bytes, await fixture.publication.store.read(file.chunks[0].hash, file.size));
+    }
+  } finally {
+    first?.cancel();
+    resumed?.cancel();
+    await fixture?.seed.stop();
+    await cleanup(root);
+  }
+});
+
 test("Guest cancel during local preparation prevents any Coordinator connection", async () => {
   const root = await temporaryRoot();
   try {
@@ -577,11 +662,13 @@ test("Guest interruption from ImportingInvite event cannot start a persistent im
         coordinatorFactory: () => { throw new Error("must not connect"); },
       });
       let interrupted = false;
+      const observed = Promise.withResolvers();
       orchestrator.on("guestEvent", (event) => {
         if (event.state !== "ImportingInvite") return;
         interrupted = true;
         if (interruption === "cancel") orchestrator.cancel();
         else orchestrator.pause();
+        observed.resolve();
       });
       operation = orchestrator.start({
         invite: JSON.stringify(invite),
@@ -593,9 +680,10 @@ test("Guest interruption from ImportingInvite event cannot start a persistent im
         await assert.rejects(operation, { code: "guest_cancelled" });
       } else {
         // The state event is synchronous; a paused import must await resume.
-        for (let i = 0; i < 100 && !interrupted; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        await Promise.race([observed.promise, operation]);
         assert.equal(interrupted, true, "ImportingInvite event should be observed");
         await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(imports, 0, "Accepted pause must prevent work before cancellation");
         orchestrator.cancel();
         await assert.rejects(operation, { code: "guest_cancelled" });
       }
@@ -636,11 +724,13 @@ test("Guest interruption from Connecting event prevents Coordinator creation", {
         },
       });
       let interrupted = false;
+      const observed = Promise.withResolvers();
       orchestrator.on("guestEvent", (event) => {
         if (event.state !== "Connecting") return;
         interrupted = true;
         if (interruption === "cancel") orchestrator.cancel();
         else orchestrator.pause();
+        observed.resolve();
       });
       operation = orchestrator.start({
         invite: JSON.stringify(invite),
@@ -649,9 +739,10 @@ test("Guest interruption from Connecting event prevents Coordinator creation", {
       });
       operation.catch(() => {});
       if (interruption === "pause") {
-        for (let i = 0; i < 100 && !interrupted; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        await Promise.race([observed.promise, operation]);
         assert.equal(interrupted, true, "Connecting event should be observed");
         await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(connections, 0, "Accepted pause must prevent work before cancellation");
         orchestrator.cancel();
       }
       await assert.rejects(operation, { code: "guest_cancelled" });

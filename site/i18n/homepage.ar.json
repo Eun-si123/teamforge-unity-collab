@@ -5,13 +5,13 @@
   "htmlLang": "ar",
   "path": "ar/",
   "reviewedSources": {
-    "site/index.html": "a989e3114dc50d59f10d0045e0bacd0de48ac667",
-    "site/editor-demo-v2.js": "f57701ab57fbd9b503131c2df380059261dcff39",
-    "site/editor-demo-v4.js": "120c345a588ea630c6d14a8e6b7362ca8725abee",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
+    "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
+    "site/editor-demo-v4.js": "3db809ac9011919a8b113070e7891754742e4840",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
-    "docs/STATUS.md": "a698bef01854987af8ebdd9f6d4989459e8d0f8e",
-    "release-contract.json": "4622b7e53d930165ebb57d5f1d97aaf06a7344b4",
-    "site/theme-toggle.js": "44bfcc7f81dacb0bddf988cf54b3c82685a1dbcf"
+    "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
+    "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
+    "site/theme-toggle.js": "b707330458c8577e7b908f7ab172b3121e139955"
   },
   "metadata": {
     "title": "TeamForge — تعاون في الوقت الفعلي · Unity Editor",
@@ -20,7 +20,6 @@
     "ogDescription": "مفتوح المصدر · AGPLv3 · نموذج أولي يعمل"
   },
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."
@@ -75,10 +74,6 @@
       "target": "> يربط المتعاونين داخل Unity Editor. شارك تعديلات Scene المحددة، وشاهد من يعمل، ونسّق الملكية بين عمليات commit في نظام إدارة الإصدارات.<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">جرّب التعاون<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">استكشف المستندات <"
     },
@@ -87,52 +82,8 @@
       "target": ">مفتوح المصدر · AGPLv3 · نموذج أولي يعمل<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / رسم توضيحي تفاعلي<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">Scene واحدة. منظوران.<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">حرّك Cube في Editor A، ثم جرّب القفل. شاهد التغييرات في Editor B. هذا رسم توضيحي في المتصفح، وليس Unity.<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">تم تحديد Cube<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">حرّك Cube بمقدار +1<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">اقفل الكائن<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">أعد ضبط العرض<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">يشترك المحرران في الموضع نفسه. يمنح القفل الملكية إلى Editor A.<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">افتح العرض ثلاثي الأبعاد<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">تعمل أدوات التحكم الخفيفة أعلاه دون WebGL أيضًا.<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">JavaScript معطّل. يوضح الرسم محررين يشتركان في Cube واحد. شاهد التسجيل الفعلي أدناه.<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / تسجيل فعلي من Unity<"
+      "source": ">Actual Unity capture<",
+      "target": ">تسجيل فعلي من Unity<"
     },
     {
       "source": ">The working prototype.<",
@@ -151,10 +102,6 @@
       "target": ">تسجيل لتطوير TeamForge يعرض نسختين من Unity Editor تتشاركان التغييرات في الوقت الفعلي.<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">تسجيل التطوير · محررا Unity Editor متصلان <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">افتح الفيديو ↗<"
     },
@@ -163,8 +110,8 @@
       "target": ">شاهد التسجيل الأصلي<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / مسارات عمل محددة<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / مسارات عمل محددة<"
     },
     {
       "source": ">Shared context.<",
@@ -215,8 +162,8 @@
       "target": ">انضم بدعوة موقعة ونقل مباشر للمشروع مع التحقق. يتطلب الوصول عبر الإنترنت إعدادًا.<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / بين عمليات commit<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / بين عمليات commit<"
     },
     {
       "source": ">Keep your history.<",
@@ -347,20 +294,16 @@
       "target": "aria-label=\"التنقل الرئيسي\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"01 / رسم توضيحي تفاعلي\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"تسجيل لتطوير TeamForge يعرض نسختين من Unity Editor تتشاركان التغييرات في الوقت الفعلي.\""
     },
     {
-      "source": ">Try Editor B<",
-      "target": ">جرّب Editor B<"
-    },
-    {
       "source": ">Compatibility<",
       "target": ">التوافق والمتطلبات<"
+    },
+    {
+      "source": ">Get started<",
+      "target": ">ابدأ<"
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

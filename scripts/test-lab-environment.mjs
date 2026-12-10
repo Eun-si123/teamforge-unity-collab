@@ -16,13 +16,13 @@ function executable(file, platform) {
   } catch { return false; }
 }
 
-export function findCommand(command, { env = process.env, platform = process.platform } = {}) {
+export function findCommand(command, { env = process.env, platform = process.platform, cwd = process.cwd() } = {}) {
   if (command === "node") return process.execPath;
   const extensions = platform === "win32" ? [".exe", ""] : [""];
   for (const directory of (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : path.delimiter)) {
     if (!directory) continue; // Do not implicitly search the current working directory.
     for (const extension of extensions) {
-      const candidate = path.resolve(directory, command + extension);
+      const candidate = path.resolve(cwd, directory, command + extension);
       // Test Lab uses shell:false; Windows batch/PowerShell shims cannot be spawned directly.
       if (platform === "win32" && path.extname(candidate).toLowerCase() !== ".exe") continue;
       if (executable(candidate, platform)) return candidate;
@@ -81,20 +81,40 @@ export function discoverUnityEditors({ roots, editor, env = process.env, platfor
 }
 
 function supportedNode(version, contract) {
-  const parts = version.split(".").map(Number);
+  // Same stable range as the workspace engines; metadata is not a prerelease.
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(version);
+  if (!match || match[0] !== version) return false;
+  const parts = match.slice(1, 4).map(Number);
+  if (!parts.every(Number.isSafeInteger) || !contract.supportedMajors.includes(parts[0])) return false;
   const minimum = contract.minimumVersions[String(parts[0])]?.split(".").map(Number);
-  if (!contract.supportedMajors.includes(parts[0]) || !minimum) return false;
-  return parts[1] > minimum[1] || (parts[1] === minimum[1] && parts[2] >= minimum[2]);
+  return Boolean(minimum && (parts[1] > minimum[1] || (parts[1] === minimum[1] && parts[2] >= minimum[2])));
 }
 
-export function inspectEnvironment({ repoRoot, scenario, steps, requirements, unityRoots, editor,
+function readinessStatus(checks, externalCount) {
+  return checks.some(entry => entry.status === "blocked") ? "blocked"
+    : externalCount > 0 || checks.some(entry => entry.status === "unverified") ? "incomplete" : "ready";
+}
+
+export function inspectEnvironment({ repoRoot, scenario, steps, requirements, unityRoots, editor, selections,
   env = process.env, platform = process.platform, nodeVersion = process.versions.node, home,
   probe = spawnSync } = {}) {
   const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, "release-contract.json"), "utf8"));
   const checks = [];
-  const check = (id, status, detail, extra = {}) => checks.push({ id, status, detail, ...extra });
+  // Reuse the same union observations; per-scenario status never repeats discovery or probes.
+  const lanes = selections?.map(({ id, requirements: required }) => {
+    const selected = steps.filter(step => step.requestedBy?.includes(id));
+    return {
+      id, checks: [], externalCount: selected.filter(step => step.kind !== "command").length,
+      scope: new Set([...required, ...selected.filter(step => step.kind === "command").map(step => `command:${step.command}`)]),
+    };
+  });
+  const check = (id, status, detail, extra = {}, scope) => {
+    const entry = { id, status, detail, ...extra };
+    checks.push(entry);
+    for (const lane of lanes ?? []) if (scope === undefined || lane.scope.has(scope)) lane.checks.push(entry);
+  };
   check("node", supportedNode(nodeVersion, contract.node) ? "available" : "blocked",
-    `Node ${nodeVersion}; required minimums are read from release-contract.json.`);
+    `Node ${nodeVersion}; stable releases at the minimums in release-contract.json are required.`);
   for (const command of new Set(steps.filter((step) => step.kind === "command").map((step) => step.command))) {
     let resolved;
     if (platform === "win32" && /^npm(?:\.cmd)?$/i.test(command)) {
@@ -102,19 +122,19 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
       // command shim that Node cannot execute directly.
       try { resolved = resolveTestLabCommand(command, [], { env, platform }).args[0]; }
       catch { resolved = null; }
-    } else resolved = findCommand(command, { env, platform });
-    check(`command:${command}`, resolved ? "available" : "blocked", resolved ? "Executable found; command has not been run." : "Executable missing from PATH.", { path: resolved });
+    } else resolved = findCommand(command, { env, platform, cwd: repoRoot });
+    check(`command:${command}`, resolved ? "available" : "blocked", resolved ? "Executable found; command has not been run." : "Executable missing from PATH.", { path: resolved }, `command:${command}`);
   }
   if (requirements.includes("windows")) {
-    check("windows", platform === "win32" ? "available" : "blocked", "This scenario requires Windows.");
+    check("windows", platform === "win32" ? "available" : "blocked", "This scenario requires Windows.", {}, "windows");
   }
   if (requirements.includes("physical-field")) {
     for (const command of ["git", "ssh"]) {
       const resolved = findCommand(command, { env, platform });
-      check(`field-command:${command}`, resolved ? "available" : "blocked", resolved ? "Executable found; remote connection has not been attempted." : "Physical field tooling is missing from PATH.");
+      check(`field-command:${command}`, resolved ? "available" : "blocked", resolved ? "Executable found; remote connection has not been attempted." : "Physical field tooling is missing from PATH.", {}, "physical-field");
     }
     check("physical-field-setup", "unverified",
-      "The owning field runner must validate TEAMFORGE_FIELD_* configuration, including its exact Editor selection, trusted SSH setup and physical Host/Guest topology. This preflight has not checked those values.");
+      "The owning field runner must validate TEAMFORGE_FIELD_* configuration, including its exact Editor selection, trusted SSH setup and physical Host/Guest topology. This preflight has not checked those values.", {}, "physical-field");
   }
   if (requirements.includes("locked-dependencies")) {
     for (const workspace of ["server", "project-peer"]) {
@@ -124,18 +144,24 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
         installed = JSON.parse(fs.readFileSync(require.resolve("ws/package.json"), "utf8")).version;
       } catch { /* Missing or unreadable package remains a blocked prerequisite. */ }
       check(`dependencies:${workspace}`, installed === contract.ws.version ? "available" : "blocked",
-        installed === contract.ws.version ? `ws ${installed} installed (integrity not revalidated).` : "Install locked dependencies with npm run install:all.");
+        installed === contract.ws.version ? `ws ${installed} installed (integrity not revalidated).` : "Install locked dependencies with npm run install:all.", {}, "locked-dependencies");
     }
   }
   if (requirements.includes("dotnet-sdk")) {
-    const dotnet = findCommand("dotnet", { env, platform });
+    const dotnet = findCommand("dotnet", { env, platform, cwd: repoRoot });
     const sdkMajor = contract.dotnet.targetFramework.match(/^net(\d+)\./)?.[1];
-    const result = dotnet ? probe(dotnet, ["--list-sdks"], { encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024, windowsHide: true, shell: false, env }) : null;
-    const present = result && !result.error && result.status === 0 &&
-      result.stdout.split(/\r?\n/).some((line) => new RegExp(`^${sdkMajor}\\.\\d+\\.\\d+ \\[` ).test(line));
+    // Use the same checkout as the test commands so global.json SDK selection applies.
+    const result = dotnet ? probe(dotnet, ["--version"], {
+      cwd: repoRoot, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024, windowsHide: true, shell: false, env,
+    }) : null;
+    const selected = typeof result?.stdout === "string" ? result.stdout.trim() : "";
+    const selectedVersion = /^(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.exec(selected);
+    const present = Boolean(sdkMajor && selectedVersion?.[1] === sdkMajor &&
+      !result?.error && result?.status === 0);
     check("dotnet-sdk", present ? "available" : "blocked", present
-      ? `.NET ${sdkMajor} SDK found; project restore/build has not been run.`
-      : `Install a .NET ${sdkMajor} SDK; missing, failed or timed-out probes cannot establish readiness.`);
+      ? `.NET SDK ${selected} selected for this checkout; project restore/build has not been run.`
+      : `A compatible .NET ${sdkMajor} SDK could not be selected. Check global.json and try dotnet --version from this checkout.`,
+      {}, "dotnet-sdk");
   }
   const unity = discoverUnityEditors({ roots: unityRoots, editor, env, platform, home });
   const explicitEditor = editor ?? (env.UNITY_EDITOR || undefined);
@@ -144,13 +170,18 @@ export function inspectEnvironment({ repoRoot, scenario, steps, requirements, un
   const unknownExplicitCandidate = unity.editors.some((entry) => entry.source === "explicit" && entry.versionHint === null);
   if (requirements.includes("unity-editor")) {
     check("unity-editor", !unity.explicitSelectionInvalid && (baselineCandidates.length > 0 || unknownExplicitCandidate) ? "unverified" : "blocked",
-      `Baseline ${contract.unity.testedEditor}: discovery does not verify the binary version, license, compilation or EditMode tests.`);
+      `Baseline ${contract.unity.testedEditor}: discovery does not verify the binary version, license, compilation or EditMode tests.`, {}, "unity-editor");
   }
   const external = steps.filter((step) => step.kind !== "command").map((step) => ({ id: step.id, kind: step.kind, reference: step.reference, status: "not-run", reason: step.reason }));
-  const status = checks.some((entry) => entry.status === "blocked") ? "blocked"
-    : external.length > 0 || checks.some((entry) => entry.status === "unverified") ? "incomplete" : "ready";
+  const status = readinessStatus(checks, external.length);
   return {
     schemaVersion: 1, scenario, status, evidenceClass: "environment-preflight", testsExecuted: false,
+    ...(lanes && { scenarioReadiness: lanes.map(({ id, checks: laneChecks, externalCount }) => ({
+      id, status: readinessStatus(laneChecks, externalCount),
+      blockedChecks: laneChecks.filter(entry => entry.status === "blocked").map(entry => entry.id),
+      unverifiedChecks: laneChecks.filter(entry => entry.status === "unverified").map(entry => entry.id),
+      externalOrManualNotRun: externalCount,
+    })) }),
     checks, unity: { baseline: contract.unity.testedEditor, packageLine: contract.unity.packageLine, ...unity },
     external, limitations: ["READY describes checked prerequisites only; run the scenario to collect test evidence.",
       "Editor folder names are unverified version hints. Other discovered versions are not new support claims.",

@@ -429,19 +429,12 @@ namespace EunSung.TeamForge
                 EditorUtility.ClearProgressBar();
             }
 
-            if (launch)
-            {
-                for (var index = 0; index < clonePaths.Count; index += 1)
-                {
-                    var role = ((char)('B' + index)).ToString();
-                    if (!TryLaunchClone(clonePaths[index], role, settings.EffectiveAuthenticationToken, out error))
-                    {
-                        return false;
-                    }
-                }
-            }
-
+            // Recovery must point at the newly prepared lab even if an Editor fails to start.
             EditorPrefs.SetString(LastLabRootKey, destination);
+            if (launch && !TryLaunchClones(clonePaths, settings.EffectiveAuthenticationToken, Process.Start, out error))
+            {
+                return false;
+            }
             error = string.Empty;
             return true;
         }
@@ -618,7 +611,27 @@ namespace EunSung.TeamForge
             };
         }
 
-        private static bool TryLaunchClone(string projectPath, string role, string authToken, out string error)
+        internal static bool TryLaunchClones(
+            IReadOnlyList<string> clonePaths, string authToken, Func<ProcessStartInfo, Process> startClone, out string error)
+        {
+            for (var index = 0; index < clonePaths.Count; index += 1)
+            {
+                var role = ((char)('B' + index)).ToString();
+                if (TryLaunchClone(clonePaths[index], role, authToken, startClone, out var launchError)) continue;
+
+                error = $"Could not start Unity clone {role}. {index} of {clonePaths.Count} clone processes started; " +
+                        "Editor loading is not verified. The clone folders were kept. " +
+                        "Use Show Last Lab Folder to open an unstarted clone without creating another lab. " +
+                        launchError;
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
+        internal static bool TryLaunchClone(
+            string projectPath, string role, string authToken, Func<ProcessStartInfo, Process> startClone, out string error)
         {
             try
             {
@@ -637,7 +650,15 @@ namespace EunSung.TeamForge
                 }
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB"] = "1";
                 startInfo.EnvironmentVariables["TEAMFORGE_TESTLAB_ROLE"] = role ?? string.Empty;
-                Process.Start(startInfo);
+                // Dispose the local process wrapper, not the independent clone Editor.
+                using (var process = startClone(startInfo))
+                {
+                    if (process == null)
+                    {
+                        error = "Unity clone process did not start.";
+                        return false;
+                    }
+                }
                 error = string.Empty;
                 return true;
             }

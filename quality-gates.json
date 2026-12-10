@@ -39,8 +39,9 @@
       "commands": []
     },
     "launcher": {
-      "description": "Launcher runtime-loader and .NET Launcher Core validation",
-      "commands": []
+      "description": "Portable runtime-loader test plus Windows .NET Core, diagnostics and WPF Test Lab lanes (Windows and .NET 10 required)",
+      "commands": ["node --test launcher/test/runtime-loader.test.mjs"],
+      "windowsCommands": ["npm run testlab -- run launcher", "npm run testlab -- run launcher-ui"]
     },
     "release": {
       "description": "Staged/exact release validation when packaged behavior changes",
@@ -62,6 +63,38 @@
       "exact": ["README.md", "README.ko.md", "CHANGELOG.md", "CODEMAP.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"],
       "prefixes": ["docs/"],
       "requires": ["documentation", "engineering-policy"]
+    },
+    {
+      "id": "workspace-dependencies",
+      "risk": "medium",
+      "exact": ["package.json", "package-lock.json", ".npmrc", ".node-version", ".nvmrc"],
+      "requires": ["server", "project-peer", "public-source", "security-analysis"]
+    },
+    {
+      "id": "source-validation",
+      "risk": "medium",
+      "exact": ["quality-gates.json", "scripts/classify-change.mjs", "scripts/validate-engineering.mjs",
+        "scripts/validate-public-source.mjs", "scripts/preflight-push-identity.mjs", "scripts/check-commit-identity.mjs",
+        "scripts/pre-push-secret-scan.test.mjs"],
+      "prefixes": [".githooks/"],
+      "requires": ["engineering-policy", "public-source"]
+    },
+    {
+      "id": "workflow-validation",
+      "risk": "medium",
+      "exact": ["scripts/validate-workflows.mjs", "scripts/validate-workflows.test.mjs"],
+      "requires": ["workflow-policy", "engineering-policy", "public-source"]
+    },
+    {
+      "id": "generated-documentation",
+      "risk": "low",
+      "exact": ["llms.txt", "scripts/build-agent-web.py", "scripts/build-sitemap.py",
+        "scripts/build_homepage_locales.py", "scripts/build-doc-translation-packet.py",
+        "scripts/build-translation-packet.py", "scripts/validate-documentation.mjs",
+        "scripts/verify_site_locale_data.py", "scripts/verify_localized_doc_revisions.py",
+        "scripts/verify_translation_review_pins.py", "scripts/verify-agent-site.py",
+        "scripts/verify-site-experience.py"],
+      "requires": ["documentation", "public-source"]
     },
     {
       "id": "test-infrastructure",

@@ -3,7 +3,9 @@ import { link, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/pr
 import path from "node:path";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import {
+  isPathInsideOrEqual as isInside,
   assertNoRedirectedDirectorySegments,
   assertOrdinaryLocalPathSyntax,
   canonicalizeThroughExistingDirectory,
@@ -13,12 +15,6 @@ export const GUEST_CORE_STATE_DIRECTORY = "guest-core";
 export const GUEST_STATE_MARKER = ".teamforge-guest-state.json";
 const GUEST_STATE_FORMAT = "teamforge-guest-state-v1";
 const ALLOWED_ENTRIES = new Set([GUEST_STATE_MARKER, "handoff", "trust"]);
-
-function isInside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." &&
-    !path.isAbsolute(relative));
-}
 
 function validateAbsoluteRoot(value) {
   if (typeof value !== "string" || !path.isAbsolute(value) || value.length > 4_096 ||
@@ -54,8 +50,7 @@ async function assertRealDirectory(destination, code) {
 
 function validateMarker(value) {
   const keys = ["createdAtUnixMs", "format", "productVersion", "rootId", "schemaVersion"];
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(keys) || value.schemaVersion !== 1 ||
+  if (!hasExactOwnKeys(value, keys) || value.schemaVersion !== 1 ||
       value.format !== GUEST_STATE_FORMAT || value.productVersion !== PRODUCT_VERSION ||
       !UUID_PATTERN.test(value.rootId ?? "") || value.rootId !== value.rootId.toLowerCase() ||
       !Number.isSafeInteger(value.createdAtUnixMs) || value.createdAtUnixMs < 1) {

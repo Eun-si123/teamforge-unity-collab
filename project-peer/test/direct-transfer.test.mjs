@@ -36,6 +36,68 @@ async function runningServer(fixture, overrides = {}) {
   return { server, transferToken, endpoint: bound.endpoint };
 }
 
+test("concurrent Guest chunks finish at the minimum paced Seed rate (#675)", { timeout: 12_000 }, async (t) => {
+  const root = await temporaryRoot();
+  let running;
+  t.after(async () => {
+    await running?.server.stop();
+    await cleanup(root);
+  });
+  const bytes = Buffer.alloc(131_072, 7);
+  const fixture = await publicationFixture(root, {
+    assetFiles: { "Assets/Paced.bin": bytes }, chunkSize: bytes.length,
+  });
+  running = await runningServer(fixture, { maxBytesPerSecond: 65_536 });
+  const client = new DirectTransferClient({
+    endpoint: running.endpoint,
+    transferToken: running.transferToken,
+    sessionId: "editors",
+    projectUuid: fixture.projectUuid,
+    manifestHash: fixture.manifest.manifestHash,
+    timeoutMilliseconds: 1_500,
+  });
+  const copies = await Promise.all([1, 2].map(() => client.chunk(sha256(bytes), bytes.length)));
+  for (const copy of copies) assert.deepEqual(copy, bytes);
+});
+
+test("locally configured Seed concurrency scales only the paced chunk deadline (#675)", async (t) => {
+  const timeouts = [];
+  let progressRefreshes = 0;
+  t.mock.method(globalThis, "setTimeout", (_callback, milliseconds) => {
+    timeouts.push(milliseconds);
+    return { refresh() { progressRefreshes++; } };
+  });
+  t.mock.method(globalThis, "clearTimeout", () => {});
+  const bytes = Buffer.alloc(131_072, 7);
+  const configuration = {
+    endpoint: "http://127.0.0.1:5091/teamforge-transfer/v1",
+    transferToken: "fixture-transfer-token",
+    sessionId: "editors",
+    projectUuid: "00000000-0000-4000-8000-000000000001",
+    manifestHash: "a".repeat(64),
+    maxChunkBytes: bytes.length,
+    timeoutMilliseconds: 1_500,
+    fetchImplementation: async () => new Response(bytes, {
+      headers: { "content-type": "application/octet-stream" },
+    }),
+  };
+
+  for (const [option, expected] of [[{}, 17_500], [{ expectedSeedConcurrency: 10 }, 21_500]]) {
+    const client = new DirectTransferClient({ ...configuration, ...option });
+    assert.deepEqual(await client.chunk(sha256(bytes), bytes.length), bytes);
+    assert.deepEqual(timeouts.splice(0), [1_500, expected]);
+  }
+  assert.ok(progressRefreshes >= 2, "successful nonempty reads still renew the short timeout");
+
+  for (const invalid of [0, 1.5, "10", 257]) {
+    assert.throws(() => new DirectTransferClient({ ...configuration, expectedSeedConcurrency: invalid }),
+      { code: "invalid_peer_configuration" });
+  }
+  assert.throws(() => new DirectTransferClient({
+    ...configuration, maxChunkBytes: MAXIMUM_CHUNK_SIZE, expectedSeedConcurrency: 10,
+  }), { code: "invalid_peer_configuration" }, "retain the previous absolute pacing ceiling");
+});
+
 test("root-mounted Direct Transfer uses one path separator for all authenticated routes", async () => {
   const root = await temporaryRoot();
   let running;
@@ -924,6 +986,7 @@ test("20+ pipelined throttled requests share one socket abort listener pair with
       assert.equal(running.server.requestContexts.size, 0);
       assert.equal(running.server.sockets.size, 0);
       assert.equal(running.server.socketContexts.size, 0);
+      assert.equal(running.server.bandwidthWaiters.size, 0);
       assert.equal(await connectionCount(running.server), 0);
       assert.deepEqual(maxListenerWarnings, []);
       socket.destroy();
@@ -993,7 +1056,7 @@ test("unlimited chunk responses retain the concurrency slot until finish or clos
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     if (running.server.activeRequests === 0) {
-      context.diagnostic("Loopback socket accepted the entire 4 MiB response before observation.");
+      context.skip("Loopback did not expose an active response slot; finish/close retention was not verified.");
       return;
     }
     const second = await fetch(`${running.endpoint}/descriptor`, {

@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { createServer } from "node:http";
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { writeFile } from "node:fs/promises";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import { ChunkStore } from "../src/content-store.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
@@ -654,7 +655,7 @@ test("WP4 pause aborts transfer and restart reuses only the completed verified C
   }
 });
 
-test("parallel swarm distributes new work and dynamically deprioritizes a failed/slow peer without cancelling valid work", async () => {
+test("parallel swarm distributes new work and dynamically deprioritizes a failed/slow peer without cancelling valid work", { timeout: 12_000 }, async () => {
   const root = await temporaryRoot();
   try {
     const fixture = await publicationFixture(root, {
@@ -664,13 +665,22 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
     });
     const bytes = await bytesByHash(fixture);
     const calls = { slow: 0, fast: 0 };
-    let firstSlow = true;
+    const releaseSlow = Promise.withResolvers();
+    const verifiedSources = new Map();
+    let slowHash;
+    let overlapVerified = false;
     const slow = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         calls.slow += 1;
-        await new Promise((resolve) => setTimeout(resolve, 35));
-        if (firstSlow) {
-          firstSlow = false;
+        if (!slowHash) {
+          slowHash = hash;
+          // Require verified work from the healthy peer before this request fails.
+          const guard = setTimeout(() => releaseSlow.resolve(false), 5_000);
+          try {
+            overlapVerified = await releaseSlow.promise;
+          } finally {
+            clearTimeout(guard);
+          }
           const error = new Error("simulated timeout");
           error.code = "peer_timeout";
           throw error;
@@ -681,18 +691,29 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
     const fast = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         calls.fast += 1;
-        await new Promise((resolve) => setTimeout(resolve, 2));
         return bytes.get(hash);
       },
     });
     const destination = new ChunkStore(path.join(root, "destination"));
-    const downloader = new SwarmDownloader({ store: destination, maxConcurrency: 3, retryRounds: 0 });
+    const downloader = new SwarmDownloader({
+      store: destination, maxConcurrency: 3, retryRounds: 0,
+      onPartialSeed: ({ hash, sourceSeed }) => {
+        verifiedSources.set(hash, sourceSeed);
+        if (slowHash && hash !== slowHash && sourceSeed === "fast") releaseSlow.resolve(true);
+      },
+    });
     const result = await downloader.download({
       manifest: fixture.manifest,
       seeds: [{ id: "slow", client: slow }, { id: "fast", client: fast }],
       sessionId: "editors",
     });
     assert.equal(result.completedChunks, uniqueManifestChunks(fixture.manifest).length);
+    assert.equal(overlapVerified, true, "Healthy work must commit while the first slow request is in flight.");
+    assert(result.failures.some(entry => entry.peerId === "slow"
+        && entry.chunkHashPrefix === slowHash.slice(0, 12)
+        && entry.errorKind === "peer_timeout" && entry.switchedPeer),
+      "The original slow request must record a timeout and a source switch.");
+    assert.equal(verifiedSources.get(slowHash), "fast", "The healthy peer must supply the failed chunk.");
     assert(calls.slow > 0 && calls.fast > 0, "Both seeds should receive initial work.");
     assert(calls.fast > calls.slow, "Failed/slow seed should be deprioritized for later chunks.");
     assert(result.peers.find((peer) => peer.id === "slow").failures >= 1);
@@ -701,8 +722,13 @@ test("parallel swarm distributes new work and dynamically deprioritizes a failed
   }
 });
 
-test("a failed parallel download settles workers and emits no writes or progress after rejection", async () => {
+test("a failed parallel download settles workers and emits no writes or progress after rejection", { timeout: 10_000 }, async () => {
   const root = await temporaryRoot();
+  const slowStarted = Promise.withResolvers();
+  const slowAborted = Promise.withResolvers();
+  const releaseSlow = Promise.withResolvers();
+  let outcome;
+  let guard;
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: {
@@ -725,13 +751,20 @@ test("a failed parallel download settles workers and emits no writes or progress
     const progress = [];
     let requestIndex = 0;
     const client = fakeClient(fixture, bytes, {
-      chunk: async (hash) => {
+      chunk: async (hash, _size, signal) => {
         requestIndex += 1;
         if (requestIndex === 1) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          await slowStarted.promise;
           throw new Error("fatal peer failure");
         }
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        signal.addEventListener("abort", slowAborted.resolve, { once: true });
+        slowStarted.resolve();
+        try {
+          // Model a peer that returns valid bytes even after seeing cancellation.
+          await releaseSlow.promise;
+        } finally {
+          signal.removeEventListener("abort", slowAborted.resolve);
+        }
         return bytes.get(hash);
       },
     });
@@ -741,19 +774,36 @@ test("a failed parallel download settles workers and emits no writes or progress
       retryRounds: 0,
       onProgress: (value) => progress.push(value),
     });
-    await assert.rejects(() => downloader.download({
+    let settled = false;
+    outcome = downloader.download({
       manifest: fixture.manifest,
       seeds: [{ id: "only", client }],
       sessionId: "editors",
-    }), { code: "direct_transfer_unavailable" });
-    const writesAtReturn = writes;
+    }).then(
+      () => { settled = true; return null; },
+      (error) => { settled = true; return error; },
+    );
+    await Promise.race([
+      slowAborted.promise,
+      new Promise((_resolve, reject) => {
+        guard = setTimeout(() => reject(new Error("Sibling did not observe cancellation.")), 3_000);
+      }),
+    ]);
+    // Let any already-queued completion run while the sibling remains held.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, "Download rejected before the in-flight worker settled.");
+    releaseSlow.resolve();
+    assert.equal((await outcome)?.code, "direct_transfer_unavailable");
     const progressAtReturn = progress.length;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(writes, writesAtReturn);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(progress.length, progressAtReturn);
     assert.equal(writes, 0);
     assert.equal(await target.has(chunks[0].hash), false);
   } finally {
+    clearTimeout(guard);
+    slowStarted.resolve();
+    releaseSlow.resolve();
+    await outcome;
     await cleanup(root);
   }
 });
@@ -856,6 +906,7 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
   let server;
   let outcome;
   let guard;
+  const allResponsesClosed = Promise.withResolvers();
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: Object.fromEntries(Array.from({ length: 16 }, (_, index) => [
@@ -863,7 +914,6 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       ])),
     });
     const chunks = uniqueManifestChunks(fixture.manifest);
-    const held = [];
     let failingResponse;
     let started = 0;
     let closed = 0;
@@ -879,8 +929,9 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       started += 1;
       if (request.url.endsWith(chunks[15].hash)) failingResponse = response;
       else {
-        held.push(response);
-        response.on("close", () => { closed += 1; });
+        response.once("close", () => {
+          if (++closed === 15) allResponsesClosed.resolve(true);
+        });
       }
       if (started === 16) failingResponse.writeHead(403, { "content-type": "application/json" }).end("{}");
     });
@@ -897,18 +948,14 @@ test("terminal HTTP failure aborts simultaneous real requests without listener w
       sessionId: "editors",
       signal: caller.signal,
     }).then(() => assert.fail("Download should fail"), (error) => error);
-    const error = await Promise.race([
-      outcome,
-      new Promise((resolve) => { guard = setTimeout(() => resolve(null), 2_000); }),
-    ]);
+    const deadline = new Promise((resolve) => { guard = setTimeout(() => resolve(null), 2_000); });
+    const error = await Promise.race([outcome, deadline]);
     assert.equal(error?.code, "direct_transfer_unavailable");
     assert.equal(error.details.failures.at(-1).httpStatus, 403);
     assert.equal(started, 16);
     assert.equal(getEventListeners(caller.signal, "abort").length, 0);
-    for (let attempt = 0; closed < 15 && attempt < 50; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.equal(closed, 15, "Every held HTTP response must close after sibling cancellation");
+    assert.equal(await Promise.race([allResponsesClosed.promise, deadline]), true,
+      `Every held HTTP response must close after sibling cancellation (${closed}/15 closed)`);
     assert.deepEqual(warnings, []);
     for (const chunk of chunks) assert.equal(await store.has(chunk.hash), false);
   } finally {
@@ -1675,6 +1722,54 @@ test("swarm inventory health does not mistake duplicate peer labels for replicas
 });
 
 
+test("swarm inventory health counts distinct labels with Set equality", async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root, {
+      assetFiles: { "Assets/Label.bin": Buffer.alloc(65_536, 52) },
+    });
+    const bytes = await bytesByHash(fixture);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    assert(chunks.length >= 3);
+    const [nan, zero, object] = chunks;
+    const sharedId = {};
+    const seed = (id, hashes) => ({ id, client: fakeClient(fixture, bytes, {
+      inventory: async () => ({
+        projectUuid: fixture.projectUuid,
+        manifestHash: fixture.manifest.manifestHash,
+        chunks: hashes,
+      }),
+    }) });
+    const result = await new SwarmDownloader({
+      store: new ChunkStore(path.join(root, "set-equality-inventory")),
+      retryRounds: 0,
+    }).download({
+      manifest: fixture.manifest, sessionId: "health",
+      seeds: [
+        seed("empty", []),
+        seed(NaN, [nan.hash]),
+        seed(NaN, [nan.hash]),
+        seed(0, [zero.hash]),
+        seed(-0, [zero.hash]),
+        seed(sharedId, [object.hash]),
+        seed(sharedId, [object.hash]),
+        seed({}, [object.hash]),
+        seed("remaining", chunks.slice(3).map(chunk => chunk.hash)),
+      ],
+    });
+    assert.equal(result.peerInventoryHealth.validatedInventories, 9);
+    assert.equal(result.peerInventoryHealth.unknownInventories, 0);
+    assert.equal(result.peerInventoryHealth.advertisedChunks, chunks.length);
+    assert.equal(result.peerInventoryHealth.singleAdvertiserChunks, chunks.length - 1);
+    assert.equal(result.peerInventoryHealth.multipleAdvertiserChunks, 1);
+    assert.equal(result.peerInventoryHealth.multipleAdvertiserBytes, object.size);
+    assert.equal(result.peerInventoryHealth.singleAdvertiserBytes, result.totalBytes - object.size);
+    assert.equal(result.completedChunks, chunks.length);
+  } finally {
+    await cleanup(root);
+  }
+});
+
 test("swarm byte coverage distinguishes known tiny chunks from unknown larger chunks", async () => {
   const root = await temporaryRoot();
   try {
@@ -1958,7 +2053,7 @@ test("rarest-first deduplicates repeated peer labels and rejects unsupported mod
 
 // Admission control is deliberately bounded and per-download. A temporary
 // source failure reduces future job admission, not the integrity criteria.
-test("adaptive concurrency grows on verified chunks, backs off on failure and completes safely", async () => {
+test("adaptive concurrency grows on verified chunks, backs off on failure and completes safely", { timeout: 12_000 }, async () => {
   const root = await temporaryRoot();
   try {
     const fixture = await publicationFixture(root, {
@@ -1967,17 +2062,31 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
       ])),
     });
     const bytes = await bytesByHash(fixture);
-    let active = 0, peakObserved = 0, callCount = 0, injectedFailures = 0;
+    let active = 0, peakObserved = 0, callCount = 0;
+    let firstGrowthObserved = false;
+    let failedHash;
+    const releaseThird = Promise.withResolvers();
     const store = new ChunkStore(path.join(root, "adaptive"));
     const client = fakeClient(fixture, bytes, {
       chunk: async (hash) => {
         active += 1;
         peakObserved = Math.max(active, peakObserved);
-        callCount += 1;
+        const requestNumber = ++callCount;
         try {
-          await new Promise(resolve => setTimeout(resolve, 4));
-          if (callCount >= 12 && injectedFailures === 0) {
-            injectedFailures += 1;
+          if (requestNumber === 3) {
+            // The first two verified jobs let adaptive admission grow from one.
+            // Keep this request open until a sibling is actually admitted.
+            const guard = setTimeout(() => releaseThird.resolve(false), 5_000);
+            try {
+              firstGrowthObserved = await releaseThird.promise;
+            } finally {
+              clearTimeout(guard);
+            }
+          } else if (requestNumber === 4) {
+            releaseThird.resolve(active >= 2);
+          }
+          if (requestNumber === 12) {
+            failedHash = hash;
             throw new TeamForgePeerError("peer_http_error", "transient saturated peer", { retryable: true });
           }
           return bytes.get(hash);
@@ -1995,6 +2104,7 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
     });
     const result = await download();
     assert.equal(result.completedChunks, result.totalChunks);
+    assert.equal(firstGrowthObserved, true, "A fourth request must start while the third is still outstanding.");
     assert.equal(result.concurrencyControl.mode, "adaptive");
     assert.equal(result.concurrencyControl.startingLimit, 1);
     assert.equal(result.concurrencyControl.ceiling, 4);
@@ -2002,8 +2112,10 @@ test("adaptive concurrency grows on verified chunks, backs off on failure and co
     assert(result.concurrencyControl.peakLimit <= 4);
     assert(result.concurrencyControl.reductions >= 1);
     assert(peakObserved >= 2 && peakObserved <= 4);
-    assert.equal(injectedFailures, 1);
-    assert(result.failures.some(failure => failure.operation === "chunk"));
+    assert.ok(failedHash, "The twelfth admitted request must exercise the retryable failure.");
+    assert(result.failures.some(failure => failure.operation === "chunk"
+      && failure.errorKind === "peer_http_error"
+      && failure.chunkHashPrefix === failedHash.slice(0, 12)));
     for (const chunk of uniqueManifestChunks(fixture.manifest)) {
       assert(await store.has(chunk.hash, chunk.size, true));
     }
@@ -2154,26 +2266,32 @@ test("hedged Endgame rejects a corrupt secondary and accepts valid slow primary"
     const chunks = uniqueManifestChunks(fixture.manifest);
     const tail = chunks.at(-1).hash;
     let calls = 0;
+    const hedge = new EventTarget();
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "corrupt-hedge")),
       endgameMode: "hedged", maxConcurrency: 1, retryRounds: 0,
     }).download({
-      manifest: fixture.manifest, sessionId: "corrupt-hedge",
+      manifest: fixture.manifest, sessionId: "corrupt-hedge", signal: AbortSignal.timeout(6_000),
       seeds: ["a", "b"].map(id => ({
         id, client: fakeClient(fixture, bytes, {
-          chunk: async hash => {
+          chunk: async (hash, _size, signal) => {
             if (hash !== tail) return bytes.get(hash);
             calls += 1;
             if (calls === 1) {
-              await new Promise(resolve => setTimeout(resolve, 300));
+              // Release the primary only when the actual secondary request starts.
+              await once(hedge, "started", { signal });
+              // Let the secondary response settle before returning the primary bytes.
+              await yieldToIO(undefined, { signal });
               return bytes.get(hash);
             }
+            hedge.dispatchEvent(new Event("started"));
             return Buffer.alloc(bytes.get(hash).length, 0xff);
           },
         }),
       })),
     });
     assert.equal(result.completedChunks, chunks.length);
+    assert.equal(calls, 2);
     assert.equal(result.endgame.speculativeRequests, 1);
     assert.equal(result.endgame.speculativeWins, 0);
     assert.equal(result.failures.length, 0);
@@ -2219,17 +2337,19 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
       assetFiles: { "Assets/EndgameCancel.bin": Buffer.alloc(65_536, 191) },
     });
     const bytes = await bytesByHash(fixture);
-    const tail = uniqueManifestChunks(fixture.manifest).at(-1).hash;
+    const hashes = uniqueManifestChunks(fixture.manifest).map(({ hash }) => hash);
+    const tail = hashes.at(-1);
     let startedHedge;
     const hedgeStarted = new Promise(resolve => { startedHedge = resolve; });
-    let requests = 0, writes = 0;
+    const requests = [];
+    const writes = [];
     const store = new ChunkStore(path.join(root, "cancel-endgame"));
     const abort = new AbortController();
     const download = new SwarmDownloader({
       store: {
         has: (...a) => store.has(...a),
         deleteInvalid: (...a) => store.deleteInvalid(...a),
-        async put(...a) { writes += 1; return store.put(...a); },
+        async put(bytes, hash) { writes.push(hash); return store.put(bytes, hash); },
       },
       endgameMode: "hedged", maxConcurrency: 1, retryRounds: 0,
     }).download({
@@ -2238,28 +2358,35 @@ test("Endgame cancellation settles both requests without storing the tail", asyn
         id, client: fakeClient(fixture, bytes, {
           chunk: (hash, _size, signal) => {
             if (hash !== tail) return Promise.resolve(bytes.get(hash));
-            requests += 1;
-            if (requests === 2) startedHedge();
-            return new Promise((_resolve, reject) => {
+            const pending = new Promise((_resolve, reject) => {
               signal.addEventListener("abort", () => reject(
                 new TeamForgePeerError("download_cancelled", "Endgame cancelled")),
               { once: true });
             });
+            requests.push(pending);
+            if (requests.length === 2) startedHedge();
+            return pending;
           },
         }),
       })),
     });
+    let watchdog;
+    const deadline = new Promise((_resolve, reject) => {
+      watchdog = setTimeout(() => reject(new Error("Endgame requests did not start or settle.")), 5_000);
+    });
     try {
-      await Promise.race([hedgeStarted, new Promise((_resolve, reject) =>
-        setTimeout(() => reject(new Error("No hedge started")), 5_000))]);
+      await Promise.race([hedgeStarted, deadline]);
       abort.abort();
-      await assert.rejects(download, { code: "download_cancelled" });
-      assert.equal(requests, 2);
-      const atReturn = writes;
-      await new Promise(resolve => setTimeout(resolve, 50));
-      assert.equal(writes, atReturn);
+      await Promise.race([assert.rejects(download, { code: "download_cancelled" }), deadline]);
+      assert.equal(requests.length, 2);
+      const settled = await Promise.race([Promise.allSettled(requests), deadline]);
+      assert.deepEqual(settled.map(request => [request.status, request.reason?.code]),
+        [["rejected", "download_cancelled"], ["rejected", "download_cancelled"]]);
+      assert.equal(writes.includes(tail), false, "Neither cancelled tail request may start a store write");
+      assert.deepEqual(writes, hashes.slice(0, -1), "The spy must observe the verified writes before the tail");
       assert.equal(await store.has(tail), false);
     } finally {
+      clearTimeout(watchdog);
       abort.abort();
       await download.catch(() => {});
     }
@@ -2276,21 +2403,27 @@ test("Endgame accounts for failed hedges and falls back to another verified sour
     const bytes = await bytesByHash(fixture);
     const tail = uniqueManifestChunks(fixture.manifest).at(-1).hash;
     let tailCalls = 0;
+    const hedge = new EventTarget();
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "failed-hedge")),
       maxConcurrency: 1, retryRounds: 0, endgameMode: "hedged",
     }).download({
-      manifest: fixture.manifest, sessionId: "failed-hedge",
+      manifest: fixture.manifest, sessionId: "failed-hedge", signal: AbortSignal.timeout(6_000),
       seeds: ["one", "two"].map(id => ({
         id, client: fakeClient(fixture, bytes, {
-          chunk: async hash => {
+          chunk: async (hash, _size, signal) => {
             if (hash !== tail) return bytes.get(hash);
             tailCalls += 1;
             if (tailCalls === 1) {
-              await new Promise(resolve => setTimeout(resolve, 260));
+              await once(hedge, "started", { signal });
+              // Let the secondary response settle before returning the primary bytes.
+              await yieldToIO(undefined, { signal });
               return Buffer.alloc(bytes.get(hash).length, 0xff);
             }
-            if (tailCalls === 2) return Buffer.alloc(bytes.get(hash).length, 0xff);
+            if (tailCalls === 2) {
+              hedge.dispatchEvent(new Event("started"));
+              return Buffer.alloc(bytes.get(hash).length, 0xff);
+            }
             return bytes.get(hash);
           },
         }),

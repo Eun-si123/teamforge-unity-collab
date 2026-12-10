@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
@@ -49,6 +50,7 @@ internal static class Program
             ("Launcher splash uses honest indeterminate progress", LauncherStartupTests.SplashIsIndeterminate),
             ("closing the real App splash cancels startup and retires activation", LauncherStartupTests.ClosingSplashCancelsAppStartup),
             ("real App promotion survives splash retirement and duplicate activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
+            ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
@@ -61,26 +63,37 @@ internal static class Program
             ("unloading clears and detaches the previous window", UnloadAndReattach),
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
+            ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
+            ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
+            ("opening an invalid invite file preserves input and allows retry", InviteFileRecoversFromInvalidEncoding),
+            ("opening a share file preserves the current invite and directs to explicit import", InviteFileRejectsSensitiveShare),
             ("one-paste shared invite imports masked code only after replacing old invite", MainWindowImportsGuestShare),
             ("pasting a plaintext share into ordinary invite field retires it before inspection", MainWindowRejectsPlaintextSharePaste),
             ("MainWindow shutdown forgets pending and input copies", MainWindowShutdown),
             ("receive verification remains visibly busy after all bytes arrive", MainWindowProgress),
             ("late progress preserves paused feedback until resume", MainWindowPausedProgress),
-            ("late pause and resume acknowledgements preserve confirmed runtime events", () => ShutdownTests.PauseAcknowledgement(Pump)),
+            ("pause and resume wait for confirmed runtime events in either ACK order", () => ShutdownTests.PauseAcknowledgement(Pump)),
             ("duplicate receive controls send one pending command", () => ShutdownTests.DuplicateReceiveControls(Pump)),
             ("old receive controls cannot change a replacement workflow", () => ShutdownTests.ReplacedReceiveControls(Pump)),
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
+            ("ordinary cancellation waits for the receive terminal result", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump)),
+            ("confirmed cancellation clears unconfirmed acknowledgement diagnostics", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump, false)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
+            ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),
+            ("mutating recovery actions cannot interrupt an in-flight receive", () => ShutdownTests.RecoveryActionsCannotInterruptReceive(Pump)),
             ("commit-phase cancellation refusal never reports success", () => ShutdownTests.CommittingProjectRefusesCancellationWithoutFalseSuccess(Pump)),
             ("cancel rejection cannot echo the already-retired synthetic access code", () => ShutdownTests.CancelledControlNeverEchoesRetiredCredential(Pump)),
             ("cancel-time diagnostic cannot echo the already-retired synthetic access code", () => ShutdownTests.CancelLateDiagnosticDoesNotReopenSecretBearingUI(Pump)),
             ("old trust ACK cannot block replacement receive trust approval", () => ShutdownTests.OldTrustAckCannotBlockNewReceiveTrustChallenge(Pump)),
+            ("real publisher trust modal retires with receive and preserves approval", () => ShutdownTests.TrustModalRetirement(Pump)),
+            ("invalid publisher trust retains primary error across control and terminal outcomes", () => ShutdownTests.InvalidTrustRetainsPrimaryFailure(Pump)),
             ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
             ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
+            ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),
             ("failed receive redacts an opt-out synthetic access code before retiring it", () => ShutdownTests.FailedReceiveRedactsOptOutSecret(Pump)),
             ("repeated Close waits for real bridge cleanup", () => ShutdownTests.RepeatedClose(Pump)),
             ("shutdown cancels pending requests and disables new input", () => ShutdownTests.PendingRequestAndInput(Pump)),
@@ -89,6 +102,7 @@ internal static class Program
             ("late runtime verification cannot start a child after close", () => ShutdownTests.CloseDuringVerification(Pump)),
             ("close during startup health is handled without becoming ready", () => ShutdownTests.CloseDuringHealth(Pump)),
             ("healthy startup still reaches the ready UI", () => ShutdownTests.HealthyStartup(Pump)),
+            ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
             ("healthy preview publishes once and suppresses duplicate input", () => PreviewTests.Healthy(Pump)),
             ("current inspection validation publishes its recovery project", () => PreviewTests.CurrentValidation(Pump)),
@@ -107,16 +121,21 @@ internal static class Program
             ("invite replacement fences late Active validation", () => UnityLaunchTests.InviteDuringValidation(Pump)),
             ("close cancels and waits for Unity operation cleanup", () => UnityLaunchTests.CloseDuringValidation(Pump)),
             ("invite replacement fences a late Editor probe", () => UnityLaunchTests.InviteDuringProbe(Pump)),
+            ("failed automatic Editor probe preserves verified receive for manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsVerifiedReceive(Pump)),
             ("cancel after refresh retires only the unused handoff", () => UnityLaunchTests.InviteAfterRefresh(Pump)),
             ("late path preparation cannot open the previous context", () => UnityLaunchTests.InviteDuringPathPreparation(Pump)),
             ("repeated open starts only one Unity pipeline", () => UnityLaunchTests.DuplicateOpen(Pump)),
             ("late launch failure preserves the newer ready context", () => UnityLaunchTests.LateFailure(Pump)),
+            ("malformed handoff fails closed and fresh receive can launch", () => UnityLaunchTests.InvalidHandoffThenFreshReceive(Pump, false)),
+            ("truncated handoff fails closed and fresh receive can launch", () => UnityLaunchTests.InvalidHandoffThenFreshReceive(Pump, true)),
             ("Unity validation failure redacts the transient code", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, false)),
             ("Unity post-refresh failure redacts and cleans its handoff", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, true)),
             ("Existing Active opens without realtime auth or handoff", () => UnityLaunchTests.ExistingActive(Pump, false)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
+            ("failed automatic Editor probe preserves offline Active and offers manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsExistingActive(Pump)),
+            ("existing Active recovery survives exact Editor selection without joining", () => UnityLaunchTests.ExistingRecoveryAfterEditorSelection(Pump)),
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
         };
@@ -289,6 +308,57 @@ internal static class Program
         }
     }
 
+    private static void MainWindowDeclinedPublisherRecovery()
+    {
+        WithMainWindow(window =>
+        {
+            Invoke(window, "ShowFailure", "Publisher fingerprint approval was declined.",
+                "publisher_not_trusted", "Public synthetic declined approval.");
+            Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Visible,
+                "The recovery card itself must be visible.");
+            Require(((TextBlock)window.FindName("FailureTitleText")).Text == "Publisher approval declined",
+                "The recovery card should distinguish a declined Publisher from a generic failure.");
+            Require(((TextBlock)window.FindName("FailureMessageText")).Text.Contains("Confirm it with the Host before approving", StringComparison.Ordinal),
+                "Retry must keep the fingerprint comparison explicit.");
+            Require(((Button)window.FindName("RetryButton")).Visibility == Visibility.Visible,
+                "Retry should repeat the receive flow rather than trusting this Publisher.");
+            Require(((Button)window.FindName("PasteNewInviteButton")).Visibility == Visibility.Visible,
+                "A Guest must be able to replace an unexpected invite.");
+            Require(((Button)window.FindName("UseLatestProjectButton")).Visibility == Visibility.Collapsed,
+                "Declining a Publisher is not a Project update decision.");
+            Require(((Button)window.FindName("OpenExistingProjectButton")).Visibility == Visibility.Collapsed,
+                "Do not offer an existing project until independently verified.");
+        });
+    }
+
+    private static void DiagnosticsClipboardFailure()
+    {
+        WithMainWindow(window =>
+        {
+            var input = SeedMainWindow(window);
+            var status = (TextBlock)window.FindName("StatusText");
+            Invoke(window, "AppendDiagnostic", "fixture diagnostic " + SampleCode);
+            var writes = 0;
+            Action<string> busy = bundle =>
+            {
+                writes++;
+                Require(!bundle.Contains(SampleCode, StringComparison.Ordinal), "Clipboard payload leaked a synthetic credential.");
+                throw new System.Runtime.InteropServices.COMException(SampleCode, unchecked((int)0x800401D0));
+            };
+            Invoke(window, "CopyDiagnostics", busy);
+            Require(writes == 1, "Clipboard contention must not spin or retry automatically.");
+            Require(status.Text.Contains("Could not copy", StringComparison.Ordinal), "Clipboard failure must be reported.");
+            Require(!status.Text.Contains(SampleCode, StringComparison.Ordinal), "Clipboard exception details leaked.");
+            Require(input.Password == SampleCode && Equals(PendingCode(window), SampleCode), "Retry credentials changed.");
+            string? copied = null;
+            Invoke(window, "CopyDiagnostics", (Action<string>)(bundle => copied = bundle));
+            Require(copied is not null && copied.Contains("diagnostics_clipboard_write_failed", StringComparison.Ordinal),
+                "A successful retry must include the safe failure diagnostic.");
+            Require(!copied!.Contains(SampleCode, StringComparison.Ordinal), "Retry payload leaked a synthetic credential.");
+            Require(status.Text.StartsWith("Diagnostics copied.", StringComparison.Ordinal), "Success must be reported only after writing.");
+        });
+    }
+
     private static void MainWindowRetainsRetry()
     {
         WithMainWindow(window =>
@@ -320,6 +390,79 @@ internal static class Program
             ((TextBox)window.FindName("InviteTextBox")).Text = "changed-placeholder-invite";
             Require(input.Password.Length == 0 && PendingCode(window) is null, "Invite edit must forget old credentials.");
             RequireMasked(input);
+        });
+    }
+
+    private static void InviteFileRecoversFromInvalidEncoding()
+    {
+        WithMainWindow(window =>
+        {
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var open = (Button)window.FindName("OpenInviteButton");
+            var status = (TextBlock)window.FindName("StatusText");
+            var failure = (Border)window.FindName("FailureBorder");
+            invite.Text = "previous signed invite";
+            var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".teamforge");
+            try
+            {
+                // A benign text file with a CP949 Hangul character, not valid UTF-8.
+                File.WriteAllBytes(file, [0x7b, 0x22, 0xc7, 0xd1, 0x22, 0x7d]);
+                window.OpenInviteFile(file);
+                Require(invite.Text == "previous signed invite", "Invalid encoding must not overwrite the current invite.");
+                Require(failure.Visibility == Visibility.Visible && open.IsEnabled,
+                    "The failure must be visible without preventing an invite-file retry.");
+                Require(status.Text.Contains("UTF-8", StringComparison.Ordinal),
+                    "Tell the user what text format to use on retry.");
+
+                foreach (var withBom in new[] { false, true })
+                {
+                    var ordinaryInvite = withBom ? "{\"label\":\"보내기\"}" : "{\"label\":\"받기\"}";
+                    File.WriteAllText(file, ordinaryInvite, new System.Text.UTF8Encoding(withBom));
+                    window.OpenInviteFile(file);
+                    Require(invite.Text == ordinaryInvite && failure.Visibility == Visibility.Collapsed,
+                        "A corrected UTF-8 file with or without a BOM must load and clear the failure.");
+                    Require(status.Text.StartsWith("Invite loaded.", StringComparison.Ordinal),
+                        "Loading text should direct to preview, not claim that the invite was verified.");
+                }
+            }
+            finally { File.Delete(file); }
+        });
+    }
+
+    private static void InviteFileRejectsSensitiveShare()
+    {
+        WithMainWindow(window =>
+        {
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var status = (TextBlock)window.FindName("StatusText");
+            var input = (AccessCodeInput)window.FindName("AccessCodeBox");
+            var preview = (Border)window.FindName("PreviewBorder");
+            var diagnostics = (TextBox)window.FindName("DiagnosticsTextBox");
+            invite.Text = "{\"label\":\"ordinary public invite fixture\"}";
+            input.Password = "previous-code";
+            preview.Visibility = Visibility.Visible;
+            var share = JsonSerializer.Serialize(new
+            {
+                format = GuestShareEnvelope.Format,
+                signedInvite = "{\"label\":\"replacement public invite fixture\"}",
+                accessCode = SampleCode,
+            });
+            var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".teamforge");
+            try
+            {
+                File.WriteAllText(file, share);
+                window.OpenInviteFile(file);
+                Require(invite.Text == "{\"label\":\"ordinary public invite fixture\"}" &&
+                        preview.Visibility == Visibility.Visible && input.Password == "previous-code",
+                    "Refusing a sensitive file must preserve the previous invite, preview and code.");
+                Require(status.Text.Contains("Paste invite + code", StringComparison.Ordinal) &&
+                        !status.Text.Contains("Invite loaded.", StringComparison.Ordinal),
+                    "Point to the deliberate share operation; never report that the file was loaded.");
+                Require(!diagnostics.Text.Contains(SampleCode, StringComparison.Ordinal) &&
+                        !status.Text.Contains(SampleCode, StringComparison.Ordinal),
+                    "Never publish the synthetic reusable code from a refused file.");
+            }
+            finally { File.Delete(file); }
         });
     }
 
@@ -394,16 +537,35 @@ internal static class Program
     {
         WithMainWindow(window =>
         {
-            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":25,"totalBytes":100}""");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3}""");
             var progress = (ProgressBar)window.FindName("ReceiveProgress");
             var status = (TextBlock)window.FindName("StatusText");
             Require(!progress.IsIndeterminate && progress.Value == 25, "Byte progress should display its bounded percentage.");
+            Require(status.Text.Contains("2 of 3 chunks verified.", StringComparison.Ordinal),
+                "Show verified chunk counts without replacing the byte percentage.");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
+            Require(progress.IsIndeterminate &&
+                status.Text.Contains("Receiving project data… 3 of 3 chunks verified.", StringComparison.Ordinal),
+                "All verified chunks without byte totals must still display receiving progress.");
+            var downloading = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            Require(downloading.TransferState == "downloading", "A full chunk count must not advance the receive phase.");
             PresentEvent(window, "progress", """{"state":"Verifying","completedBytes":100,"totalBytes":100}""");
             Require(progress.IsIndeterminate, "Receiving all bytes must not imply verification has finished.");
             Require(status.Text.Contains("Verifying", StringComparison.Ordinal), "Verification needs actionable visible feedback.");
             var context = (DiagnosticContext)typeof(MainWindow).GetField("_diagnosticContext",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             Require(context.TransferState == "verifying", "Support diagnostics must retain the actual phase.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":2,"totalFiles":5,"percent":100}""");
+            Require(!progress.IsIndeterminate && progress.Value == 40, "File preparation must use verified file counts.");
+            Require(status.Text.Contains("2 of 5 verified", StringComparison.Ordinal), "Show the counts with the current stage.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":9,"totalFiles":5}""");
+            Require(progress.IsIndeterminate, "Invalid file counts must stay indeterminate.");
+            PresentEvent(window, "progress", """{"state":"Materializing","completedFiles":5,"totalFiles":5}""");
+            Require(!progress.IsIndeterminate && progress.Value == 100, "The full count applies only to verified files.");
+            PresentEvent(window, "progress", """{"state":"Activating"}""");
+            Require(progress.IsIndeterminate && status.Text.Contains("Activating", StringComparison.Ordinal),
+                "A full file count must still be followed by a distinct activation stage.");
             PresentEvent(window, "progress", """{"percent":"NaN"}""");
             Require(progress.IsIndeterminate && double.IsFinite(progress.Value), "Non-finite progress must not enter WPF controls.");
         });

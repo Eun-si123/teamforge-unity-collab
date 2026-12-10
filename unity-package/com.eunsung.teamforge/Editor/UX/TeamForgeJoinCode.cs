@@ -239,6 +239,14 @@ namespace EunSung.TeamForge
             string code,
             bool allowOpenExpectedScene,
             out string error,
+            out string failureCode) =>
+            TryApply(code, allowOpenExpectedScene, null, out error, out failureCode);
+
+        internal static bool TryApply(
+            string code,
+            bool allowOpenExpectedScene,
+            Func<bool> canContinue,
+            out string error,
             out string failureCode)
         {
             failureCode = string.Empty;
@@ -248,11 +256,15 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (TeamForgeConnectionService.ConnectionDesired ||
-                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected &&
-                TeamForgeConnectionService.State != TeamForgeConnectionState.Faulted)
+            bool CanContinue() =>
+                !TeamForgeConnectionService.ConnectionDesired &&
+                (TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected ||
+                 TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted) &&
+                (canContinue == null || canContinue());
+
+            if (!CanContinue())
             {
-                error = "Disconnect TeamForge before applying a join code.";
+                error = "Stop the Host or disconnect TeamForge before applying a join code.";
                 failureCode = "collaboration_already_connected";
                 return false;
             }
@@ -277,22 +289,56 @@ namespace EunSung.TeamForge
             if (!TeamForgeBaselineFingerprint.TryValidateLocalScene(
                     payload.sceneBaseline,
                     allowOpenExpectedScene,
+                    CanContinue,
                     out error,
                     out failureCode))
             {
                 return false;
             }
 
-            var settings = TeamForgeConnectionService.Settings;
+            // Opening a Scene can dispatch Editor callbacks before returning.
+            return TryCommitJoinSettings(CanContinue, () =>
+            {
+                var settings = TeamForgeConnectionService.Settings;
+                ApplyAcceptedConnectionTarget(payload, settings);
+                settings.SaveSettings();
+                TeamForgeInviteCache.Store(payload.sessionId, payload.projectUuid, payload.sceneBaseline, payload.createdUtc);
+                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+            }, out error, out failureCode);
+        }
+
+        internal static bool TryCommitJoinSettings(
+            Func<bool> canContinue, Action applySettings, out string error, out string failureCode)
+        {
+            if (!canContinue())
+            {
+                error = "TeamForge started another operation while you were joining. Stop the Host or disconnect before trying again.";
+                failureCode = "collaboration_already_connected";
+                return false;
+            }
+            applySettings();
+            error = string.Empty;
+            failureCode = string.Empty;
+            return true;
+        }
+
+        internal static void ApplyAcceptedConnectionTarget(
+            TeamForgeJoinCodePayload payload, TeamForgeConnectionSettings settings)
+        {
+            var targetChanged = !string.Equals(settings.ServerAddress, payload.serverAddress, StringComparison.Ordinal) ||
+                !string.Equals(settings.RealtimePath, payload.realtimePath, StringComparison.Ordinal) ||
+                !string.Equals(settings.ProjectId, payload.projectId, StringComparison.Ordinal) ||
+                !string.Equals(settings.SessionId, payload.sessionId, StringComparison.Ordinal);
+            // A successful target change ends the ordinary Launcher credential's
+            // lifetime. Merely hiding it could make it usable after a later switch back.
+            // Explicit Test Lab overrides retain their separately managed lifetime.
+            if (targetChanged && !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride)
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+
             settings.ServerAddress = payload.serverAddress;
             settings.RealtimePath = payload.realtimePath;
             settings.ProjectId = payload.projectId;
             settings.SessionId = payload.sessionId;
-            settings.SaveSettings();
-            TeamForgeInviteCache.Store(payload.sessionId, payload.projectUuid, payload.sceneBaseline, payload.createdUtc);
-            TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-            error = string.Empty;
-            return true;
         }
 
         public static string Describe(TeamForgeJoinCodePayload payload)

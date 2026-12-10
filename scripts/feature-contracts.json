@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "features": [
+    {
+      "id": "session-authority",
+      "source": ["server/src/session-authority.mjs", "server/src/component-foundation.mjs"],
+      "regressions": ["server/test/session-authority.test.mjs", "server/test/component-foundation.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "realtime-reconnect",
+      "source": ["server/src/teamforge-server.mjs"],
+      "regressions": ["server/test/realtime-transport-recovery.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "signed-baseline-admission",
+      "source": ["server/src/teamforge-server.mjs", "server/src/project-coordinator-core.mjs"],
+      "regressions": ["server/test/project-coordinator.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "editor-receive-budget-policy",
+      "source": ["server/src/config.mjs", "server/src/policy-profile.mjs", "unity-package/com.eunsung.teamforge/Editor/Transport/ClientWebSocketTransport.cs"],
+      "regressions": ["server/test/policy-profile.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "direct-project-transfer",
+      "source": ["project-peer/src/direct-transfer-client.mjs", "project-peer/src/content-store.mjs"],
+      "regressions": ["project-peer/test/direct-transfer.test.mjs", "project-peer/test/content-store.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "durable-session-receipts",
+      "source": ["server/src/durable-session-runtime.mjs", "server/src/durable-session-store.mjs"],
+      "regressions": ["server/test/durable-session-store.test.mjs", "server/test/primitive-collaboration.test.mjs", "server/test/session-authority.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "signed-publication-recovery",
+      "source": ["project-peer/src/project-peer.mjs", "project-peer/src/publication-metadata.mjs", "project-peer/src/stored-publication.mjs", "project-peer/src/process-bound-lock.mjs"],
+      "regressions": ["project-peer/test/publication-recovery.test.mjs", "project-peer/test/publication-metadata.test.mjs", "project-peer/test/process-bound-lock.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "host-source-capture",
+      "source": ["project-peer/src/manifest.mjs", "project-peer/src/path-policy.mjs", "project-peer/src/host-orchestrator.mjs"],
+      "regressions": ["project-peer/test/manifest-path.test.mjs", "project-peer/test/manifest-source-safety.test.mjs", "project-peer/test/manifest-capture-boundary.test.mjs", "project-peer/test/host-orchestrator.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    },
+    {
+      "id": "guest-active-activation",
+      "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs", "project-peer/src/guest-orchestrator.mjs"],
+      "regressions": ["project-peer/test/managed-project.test.mjs", "project-peer/test/guest-refresh.test.mjs", "project-peer/test/orphan-active-activation.test.mjs"],
+      "fieldEvidence": ["docs/STATUS.md"]
+    }
+  ]
+}

@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
 import { TeamForgeHostOrchestrator, ownedCoordinatorControlAddress, resolveCoordinatorEndpoint } from "../src/host-orchestrator.mjs";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
 import { TeamForgeProcessLifecycleManager } from "../src/process-lifecycle.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
 import { validateLaunchSettings } from "../src/launch-settings.mjs";
-import { endpointWithAdvertisedHost } from "../src/project-peer.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
+import { CoordinatorClient } from "../src/coordinator-client.mjs";
+import { endpointWithAdvertisedHost, ProjectPeerEngine } from "../src/project-peer.mjs";
 import { validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { validateInvite } from "../src/invite.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
@@ -192,6 +196,77 @@ test("WP3 plans, explicitly commits through the WP2 manager, returns a signed in
     assert(stopped.stopped.every((item) => item.stopped && item.graceful));
   } finally {
     await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
+test("#745 Ready Host refuses repeat publication without disturbing the owned Seed", {timeout: 60000}, async () => {
+  const root = await temporaryRoot("teamforge-ready-republish-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const portOpen = port => new Promise(resolve => {
+    const socket = net.createConnection({host:"127.0.0.1", port});
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => { socket.destroy(); resolve(false); });
+    socket.setTimeout(1000, () => { socket.destroy(); resolve(false); });
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const preferredSeedPort = await unusedPort();
+    const plan = () => orchestrator.planHost({launchSettingsPath:fixture.launchPath});
+    const commit = review => orchestrator.commitHost({planId:review.planId,
+      reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH",preferredSeedPort});
+    const pendingPlan = plan();
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    assert.equal((await orchestrator.stop()).failure.rawCode,"host_transition_busy");
+    const firstPlan = await pendingPlan;
+    const pendingCommit = commit(firstPlan);
+    assert.equal((await commit(firstPlan)).failure.rawCode,"host_transition_busy");
+    assert.equal((await plan()).failure.rawCode,"host_transition_busy");
+    const ready = await pendingCommit;
+    assert.equal(ready.state,"host_ready",JSON.stringify(ready.failure));
+    const seed = orchestrator.seedHandle;
+    const records = [...orchestrator.lifecycle.records.keys()];
+    assert.equal(records.length,2);
+    assert.equal(await portOpen(seed.endpoint.port),true);
+    for (const change of [false,true]) {
+      if(change) await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"new saved revision\n");
+      const denied = await plan();
+      assert.equal(denied.failure?.rawCode,"host_stop_required");
+      assert.equal((await commit(firstPlan)).failure?.rawCode,"host_stop_required");
+      assert.strictEqual(orchestrator.ready,ready);
+      assert.strictEqual(orchestrator.seedHandle,seed);
+      assert.deepEqual([...orchestrator.lifecycle.records.keys()],records);
+      assert.equal((await orchestrator.health()).baseline.revision,1);
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    }
+    const stopSeed = orchestrator.lifecycle.stopSeed.bind(orchestrator.lifecycle);
+    const stopAll = orchestrator.lifecycle.stopAll.bind(orchestrator.lifecycle);
+    try {
+      orchestrator.lifecycle.stopSeed = async()=>{throw new Error("fixture stop failure");};
+      orchestrator.lifecycle.stopAll = async()=>{throw new Error("fixture stop failure");};
+      assert.equal((await orchestrator.stop()).failure.rawCode,"host_stop_incomplete");
+      assert.equal((await plan()).failure.rawCode,"host_stop_required");
+      assert.equal(await portOpen(seed.endpoint.port),true);
+    } finally {
+      orchestrator.lifecycle.stopSeed = stopSeed;
+      orchestrator.lifecycle.stopAll = stopAll;
+    }
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(seed.endpoint.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+    const obsolete = await plan();
+    assert.equal(obsolete.state,"awaiting_publish_confirmation");
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal((await commit(obsolete)).failure.rawCode,"publish_cancelled");
+    const next = await commit(await plan());
+    assert.equal(next.state,"host_ready",JSON.stringify(next.failure));
+    assert.equal(next.baseline.revision,2);
+    assert.equal(orchestrator.lifecycle.records.size,2);
+    assert.equal((await orchestrator.stop()).state,"idle");
+    assert.equal(await portOpen(next.seed.port),false);
+    assert.equal(orchestrator.lifecycle.records.size,0);
+  } finally {
+    await orchestrator.stop();
     await cleanup(root);
   }
 });
@@ -529,6 +604,85 @@ test("WP4 separates listen and advertised LAN endpoints, requires auth, and pres
   assert.equal(localOnly.advertisedHost, "127.0.0.1");
 });
 
+test("Host requests a fresh review when the saved source changes during capture (#659)", async (t) => {
+  const root = await temporaryRoot("teamforge-host-capture-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const metadata = engine.metadataRoot(fixture.projectUuid);
+    const put = ChunkStore.prototype.put;
+    let changed = false;
+    t.mock.method(ChunkStore.prototype, "put", async function (bytes, hash) {
+      if (!changed && this.root === path.join(metadata, "chunks") &&
+          bytes.toString("utf8") === "m_EditorVersion: 6000.3.21f1\n") {
+        changed = true;
+        await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "new saved host contents\n");
+      }
+      return put.call(this, bytes, hash);
+    });
+    const result = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(changed, true);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.kind, "source_changed");
+    assert.equal(result.failure.action, "review_source_and_replan");
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+    const writtenManifests = await readdir(path.join(metadata, "manifests")).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    assert.deepEqual(writtenManifests, []);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.match(retry.reviewFingerprint, /^[a-f0-9]{64}$/u);
+    assert.equal(orchestrator.coordinatorHandle, null);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
+test("a failed replacement Host review retires the previous approval", async () => {
+  const root = await temporaryRoot("teamforge-host-replacement-review-");
+  let starts = 0;
+  const orchestrator = new TeamForgeHostOrchestrator({
+    workspaceRoot,
+    lifecycleManager: { async ensureCoordinator() { starts++; throw new Error("unexpected Coordinator start"); } },
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const original = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(original.state, "awaiting_publish_confirmation");
+    const replacement = await orchestrator.planHost({
+      launchSettingsPath: path.join(fixture.projectRoot, "missing-replacement.launch.json"),
+    });
+    assert.equal(replacement.state, "needs_action");
+
+    const retired = await orchestrator.commitHost({
+      planId: original.planId,
+      reviewFingerprint: original.reviewFingerprint,
+      confirmation: "PUBLISH",
+      // Stop before Coordinator even on the old implementation; this fixture
+      // tests only whether the previous review gets past the approval check.
+      preferredSeedPort: 0,
+    });
+    assert.equal(retired.state, "needs_action");
+    assert.equal(retired.failure.rawCode, "publish_cancelled");
+    assert.equal(starts, 0);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, original.planId);
+    assert.equal(retry.reviewFingerprint, original.reviewFingerprint);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {
   const root = await temporaryRoot("teamforge-wp3-rereview-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -811,6 +965,77 @@ test("Host commit reports current non-secret stage without changing underlying s
   }
 });
 
+test("#223 Host reports the real port conflict and retries without stale failure or ownership", { timeout: 30_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-port-retry-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const foreign = createHttpServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.end("Unrelated fixture listener");
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const initial = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(initial.state, "awaiting_publish_confirmation");
+    const missingRealtime = await orchestrator.commitHost({
+      planId: initial.planId,
+      reviewFingerprint: initial.reviewFingerprint,
+      confirmation: "PUBLISH",
+      requireRealtimeBootstrap: true,
+    });
+    assert.equal(missingRealtime.failure.rawCode, "realtime_session_missing");
+    assert.equal(missingRealtime.failure.stage, "validate_approved_review");
+    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(plan.state, "awaiting_publish_confirmation");
+    // The port becomes occupied after review; a plan is not a reservation.
+    await new Promise((resolve, reject) => {
+      foreign.once("error", reject);
+      foreign.listen(fixture.serverPort, "127.0.0.1", resolve);
+    });
+    const preferredSeedPort = await unusedPort();
+    const commit = (candidate) => orchestrator.commitHost({
+      planId: candidate.planId,
+      reviewFingerprint: candidate.reviewFingerprint,
+      confirmation: "PUBLISH",
+      preferredSeedPort,
+    });
+    const result = await commit(plan);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.rawCode, "port_conflict");
+    assert.equal(result.failure.stage, "start_coordinator");
+    assert.notEqual(result.operationId, missingRealtime.operationId);
+    assert.notEqual(result.failure.message, missingRealtime.failure.message);
+    assert.equal(orchestrator.coordinatorHandle, null);
+    assert.equal(orchestrator.seedHandle, null);
+    assert.equal(orchestrator.ready, null);
+    assert.equal(orchestrator.lifecycle.records.size, 0);
+    const descriptor = path.join(fixture.projectRoot, "ProjectSettings", "TeamForgeProject.json");
+    assert.equal(JSON.parse(await readFile(descriptor, "utf8")).baselineRevision, 0);
+    assert.equal((await commit(plan)).failure.rawCode, "publish_cancelled");
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const response = await fetch(`http://127.0.0.1:${fixture.serverPort}/health`);
+    assert.equal(await response.text(), "Unrelated fixture listener");
+    await new Promise((resolve, reject) =>
+      foreign.close((error) => error ? reject(error) : resolve()));
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, plan.planId);
+    const ready = await commit(retry);
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    assert.notEqual(ready.operationId, result.operationId);
+    assert.equal(ready.failure, undefined);
+    assert.equal(ready.baseline.revision, 1);
+    assert.equal((await orchestrator.health()).state, "host_ready");
+    const stopped = await orchestrator.stop();
+    assert.equal(stopped.state, "idle");
+    assert.equal(stopped.stopped.filter((item) => item.stopped).length, 2);
+  } finally {
+    if (foreign.listening) await new Promise((resolve) => foreign.close(resolve));
+    await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
 test("Host preflight stage failure is distinct from Coordinator launch and never starts it", async () => {
   const root = await temporaryRoot("teamforge-host-preflight-stage-");
   try {
@@ -889,10 +1114,11 @@ test("failed Host startup stops owned children it holds no handle for, and Stop 
   }
 });
 
-test("Host health stops reporting Ready when a required chunk of the approved Baseline disappears (#666)", { timeout: 60_000 }, async () => {
-  const { rm } = await import("node:fs/promises");
+test("Host and Coordinator reflect verified owned Seed loss, corruption, and repair (#666)", { timeout: 60_000 }, async () => {
   const root = await temporaryRoot("teamforge-host-health-chunk-loss-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  let backup;
+  let observer;
   try {
     const fixture = await hostFixture(root);
     const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
@@ -903,14 +1129,127 @@ test("Host health stops reporting Ready when a required chunk of the approved Ba
     assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
     assert.equal((await orchestrator.health()).state, "host_ready");
 
-    // Disposable fixture only: remove one required chunk after Ready.
     const { chunkStore, requiredChunks } = orchestrator.healthContext;
-    await rm(chunkStore.pathForHash(requiredChunks[0].hash));
-    const degraded = await orchestrator.health();
-    assert.equal(degraded.state, "needs_action");
-    assert.equal(degraded.failure.rawCode, "baseline_unavailable");
+    const managedRoot = path.join(fixture.projectRoot, "TeamForgeProjects");
+    const engine = new ProjectPeerEngine({ managedRoot });
+    const publication = await engine.loadPublication({ projectId: fixture.projectId, requireApproved: true });
+    const backupStore = new ChunkStore(path.join(root, "backup-chunks"));
+    for (const { hash, size } of requiredChunks) await backupStore.put(await chunkStore.read(hash, size), hash);
+    const connection = {
+      serverAddress: `http://127.0.0.1:${fixture.serverPort}`, projectId: fixture.projectId,
+      sessionId: fixture.sessionId, authenticationToken: String(process.env.TEAMFORGE_AUTH_TOKEN ?? ""),
+    };
+    backup = await engine.startSeed({ publication: { ...publication, store: backupStore },
+      coordinatorOptions: { ...connection, userId: "backup", userName: "Backup" } });
+    observer = new CoordinatorClient({ ...connection, userId: "observer", userName: "Observer" });
+    const initial = await observer.connect();
+    const ownedPeer = initial.peers.find((peer) => peer.endpoint === orchestrator.seedHandle.identity.endpoint);
+    assert.equal(ownedPeer.completeBaseline, true);
+    assert.equal(initial.peers.find((peer) => peer.endpoint === backup.endpoint).completeBaseline, true);
+    const { hash, size } = requiredChunks.find((chunk) => chunk.size > 0);
+    const original = await chunkStore.read(hash, size);
+    const corrupted = Buffer.from(original);
+    corrupted[0] ^= 1;
+    const chunkPath = chunkStore.pathForHash(hash);
+    const observeUpdate = async (change) => {
+      const [events] = await Promise.all([
+        once(observer, "project_peer_updated", { signal: AbortSignal.timeout(8_000) }),
+        change(),
+      ]);
+      return events[0].peer;
+    };
+
+    for (const damage of [() => writeFile(chunkPath, corrupted), () => rm(chunkPath)]) {
+      const partial = await observeUpdate(damage);
+      assert.equal(partial.endpoint, ownedPeer.endpoint);
+      assert.equal(partial.connectionId, ownedPeer.connectionId);
+      assert.equal(partial.ownerProofVerified, ownedPeer.ownerProofVerified);
+      assert.equal(partial.manifestHash, ownedPeer.manifestHash);
+      assert.equal(partial.completeBaseline, false);
+      assert.equal(partial.availableChunkCount, requiredChunks.length - 1);
+      const degraded = await orchestrator.health();
+      assert.equal(degraded.state, "needs_action");
+      assert.equal(degraded.failure.rawCode, "baseline_unavailable");
+
+      // Repair with the original signed content, independent of the Unity source.
+      const restored = await observeUpdate(() => chunkStore.put(original, hash));
+      assert.equal(restored.connectionId, ownedPeer.connectionId);
+      assert.equal(restored.availableChunkCount, requiredChunks.length);
+      assert.equal(restored.completeBaseline, true);
+      assert.equal((await orchestrator.health()).state, "host_ready");
+    }
+    observer.close();
+    const final = await observer.connect();
+    assert.equal(final.baseline.descriptorHash, initial.baseline.descriptorHash);
+    assert.equal(final.peers.find((peer) => peer.endpoint === backup.endpoint).completeBaseline, true);
   } finally {
+    observer?.close();
+    await backup?.stop();
     await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
+test("a Host budget refusal retires an older approval before a corrected publication", async () => {
+  const root = await temporaryRoot("teamforge-meta-host-");
+  const originalLstat = fs.lstat, originalOpen = fs.open;
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const prior = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(prior.state, "awaiting_publish_confirmation");
+    const big = path.join(f.projectRoot, "Assets", "큰 파일.bin");
+    await writeFile(big, "normal content");
+    let opens = 0, vstat = 0;
+    // Model a large source using metadata only, to keep this fixture small.
+    fs.lstat = async (candidate, ...args) => {
+      const info = await originalLstat(candidate, ...args);
+      if (candidate === big && typeof info.size === "bigint") {
+        info.size = 64n * 1024n * 1024n * 1024n;
+        vstat++;
+      }
+      return info;
+    };
+    fs.open = async (candidate, ...args) => {
+      if (candidate === big) {
+        opens++;
+        throw new Error("Host should not open content that cannot fit in a Manifest.");
+      }
+      return originalOpen(candidate, ...args);
+    };
+    syncBuiltinESMExports();
+    const refusal = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(refusal.failure?.rawCode, "metadata_too_large", JSON.stringify(refusal));
+    assert.ok(vstat >= 1, "the budget saw the modeled source size");
+    assert.equal(opens, 0);
+    const stale = await runner.commitHost({ planId: prior.planId,
+      reviewFingerprint: prior.reviewFingerprint, confirmation: "PUBLISH", preferredSeedPort: 0 });
+    assert.equal(stale.failure?.rawCode, "publish_cancelled");
+    assert.equal(runner.plans.size, 0);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+    const corrected = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(corrected.state, "awaiting_publish_confirmation", JSON.stringify(corrected));
+    assert.match(corrected.reviewFingerprint, /^[0-9a-f]{64}$/u);
+    assert.equal(runner.plans.size, 1);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    const descriptor = JSON.parse(await readFile(path.join(f.projectRoot, "ProjectSettings", "TeamForgeProject.json"), "utf8"));
+    assert.equal(descriptor.baselineRevision, 0);
+    assert.notEqual(corrected.planId, prior.planId);
+    const ready = await runner.commitHost({ planId: corrected.planId,
+      reviewFingerprint: corrected.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready));
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(f.projectRoot, "TeamForgeProjects") });
+    assert.equal((await engine.publishedBaseline(f.projectUuid)).baselineRevision, 1);
+  } finally {
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+    await runner.stop();
     await cleanup(root);
   }
 });

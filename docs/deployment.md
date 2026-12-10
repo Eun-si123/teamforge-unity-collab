@@ -13,14 +13,19 @@ It is a how-to guide, not a release-readiness declaration.
 
 ## Normal packaged Windows deployment
 
-1. Obtain the exact intended TeamForge packaged artifact from the trusted distribution source.
-2. Verify the artifact identity/hash published for those exact bytes.
-3. Extract the complete artifact as one set; do not overlay individual files from another candidate.
-4. Keep the extraction/destination path within the currently supported Windows path policy.
-5. Start the Host through the packaged Unity workflow.
-6. Start a fresh Guest through the packaged Windows Guest Launcher.
-7. Share the signed Collaboration Invite and the access code through the intended separate channels.
-8. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
+1. Follow the exact Release link in the [current build archive](../builds/README.md#current-published-candidate), or select the intended older candidate explicitly for a documented test. Under **Assets**, download the named Windows x64 package and compare its filename with the release record. GitHub's automatic **Source code (zip)** and **Source code (tar.gz)** downloads are not packaged Windows builds. A published pre-release is not a stable release.
+2. Before extracting or running anything, compute the ZIP's SHA-256 in Windows PowerShell. Replace the example path with the downloaded ZIP's actual path:
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\Users\YourName\Downloads\candidate-win-x64.zip'
+   ```
+
+   Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.
+3. Extract the complete ZIP into a new, short local folder you can write to. Leave the old installation separate; do not extract over it or copy individual files between candidates.
+4. Start the Host through the packaged Unity workflow.
+5. For the current Windows test candidate, open `launcher\win-x64\TeamForge.Launcher.exe` from the extracted package root to start a fresh Guest. Keep the executable and its adjacent `Runtime` directory in the extracted package; do not copy the executable out on its own. For an older candidate with a different layout, consult its release notes.
+6. Share the signed Collaboration Invite and the access code through the intended separate channels.
+7. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
 
 Generated packaged Launcher/Runtime output is a release artifact and is intentionally absent from a normal public source checkout.
 
@@ -106,6 +111,12 @@ Do not hand-copy individual generated binaries, manifests or Runtime pins betwee
 
 If the update changes Project/Publisher identity or a trust-boundary contract, require the explicit review path rather than silently preserving an incompatible binding.
 
+### Changing the Unity Editor version
+
+Changing the Editor is separate from updating TeamForge. In current source, an already-shared Project remains bound to the exact Editor version recorded in its verified descriptor. Opening the Host source in a different Editor patch can change `ProjectSettings/ProjectVersion.txt`; TeamForge then refuses to prepare a new publication while that version differs from the descriptor. It does not migrate the existing share. The descriptor repair command restores approved metadata for the same version; it is not an Editor migration tool.
+
+Before changing Editors, stop collaboration cleanly and keep a complete private backup of the original Project and any local recovery records. Keep the existing shared Project on its original Editor. To evaluate a different Editor, create a fresh disposable Unity Project in that Editor and validate it as a new share with its own trust review. Do not copy the existing Project identity or its recovery records into the test Project. Do not edit the version marker or signed metadata to make an in-place upgrade pass. This procedure does not carry pending edits or trust into a new Project, and is not evidence for any particular packaged candidate.
+
 ## Rollback
 
 Rollback only to a **complete previously verified artifact set**.
@@ -125,6 +136,12 @@ Immutable Active Project revisions should remain preferable to destructive in-pl
 - A process/network interruption should fail visibly and resume/recover only through a validated state transition.
 - Server restart currently does not imply durable old-session authority recovery; see [STATUS.md](STATUS.md) for the current persistence boundary.
 - Exact physical field evidence applies only to the artifact/source and scenario actually tested.
+
+### Before clearing Unity's Library
+
+Do not clear `Library` while there are unconfirmed edits you may still need to recover. TeamForge currently keeps local recovery records for unconfirmed Transform, Hierarchy and Collider edits under `Library/TeamForge`. Unity can regenerate its cache, but that does not recreate those records.
+
+If a cache rebuild is necessary, close Unity first and keep a private backup of the original workspace, including the actual `Library/TeamForge` recovery folder. Its location is relative to Unity's working directory, which can differ from the Project folder. If you cannot find it where you expect, do not treat the backup as complete or clear the cache. Keep it separate from shared Assets and do not apply it to a different Project or Session. This backup is not a supported migration or a substitute for Server persistence of confirmed edits. For the open storage and migration work, see [#656](https://github.com/Eun-si123/teamforge-unity-collab/issues/656).
 
 ## Release evidence boundary
 

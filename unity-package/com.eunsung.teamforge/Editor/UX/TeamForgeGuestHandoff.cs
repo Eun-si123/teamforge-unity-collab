@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -280,6 +279,13 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            return TryParseConsumedHandoff(bytes, out data, out error);
+        }
+
+        internal static bool TryParseConsumedHandoff(
+            byte[] bytes, out TeamForgeGuestHandoffData data, out string error)
+        {
+            data = null;
             string json;
             try
             {
@@ -291,7 +297,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (!HasExactJsonFields(json, HandoffFields))
+            if (!TeamForgeJsonFieldSet.HasExactFields(json, HandoffFields))
             {
                 error = "Launcher handoff fields are missing or unsupported.";
                 return false;
@@ -308,7 +314,8 @@ namespace EunSung.TeamForge
 
             error = string.Empty;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (data == null || data.schemaVersion != SchemaVersion || data.baselineRevision <= 0 ||
+            if (data == null || data.schemaVersion != SchemaVersion ||
+                !TeamForgeProjectValidation.TryValidateRevision(data.baselineRevision, false, out _) ||
                 !TeamForgeProjectValidation.TryValidateCanonicalProjectUuid(data.projectUuid, out error) ||
                 !IsLowerHex(data.manifestHash, 64) || !IsLowerHex(data.descriptorHash, 64) ||
                 !IsLowerHex(data.ownerKeyId, 64) || !IsLowerHex(data.publisherKeyId, 64) ||
@@ -499,22 +506,6 @@ namespace EunSung.TeamForge
             }
             error = string.Empty;
             return true;
-        }
-
-        private static bool HasExactJsonFields(string json, IEnumerable<string> expectedFields)
-        {
-            var expected = new HashSet<string>(expectedFields, StringComparer.Ordinal);
-            var found = new HashSet<string>(StringComparer.Ordinal);
-            var matches = Regex.Matches(json ?? string.Empty, "\"(?<key>(?:\\\\.|[^\"\\\\])*)\"\\s*:");
-            foreach (Match match in matches)
-            {
-                var key = match.Groups["key"].Value;
-                if (!expected.Contains(key) || !found.Add(key))
-                {
-                    return false;
-                }
-            }
-            return found.SetEquals(expected);
         }
 
         private static bool IsLowerHex(string value, int length)

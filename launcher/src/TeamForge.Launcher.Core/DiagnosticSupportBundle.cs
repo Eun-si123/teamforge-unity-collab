@@ -3,7 +3,6 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace TeamForge.Launcher.Core;
 
@@ -15,6 +14,23 @@ public static class DiagnosticSupportBundle
 
     private const int MaximumTextFieldCharacters = 4096;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    public static (string StatusText, string DiagnosticCode) PresentSaveFailure(Exception exception)
+    {
+        // Native exception text can contain the destination chosen in the dialog.
+        // Surface only fixed, actionable text and allowlisted diagnostic codes.
+        if (exception is IOException { HResult: unchecked((int)0x80070050) or unchecked((int)0x800700B7) })
+        {
+            return ("The destination already exists. Choose a new file name and save again.",
+                "diagnostics_bundle_destination_exists");
+        }
+        if (exception is UnauthorizedAccessException)
+        {
+            return ("TeamForge could not write to that destination. Choose a writable folder and save again.",
+                "diagnostics_bundle_destination_not_writable");
+        }
+        return ("The support bundle could not be saved safely.", "diagnostics_bundle_save_failed");
+    }
 
     public static DiagnosticSupportBundleResult Create(
         string outputPath,
@@ -41,11 +57,7 @@ public static class DiagnosticSupportBundle
         Directory.CreateDirectory(parent);
 
         var createdAt = DateTimeOffset.UtcNow;
-        var redactionValues = secrets
-            .Concat(new[] { state.ActivePath, state.ManagedRoot, state.StagingPath, state.Endpoint })
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
+        var redactionValues = DiagnosticHistory.ShareRedactionValues(state, secrets);
 
         var manifest = new
         {
@@ -82,7 +94,7 @@ public static class DiagnosticSupportBundle
             productVersion = SafeText(state.ProductVersion, redactionValues),
             launcherVersion = SafeText(state.LauncherVersion, redactionValues),
             packagedRuntimeVersion = SafeText(state.PackagedRuntimeVersion, redactionValues),
-            runtimeManifestIdentity = SafeIdentity(state.RuntimeManifestIdentity),
+            runtimeManifestIdentity = SafeIdentity(SafeText(state.RuntimeManifestIdentity, redactionValues)),
             unityVersion = SafeText(state.UnityVersion, redactionValues),
             operation = SafeText(state.Operation, redactionValues),
             stableErrorCode = SafeText(state.StableErrorCode, redactionValues),
@@ -167,6 +179,13 @@ public static class DiagnosticSupportBundle
             return "dns-name";
         }
 
+        // A dual-stack endpoint can spell an IPv4 LAN or loopback host
+        // as an IPv4-mapped IPv6 literal. Its diagnostic class is unchanged.
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
         if (IPAddress.IsLoopback(address))
         {
             return "loopback";
@@ -245,35 +264,15 @@ public static class DiagnosticSupportBundle
 
     private static int SafeLength(string? value) => string.IsNullOrEmpty(value) ? 0 : Math.Min(value.Length, 32_767);
 
-    private static string SafeText(string? value, string?[] redactionValues)
-    {
-        var result = (value ?? string.Empty).Replace('\0', ' ');
-        foreach (var sensitiveValue in redactionValues)
-        {
-            if (!string.IsNullOrEmpty(sensitiveValue))
-            {
-                result = result.Replace(sensitiveValue, "[redacted]", StringComparison.Ordinal);
-            }
-        }
-
-        // Authentication schemes beyond Bearer (Basic, Digest, custom) can also carry secrets.
-        // Remove the full header value, including comma/space-separated parameters.
-        result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        // HTTP Cookie/Set-Cookie headers can carry session credentials, including folded values.
-        result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");
-        result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");
-        result = Regex.Replace(result, @"(?i)\b(?:https?|wss?)://[^\s]+", "[url]");
-        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])(?:[A-Z]:\\|\\\\)[^\r\n]+", "[path]");
-        result = Regex.Replace(result, @"(?i)(?<![A-Z0-9])/(?:home|Users)/[^\r\n]+", "[path]");
-        result = Regex.Replace(result, @"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]");
-        result = Regex.Replace(result, @"(?i)(?<![A-F0-9:])(?:[A-F0-9]{0,4}::[A-F0-9:]*|(?:[A-F0-9]{1,4}:){3,7}[A-F0-9]{0,4})(?![A-F0-9:])", "[ip]");
-        result = Regex.Replace(result, @"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]");
-        return Bound(result, MaximumTextFieldCharacters);
-    }
+    private static string SafeText(string? value, string?[] redactionValues) =>
+        DiagnosticHistory.RedactForShare(value, redactionValues, MaximumTextFieldCharacters);
 
     private static string Bound(string value, int maximumCharacters)
     {
-        return value.Length <= maximumCharacters ? value : value[..maximumCharacters] + "…";
+        if (value.Length <= maximumCharacters) return value;
+        var end = maximumCharacters;
+        if (end > 0 && char.IsSurrogatePair(value[end - 1], value[end])) end--;
+        return value[..end] + "…";
     }
 
     private static void WriteJson(ZipArchive archive, string name, object value)

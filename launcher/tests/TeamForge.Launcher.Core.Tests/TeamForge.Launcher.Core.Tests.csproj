@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\TeamForge.Launcher.Core\TeamForge.Launcher.Core.csproj" />
+    <None Include="../../../unity-package/com.eunsung.teamforge/Tests/Fixtures/teamforge-compatibility-v1.json"
+          Link="teamforge-compatibility-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -51,6 +51,36 @@ test("malformed / accessory metadata never elevates task readiness", () => {
   const issue = makeIssue(9, '<!-- teamforge-task-v1 {"priority":"p0","readiness":"invalid","area":"unity"} -->');
   assert.equal(planQueue([issue])[0].selection, "NOT_AUTO_SELECTABLE");
 });
+test("truncated task marker cannot be overridden by ready labels", () => {
+  const labels = ["priority:p1", "agent:agent-ready"];
+  for (const body of [
+    '<!-- teamforge-task-v1 {"priority":"p1"',
+    '<!-- teamforge-task-v1 broken -->',
+    '<!-- teamforge-task-v1\n{"priority":"p1","readiness":"agent-ready"} -->',
+    marker() + '\n<!-- teamforge-task-v1 truncated',
+  ]) {
+    const row = planQueue([makeIssue(9, body, labels)])[0];
+    assert.equal(row.selection, "NOT_AUTO_SELECTABLE");
+    assert.equal(row.metadataConflict, true);
+  }
+});
+
+test("truncated claim or release cannot appear to be an idle task", () => {
+  const issue = makeIssue(44, marker());
+  for (const body of [
+    '<!-- teamforge-agent-claim-v1 {"agent":"runner-1"',
+    '<!-- teamforge-agent-claim-v1 broken -->',
+    '<!-- teamforge-agent-release-v1\n{"agent":"runner-1"} -->',
+    claim("claim").body + '\n<!-- teamforge-agent-release-v1 truncated',
+  ]) {
+    const comments = [{ id: 1, created_at: time, body }];
+    const result = checkIssue(issue, [], comments, time);
+    assert.equal(result.result, "NOT_READY_OR_UNCERTAIN");
+    assert.ok(result.rejectedEvents > 0);
+    assert.equal(summarizeAudit([issue], [], { "44": comments }, time).counts.noClaimObserved, 0);
+  }
+});
+
 test("legacy resume entry points carry explicit archival warning", () => {
   for (const path of ["CURRENT_STATE.md", "NEXT_SESSION.md", "CHANGED_FILES.md", "PROJECT_CONTEXT.md", "TEST_EVIDENCE.md"]) {
     const text = readFileSync(new URL("../docs/work-state/" + path, import.meta.url), "utf8");
@@ -226,4 +256,75 @@ test("simultaneous independent same-branch claims remain visible as a collision"
   const state = evaluateClaims([second, first], "2026-10-20T11:00:00Z");
   assert.deepEqual(state.activeClaims.map(x => x.agent), ["agent-one", "agent-two"]);
   assert.equal(state.exclusiveOwnershipGuaranteed, false);
+});
+test("same-second release follows comment ID, not input order or another claimant", () => {
+  const at = "2026-10-20T10:00:00Z", until = "2026-10-20T12:00:00Z";
+  const first = claimBy(101, "agent-one", at, until);
+  const release = claimBy(102, "agent-one", at, until, "release");
+  const other = claimBy(103, "agent-two", at, until);
+  const reclaim = claimBy(104, "agent-one", at, until);
+  assert.deepEqual(evaluateClaims([release, first, other], time).activeClaims.map(x=>x.agent), ["agent-two"]);
+  assert.deepEqual(evaluateClaims([reclaim, other, release, first], time).activeClaims.map(x=>x.agent).sort(), ["agent-one","agent-two"]);
+  assert.equal(evaluateClaims([{...release,id:100},first],time).activeClaims.length,1);
+  assert.throws(()=>evaluateClaims([first,{...release,id:first.id}],time), /invalid claim comments/i);
+  assert.throws(()=>evaluateClaims([first,{...other,id:0}],time), /invalid claim comments/i);
+  // Multiple markers in one comment do not establish a later comment order.
+  assert.equal(evaluateClaims([{...first,body:first.body+"\n"+release.body}],time).activeClaims.length,1);
+});
+
+test("focused workqueue check reads only its issue, all pull pages and its comments", async t => {
+  const calls = [];
+  const respond = (status, payload) => ({ ok: status === 200, status, json: async () => payload });
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    const endpoint = url.pathname.replace("/repos/example/repo/", "");
+    calls.push(endpoint + url.search);
+    if (endpoint === "pulls") {
+      if (url.searchParams.get("page") === "1") return respond(200, Array.from({ length: 100 },
+        (_, i) => ({ number: i + 100, state: "open", title: "Unrelated", body: "" })));
+      return respond(200, [{ number: 242, state: "open", title: "Fixes #42", body: "" }]);
+    }
+    if (endpoint === "issues/42") return respond(200, makeIssue(42, marker()));
+    if (endpoint === "issues/42/comments") return respond(200, []);
+    return respond(503, null); // An unrelated issue-list outage cannot block this read.
+  });
+  const result = await runCli(["check", "--repo", "example/repo", "--issue", "42"]);
+  assert.equal(result.check.result, "CONFLICT_OR_OWNED");
+  assert.deepEqual(result.check.activePRs.map(pr => pr.number), [242]);
+  assert.deepEqual(calls, [
+    "pulls?state=open&per_page=100&page=1",
+    "pulls?state=open&per_page=100&page=2",
+    "issues/42",
+    "issues/42/comments?per_page=100&page=1",
+  ]);
+  calls.length = 0;
+  await assert.rejects(runCli(["check", "--repo", "example/repo", "--issue", "0"]), /positive integer/);
+  assert.deepEqual(calls, []);
+});
+
+test("focused check keeps malformed claims or Issue metadata uncertain despite an open PR match", () => {
+  const openPull = { number: 242, state: "open", title: "Fixes #42", body: "" };
+  const malformed = { id: 99, created_at: time, body: "<!-- teamforge-agent-claim-v1 {broken}" };
+  const row = checkIssue(makeIssue(42, marker()), [openPull], [malformed], time);
+  assert.equal(row.result, "NOT_READY_OR_UNCERTAIN");
+  assert.deepEqual(row.activePRs.map(item => item.number), [242]);
+  assert.equal(row.exclusiveOwnershipGuaranteed, false);
+  const brokenIssue = checkIssue(makeIssue(42, "<!-- teamforge-task-v1 {bad} -->"), [openPull], [], time);
+  assert.equal(brokenIssue.metadataConflict, true);
+  assert.equal(brokenIssue.result, "NOT_READY_OR_UNCERTAIN");
+  assert.deepEqual(brokenIssue.activePRs.map(item => item.number), [242]);
+});
+
+test("focused workqueue check refuses incomplete pull or claim pages", async t => {
+  let incomplete = "pulls";
+  t.mock.method(globalThis, "fetch", async input => {
+    const endpoint = new URL(input).pathname.replace("/repos/example/repo/", "");
+    assert.notEqual(endpoint, "issues", "focused check never requests the unrelated issue list");
+    if (endpoint === incomplete) return { ok: false, status: 503 };
+    return { ok: true, json: async () => endpoint === "issues/42" ? makeIssue(42, marker()) : [] };
+  });
+  const args = ["check", "--repo", "example/repo", "--issue", "42"];
+  await assert.rejects(runCli(args), /No claim can be inferred/);
+  incomplete = "issues/42/comments";
+  await assert.rejects(runCli(args), /No claim can be inferred/);
 });

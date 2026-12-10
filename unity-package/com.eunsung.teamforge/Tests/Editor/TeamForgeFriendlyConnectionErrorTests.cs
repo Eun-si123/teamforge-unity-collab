@@ -1,0 +1,54 @@
+using NUnit.Framework;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed class TeamForgeFriendlyConnectionErrorTests
+    {
+        [TestCase("401")]
+        [TestCase("Unauthorized.")]
+        [TestCase("401 Unauthorized")]
+        [TestCase("HTTP/1.1 401")]
+        [TestCase("[HTTP 401]")]
+        [TestCase("The server returned status code '401' when status code '101' was expected.")]
+        [TestCase("The remote server returned an error: (401) Unauthorized.")]
+        public void RecognizesActualUnauthorizedStatus(string error)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.StartWith("Authentication failed."));
+        }
+
+        [TestCase("Cannot reach Coordinator on port 6401.")]
+        [TestCase("Cannot reach Coordinator on port 401.")]
+        [TestCase("Could not open Assets/unauthorized.unity.")]
+        [TestCase("Could not open Assets/401 Unauthorized.unity.")]
+        public void DoesNotTurnUnrelatedDetailsIntoAuthenticationFailures(string error)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
+        }
+
+        [TestCase("session_superseded")]
+        [TestCase("Remote close: 4001 session_superseded")]
+        [TestCase("Server error session_superseded: A newer connection replaced this editor presence.")]
+        public void SupersededSessionExplainsHowToReconnectWithoutReplacingAnotherEditor(string error)
+        {
+            var guidance = TeamForgeQuickStartUtility.FriendlyConnectionError(error);
+            Assert.That(guidance, Does.Contain("same TeamForge User ID"));
+            Assert.That(guidance, Does.Contain("Disconnect the other TeamForge connection, then reconnect here"));
+        }
+
+        [TestCase("Could not open Assets/session_superseded.unity.")]
+        [TestCase("Remote close: 4001 other_reason")]
+        [TestCase("Remote close: 1000 session_superseded")]
+        [TestCase("Server error unrelated_session_superseded: Project data not available.")]
+        public void DoesNotTurnUnrelatedDetailsIntoSupersededSessions(string error)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
+        }
+
+        [Test]
+        public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
+        {
+            var error = "Saved baseline object GlobalObjectId_V1-2-a401bc-0-0 is missing locally";
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain("same saved Scene baseline"));
+        }
+    }
+}

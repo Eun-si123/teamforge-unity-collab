@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { userInfo } from "node:os";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
@@ -9,9 +7,10 @@ import { ProjectPeerEngine, CoordinatorClient } from "./project-peer.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { inspectWp6ActiveSceneProvenance } from "./wp6-active-scene-provenance.mjs";
-import { PRODUCT_VERSION } from "./constants.mjs";
+import { DOWNLOAD_STATES, PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
+import { peerIdentity } from "./peer-client-identity.mjs";
 import { integerOption } from "./cli-numeric.mjs";
 import {
   LEGACY_CONNECTION_DEFAULTS,
@@ -54,26 +53,34 @@ function sendLifecycle(type, payload = {}) {
 function parseArguments(argv) {
   const positional = [];
   const options = {};
+  let valuedVerbose = false;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    if (argument === "--") {
+      for (const remaining of argv.slice(index + 1)) positional.push(remaining);
+      break;
+    }
     if (!argument.startsWith("--")) {
       positional.push(argument);
       continue;
     }
     const equals = argument.indexOf("=");
     if (equals >= 0) {
-      options[argument.slice(2, equals)] = argument.slice(equals + 1);
+      const name = argument.slice(2, equals);
+      if (name === "verbose") valuedVerbose = true;
+      options[name] = argument.slice(equals + 1);
       continue;
     }
     const name = argument.slice(2);
     if (argv[index + 1] !== undefined && !argv[index + 1].startsWith("--")) {
+      if (name === "verbose") valuedVerbose = true;
       options[name] = argv[index + 1];
       index += 1;
     } else {
       options[name] = true;
     }
   }
-  return { positional, options };
+  return { positional, options, valuedVerbose };
 }
 
 function endgameModeOption(options) {
@@ -119,29 +126,6 @@ function required(options, name) {
 function defaultManagedRoot(options, launch = null) {
   return launch?.managedRoot ??
     path.resolve(options["managed-root"] || process.env.TEAMFORGE_MANAGED_ROOT || "TeamForgeProjects");
-}
-
-async function peerIdentity(managedRoot) {
-  const identityPath = path.join(managedRoot, "peer-client.json");
-  try {
-    const existing = JSON.parse(await readFile(identityPath, "utf8"));
-    if (typeof existing.userId === "string" && existing.userId.length > 0 &&
-        typeof existing.userName === "string" && existing.userName.length > 0) {
-      return existing;
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
-  }
-  let localName = "Unity User";
-  try {
-    localName = userInfo().username || localName;
-  } catch {}
-  const created = { schemaVersion: 1, userId: randomUUID().replaceAll("-", ""), userName: localName };
-  await mkdir(managedRoot, { recursive: true });
-  await writeFile(identityPath, `${JSON.stringify(created, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-  return created;
 }
 
 function coordinatorOptions(
@@ -322,7 +306,7 @@ Commands:
   seed --project-id NAME --session NAME [--server URL]
   repair-source-descriptor --launch-settings FILE
   sync --invite FILE [--approve-publisher FINGERPRINT]
-  status --project-id NAME [--verbose]
+  status --project-id NAME [--project-uuid UUID] [--verbose]
   wp6-scene-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
   invite create --project-id NAME --session NAME --server URL --output FILE
   invite import --file FILE
@@ -348,11 +332,22 @@ Key rotation and ownership transfer are unsupported and fail closed in v0.5.1.
 }
 
 async function main() {
-  const { positional, options } = parseArguments(process.argv.slice(2));
+  const { positional, options, valuedVerbose } = parseArguments(process.argv.slice(2));
   const command = positional[0];
-  if (!command || command === "help" || options.help) {
+  if (!command || command === "help" || command === "-h" || options.help) {
     help();
     return;
+  }
+  // Only nested command families take a second positional word. Refuse
+  // trailing words before even loading settings or constructing the engine.
+  const positionalLimit = command === "owner-key" || command === "invite" ? 2 :
+    ["init-owner", "status", "wp6-scene-source", "repair-source-descriptor", "publish", "seed", "sync"]
+      .includes(command) ? 1 : Infinity;
+  if (positional.length > positionalLimit) {
+    fail("invalid_cli_argument", "Unexpected positional argument. Use --help for supported command syntax.");
+  }
+  if (command === "status" && valuedVerbose) {
+    fail("invalid_cli_option", "--verbose does not take a value.");
   }
   let launch = null;
   if (options["launch-settings"] !== undefined) {
@@ -409,6 +404,7 @@ async function main() {
   if (command === "status") {
     print(await engine.status({
       projectId: required(options, "project-id"),
+      projectUuid: options["project-uuid"],
       verbose: options.verbose === true,
     }));
     return;
@@ -429,11 +425,11 @@ async function main() {
     return;
   }
 
-  const identity = await peerIdentity(managedRoot);
   if (command === "repair-source-descriptor") {
     if (!launch) {
       fail("missing_cli_option", "repair-source-descriptor requires --launch-settings FILE.");
     }
+    const identity = await peerIdentity(managedRoot);
     const settings = launch.settings;
     const source = await engine.resolveSourceProject({
       projectRoot: launch.sourceProjectRoot,
@@ -460,6 +456,7 @@ async function main() {
         projectId: settings.projectId,
         source,
         coordinatorBaseline: snapshot.baseline,
+        readCoordinatorBaseline: () => coordinator.snapshot?.baseline,
       });
       print({ repaired: repaired.repaired, projectId: repaired.projectId, destination: repaired.destination });
     } finally {
@@ -468,6 +465,7 @@ async function main() {
     return;
   }
   if (command === "publish") {
+    const maxBytesPerSecond = transferRateOption(options);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
     const serverAddress = options.server || launch?.settings.serverAddress ||
@@ -475,6 +473,9 @@ async function main() {
     const realtimePath = options["realtime-path"] || launch?.settings.realtimePath ||
       LEGACY_CONNECTION_DEFAULTS.realtimePath;
     const projectRoot = launch?.sourceProjectRoot ?? required(options, "project-root");
+    const chunkSize = integerOption(options, "chunk-size", undefined, 65_536, 4_194_304);
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
+    const identity = await peerIdentity(managedRoot);
     const expectedProjectUuid = launch?.settings.projectUuid;
     const projectDescriptorPath = launch?.projectDescriptorPath;
     const source = await engine.resolveSourceProject({
@@ -490,18 +491,22 @@ async function main() {
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
       ),
     );
-    const snapshot = await discovery.connect();
-    if (snapshot.projectUuid && snapshot.projectUuid !== source.project.projectUuid) {
+    let snapshot;
+    let publishBase;
+    try {
+      snapshot = await discovery.connect();
+      if (snapshot.projectUuid && snapshot.projectUuid !== source.project.projectUuid) {
+        fail("project_uuid_conflict", "Coordinator Project UUID conflicts with the local Owner project.");
+      }
+      publishBase = await engine.validatePublishBase({
+        projectId,
+        source,
+        coordinatorBaseline: snapshot.baseline,
+      });
+    } finally {
       discovery.close();
-      fail("project_uuid_conflict", "Coordinator Project UUID conflicts with the local Owner project.");
     }
-    const publishBase = await engine.validatePublishBase({
-      projectId,
-      source,
-      coordinatorBaseline: snapshot.baseline,
-    });
     const baselineRevision = snapshot.baseline ? snapshot.baseline.baselineRevision + 1 : 1;
-    discovery.close();
     const ownerEnvironment = launch?.settings.ownerKeyEnvironmentVariable;
     const ownerKeyPath = options["owner-key"] ||
       (ownerEnvironment ? process.env[ownerEnvironment] : undefined);
@@ -515,9 +520,7 @@ async function main() {
       projectDescriptorPath,
       requireSourceDescriptor: Boolean(launch),
       expectedOwnerKeyId: snapshot.baseline?.ownerKeyId ?? "",
-      chunkSize: options["chunk-size"] === undefined
-        ? undefined
-        : integerOption(options, "chunk-size", undefined, 65_536, 4_194_304),
+      chunkSize,
     });
     const review = engine.summarizePublicationChanges(
       publication.manifest,
@@ -538,10 +541,10 @@ async function main() {
     const running = await engine.startSeed({
       publication,
       host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-      port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+      port,
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
-      maxBytesPerSecond: transferRateOption(options),
+      maxBytesPerSecond,
       sessionId,
       coordinatorOptions: coordinatorOptions(
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
@@ -569,6 +572,7 @@ async function main() {
       stopRequest = await waitForSignal(seedIdentity, () => ({
         coordinatorConnected: running.coordinatorReady,
         reconnectAttempts: running.reconnectState.attempts,
+        seedAvailability: running.seedAvailability,
       }));
     }
     await running.stop();
@@ -582,8 +586,11 @@ async function main() {
   }
 
   if (command === "seed") {
+    const maxBytesPerSecond = transferRateOption(options);
     const projectId = launch?.settings.projectId ?? required(options, "project-id");
     const sessionId = launch?.settings.sessionId ?? required(options, "session");
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
+    const identity = await peerIdentity(managedRoot);
     const serverAddress = options.server || launch?.settings.serverAddress ||
       LEGACY_CONNECTION_DEFAULTS.serverAddress;
     const realtimePath = options["realtime-path"] || launch?.settings.realtimePath ||
@@ -600,10 +607,10 @@ async function main() {
     const running = await engine.startSeed({
       publication,
       host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-      port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+      port,
       advertisedEndpoint: options.endpoint,
       advertisedHost: options["advertised-host"],
-      maxBytesPerSecond: transferRateOption(options),
+      maxBytesPerSecond,
       sessionId,
       coordinatorOptions: coordinatorOptions(
         options, identity, projectId, sessionId, serverAddress, realtimePath, authEnvironment,
@@ -630,6 +637,7 @@ async function main() {
       stopRequest = await waitForSignal(seedIdentity, () => ({
         coordinatorConnected: running.coordinatorReady,
         reconnectAttempts: running.reconnectState.attempts,
+        seedAvailability: running.seedAvailability,
       }));
     }
     await running.stop();
@@ -643,11 +651,26 @@ async function main() {
   }
 
   if (command === "sync") {
+    const maxBytesPerSecond = transferRateOption(options, { sync: true });
     const peerSelectionMode = peerSelectionOption(options);
     const chunkOrder = chunkOrderOption(options);
     const concurrencyMode = concurrencyModeOption(options);
     const endgameMode = endgameModeOption(options);
     const invitePath = required(options, "invite");
+    const port = integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535);
+    const maxConcurrency = integerOption(
+      options, "concurrency", LEGACY_TRANSFER_DEFAULTS.maxConcurrency, 1, 64,
+    );
+    const retryRounds = integerOption(
+      options, "retry-rounds", LEGACY_TRANSFER_DEFAULTS.retryRounds, 0, 10,
+    );
+    const retryBaseMilliseconds = integerOption(
+      options, "retry-base-ms", LEGACY_TRANSFER_DEFAULTS.retryBaseMilliseconds, 1, 60_000,
+    );
+    const retryMaximumMilliseconds = integerOption(
+      options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
+    );
+    const identity = await peerIdentity(managedRoot);
     const imported = await engine.importInvite({ invitePath });
     const invite = imported.invite;
     const coordinator = new CoordinatorClient(
@@ -661,6 +684,17 @@ async function main() {
       ),
     );
     const snapshot = await coordinator.connect();
+    let progressWidth = 0;
+    function writeProgress(message) {
+      if (!process.stdout.isTTY) return;
+      process.stdout.write(`\r${message.padEnd(progressWidth)}`);
+      progressWidth = message.length;
+    }
+    function finishProgress() {
+      if (progressWidth === 0) return;
+      process.stdout.write("\n");
+      progressWidth = 0;
+    }
     try {
       if (snapshot?.baseline) {
         const pathPreflight = assessWindowsUnityActivePath({
@@ -684,36 +718,37 @@ async function main() {
         coordinator,
         sessionId: invite.sessionId,
         host: options.host || LEGACY_TRANSFER_DEFAULTS.host,
-        port: integerOption(options, "port", LEGACY_TRANSFER_DEFAULTS.port, 0, 65_535),
+        port,
         advertisedEndpoint: options.endpoint,
         advertisedHost: options["advertised-host"],
-        maxConcurrency: integerOption(
-          options, "concurrency", LEGACY_TRANSFER_DEFAULTS.maxConcurrency, 1, 64,
-        ),
+        maxConcurrency,
         peerSelectionMode,
         chunkOrder,
         concurrencyMode,
         endgameMode,
-        retryRounds: integerOption(
-          options, "retry-rounds", LEGACY_TRANSFER_DEFAULTS.retryRounds, 0, 10,
-        ),
-        retryBaseMilliseconds: integerOption(
-          options, "retry-base-ms", LEGACY_TRANSFER_DEFAULTS.retryBaseMilliseconds, 1, 60_000,
-        ),
-        retryMaximumMilliseconds: integerOption(
-          options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
-        ),
-        maxBytesPerSecond: transferRateOption(options, { sync: true }),
-        trustApproval: (summary) => trustApproval(options, summary),
-        onProgress: (progress) => {
-          if (process.stdout.isTTY) {
-            process.stdout.write(
-              `\r${progress.state}: ${progress.completedChunks}/${progress.totalChunks} chunks, ` +
-              `${progress.remainingBytes} bytes remaining   `,
-            );
-          }
+        retryRounds,
+        retryBaseMilliseconds,
+        retryMaximumMilliseconds,
+        maxBytesPerSecond,
+        trustApproval: (summary) => {
+          finishProgress();
+          return trustApproval(options, summary);
         },
+        onProgress: (progress) => writeProgress(
+          `${progress.state}: ${progress.completedChunks}/${progress.totalChunks} chunks, ` +
+          `${progress.remainingBytes} bytes remaining`,
+        ),
+        onActivationProgress: process.stdout.isTTY ? ({ state, completedFiles, totalFiles }) => {
+          if (state === DOWNLOAD_STATES.Materializing) {
+            writeProgress(`Materializing: ${completedFiles}/${totalFiles} files`);
+          } else if (state === DOWNLOAD_STATES.Verifying) {
+            writeProgress("Verifying materialized project files");
+          } else if (state === DOWNLOAD_STATES.Activating) {
+            writeProgress("Activating verified project");
+          }
+        } : undefined,
         onDiagnostic: (diagnostic) => {
+          finishProgress();
           process.stderr.write(
             `[transfer] operation=${diagnostic.operation} chunk=${diagnostic.chunkHashPrefix || "-"} ` +
             `peer=${diagnostic.peerId || "-"} endpoint=${diagnostic.peerEndpoint || "-"} ` +
@@ -724,14 +759,13 @@ async function main() {
           );
         },
       });
-      if (process.stdout.isTTY) {
-        process.stdout.write("\n");
-      }
+      finishProgress();
       print({
         state: synced.activation.state,
         projectId: invite.projectId,
         activePath: synced.activation.activePath ?? "",
         stagingPath: synced.activation.stagingPath ?? "",
+        warnings: synced.activation.warnings,
         totalChunks: synced.download.totalChunks,
         transferredChunks: synced.download.transferredChunks,
         resumedChunks: synced.download.resumedChunks,
@@ -754,6 +788,7 @@ async function main() {
         process.exitCode = 3;
       }
     } finally {
+      finishProgress();
       coordinator.close();
     }
     return;

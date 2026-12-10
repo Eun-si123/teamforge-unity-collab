@@ -2,6 +2,10 @@
   "schemaVersion": 1,
   "locale": "nl",
   "exact": {
+    "Editor A · Eun": "Editor A · Eun",
+    "Editor B · Peer": "Editor B · Deelnemer",
+    "Editor A · Cube X": "Editor A · Cube · positie X",
+    "Editor B · Cube X": "Editor B · Cube · positie X",
     "Skip to content": "Ga naar inhoud",
     "/ Unity collaboration": "/ samenwerking in Unity",
     "Explore": "Ontdekken",
@@ -175,8 +179,12 @@
   },
   "patterns": [
     {
+      "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+)$",
+      "template": "Editor A ↔ Editor B · Cube · positie X {value}"
+    },
+    {
       "source": "^Editor A ↔ Editor B · Cube X (?<value>[-.0-9]+) · (?<owner>.+)$",
-      "template": "Editor A ↔ Editor B · Cube X {value} · {owner}",
+      "template": "Editor A ↔ Editor B · Cube · positie X {value} · {owner}",
       "mapGroups": {
         "owner": "mirrorOwner"
       }

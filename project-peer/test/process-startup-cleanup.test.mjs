@@ -227,6 +227,54 @@ test("failed cleanup retains ownership and the startup error for a later stopAll
   assert.equal(children[0].listenerCount("close"), 0);
 });
 
+test("stopAll reports an unconfirmed startup stop and cleans up the other owned child (#667)", { timeout: 3_000 }, async (t) => {
+  let first;
+  let ready;
+  let allowFirstStop = false;
+  const setup = fixture(t, {
+    onSpawn(child) {
+      if (!first) first = child;
+      else ready(child);
+    },
+    onStop(child, message, reply) {
+      if (child === first && !allowFirstStop) {
+        child.emit("message", {
+          channel: CHANNEL, type: "failure", instanceId: child.instanceId,
+          requestId: message.requestId,
+        });
+        return;
+      }
+      queueMicrotask(() => { reply(child, message); child.close(); });
+    },
+    onKill() { throw Object.assign(new Error("injected force-stop failure"), { code: "EPERM" }); },
+  });
+  ready = setup.ready;
+  const { manager, children } = setup;
+
+  await assert.rejects(ensure(manager), { code: "coordinator_start_timeout", details: { cleanupFailed: true } });
+  const healthy = await ensure(manager);
+  assert.equal(manager.records.size, 2);
+
+  const outcomes = await manager.stopAll({ timeoutMilliseconds: 100 });
+  assert.equal(outcomes.length, 2);
+  assert.equal(outcomes[0].state, "needs_action");
+  assert.equal(outcomes[0].stopped, false);
+  assert.equal(outcomes[0].owned, true);
+  assert.equal(outcomes[0].failure.rawCode, "lifecycle_child_failed");
+  assert.equal(outcomes[1].stopped, true);
+  assert.equal(children[0].connected, true);
+  assert.equal(children[1].connected, false);
+  assert.equal(manager.records.size, 1);
+  assert.equal(manager.records.has(healthy.handleId), false);
+
+  allowFirstStop = true;
+  const retried = await manager.stopAll({ timeoutMilliseconds: 100 });
+  assert.equal(retried.length, 1);
+  assert.equal(retried[0].stopped, true);
+  assert.equal(children[0].connected, false);
+  assert.equal(manager.records.size, 0);
+});
+
 test("timed-out close waits release listeners and keep failed cleanup retryable", { timeout: 3_000 }, async (t) => {
   let permitClose = false;
   const { manager, children } = fixture(t, {
@@ -365,4 +413,41 @@ test("a real Coordinator child with no readiness exits through authenticated sta
 
 test("a real unresponsive Coordinator child is reaped by the owned force fallback", { timeout: 15_000 }, async (t) => {
   await checkForkedStartupCleanup(t, { ignoreStop: true });
+});
+
+test("#731 authorized failed-start cleanup can escalate after a shared ordinary stop fails", { timeout: 3000 }, async (t) => {
+  const { manager, spawned } = fixture(t, { onStop() {} });
+  const startup = manager.ensureCoordinator({ port: 0, timeoutMilliseconds: 25 });
+  const failed = startup.then(() => assert.fail("unexpected ready"), error => error);
+  const child = await spawned;
+  const ordinary = manager.stopAll({ timeoutMilliseconds: 120 });
+  // The startup deadline expires while the ordinary Stop still owns its shared
+  // promise. The cleanup caller must not lose its authorized fallback.
+  const outcomes = await ordinary;
+  assert.equal(outcomes[0].stopped, false);
+  const error = await failed;
+  assert.equal(error.code, "coordinator_start_timeout");
+  assert.equal(error.details?.cleanupFailed, undefined);
+  assert.deepEqual(child.signals, ["SIGKILL"]);
+  assert.equal(child.connected, false);
+  assert.equal(manager.records.size, 0);
+  assert.deepEqual(await manager.stopAll(), []);
+});
+
+test("#731 shared successful startup Stop does not escalate", { timeout: 3000 }, async (t) => {
+  const { manager, spawned } = fixture(t, {
+    onStop(child, message, reply) {
+      setTimeout(() => { reply(child, message); child.close(); }, 70);
+    },
+  });
+  const startup = manager.ensureCoordinator({ port: 0, timeoutMilliseconds: 25 });
+  const failed = startup.then(() => assert.fail("unexpected ready"), error => error);
+  const child = await spawned;
+  const outcomes = await manager.stopAll({ timeoutMilliseconds: 120 });
+  assert.equal(outcomes[0].stopped, true);
+  const error = await failed;
+  assert.equal(error.code, "coordinator_start_timeout");
+  assert.equal(error.details?.cleanupFailed, undefined);
+  assert.deepEqual(child.signals, []);
+  assert.equal(manager.records.size, 0);
 });

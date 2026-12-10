@@ -21,6 +21,11 @@ namespace EunSung.TeamForge
         // Volatile, single-operation provenance. This is never loaded from a
         // peer, disk or an object name and cannot establish server authority.
         private static NativePrimitiveOrigin _nativePrimitiveOrigin;
+        // Ordinary Unity Cube/Sphere creations that could not be shared. The
+        // user's object stays exactly where it is; only the retry and the repeat
+        // notice are bounded by what the authority already answered.
+        private static readonly TeamForgeNativePrimitiveShareLedger _nativePrimitiveShares =
+            new TeamForgeNativePrimitiveShareLedger();
         private static string _primitiveOperationJson;
         private static int _primitiveSendAttempts;
         private static double _primitiveSentAt;
@@ -41,6 +46,17 @@ namespace EunSung.TeamForge
         {
             if (!CreateSharedPrimitive(TeamForgePrimitiveTemplateRuntime.Sphere, out var error))
                 EditorUtility.DisplayDialog("Shared Sphere", error, "OK");
+        }
+
+        // Explicit recovery for a Cube/Sphere the user created through the normal
+        // Unity menu that TeamForge preserved locally instead of sharing. It sends
+        // the same signed M3 request as a fresh native creation and never rebuilds,
+        // replaces or duplicates the local object or its Collider.
+        [MenuItem("GameObject/TeamForge/Share Selected Local Primitive")]
+        private static void ShareSelectedLocalPrimitiveMenu()
+        {
+            if (!ShareSelectedLocalPrimitive(out var error))
+                EditorUtility.DisplayDialog("Share local Cube or Sphere", error, "OK");
         }
 
         [MenuItem("GameObject/TeamForge/Delete Selected Shared Primitive")]
@@ -77,16 +93,72 @@ namespace EunSung.TeamForge
             return SendPrimitiveOperation(operation, out error);
         }
 
+        // Recovery for a normal Unity Cube/Sphere that TeamForge preserved locally.
+        // The object keeps its native identity, Mesh, material and Collider; only
+        // a signed M3 create request is sent, exactly as for a fresh creation.
+        internal static bool ShareSelectedLocalPrimitive(out string error)
+        {
+            error = string.Empty;
+            var target = Selection.activeGameObject;
+            if (target == null || Selection.gameObjects.Length != 1)
+            { error = "Select one local Cube or Sphere that TeamForge has not shared yet."; return false; }
+            if (IsUnsafePrefabContext(target))
+            { error = "Prefab instances and Prefab Mode are outside the shared Cube/Sphere scope."; return false; }
+            if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _))
+            { error = "Only an unmodified built-in Unity Cube or Sphere with its default Mesh, material and Collider can be shared."; return false; }
+            if (target.transform.parent != null)
+            { error = "Shared built-in primitives are created at the Scene root. Move the selected object to the Scene root first."; return false; }
+            if (!TryGetSceneId(target.scene, out var sceneId))
+            { error = "The selected object must be in a saved Scene."; return false; }
+            string objectId;
+            if ((TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
+                 Authoritative.Contains(sceneId, globalObjectId)) ||
+                !TryResolveLocalPrimitiveIdentity(target, out objectId) ||
+                Authoritative.Contains(sceneId, objectId))
+            { error = "The selected object is already part of the shared Scene."; return false; }
+            var state = new TeamForgeHierarchyState
+            {
+                SceneId = sceneId, ObjectId = objectId, Name = target.name,
+                ParentObjectId = string.Empty, SiblingIndex = target.transform.GetSiblingIndex(),
+                Transform = TeamForgeTransformState.Capture(target.transform),
+                CreatedRevision = 0, HierarchyRevision = Authority.SessionRevision,
+            };
+            if (!TryShareNativePrimitive(state, target, out error, retryRefusedShare: true))
+            {
+                if (string.IsNullOrEmpty(error)) error = "The selected object could not be shared right now.";
+                return false;
+            }
+            // A failed retry still preserves the refusal. Only a queued create supersedes it.
+            _nativePrimitiveShares.Forget(sceneId, objectId);
+            return true;
+        }
+
+        // Same session identity the ordinary Hierarchy capture would give this
+        // object, so the retry cannot create a second remote object for it.
+        private static bool TryResolveLocalPrimitiveIdentity(GameObject target, out string objectId)
+        {
+            if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out objectId))
+                objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
+            return TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId);
+        }
+
         // Called by the ordinary Unity Hierarchy create observer. Retain the
         // user's native GameObject and Undo history before server acceptance.
         // The M2 topology transaction adopts its exact native Collider only
         // after the authenticated M3 acknowledgement and catalog agree.
-        private static bool TryShareNativePrimitive(TeamForgeHierarchyState state, GameObject target, out string error)
+        private static bool TryShareNativePrimitive(TeamForgeHierarchyState state, GameObject target, out string error,
+            bool retryRefusedShare = false)
         {
             error = string.Empty;
             if (target == null || state == null ||
                 !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template))
                 return false;
+            // A refused share answers one exact operation. Re-sending the same
+            // object under a new operation ID on every scan would repeat that
+            // answer without the user learning anything, so the preserved object
+            // waits for an explicit retry or a new connection.
+            if (!retryRefusedShare && _nativePrimitiveShares.TryGetRefusal(state.SceneId, state.ObjectId, out var refused))
+            { error = refused; return false; }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error) ||
                 sceneId != state.SceneId || !string.IsNullOrEmpty(state.ParentObjectId) ||
                 !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -106,6 +178,19 @@ namespace EunSung.TeamForge
                 Before = state.Clone(), OperationId = operation.operationId,
             };
             return true;
+        }
+
+        // One bounded report per object and reason: the user sees why a normal
+        // Unity Cube/Sphere is not shared, and that the local object survived.
+        private static void ReportNativePrimitiveShareFailure(TeamForgeHierarchyState state, GameObject target, string reason)
+        {
+            if (state == null || target == null || !_nativePrimitiveShares.MarkNoticeIssued(state.SceneId, state.ObjectId, reason))
+                return;
+            var message = "The new local " + target.name + " was NOT shared to other Editors: " + reason +
+                " The object is preserved locally with its Mesh, Renderer and Collider. " +
+                "Use GameObject > TeamForge > Share Selected Local Primitive to retry, or reconnect.";
+            SetStatus(message);
+            TeamForgeDiagnostics.Warning(message);
         }
 
         private static bool NativeOriginUnchanged(NativePrimitiveOrigin origin)
@@ -353,6 +438,9 @@ namespace EunSung.TeamForge
 
         private static void RejectPrimitiveOperation(string reason)
         {
+            var origin = _nativePrimitiveOrigin;
+            if (origin != null)
+                _nativePrimitiveShares.Refuse(origin.SceneId, origin.ObjectId, reason);
             _nativePrimitiveOrigin = null;
             _primitiveOperationJson = null;
             SetStatus("Shared primitive change refused (" + reason + ").");
@@ -361,6 +449,7 @@ namespace EunSung.TeamForge
 
         private static void ResetPrimitiveOperations()
         {
+            _nativePrimitiveShares.Clear();
             _nativePrimitiveOrigin = null;
             _primitiveOperationJson = null;
             _appliedPrimitiveScene = null;
@@ -481,7 +570,9 @@ namespace EunSung.TeamForge
             TeamForgeColliderSyncService.BeforeSharedObjectDeleted(target);
             ClearLocalUndo(target);
             UnityEngine.Object.DestroyImmediate(target);
-            if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+            // Native deletion does not reliably dirty a previously saved Scene.
+            // The authoritative deletion must be saveable in every capability mode.
+            if (scene.IsValid() && scene.isLoaded)
                 EditorSceneManager.MarkSceneDirty(scene);
         }
     }

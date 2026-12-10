@@ -24,14 +24,16 @@ function localeMatches(locale) {
   );
 }
 
-function renderTemplate(template, groups, mapGroups, terms) {
+function renderTemplate(template, groups, mapGroups, terms, exact) {
   return String(template).replace(/\{([A-Za-z0-9_-]+)\}/g, (_match, name) => {
     let value = groups && groups[name] !== undefined ? groups[name] : '';
     const termSet = mapGroups && mapGroups[name];
     if (termSet && terms && terms[termSet] && terms[termSet][value] !== undefined) {
       value = terms[termSet][value];
     }
-    return value;
+    // Only editor captions may reuse exact UI role translations here. Object
+    // names are user data and must stay unchanged even if they match UI copy.
+    return name === 'editor' ? exact.get(value) ?? value : value;
   });
 }
 
@@ -55,13 +57,13 @@ export function buildTranslator(bundle) {
       for (const entry of patterns) {
         const match = entry.regex.exec(trimmed);
         if (!match) continue;
-        translated = renderTemplate(entry.template, match.groups || {}, entry.mapGroups, terms);
+        translated = renderTemplate(entry.template, match.groups || {}, entry.mapGroups, terms, exact);
         break;
       }
     }
 
     if (translated === undefined || translated === trimmed) return value;
-    return value.replace(trimmed, translated);
+    return value.replace(trimmed, () => translated);
   };
 
   const translateElement = (element) => {

@@ -29,6 +29,11 @@
           "description": "Platform, Unity and network requirements; limits that remain unmeasured."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Try the Windows preview",
+          "description": "Find and verify the packaged Windows x64 candidate. No source build required."
+        },
+        {
           "href": "security/",
           "label": "What should I know about trust?",
           "description": "Security boundaries and reporting a vulnerability."
@@ -127,5 +132,5 @@
       ]
     }
   ],
-  "languageShortcut": "<section lang=\"ko\"><h2 id=\"korean-guides\">한국어로 문서 찾기</h2><p><a href=\"https://eun-si123.github.io/teamforge-unity-collab/ko/status/\">지금 가능한 기능과 검증 한계</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/ko/how-it-works/\">협업이 진행되는 방식</a> · <a href=\"https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/ROADMAP.ko.md\">앞으로의 계획</a></p><p>다음 상세 문서는 영어로 제공됩니다: <a href=\"https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/compatibility.md\">호환성·네트워크 조건</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/architecture/\">구조와 신뢰 경계</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/test-lab/\">테스트 방법</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/source/\">소스 빌드</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/contributing/\">기여 안내</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/security/\">보안 정책</a></p></section>"
+  "languageShortcut": "<section lang=\"ko\"><h2 id=\"korean-guides\">한국어로 문서 찾기</h2><p><a href=\"https://eun-si123.github.io/teamforge-unity-collab/ko/status/\">지금 가능한 기능과 검증 한계</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/ko/how-it-works/\">협업이 진행되는 방식</a> · <a href=\"https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/ROADMAP.ko.md\">앞으로의 계획</a></p><p>다음 상세 문서는 영어로 제공됩니다: <a href=\"https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/compatibility.md\">호환성·네트워크 조건</a> · <a href=\"https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md\">Windows 미리보기 설치·검증</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/architecture/\">구조와 신뢰 경계</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/test-lab/\">테스트 방법</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/source/\">소스 빌드</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/contributing/\">기여 안내</a> · <a href=\"https://eun-si123.github.io/teamforge-unity-collab/security/\">보안 정책</a></p></section>"
 }

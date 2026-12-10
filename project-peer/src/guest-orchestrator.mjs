@@ -29,6 +29,10 @@ const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 const FRIENDLY_ERRORS = Object.freeze({
+  active_teamforge_package_invalid: [
+    "The received revision has damaged TeamForge package metadata.",
+    "Ask the Host to repair the TeamForge package and publish a new revision.",
+  ],
   access_code_incorrect: [
     "Access code is incorrect.",
     "Enter the access code again and retry.",
@@ -85,6 +89,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "The Project cannot be stored inside the TeamForge application folder.",
     "Choose Documents/TeamForge Projects or another normal folder.",
   ],
+  project_destination_name_too_long: [
+    "A Project path is too long for the destination filesystem.",
+    "Try a shorter Projects folder path. If a file or folder name is too long for the drive, ask the Host to shorten it in Unity and publish again.",
+  ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
     "Keep the Host online and try again; completed verified data will be reused.",
@@ -136,6 +144,10 @@ const FRIENDLY_ERRORS = Object.freeze({
   invalid_invite: [
     "Invite is invalid or damaged.",
     "Copy a new invite from the Host.",
+  ],
+  invalid_project_metadata: [
+    "This TeamForge Project's local identity record is damaged or incompatible.",
+    "Restore that Project's verified backup or select a separate Projects folder.",
   ],
   invalid_guest_state_marker: [
     "TeamForge Launcher state is damaged.",
@@ -326,9 +338,10 @@ async function writeGuestHandoff(guestStateRoot, value) {
 
 async function assertManagedRootIsNotProjectDirectory({
   destinationRoot,
-  projectUuid,
+  expectedProject,
   forbiddenRoots,
 }) {
+  const { projectUuid } = expectedProject;
   if (typeof destinationRoot !== "string" || !path.isAbsolute(destinationRoot) ||
       path.basename(path.resolve(destinationRoot)).toLowerCase() !== projectUuid.toLowerCase()) {
     return;
@@ -346,6 +359,7 @@ async function assertManagedRootIsNotProjectDirectory({
   const parentInspection = await inspectGuestDestination({
     destinationRoot: parent,
     forbiddenRoots,
+    expectedProject,
   });
   if (parentInspection.managed) {
     fail(
@@ -447,12 +461,13 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     const parsed = parseGuestInvite(invite);
     await assertManagedRootIsNotProjectDirectory({
       destinationRoot: managedRoot,
-      projectUuid: parsed.projectInvite.projectUuid,
+      expectedProject: parsed.projectInvite,
       forbiddenRoots: this.forbiddenRoots,
     });
     const destination = await inspectGuestDestination({
       destinationRoot: managedRoot,
       forbiddenRoots: this.forbiddenRoots,
+      expectedProject: parsed.projectInvite,
     });
     const existingProject = destination.projects.find((item) =>
       item.projectUuid === parsed.projectInvite.projectUuid);
@@ -546,6 +561,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       trustPending: null,
       projectUpdatePending: null,
       reviewProjectUpdate,
+      initialDiagnosticsPublished: false,
       state: "starting",
     };
     this.active = active;
@@ -567,16 +583,18 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     try {
       await assertManagedRootIsNotProjectDirectory({
         destinationRoot: managedRoot,
-        projectUuid: parsed.projectInvite.projectUuid,
+        expectedProject: parsed.projectInvite,
         forbiddenRoots: this.forbiddenRoots,
       });
       const inspectedDestination = await inspectGuestDestination({
         destinationRoot: managedRoot,
         forbiddenRoots: this.forbiddenRoots,
+        expectedProject: parsed.projectInvite,
       });
       const destination = await prepareGuestDestination({
         destinationRoot: inspectedDestination.destination,
         forbiddenRoots: this.forbiddenRoots,
+        expectedProject: parsed.projectInvite,
       });
       active.managedRoot = destination.destination;
       const state = await prepareGuestStateRoot({
@@ -610,6 +628,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         unityVersion: priorCurrent?.unityVersion ?? "",
         previousVerifiedActiveAvailable: Boolean(priorCurrent),
       });
+      active.initialDiagnosticsPublished = true;
       this.#event(active, { event: "state", state: "ImportingInvite" });
       // Event listeners run synchronously and may accept pause/cancel here.
       // Do not begin a persistent import after that interruption.
@@ -669,6 +688,19 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           await this.#awaitResume(active);
         }
       }
+    } catch (error) {
+      // The control acknowledgement is not terminal. Early cancellation
+      // must leave unpublished local metadata alone; after the initial
+      // snapshot, only the active receive's terminal result updates it.
+      if (this.active === active && active.initialDiagnosticsPublished && active.cancelled &&
+          error?.code === "guest_cancelled") {
+        this.lastDiagnosticState = Object.freeze({
+          ...this.lastDiagnosticState,
+          operation: "guest_receive",
+          transferState: "Cancelled",
+        });
+      }
+      throw error;
     } finally {
       active.coordinator?.close?.();
       if (this.active === active) this.active = null;
@@ -786,6 +818,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         sessionId: projectInvite.sessionId,
         coordinator,
         signal: active.controller.signal,
+        requireLaunchableProject: true,
         trustApproval: ensureTrust,
         reviewProjectUpdate: active.reviewProjectUpdate ? async ({ current, descriptor, manifest }) => {
           const summary = trustSummaryFromResult({ projectInvite, descriptor, manifest });
@@ -815,6 +848,10 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
             totalChunks: progress.totalChunks,
             resumedChunks: progress.resumedChunks,
           });
+        },
+        onActivationProgress: ({ state, completedFiles, totalFiles }) => {
+          if (transferSignal.aborted) return;
+          this.#event(active, { event: "progress", state, completedFiles, totalFiles });
         },
         onActivationCommitStart: () => {
           // Shared exactly with ManagedProjectStore's final pre-rename gate.
@@ -846,6 +883,9 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       if (!current || current.manifestHash !== synced.descriptor.manifestHash ||
           current.descriptorHash !== synced.descriptor.descriptorHash) {
         fail("active_metadata_mismatch", "Verified Active Project does not match the received Baseline.");
+      }
+      for (const code of synced.activation.warnings ?? []) {
+        this.#event(active, { event: "diagnostic", code, operation: "activation" });
       }
       if (synced.activation.alreadyActive && compareGuestTrustPin(trustRecord, synced.descriptor) !== "match") {
         const summary = trustSummaryFromResult({
@@ -981,11 +1021,25 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
 
   #requestProjectUpdate(active, current, descriptor, diff) {
     const challengeId = randomUUID();
-    const changes = [
+    const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
-    ].flatMap(([kind, paths]) => paths.filter((filePath) => filePath.length <= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH)
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS).map((filePath) => ({ kind, path: filePath })))
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS);
+    ].flatMap(([kind, paths]) => {
+      const eligible = [];
+      for (const filePath of paths) {
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        eligible.push(filePath);
+        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
+      }
+      return eligible.length ? [[kind, eligible]] : [];
+    });
+    // Keep at least one example of each available kind so a large import
+    // cannot crowd modified or removed paths out of the bounded preview.
+    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.length;
+    const changes = groups.flatMap(([kind, paths]) => {
+      const examples = paths.slice(0, 1 + remaining);
+      remaining -= examples.length - 1;
+      return examples.map((filePath) => ({ kind, path: filePath }));
+    });
     const promise = new Promise((resolve, reject) => {
       active.projectUpdatePending = { challengeId, resolve, reject, settled: false };
     });

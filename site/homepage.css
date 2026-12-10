@@ -1,379 +1,636 @@
-/* TeamForge / Issue 01: the builders' hero.
- * Homepage-only visual layer. Shared docs and interactive demo keep their own CSS.
- * Editorial comic-poster energy: ink, bone paper, industrial orange; no neon or glows.
- * No images/third-party code are copied from reference galleries.
+/* TeamForge homepage — "studio" visual layer (2026-12-05, revision 6).
+ *
+ * Homepage only. Shared documentation and the generated reading pages use
+ * reading-design.css, which follows the same tokens and type.
+ *
+ * Direction: the page is built from the product's own vocabulary — a Unity
+ * Editor workspace — and lit like a studio, not a document. Two graphite
+ * surfaces, one hairline system and one steel-blue accent for links, focus
+ * and selection.
+ *
+ * Revision 6 makes the recorded Unity capture the hero. The canvas
+ * illustration and the 2D/3D demo told the same two-Editor story three times
+ * in drawings; the page now shows it once, as real footage, directly under
+ * the headline. Below the fold the workflow is a joined path, project status
+ * is one contained notice, and the page closes on a dark editor panel.
+ * Palette, display type (Archivo) and the cube mark live in site-theme.css,
+ * shared with the reading pages; this file only arranges the homepage.
+ *
+ * Layout order of this file:
+ *   1. tokens            7. capabilities
+ *   2. base / nav        8. workflow steps
+ *   3. hero              9. status band + contribute
+ *   4. hero capture     10. footer
+ *   5. section rhythm   11. responsive
+ *                       12. motion
  */
+/* Match the fixed homepage canvas in no-script mode as well. */
+:root:has(> body.site-home) {color-scheme:dark;background:#232629}
+:root:has(> body.site-home)[data-theme="light"] {color-scheme:light;background:#f1f3f5}
 .site-home {
-  /* Scoped homepage tokens also keep locale-picker/demo chrome consistent
-     when the device chooses light mode for documentation pages. */
-  --bg:#0d141a;
-  --panel:#16222a;
-  --surface:#263741;
-  --text:#f1eee5;
-  --muted:#c5ceca;
-  --quiet:#afbebb;
-  --line:#4b606b;
-  --line-strong:#7c9299;
-  --accent:#ff6342;
-  --accent-soft:#ffd0ae;
-  --good:#b8d6bd;
-  --warn:#ffbd96;
-  --forge-ink:#0d141a;
-  --forge-ink-2:#16222a;
-  --forge-paper:#f2efe6;
-  --forge-paper-2:#e6e2d8;
-  --forge-ember:#ff6342;
-  --forge-ember-2:#f64e32;
-  --forge-line:#41515a;
-  --forge-caption:#c1cbc8;
-  --tfc-head:Impact,"Arial Narrow","Arial Black",system-ui,sans-serif;
-  background:var(--forge-ink);
-  color:var(--forge-paper);
+  /* Scoped tokens: the locale picker inherits the homepage surface
+     even when the device prefers light mode for documentation pages. */
+  --max:1120px;
+  --bg:#232629;
+  --bg-deep:#1b1e21;
+  --panel:#282c30;
+  --panel-2:#2e3338;
+  --panel-3:#353b41;
+  --text:#e8ebee;
+  --body:#c6ccd2;
+  --muted:#9aa2aa;
+  --quiet:#949ca4;
+  --line:#3b4146;
+  --line-2:#4b535a;
+  --accent:#9cc0e2;
+  --accent-soft:#c9ddf1;
+  --live:#8cc48f;
+  --radius:10px;
+  --radius-sm:6px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --ease-enter:cubic-bezier(.22,1,.36,1);
+  background:var(--bg);
+  color:var(--text);
   overflow-x:clip;
+  transition:background-color .25s var(--ease),color .25s var(--ease);
 }
-.site-home :is(a,button,summary):focus-visible {outline:3px solid var(--forge-ember);outline-offset:4px}
-.site-home .site-nav {background:#10181e;border-bottom:1px solid #51616a;box-shadow:none}
-.site-home .site-nav .wrap {width:min(calc(100% - 72px),1440px)}
-.site-home .nav-inner {min-height:79px;gap:20px}
-.site-home .brand {font:850 21px/1 system-ui,sans-serif;letter-spacing:-.065em;color:#faf5e9;display:inline-flex;align-items:center}
-.site-home .brand::before {
-  content:"TF";display:inline-flex;align-items:center;justify-content:center;
-  width:33px;height:33px;margin-right:12px;background:var(--forge-ember);
-  color:var(--forge-ink);font:900 14px/1 var(--tfc-head);letter-spacing:-.055em;
-  transform:skew(-9deg);
+/* The light surface follows the reading pages' theme toggle instead of
+   forcing a dark page on a reader who chose light. */
+[data-theme="light"] .site-home {
+  --bg:#f1f3f5;
+  --bg-deep:#e7ebee;
+  --panel:#fafbfc;
+  --panel-2:#eceff2;
+  --panel-3:#e1e6ea;
+  --text:#171b1f;
+  --body:#3b444d;
+  --muted:#5a646d;
+  --quiet:#59636e;
+  --line:#d5dbe0;
+  --line-2:#bfc7ce;
+  --accent:#1f5f96;
+  --accent-soft:#164a76;
+  --live:#2f7a44;
 }
-.site-home .brand-sub {font:500 10px var(--mono);letter-spacing:0;color:#b0bdbb}
-.site-home .nav-links {gap:19px;font:600 12px var(--mono)}
-.site-home .nav-links a,.site-home .site-menu summary {color:#e6e9e0}
-.site-home .nav-links a:hover {color:var(--forge-ember)}
-.site-home .github-link {padding:11px 15px;border:1px solid #8b9697;border-radius:0}
-.site-home .theme-toggle {display:none}
-.site-home .site-menu-links {background:#10181e}
-.site-home .preview-label {
-  position:relative;z-index:5;display:inline-flex;gap:10px;align-items:center;
-  padding:9px 14px;color:var(--forge-paper);border:1px solid #9aa5a3;
-  font:700 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.03em;
-  margin-bottom:30px;background:#162128;
+.site-home ::selection {background:#3d5a75;color:#fff}
+.site-home :is(a,button,summary):focus-visible {outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
+
+/* ---------- 2. base ---------- */
+.site-home .wrap {width:min(calc(100% - 56px),var(--max))}
+.site-home p {color:var(--body)}
+.site-home a {color:var(--accent)}
+.site-home a:hover {color:var(--accent-soft)}
+
+/* Navigation: one quiet bar, no boxed chrome around the links. */
+.site-home .site-nav {
+  background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+  box-shadow:none;
 }
-.site-home .preview-label::before {background:var(--forge-ember);width:8px;height:8px}
+.site-home .nav-inner {min-height:64px;gap:20px}
+.site-home .brand {
+  font:720 18px/1 "Archivo",var(--sans);
+  letter-spacing:-.01em;
+  color:var(--text);
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+}
+.site-home .brand-sub {font:480 12px/1 var(--sans);letter-spacing:0;color:var(--quiet);margin-inline-start:0}
+.site-home .nav-links {gap:8px;font:520 13px/1 var(--sans)}
+.site-home .site-menu-links {gap:4px}
+.site-home .site-menu-links a {
+  padding:7px 10px;
+  border-radius:var(--radius-sm);
+  color:var(--body);
+  font-size:13px;
+  transition:background .15s var(--ease),color .15s var(--ease);
+}
+.site-home .site-menu-links a:hover {background:var(--panel-2);color:var(--text);text-decoration:none}
+.site-home .nav-links > a[lang] {padding:7px 10px;border-radius:var(--radius-sm);color:var(--body);font-size:13px}
+.site-home .nav-links > a[lang]:hover {background:var(--panel-2);color:var(--text)}
+.site-home .github-link {
+  padding:7px 12px;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius-sm);
+  color:var(--text);
+  font-size:13px;
+  transition:background .15s var(--ease),border-color .15s var(--ease);
+}
+.site-home .github-link:hover {background:var(--panel-2);border-color:var(--muted);color:var(--text)}
+.site-home .theme-toggle {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:32px;
+  min-width:44px;
+  padding:0 10px;
+  border:1px solid var(--line-2);
+  border-radius:var(--radius-sm);
+  background:transparent;
+  color:var(--body);
+  font:520 12.5px/1 var(--sans);
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+.site-home .theme-toggle:hover {background:var(--panel-2);color:var(--text)}
+.site-home .locale-menu summary {color:var(--body);font-size:13px}
+.site-home .locale-menu summary:hover {color:var(--text)}
+.site-home .site-menu-links {background:var(--bg)}
+
+/* ---------- 3. hero ---------- */
 .site-home header.hero.wrap {
-  position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:center;
-  min-height:750px;padding:96px 0 96px;
-  width:min(calc(100% - 72px),1440px);max-width:none;overflow:hidden;
+  display:block;
+  padding-block:clamp(40px,4.8vw,62px) clamp(46px,6vw,72px);
+  min-height:0;
+  border:0;
 }
-.site-home header.hero::before {
-  content:"01 / TEAMFORGE / REALTIME UNITY COLLABORATION";
-  position:absolute;top:26px;left:0;z-index:4;
-  color:#93a9a7;font:10px/1.4 var(--mono);letter-spacing:.08em;
+.site-home .preview-label {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  padding:5px 12px 5px 10px;
+  margin-bottom:clamp(22px,2.8vw,32px);
+  border:1px solid var(--line-2);
+  border-radius:999px;
+  background:var(--panel-2);
+  color:var(--body);
+  font:520 12.5px/1.45 var(--sans);
+  text-decoration:none;
+  transition:border-color .15s var(--ease),background .15s var(--ease),color .15s var(--ease);
 }
-.site-home header.hero::after {
-  content:"";position:absolute;left:0;right:0;bottom:26px;height:1px;z-index:4;
-  background:#475961;
+.site-home .preview-label:hover {border-color:var(--muted);background:var(--panel-3);color:var(--text)}
+.site-home .preview-label::before {content:none}
+.site-home .preview-dot {
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:var(--live);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--live) 22%,transparent);
 }
 .site-home .hero-grid {
-  position:relative;z-index:4;display:block;width:min(66%,940px);max-width:none;
+  display:grid;
+  grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);
+  gap:clamp(24px,4vw,56px);
+  align-items:start;
+  width:100%;
+}
+.site-home .hero-head {min-width:0}
+.site-home .hero-copy {
+  min-width:0;
+  padding-inline-start:clamp(22px,3vw,36px);
+  border-inline-start:1px solid var(--line);
 }
 .site-home header.hero h1 {
-  color:#f4eee2;margin:0;
-  font:900 clamp(65px,6.2vw,100px)/.86 "DejaVu Sans Condensed","Arial Narrow",Impact,system-ui,sans-serif;
-  letter-spacing:-.052em;text-transform:uppercase;
-  overflow-wrap:anywhere;word-break:normal;text-wrap:balance;
+  margin:0;
+  max-width:20ch;
+  color:var(--text);
+  font:720 clamp(34px,4.05vw,56px)/1.04 var(--display);
+  letter-spacing:-.02em;
+  text-transform:none;
+  text-wrap:balance;
+  overflow-wrap:anywhere;
+  word-break:normal;
 }
+/* The build pipeline rewrites this headline node for search intent and pins
+ * the span's class name; it is the headline's colour hook, not decoration. */
 .site-home header.hero h1 .gradient {
-  background:none;-webkit-text-fill-color:var(--forge-ember);color:var(--forge-ember);
-  -webkit-text-stroke:0;display:inline;position:relative;
+  background:linear-gradient(180deg,#f4f7fa 12%,#b9c6d3 92%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  -webkit-text-fill-color:transparent;
+  display:inline;
 }
-.site-home header.hero h1 .gradient::after {content:none}
-.site-home .hero-copy {
-  margin:35px 0 0 2px;padding-left:21px;border-left:3px solid var(--forge-ember);
-  max-width:490px;position:relative;
+[data-theme="light"] .site-home header.hero h1 .gradient {
+  background:linear-gradient(180deg,#12171c 10%,#3f4b57 92%);
+  -webkit-background-clip:text;
+  background-clip:text;
 }
+/* Keep Korean headlines breaking at word boundaries, as the shared theme does. */
+.site-home :is(header.hero h1, main h2):lang(ko) {word-break:keep-all;overflow-wrap:anywhere}
+/* The same for Korean running text: 지원되는, not 지 / 원되는. */
+.site-home:lang(ko) {word-break:keep-all;overflow-wrap:break-word}
 .site-home .hero .lead {
-  font:500 clamp(15px,1.55vw,19px)/1.64 system-ui,sans-serif;
-  color:#e0e5e0;max-width:47ch;margin-bottom:0;
+  margin:0 0 28px;
+  max-width:44ch;
+  font:400 16px/1.66 var(--sans);
+  color:var(--body);
 }
-.site-home .hero .lead strong {color:#fff;font-weight:800}
-.site-home .hero .actions {gap:21px;margin-top:29px}
-.site-home .btn.primary {
-  border:1px solid var(--forge-ember);border-radius:0;
-  background:var(--forge-ember);color:#14191c;padding:13px 20px;
-  min-height:51px;box-shadow:none;font:800 12px/1.3 var(--mono);
-  text-transform:uppercase;letter-spacing:.04em;
-  transition:background .15s,color .15s,border-color .15s;
-}
-.site-home .btn.primary:hover {background:#ffd2a8;border-color:#ffd2a8;color:#14191c;transform:none;filter:none}
-.site-home .hero .text-link {
-  color:#f6ede1;text-transform:uppercase;
-  font:700 11px/1.4 var(--mono);letter-spacing:.03em;
-  border-bottom:1px solid #eae9e2;padding:11px 0;
-}
-.site-home .hero .text-link:hover {color:var(--forge-ember);border-color:var(--forge-ember)}
-.site-home .hero-note {margin:25px 0 0;color:#a9bdb7;font:11px/1.5 var(--mono);letter-spacing:.04em;text-transform:uppercase}
-/* A concise collaboration relationship — deliberately not a mock editor
- * screenshot. The oversized 3-D reactor is hidden at ALL widths. */
-.site-home .tfc-stage {
-  position:absolute;
-  z-index:1;
-  right:0;
-  top:50%;
-  transform:translateY(-50%);
-  width:34%;
-  min-height:210px;
-  padding:65px 8px 50px;
-  display:grid;
-  grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr);
-  gap:6px;
+.site-home .hero .lead strong {color:var(--text);font-weight:620}
+.site-home .actions {display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
+.site-home .btn {
+  display:inline-flex;
   align-items:center;
-  background:transparent;
-  border-top:1px solid #65737a;
-  border-bottom:1px solid #65737a;
-  clip-path:none;
-  overflow:visible;
-  pointer-events:none;
-}
-.site-home .tfc-stage::before {
-  content:"TWO EDITORS / ONE SHARED SCENE";
-  position:absolute;
-  top:22px;
-  left:8px;
-  color:#aabcb8;
-  font:700 10px/1.5 var(--mono);
-  letter-spacing:.045em;
-  background:none;
-  transform:none;
-  inset-block-end:auto;
-}
-.site-home .tfc-stage::after {
-  content:"↔";
-  position:static;
-  grid-column:2;
-  grid-row:1;
-  align-self:center;
-  justify-self:center;
-  color:var(--forge-ember);
-  border:0;
-  clip-path:none;
-  pointer-events:none;
-  font:800 26px/1 var(--mono);
-}
-.site-home .tfc-reactor,
-.site-home .tfc-scanline,
-.site-home .tfc-ticker {display:none}
-.site-home .tfc-scene-label,
-.site-home .tfc-scene-label + .tfc-scene-label {
-  position:static;
-  inset:auto;
-  grid-row:1;
-  min-height:82px;
-  width:100%;
-  min-width:0;
-  padding:16px 10px;
-  display:flex;
   justify-content:center;
-  align-items:center;
-  border:1px solid #667880;
-  background:#1b2931;
-  color:#f4eee5;
-  text-align:center;
-  white-space:normal;
-  overflow-wrap:break-word;
-  font:750 11px/1.6 var(--mono);
+  min-height:42px;
+  padding:0 16px;
+  border:1px solid var(--line-2);
+  border-radius:8px;
+  background:var(--panel-2);
+  color:var(--text);
+  font:550 13.5px/1 var(--sans);
+  text-decoration:none;
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease),transform .12s var(--ease),box-shadow .15s var(--ease);
+}
+.site-home .btn:hover {background:var(--panel-3);border-color:var(--muted);color:var(--text);transform:translateY(-1px)}
+.site-home .btn:active {transform:translateY(1px) scale(.985)}
+.site-home .btn.primary {
+  border-color:var(--text);
+  background:var(--text);
+  color:var(--bg-deep);
+  font-weight:620;
+  box-shadow:0 1px 0 rgba(255,255,255,.18) inset,0 10px 24px -14px rgba(0,0,0,.9);
+}
+.site-home .btn.primary:hover {background:var(--text);border-color:var(--text);color:var(--bg-deep);filter:brightness(1.08)}
+.site-home .text-link {
+  display:inline-block;
+  padding:0 0 1px;
+  border:0;
+  color:var(--accent);
+  font:520 13.5px/1.5 var(--sans);
+  text-decoration:none;
+  /* The underline draws in from the reading start instead of snapping on. */
+  background:linear-gradient(currentColor,currentColor) 0 100%/0 1px no-repeat;
+  transition:color .15s var(--ease),background-size .28s var(--ease);
+}
+.site-home .text-link:dir(rtl) {background-position:100% 100%}
+.site-home .text-link:hover {color:var(--accent-soft);text-decoration:none;background-size:100% 1px}
+.site-home .text-link:active {transform:scale(.99)}
+.site-home .hero-note {
+  margin:26px 0 0;
+  color:var(--quiet);
+  font:480 12.5px/1.5 var(--sans);
   letter-spacing:0;
+  text-transform:none;
 }
-.site-home .tfc-scene-label {grid-column:1}
-.site-home .tfc-scene-label + .tfc-scene-label {grid-column:3}
-/* Sections: alternating print-like paper and dark proof pages. */
-.site-home main>section {border:0;padding:clamp(86px,10vw,145px) 0}
+
+/* ---------- 4. hero capture ---------- */
+/* The hero shows the product itself: the recorded Unity capture in a dark
+ * editor frame, lit from behind by the accent. It stays dark in both themes
+ * because the footage is a dark Unity Editor. */
+.site-home .hero-capture {position:relative;margin:clamp(34px,3.8vw,50px) 0 0;min-width:0}
+.site-home .hero-capture::before {
+  content:"";
+  position:absolute;
+  inset:-10% 4% 6%;
+  z-index:0;
+  pointer-events:none;
+  background:radial-gradient(58% 52% at 50% 46%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 72%);
+}
+.site-home .capture-frame {
+  position:relative;
+  z-index:1;
+  overflow:hidden;
+  border:1px solid #444c53;
+  border-radius:12px;
+  background:#15181b;
+  box-shadow:0 1px 0 rgba(255,255,255,.07) inset,0 46px 90px -46px rgba(0,0,0,.9),0 18px 36px -28px rgba(0,0,0,.7);
+}
+.site-home .capture-bar {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-height:40px;
+  padding:0 16px;
+  border-bottom:1px solid #2d3338;
+  background:#1d2125;
+  color:#d4dbe1;
+  font:540 12.5px/1 var(--sans);
+}
+.site-home .capture-live {
+  flex:none;
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:#8cc48f;
+  box-shadow:0 0 0 3px rgba(140,196,143,.2);
+}
+.site-home .capture-open {margin-inline-start:auto;color:#9cc0e2;font-weight:520;text-decoration:none}
+.site-home .capture-open:hover {color:#c9ddf1;text-decoration:underline}
+.site-home .capture-frame video {display:block;width:100%;height:auto;border:0;border-radius:0;background:#15181b}
+.site-home .capture-frame video[data-cut="stacked"] {aspect-ratio:1 / 1}
+.site-home .hero-capture figcaption {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  justify-content:flex-start;
+  gap:4px 14px;
+  margin-top:16px;
+  color:var(--quiet);
+  font:450 13px/1.6 var(--sans);
+}
+.site-home .hero-capture figcaption strong {color:var(--text);font-weight:620}
+.site-home .hero-capture noscript a {display:inline-block;margin-top:8px;font-size:13px}
+
+/* ---------- 5. section rhythm ---------- */
+.site-home main > section {
+  padding-block:clamp(56px,6.5vw,84px);
+  border:0;
+  border-top:1px solid var(--line);
+}
+.site-home #features {background:var(--bg)}
+.site-home #workflow {background:var(--panel)}
+.site-home #status {background:var(--bg)}
+.site-home #contribute {background:var(--panel)}
 .site-home .section-index {
-  color:var(--forge-ember);font:800 11px/1.5 var(--mono);
-  text-transform:uppercase;letter-spacing:.09em;
+  display:block;
+  margin:0 0 12px;
+  color:var(--quiet);
+  font:520 12.5px/1.4 var(--sans);
+  letter-spacing:.005em;
+  text-transform:none;
+  font-variant-numeric:tabular-nums;
 }
-.site-home h2 {font:900 clamp(52px,6vw,102px)/.95 var(--tfc-head);text-transform:uppercase;letter-spacing:-.035em}
-.site-home :is(.section-head h2,.proof-layout h2,.scope-layout h2,.contribution h2,.preview-summary h2) {
-  font-size:clamp(54px,6.4vw,106px);line-height:.91;max-width:850px;
+.site-home h2 {
+  margin:0 0 14px;
+  color:var(--text);
+  font:680 clamp(27px,3.1vw,40px)/1.12 var(--display);
+  letter-spacing:-.015em;
+  text-transform:none;
 }
-.site-home .section-head {grid-template-columns:1.08fr .92fr;gap:6%;align-items:end}
-.site-home .section-head .section-intro {font:500 15px/1.8 system-ui,sans-serif;max-width:49ch}
-.site-home #demo {
-  background:var(--forge-paper);color:var(--forge-ink);
-  border-top:10px solid var(--forge-ember);
+.site-home .section-title > p,
+.site-home .section-head .section-intro {
+  margin:0 0 18px;
+  max-width:52ch;
+  color:var(--body);
+  font:400 15px/1.7 var(--sans);
 }
-.site-home #demo :is(h2,p.section-intro) {color:var(--forge-ink)}
-.site-home #demo .section-index {color:#b73c21}
-.site-home .collab-lab {
-  border:2px solid #223037;border-radius:0;
-  background:#18232b;box-shadow:12px 12px 0 #d1cbbf;overflow:hidden;
+.site-home .section-head {
+  display:grid;
+  grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);
+  gap:clamp(24px,5vw,64px);
+  align-items:end;
+  margin-bottom:clamp(24px,3vw,36px);
 }
-.site-home .demo-fallback {background:#18232b;color:#eaf1e9}
-.site-home .demo-fallback p {color:#c6d1cd}
-.site-home .demo-fallback .btn {background:#202c34;border-color:#738b91;color:#f3f4ee}
-.site-home .demo-fallback .btn:hover {background:#304149}
-.site-home .demo-fallback .btn.primary {background:var(--forge-ember);color:#121c24;border-color:var(--forge-ember)}
-.site-home .fallback-scene {background:#152027}
-.site-home .collab-lab.v4 {
-  --bg:#121b23;--panel:#1d2b34;--surface:#283b46;
-  --text:#eef2ea;--muted:#ced7d3;--quiet:#b3c2c3;
-  --line:#4d6470;--line-strong:#8599a0;
-  --accent:#ffb286;--good:#bcdec5;--warn:#ffb986;
-  box-shadow:12px 12px 0 #d1cbbf;
+.site-home .section-head .section-intro {margin-bottom:0;max-width:46ch}
+
+/* ---------- 7. capabilities ---------- */
+.site-home .scope-layout {
+  display:grid;
+  grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+  gap:clamp(28px,5vw,64px);
+  align-items:start;
 }
-.site-home #proof {background:#131e26;color:#f3efe6}
-.site-home #proof :is(h2,.section-intro) {color:#e9eee9}
-.site-home #proof .section-intro {font-size:15px;line-height:1.8}
-.site-home #proof .text-link {color:#ffb194}
-.site-home .proof-layout {grid-template-columns:.74fr 1.26fr;gap:6%}
-.site-home .proof-frame {border:2px solid #819098;box-shadow:14px 14px 0 #283c47;border-radius:0;overflow:hidden}
-.site-home .proof-frame video {width:100%;height:auto;border:0}
-.site-home #proof figcaption {color:#cad3cf}
-.site-home #proof figcaption a {color:#ffb194}
-.site-home #features {background:var(--forge-paper);color:var(--forge-ink)}
-.site-home #features :is(h2,p,.capabilities dt strong) {color:var(--forge-ink)}
-.site-home #features .section-index {color:#b73c21}
-.site-home #features .scope-layout p {color:#3d4546}
-.site-home #features .text-link {color:#a73f2d}
-.site-home .capabilities>div {padding:22px 0;border-top:1px solid #b8b4ab}
-.site-home .capabilities dt {color:#af462f;font:800 12px/1.6 var(--mono)}
-.site-home .capabilities dt strong {font:750 20px/1.4 system-ui,sans-serif;color:#17222a}
-.site-home .capabilities dd {color:#444f51;font-size:14px;line-height:1.7;margin-top:10px}
-.site-home #workflow {background:#f26443;color:#111b20}
-.site-home #workflow :is(h2,p,.workflow-steps span) {color:#121d22}
-.site-home #workflow .section-index,.site-home #workflow .text-link {color:#1c2730}
-.site-home .workflow-steps li {border-top:1px solid #642c2470;padding:24px 0}
-.site-home .workflow-steps li::before {color:#2b2526;font-size:15px}
-.site-home .workflow-steps li strong {color:#12212a;font-weight:780}
-.site-home .workflow-steps span {font-size:14px}
-.site-home #contribute {background:#111b22;border-top:1px solid #6a7272}
-.site-home #contribute :is(h2,p) {color:#eeeae2}
-.site-home .contribution {gap:55px}
-.site-home #contribute .text-link {color:#ffae89}
-.site-home .site-footer {padding:68px 0 50px;background:#0b1217;border-top:1px solid #55626b}
-.site-home .site-footer::before {
-  content:"BUILD BEYOND THE COMMIT.";display:block;max-width:1400px;margin:0 auto 60px;
-  padding:0 32px;font:900 clamp(55px,9.1vw,146px)/.89 var(--tfc-head);
-  letter-spacing:-.04em;color:var(--forge-paper);
+.site-home .scope-layout p {max-width:44ch;font-size:15px;line-height:1.7;color:var(--body)}
+.site-home .capabilities {margin:0;display:block}
+.site-home .capabilities > div {
+  display:grid;
+  grid-template-columns:minmax(0,.68fr) minmax(0,1fr);
+  gap:4px 20px;
+  padding:16px 0;
+  border-top:1px solid var(--line);
 }
-.site-home .footer-links a:hover {color:var(--forge-ember)}
-.site-home .site-footer .machine-resources {border-color:#53626b}
-.site-home .tfc-reveal {opacity:0;transform:translateY(12px);transition:opacity .45s ease,transform .45s ease}
-.site-home .tfc-reveal.tfc-visible {opacity:1;transform:none}
-/* Readability-first hero at tablet/mobile sizes; no absolutely
- * positioned artwork or fixed-height placeholder. */
-/* In right-to-left desktop layouts the title occupies the right column.
- * Place the small relationship on the opposite side, not over its text. */
-html[dir="rtl"] .site-home .tfc-stage {right:auto;left:0}
-html[dir="rtl"] .site-home .hero-copy {
-  border-left:0;
-  border-right:3px solid var(--forge-ember);
-  padding-left:0;
-  padding-right:21px;
+.site-home .capabilities > div:last-child {border-bottom:1px solid var(--line)}
+.site-home .capabilities dt {
+  display:grid;
+  grid-template-columns:22px minmax(0,1fr);
+  gap:0 12px;
+  align-items:baseline;
+  margin:0;
+  color:var(--quiet);
+  font:500 12.5px/1.5 var(--sans);
+  font-variant-numeric:tabular-nums;
 }
-@media (max-width:1100px) {
-  .site-home header.hero.wrap {
-    display:flex;
-    flex-direction:column;
-    align-items:stretch;
-    justify-content:flex-start;
-    gap:24px;
-    height:auto;
-    min-height:0;
-    padding:95px 0 55px;
-  }
-  .site-home .hero-grid {
-    order:1;
-    display:block;
-    width:100%;
-    max-width:790px;
-  }
-  .site-home header.hero h1 {font-size:clamp(57px,7vw,94px)}
-  .site-home .tfc-stage,
-  html[dir="rtl"] .site-home .tfc-stage {
-    position:relative;
-    order:2;
-    inset:auto;
-    right:auto;
-    left:auto;
-    top:auto;
-    bottom:auto;
-    transform:none;
-    width:100%;
-    min-height:0;
-    padding:48px 8px 16px;
-  }
-  .site-home .tfc-stage::before {top:13px}
-  .site-home .tfc-scene-label,
-  .site-home .tfc-scene-label + .tfc-scene-label {min-height:54px}
+.site-home .capabilities dt strong {
+  color:var(--text);
+  font:600 15px/1.45 var(--sans);
+  letter-spacing:-.01em;
+}
+.site-home .capabilities dd {
+  margin:0;
+  margin-inline-start:0;
+  color:var(--muted);
+  font:400 13.5px/1.65 var(--sans);
+}
+
+/* ---------- 8. workflow ---------- */
+.site-home .workflow-steps {
+  list-style:none;
+  margin:0;
+  padding:0;
+  counter-reset:flow;
+}
+/* One path, not a table: numbered stops joined by a line, the last stop lit
+ * in the sync colour because it is where the two Editors meet. */
+.site-home .workflow-steps li {
+  counter-increment:flow;
+  position:relative;
+  display:grid;
+  grid-template-columns:34px minmax(0,1fr);
+  gap:3px 18px;
+  padding:0 0 30px;
+  border:0;
+}
+.site-home .workflow-steps li:last-child {padding-bottom:0}
+.site-home .workflow-steps li::before {
+  content:counter(flow);
+  position:relative;
+  z-index:1;
+  grid-row:span 2;
+  display:grid;
+  place-items:center;
+  width:34px;
+  height:34px;
+  margin-top:-6px;
+  border:1px solid var(--line-2);
+  border-radius:50%;
+  background:var(--panel);
+  color:var(--text);
+  font:600 13px/1 var(--sans);
+  font-variant-numeric:tabular-nums;
+}
+.site-home .workflow-steps li:not(:last-child)::after {
+  content:"";
+  position:absolute;
+  inset-inline-start:17px;
+  top:32px;
+  bottom:2px;
+  width:1px;
+  background:var(--line-2);
+}
+.site-home .workflow-steps li:last-child::before {
+  border-color:var(--accent);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent);
+}
+.site-home .workflow-steps li strong {
+  color:var(--text);
+  font:600 15px/1.45 var(--sans);
+  letter-spacing:-.01em;
+}
+.site-home .workflow-steps span {
+  grid-column:2;
+  color:var(--muted);
+  font:400 13.5px/1.65 var(--sans);
+}
+
+/* ---------- 9. status band + contribute ---------- */
+/* Project status is one contained notice with the same live dot as the hero
+ * chip, so the warning reads as a fact about the project, not a section. */
+.site-home .preview-summary {padding-block:clamp(36px,4.5vw,52px)}
+.site-home .preview-summary > .wrap {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:clamp(18px,4vw,56px);
+  align-items:center;
+  padding:clamp(22px,3vw,32px) clamp(22px,3.2vw,38px);
+  border:1px solid var(--line);
+  border-radius:14px;
+  background:var(--panel);
+}
+.site-home .preview-summary .section-index {margin-bottom:8px}
+.site-home .preview-summary h2 {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  margin:0;
+  font:620 clamp(22px,2.2vw,26px)/1.2 var(--sans);
+}
+.site-home .preview-summary h2::before {
+  content:"";
+  flex:none;
+  width:8px;
+  height:8px;
+  border-radius:50%;
+  background:var(--live);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--live) 20%,transparent);
+}
+.site-home .preview-summary p {margin:0 0 10px;color:var(--body);font-size:14.5px;line-height:1.7}
+/* The page closes on an editor surface: dark in both themes, like the hero
+ * windows, with the Scene floor grid fading in behind the actions. */
+.site-home .contribution {
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:clamp(24px,4vw,48px);
+  align-items:center;
+  padding:clamp(30px,5vw,64px) clamp(24px,5vw,64px);
+  border:1px solid #3d464e;
+  border-radius:18px;
+  background:#16191d;
+  box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 44px 80px -52px rgba(0,0,0,.9);
+}
+.site-home .contribution::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:-1;
+  background-image:
+    linear-gradient(rgba(156,192,226,.085) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(156,192,226,.085) 1px,transparent 1px);
+  background-size:32px 32px;
+  -webkit-mask-image:radial-gradient(ellipse 62% 120% at 100% 50%,#000 8%,transparent 72%);
+  mask-image:radial-gradient(ellipse 62% 120% at 100% 50%,#000 8%,transparent 72%);
+  pointer-events:none;
+}
+.site-home .contribution::after {
+  content:"";
+  position:absolute;
+  inset-block:-40%;
+  inset-inline-end:-10%;
+  width:55%;
+  z-index:-1;
+  background:radial-gradient(closest-side,rgba(126,176,226,.16),transparent);
+  pointer-events:none;
+}
+.site-home .contribution:dir(rtl)::before {
+  -webkit-mask-image:radial-gradient(ellipse 62% 120% at 0 50%,#000 8%,transparent 72%);
+  mask-image:radial-gradient(ellipse 62% 120% at 0 50%,#000 8%,transparent 72%);
+}
+.site-home .contribution .section-index {color:#8f99a2}
+.site-home .contribution h2 {color:#eef2f5;font-size:clamp(28px,3.4vw,44px)}
+.site-home .contribution .actions {flex-direction:row;align-items:center}
+.site-home .contribution p {max-width:44ch;margin-bottom:0;font-size:15px;line-height:1.7;color:#b9c2ca}
+.site-home .contribution .btn.primary,
+.site-home .contribution .btn.primary:hover {border-color:#eef2f5;background:#eef2f5;color:#14181c}
+.site-home .contribution .text-link {color:#9cc0e2}
+.site-home .contribution .text-link:hover {color:#c9ddf1}
+
+/* ---------- 10. footer ---------- */
+.site-home .site-footer {
+  padding:clamp(40px,5vw,56px) 0 48px;
+  background:var(--bg-deep);
+  border-top:1px solid var(--line);
+}
+.site-home .site-footer::before {content:none}
+.site-home .footer-top {align-items:baseline;gap:14px;margin-bottom:22px}
+.site-home .footer-top .brand {font-size:15px}
+.site-home .footer-top .brand::before {width:22px;height:22px;border-radius:6px;font-size:9px}
+.site-home .footer-top p {color:var(--quiet);font-size:12.5px}
+.site-home .footer-links {gap:10px 20px}
+.site-home .footer-links a {color:var(--muted);font-size:13px;text-decoration:none;transition:color .15s var(--ease)}
+.site-home .footer-links a:hover {color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.site-home .site-footer .machine-resources {margin-top:26px;padding-top:22px;border-top:1px solid var(--line);border-color:var(--line);font-size:13px;color:var(--quiet)}
+.site-home .site-footer .machine-resources summary {font-size:13px;color:var(--body)}
+.site-home .site-footer .machine-resources .footer-links {margin-top:14px}
+.site-home .site-footer .machine-resources .btn {font-size:12.5px;min-height:34px;padding:0 12px}
+.site-home .translation-notice {font-size:12.5px;line-height:1.6;color:var(--quiet);max-width:70ch;margin-block:20px 0}
+
+/* ---------- 11. responsive ---------- */
+@media (max-width:1000px) {
+  .site-home .hero-grid {grid-template-columns:1fr;gap:22px;align-items:start}
+  .site-home .hero-copy {border-inline-start:0;padding-inline-start:0}
+  .site-home header.hero h1 {max-width:24ch;font-size:clamp(33px,5.2vw,44px)}
+  .site-home .hero .lead {max-width:56ch}
+  .site-home .section-head,
+  .site-home .scope-layout,
+  .site-home .preview-summary > .wrap,
+  .site-home .contribution {grid-template-columns:1fr;gap:24px}
+  .site-home .contribution .actions {flex-direction:row}
+  .site-home .section-head .section-intro,
+  .site-home .scope-layout p {max-width:56ch}
+  .site-home .capabilities > div {grid-template-columns:minmax(0,.6fr) minmax(0,1fr)}
+  .site-home .contribution .actions {justify-content:flex-start}
 }
 @media (max-width:760px) {
-  .site-home .site-nav .wrap,.site-home .wrap {width:calc(100% - 36px)}
-  .site-home .nav-inner {min-height:68px}
-  .site-home .brand {font-size:20px}
+  .site-home .wrap {width:calc(100% - 36px)}
+  .site-home .nav-inner {min-height:58px}
+  .site-home .brand {font-size:16px}
   .site-home .brand-sub {display:none}
-  .site-home header.hero.wrap {
-    width:calc(100% - 36px);
-    padding:78px 0 46px;
-    gap:23px;
-  }
-  .site-home header.hero::before {top:18px;font-size:8px}
-  .site-home header.hero h1 {
-    font-size:clamp(41px,10.7vw,64px);
-    max-width:none;
-    line-height:.9;
-    letter-spacing:-.04em;
-  }
-  .site-home .hero-grid {max-width:none}
-  .site-home .preview-label {margin-bottom:28px;font-size:10px}
-  .site-home .hero-copy {max-width:440px;margin-top:25px;padding-left:15px}
-  html[dir="rtl"] .site-home .hero-copy {padding-left:0;padding-right:15px}
-  .site-home .hero .lead {font-size:14px;line-height:1.65}
-  .site-home .hero .actions {gap:12px}
-  .site-home .hero .btn.primary {min-height:48px;font-size:11px;padding:12px 15px}
-  .site-home .hero-note {font-size:10px}
-  /* Mobile hero usability: 80px context instead of a 340px fake editor. */
-  .site-home .tfc-stage,
-  html[dir="rtl"] .site-home .tfc-stage {
-    padding:17px 0;
-    grid-template-columns:minmax(0,1fr) 33px minmax(0,1fr);
-    gap:6px;
-  }
-  .site-home .tfc-stage::before {
-    content:"↔";
-    position:static;
-    grid-column:2;
-    grid-row:1;
-    color:var(--forge-ember);
-    font:800 22px/1 var(--mono);
-    text-align:center;
-    letter-spacing:0;
-  }
-  .site-home .tfc-stage::after {content:none}
-  .site-home .tfc-scene-label,
-  .site-home .tfc-scene-label + .tfc-scene-label {
-    min-height:0;
-    padding:12px 8px;
-    font:700 10px/1.45 var(--mono);
-  }
-  .site-home main>section {padding:56px 0}
-  .site-home .section-head,
-  .site-home .proof-layout,
-  .site-home .scope-layout,
-  .site-home .preview-summary>.wrap {grid-template-columns:1fr;gap:28px}
-  .site-home :is(.section-head h2,.proof-layout h2,.scope-layout h2,.contribution h2,.preview-summary h2) {
-    font-size:clamp(51px,12vw,78px);line-height:.94;
-  }
-  .site-home .collab-lab {box-shadow:6px 6px 0 #d1cbbf}
-  .site-home .proof-frame {box-shadow:8px 8px 0 #283c47}
-  .site-home .site-footer::before {font-size:clamp(49px,13vw,94px);margin-bottom:36px}
+  .site-home .github-link {display:none}
+  .site-home header.hero.wrap {padding-block:36px 40px}
+  .site-home .preview-label {margin-bottom:22px;font-size:12px}
+  .site-home header.hero h1 {font-size:clamp(30px,8.4vw,37px);line-height:1.08;letter-spacing:-.026em;margin-bottom:18px}
+  .site-home .hero .lead {font-size:15px;line-height:1.64;margin-bottom:22px}
+  .site-home .actions {gap:10px 14px}
+  .site-home .btn {min-height:44px;padding:0 14px}
+  .site-home .hero-note {margin-top:20px;font-size:12px}
+  /* The capture keeps the full width; the frame bar drops to one line. */
+  .site-home .hero-capture {margin-top:30px}
+  .site-home .capture-frame {border-radius:10px}
+  .site-home .capture-bar {min-height:36px;padding:0 12px;font-size:12px}
+  .site-home .hero-capture figcaption {font-size:12.5px;margin-top:12px}
+  .site-home main > section {padding-block:44px}
+  .site-home h2 {font-size:clamp(23px,6.4vw,28px)}
+  .site-home .capabilities > div {grid-template-columns:1fr;gap:2px}
+  .site-home .capabilities dt {gap:10px}
+  .site-home .preview-summary > .wrap {grid-template-columns:1fr;gap:14px}
+  .site-home .contribution {border-radius:14px}
 }
-@media (max-width:410px) {
-  .site-home header.hero.wrap {padding-top:72px}
-  .site-home header.hero h1 {font-size:clamp(41px,10.6vw,47px)}
-  .site-home .hero .actions {align-items:flex-start;flex-direction:column}
-  .site-home .hero .btn.primary {width:auto}
-  .site-home .nav-links {gap:10px}
+@media (max-width:420px) {
+  .site-home .contribution .actions {flex-direction:column;align-items:flex-start}
+}
+
+/* ---------- 12. motion ---------- */
+/* Hero entrance, once per visit: the words arrive, then the capture settles
+ * under them. Nothing is tied to scrolling and no section reveals itself;
+ * reduced-motion readers get the still page. */
+@keyframes hero-rise {from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:none}}
+@keyframes hero-fade {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
+@keyframes capture-settle {from {opacity:0;transform:translateY(18px) scale(.985)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:no-preference) {
+  .site-home .preview-label {animation:hero-fade .5s var(--ease-enter) both}
+  .site-home header.hero h1 {animation:hero-rise .7s var(--ease-enter) .06s both}
+  .site-home .hero .lead {animation:hero-fade .52s var(--ease-enter) .26s both}
+  .site-home .hero .actions {animation:hero-fade .52s var(--ease-enter) .34s both}
+  .site-home .hero-note {animation:hero-fade .52s var(--ease-enter) .42s both}
+  .site-home .hero-capture {animation:capture-settle .9s var(--ease-enter) .3s both}
 }
 @media (prefers-reduced-motion:reduce) {
   .site-home *,.site-home *::before,.site-home *::after {
-    animation:none!important;transition:none!important;scroll-behavior:auto!important
+    animation:none!important;
+    transition:none!important;
+    scroll-behavior:auto!important
   }
-  .site-home .tfc-reveal {opacity:1;transform:none}
 }

@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from site_git import git_output
 from urllib.parse import urlparse
 
 from verify_localized_doc_revisions import verify_localized_doc_revisions
@@ -18,13 +19,17 @@ REGISTRY_PATH = Path("site/i18n/locales.json")
 
 # Homepage URLs are discovered from the locale registry so publishing another
 # indexable locale does not require editing the sitemap implementation.
+# Only the active recorded capture counts; the old 2D/3D demo is not rendered.
 COMMON_HOMEPAGE_SOURCES: tuple[str, ...] = (
     "site/index.html",
     "site/i18n/locales.json",
     "scripts/build-agent-web.py",
-    "site/editor-demo-v2.js",
+    "site/homepage-capture.js",
+    "site/assets/teamforge-demo.mp4",
+    "site/assets/teamforge-demo.webm",
+    "site/assets/teamforge-demo-stacked.mp4",
+    "site/assets/teamforge-demo-stacked.webm",
     "site/theme-toggle.js",
-    "site/editor-demo-v4.js",
     "release-contract.json",
     "docs/STATUS.md",
 )
@@ -117,15 +122,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def git_output(repo_root: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", *args],
-        cwd=repo_root,
-        text=True,
-        stderr=subprocess.STDOUT,
-    ).strip()
-
-
 def head_date(repo_root: Path) -> str:
     value = git_output(repo_root, "show", "-s", "--format=%cs", "HEAD")
     if not value:
@@ -186,7 +182,6 @@ def homepage_entries(
         manifest = str(locale.get("homepageManifest") or "")
         if manifest:
             sources.append(manifest)
-            sources.append("site/editor-demo-localize.js")
         entries.append((relative, tuple(dict.fromkeys(sources))))
     return tuple(entries)
 

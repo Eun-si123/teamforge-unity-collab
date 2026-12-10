@@ -19,6 +19,12 @@ const WINDOWS_FENCE = {
 function worker(t, root, uuid = "", pause = "") {
   const child = fork(new URL("../test-support/identity-worker.mjs", import.meta.url), [root, uuid, pause], {
     stdio: ["ignore", "inherit", "inherit", "ipc"],
+    // Windows CI can see a recovered timeout on stderr without changing the
+    // parent environment, the worker IPC protocol, or normal product output.
+    env: WINDOWS_V2 ? {
+      ...process.env,
+      NODE_DEBUG: [process.env.NODE_DEBUG, "teamforge-identity"].filter(Boolean).join(","),
+    } : process.env,
   });
   const messages = [];
   const waiting = [];
@@ -160,6 +166,28 @@ test("lookup and initialization reject legacy duplicate normalized IDs", async (
     await assert.rejects(engine.ensureProject({ projectId: "race", projectUuid: B }), { code: "project_uuid_conflict" });
   }
   assert.equal((await records(root)).length, 2);
+});
+
+test("a pinned existing Project works alongside damaged metadata without permitting ambiguous creation (#678)", async (t) => {
+  const root = await setup(t);
+  const engine = new ProjectPeerEngine({ managedRoot: root });
+  const good = await engine.ensureProject({ projectId: "good", projectUuid: A });
+  const other = await engine.ensureProject({ projectId: "other", projectUuid: B });
+  const record = path.join(engine.metadataRoot(B), "project.json");
+
+  await writeFile(record, "{");
+  assert.equal((await engine.status({ projectId: "good", projectUuid: A })).initialized, true);
+  assert.deepEqual(await engine.ensureProject({ projectId: "good", projectUuid: A }), good);
+  await assert.rejects(engine.findProject("good"), { code: "invalid_project_metadata", details: { projectUuid: B } });
+  await assert.rejects(engine.ensureProject({ projectId: "new" }), { code: "invalid_project_metadata" });
+  await assert.rejects(engine.ensureProject({ projectId: "other", projectUuid: B }), { code: "invalid_project_metadata" });
+  assert.equal(await readFile(record, "utf8"), "{");
+
+  await writeFile(record, JSON.stringify({ ...other, productVersion: "0.5.0" }));
+  assert.deepEqual(await engine.findProject("good"), good);
+  await assert.rejects(engine.findProject("other"), { code: "invalid_project_metadata" });
+  await writeFile(record, JSON.stringify({ ...other, projectId: "good", productVersion: "0.5.0" }));
+  await assert.rejects(engine.findProject("good", { projectUuid: A }), { code: "invalid_project_metadata" });
 });
 
 test("unknown lock ownership remains fail-closed without modifying the record", { timeout: 40000 }, async (t) => {

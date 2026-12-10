@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import {
   createHash,
   generateKeyPairSync,
+  randomBytes,
+  randomUUID,
   sign,
 } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { WebSocket } from "ws";
@@ -12,8 +15,17 @@ import {
   descriptorFields,
   ownerProofPayload,
   publisherAuthorizationPayload,
+  validateProjectCoordinatorMessage,
+  verifyProjectDescriptor,
 } from "../src/project-coordinator.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+import {
+  baselinePayload,
+  createDescriptor,
+  validateDescriptor,
+} from "../../project-peer/src/descriptor.mjs";
+import { generateIdentity } from "../../project-peer/src/identity.mjs";
+import { createInvite, validateInvite } from "../../project-peer/src/invite.mjs";
 
 const silentLogger = { info() {}, warn() {}, error() {} };
 const DEFAULT_UUID = "b3b67aa1-524b-4d69-b7f3-82448f45770c";
@@ -509,13 +521,21 @@ test("Baseline metadata is project-global while peer endpoints and tokens stay s
   }
 });
 
-test("peer announce, endpoint update, and disconnect emit joined, updated, and left events", async () => {
+test("peer announce, endpoint update, and disconnect send identical ordered events to the remaining observers", { timeout: 10_000 }, async () => {
   const runtime = await startServer();
   const owner = keyMaterial();
+  let failing;
   let observer;
+  let survivor;
+  let departing;
   let peer;
   try {
+    const failingServerConnection = once(runtime.server.webSocketServer, "connection");
+    failing = await connectProject(runtime.url, { requestId: "events-failing", userId: "events-failing" });
+    const [failingServerSocket] = await failingServerConnection;
     observer = await connectProject(runtime.url, { requestId: "events-observer", userId: "events-observer" });
+    survivor = await connectProject(runtime.url, { requestId: "events-survivor", userId: "events-survivor" });
+    departing = await connectProject(runtime.url, { requestId: "events-departing", userId: "events-departing" });
     peer = await connectProject(runtime.url, { requestId: "events-peer", userId: "events-peer" });
     const descriptor = signedDescriptor({ owner, userId: "events-peer" });
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
@@ -529,6 +549,20 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const joined = await observer.inbox.nextType("project_peer_joined");
     assert.equal(joined.peer.userId, "events-peer");
     assert.equal(joined.peer.transferToken, "events-transfer-token-0000001");
+    for (const recipient of [failing, survivor, departing]) {
+      assert.deepEqual(await recipient.inbox.nextType("project_peer_joined"), joined);
+    }
+    await disposeConnections([departing]);
+    departing = null;
+    const send = failingServerSocket.send.bind(failingServerSocket);
+    failingServerSocket.send = (payload, ...options) => {
+      if (JSON.parse(payload).type === "project_peer_updated") {
+        throw new Error("Fixture simulates one failing outbound socket");
+      }
+      return send(payload, ...options);
+    };
+    const failedSocketClosed = once(failing.socket, "close");
+
 
     peer.socket.send(JSON.stringify(announceMessage(descriptor, {
       connectionId: peer.acknowledgement.connectionId,
@@ -541,15 +575,18 @@ test("peer announce, endpoint update, and disconnect emit joined, updated, and l
     const updated = await observer.inbox.nextType("project_peer_updated");
     assert.equal(updated.peer.endpoint, "http://127.0.0.1:5098/teamforge-transfer/v1");
     assert.equal(updated.peer.transferToken, "events-transfer-token-0000002");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_updated"), updated);
+    await failedSocketClosed;
 
     await closeWebSocket(peer.socket);
     const left = await observer.inbox.nextType("project_peer_left");
     assert.equal(left.peer.connectionId, peer.acknowledgement.connectionId);
     assert.equal(left.peer.leaveReason, "connection_closed");
+    assert.deepEqual(await survivor.inbox.nextType("project_peer_left"), left);
     peer.inbox.dispose();
     peer = null;
   } finally {
-    await disposeConnections([observer, peer]);
+    await disposeConnections([observer, survivor, departing, failing, peer]);
     await runtime.server.stop();
   }
 });
@@ -1251,6 +1288,386 @@ test("an Editor whose announced signed Baseline is outdated cannot keep acquirin
     assert.notEqual(announcedTwo.type, "error", JSON.stringify(announcedTwo));
     editor.socket.send(JSON.stringify(lock("lock-updated")));
     assert.equal((await editor.inbox.nextRequest("lock-updated")).type, "lock_granted");
+  } finally {
+    await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("generated Project identities preserve signed publication and revision stages (#657)", async (t) => {
+  // Node's randomUUID yields v4; construct a normal RFC v7 for the other case.
+  const v7 = randomBytes(16);
+  v7.writeUIntBE(Date.now(), 0, 6);
+  v7[6] = (v7[6] & 0x0f) | 0x70;
+  v7[8] = (v7[8] & 0x3f) | 0x80;
+  const uuidV7 = v7.toString("hex").replace(
+    /^(........)(....)(....)(....)(............)$/u, "$1-$2-$3-$4-$5",
+  );
+  const runtime = await startServer();
+  try {
+    for (const [version, projectUuid] of [["v4", randomUUID()], ["v7", uuidV7]]) {
+      await t.test(version, async () => {
+        const projectId = `compat-generated-${version}`;
+        const sessionId = "compat-session";
+        const userId = "compat-host";
+        const ownerIdentity = generateIdentity("Fixture Project Owner");
+        const publisherIdentity = generateIdentity("Fixture Delegated Publisher");
+        const makeDescriptor = revision => createDescriptor({
+          projectId, projectUuid, baselineRevision: revision,
+          manifestHash: sha256Text(`${projectId}:${revision}`),
+          unityVersion: "6000.3.21f1", ownerIdentity, publisherIdentity,
+        });
+        const toWireDescriptor = descriptor => Object.fromEntries(
+          descriptorFields().map(field => [field, field === "userId" ? userId : descriptor[field]]),
+        );
+        let host, guest;
+        try {
+          const invite = createInvite({
+            serverAddress: `http://127.0.0.1:${runtime.endpoint.port}`,
+            projectId, projectUuid, sessionId, ownerIdentity,
+          });
+          const readInvite = validateInvite(structuredClone(invite));
+          assert.equal(readInvite.projectUuid, projectUuid);
+          host = await connectProject(runtime.url, {
+            requestId: "compat-host-hello", projectId, sessionId, userId,
+          });
+          assert.equal(host.snapshot.baseline, null);
+
+          if (version === "v7") {
+            // Managed range and signature checks are not lifecycle admission.
+            const maximum = makeDescriptor(Number.MAX_SAFE_INTEGER);
+            assert.equal(validateDescriptor(maximum), maximum);
+            const envelope = publishMessage(toWireDescriptor(maximum), { requestId: "compat-maximum" });
+            assert.equal(validateProjectCoordinatorMessage(envelope, envelope.type), null);
+            const verified = verifyProjectDescriptor(envelope, projectId);
+            assert.equal(verified.error, null);
+            assert.equal(verified.descriptor.baselineRevision, Number.MAX_SAFE_INTEGER);
+
+            host.socket.send(JSON.stringify(envelope));
+            const rejected = await host.inbox.nextRequest(envelope.requestId);
+            assert.equal(rejected.type, "error");
+            assert.equal(rejected.code, "baseline_revision_gap", "The first publication must be revision 1.");
+          }
+
+          let latest;
+          for (const revision of [1, 2]) {
+            latest = makeDescriptor(revision);
+            assert.equal(validateDescriptor(latest), latest);
+            assert.equal(baselineCanonicalPayload(projectId, latest), baselinePayload(latest));
+            assert.equal(latest.ownerKeyId, readInvite.ownerKeyId);
+            const fields = toWireDescriptor(latest);
+            for (const idempotent of [false, true]) {
+              const requestId = `compat-publish-${revision}-${idempotent ? "retry" : "first"}`;
+              host.socket.send(JSON.stringify(publishMessage(fields, { requestId })));
+              const ack = await host.inbox.nextRequest(requestId);
+              assert.equal(ack.type, "project_baseline_changed");
+              assert.equal(ack.idempotent, idempotent);
+              assert.equal(ack.baseline.projectUuid, projectUuid);
+              assert.equal(ack.baseline.baselineRevision, revision);
+              assert.equal(ack.baseline.descriptorHash, latest.descriptorHash);
+            }
+          }
+
+          guest = await connectProject(runtime.url, {
+            requestId: "compat-guest-hello", projectId, sessionId, userId: "compat-guest",
+          });
+          for (const field of [
+            "projectUuid", "baselineRevision", "descriptorHash", "manifestHash",
+            "ownerKeyId", "publisherKeyId", "unityVersion",
+          ]) {
+            assert.equal(guest.snapshot.baseline[field], latest[field], `late snapshot ${field}`);
+          }
+        } finally {
+          await disposeConnections([host, guest]);
+        }
+      });
+    }
+  } finally {
+    await runtime.server.stop();
+  }
+});
+
+// #652 admission regressions. An Editor-like Project peer announces the signed
+// Baseline it is editing against; the Server must refuse every realtime write
+// while that announcement is not the published Baseline, and take back the edit
+// authority it already holds. Nothing here forces a sync or discards local work.
+
+async function connectEditor(runtime, { userId, requestId, extra = {} }) {
+  const socket = await openWebSocket(runtime.url);
+  const inbox = createJsonInbox(socket);
+  const frames = [];
+  socket.on("message", (data) => {
+    try { frames.push(JSON.parse(data.toString("utf8"))); } catch { /* inbox reports it */ }
+  });
+  const waitFor = async (type, timeoutMilliseconds = 2_000) => {
+    const deadline = Date.now() + timeoutMilliseconds;
+    while (Date.now() < deadline) {
+      const frame = frames.find((value) => value.type === type);
+      if (frame) return frame;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for ${type}.`);
+  };
+  socket.send(JSON.stringify(projectHello({
+    requestId, userId, userName: userId, supportsPresence: true, supportsTransformSync: true,
+    userColor: "#AABBCC", ...extra,
+  })));
+  const acknowledgement = await inbox.next();
+  assert.equal(acknowledgement.type, "hello_ack", JSON.stringify(acknowledgement));
+  // Hello also produces a Transform snapshot; the registration order is not part
+  // of the contract, so wait for the registry snapshot among every received frame.
+  await waitFor("project_registry_snapshot");
+  return { socket, inbox, frames, acknowledgement, waitFor };
+}
+
+const editorLock = (userId, requestId, objectId = "object-a") => ({
+  type: "lock_request", protocolVersion: 1, requestId, userId, sceneId: "scene-a", objectId,
+});
+const editorMove = (userId, requestId, objectId = "object-a") => ({
+  type: "transform_update", protocolVersion: 1, requestId, operationId: `${requestId}-operation`, userId,
+  sceneId: "scene-a", objectId, baseRevision: 0, localPosition: { x: 4, y: 5, z: 6 },
+  localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+});
+
+test("an Editor announcing a signed Baseline the Server has not published cannot edit until it announces the current one (#652)", async () => {
+  const runtime = await startServer();
+  const owner = keyMaterial();
+  const connections = [];
+  try {
+    const publisherPeer = await connectProject(runtime.url, { requestId: "not-published-publisher", userId: "publisher-user" });
+    connections.push(publisherPeer);
+    const revisionOne = signedDescriptor({ owner, userId: "publisher-user" });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionOne, { requestId: "publish-one" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("publish-one")).type, "project_baseline_changed");
+
+    const editor = await connectEditor(runtime, { userId: "editor-user", requestId: "not-published-editor" });
+    connections.push(editor);
+    const revisionTwo = signedDescriptor({
+      owner, userId: "publisher-user", baselineRevision: 2, manifestHash: "d".repeat(64),
+    });
+    editor.socket.send(JSON.stringify(announceMessage({ ...revisionTwo, userId: "editor-user" }, {
+      connectionId: editor.acknowledgement.connectionId, owner, requestId: "announce-unpublished",
+    })));
+    // The Server has revision 1 published: an announcement of revision 2 is not
+    // a baseline it can admit against.
+    const unpublishedNotice = await editor.inbox.nextType("project_sync_required");
+    assert.equal(unpublishedNotice.reason, "baseline_not_published");
+
+    editor.socket.send(JSON.stringify(editorLock("editor-user", "not-published-lock")));
+    const locked = await editor.inbox.nextRequest("not-published-lock");
+    assert.equal(locked.type, "error");
+    assert.equal(locked.code, "project_sync_required");
+    assert.match(locked.message, /baseline_not_published/u);
+    assert.match(locked.message, /Local unconfirmed work is kept/u);
+
+    editor.socket.send(JSON.stringify(editorMove("editor-user", "not-published-move")));
+    assert.equal((await editor.inbox.nextRequest("not-published-move")).code, "project_sync_required");
+
+    editor.socket.send(JSON.stringify({
+      type: "hierarchy_seed", protocolVersion: 1, requestId: "not-published-seed", userId: "editor-user",
+      sceneId: "scene-a", baseRevision: 0,
+      objects: [{ objectId: "object-a", name: "Seeded", parentObjectId: "", siblingIndex: 0,
+        localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+        localScale: { x: 1, y: 1, z: 1 } }],
+    }));
+    assert.equal((await editor.inbox.nextRequest("not-published-seed")).code, "project_sync_required");
+
+    editor.socket.send(JSON.stringify({
+      type: "component_scene_join", protocolVersion: 1, requestId: "not-published-join",
+      userId: "editor-user", sceneId: "a".repeat(32),
+    }));
+    const refusedJoin = await editor.inbox.nextRequest("not-published-join");
+    assert.equal(refusedJoin.type, "component_property_rejected");
+    assert.equal(refusedJoin.error, "project_sync_required");
+    assert.equal(refusedJoin.repair, "resnapshot_required");
+
+    // Releasing a lock always stays possible, so an outdated Editor can let go.
+    editor.socket.send(JSON.stringify({ ...editorLock("editor-user", "not-published-release"), type: "lock_release" }));
+    assert.equal((await editor.inbox.nextRequest("not-published-release")).type, "lock_released");
+
+    // Publishing that exact Baseline and announcing it restores editing.
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionTwo, { requestId: "publish-two" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("publish-two")).type, "project_baseline_changed");
+    editor.socket.send(JSON.stringify(announceMessage({ ...revisionTwo, userId: "editor-user" }, {
+      connectionId: editor.acknowledgement.connectionId, owner, requestId: "announce-published",
+    })));
+    assert.equal((await editor.inbox.nextRequest("announce-published")).type, "project_peer_updated");
+    editor.socket.send(JSON.stringify(editorLock("editor-user", "published-lock")));
+    assert.equal((await editor.inbox.nextRequest("published-lock")).type, "lock_granted");
+    editor.socket.send(JSON.stringify(editorMove("editor-user", "published-move")));
+    assert.equal((await editor.inbox.nextRequest("published-move")).type, "transform_applied");
+  } finally {
+    await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("an announced Baseline with an incompatible descriptor is frozen with the reason the Editor is shown (#652)", async () => {
+  const runtime = await startServer();
+  const owner = keyMaterial();
+  const connections = [];
+  try {
+    const publisherPeer = await connectProject(runtime.url, { requestId: "incompatible-publisher", userId: "publisher-user" });
+    connections.push(publisherPeer);
+    const revisionOne = signedDescriptor({ owner, userId: "publisher-user" });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionOne, { requestId: "incompatible-publish-one" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("incompatible-publish-one")).type, "project_baseline_changed");
+
+    const editor = await connectEditor(runtime, { userId: "editor-user", requestId: "incompatible-editor" });
+    connections.push(editor);
+    const incompatible = signedDescriptor({ owner, userId: "publisher-user", teamForgePackageVersion: "0.4.9" });
+    editor.socket.send(JSON.stringify(announceMessage({ ...incompatible, userId: "editor-user" }, {
+      connectionId: editor.acknowledgement.connectionId, owner, requestId: "announce-incompatible",
+    })));
+    const notice = await editor.inbox.nextType("project_sync_required");
+    assert.equal(notice.reason, "incompatible_descriptor");
+
+    editor.socket.send(JSON.stringify(editorLock("editor-user", "incompatible-lock")));
+    const locked = await editor.inbox.nextRequest("incompatible-lock");
+    assert.equal(locked.code, "project_sync_required");
+    assert.match(locked.message, /incompatible_descriptor/u);
+  } finally {
+    await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("a published Baseline change revokes an outdated Editor's lock so the current Editor can take it over (#652)", async () => {
+  const runtime = await startServer();
+  const owner = keyMaterial();
+  const connections = [];
+  try {
+    const publisherPeer = await connectProject(runtime.url, { requestId: "revoke-publisher", userId: "publisher-user" });
+    connections.push(publisherPeer);
+    const revisionOne = signedDescriptor({ owner, userId: "publisher-user" });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionOne, { requestId: "revoke-publish-one" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("revoke-publish-one")).type, "project_baseline_changed");
+
+    const stale = await connectEditor(runtime, { userId: "stale-user", requestId: "revoke-stale" });
+    connections.push(stale);
+    stale.socket.send(JSON.stringify(announceMessage({ ...revisionOne, userId: "stale-user" }, {
+      connectionId: stale.acknowledgement.connectionId, owner, requestId: "revoke-announce-one",
+    })));
+    assert.equal((await stale.inbox.nextRequest("revoke-announce-one")).type, "project_peer_joined");
+    stale.socket.send(JSON.stringify(editorLock("stale-user", "revoke-lock-one")));
+    assert.equal((await stale.inbox.nextRequest("revoke-lock-one")).type, "lock_granted");
+
+    const revisionTwo = signedDescriptor({ owner, userId: "publisher-user", baselineRevision: 2, manifestHash: "f".repeat(64) });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionTwo, { requestId: "revoke-publish-two" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("revoke-publish-two")).type, "project_baseline_changed");
+
+    // The Server freezes the Editor and retires the authority it already held;
+    // the Editor itself stays connected and keeps its local work.
+    const notice = await stale.inbox.nextType("project_sync_required");
+    assert.equal(notice.reason, "baseline_outdated");
+    const revoked = await stale.inbox.nextType("lock_released");
+    assert.equal(revoked.reason, "project_baseline_changed");
+    assert.equal(revoked.previousOwnerConnectionId, stale.acknowledgement.connectionId);
+    assert.equal(revoked.objectId, "object-a");
+    stale.socket.send(JSON.stringify(editorMove("stale-user", "revoke-stale-move")));
+    const staleMove = await stale.inbox.nextRequest("revoke-stale-move");
+    assert.equal(staleMove.code, "project_sync_required");
+    assert.match(staleMove.message, /baseline_outdated/u);
+
+    // A current Editor joins late, announces the published Baseline and takes
+    // the object the outdated Editor can no longer commit to.
+    const current = await connectEditor(runtime, { userId: "current-user", requestId: "revoke-current" });
+    connections.push(current);
+    current.socket.send(JSON.stringify(announceMessage({ ...revisionTwo, userId: "current-user" }, {
+      connectionId: current.acknowledgement.connectionId, owner, requestId: "revoke-announce-two",
+    })));
+    assert.equal((await current.inbox.nextRequest("revoke-announce-two")).type, "project_peer_joined");
+    current.socket.send(JSON.stringify(editorLock("current-user", "revoke-lock-two")));
+    assert.equal((await current.inbox.nextRequest("revoke-lock-two")).type, "lock_granted");
+    current.socket.send(JSON.stringify(editorMove("current-user", "revoke-move-two")));
+    assert.equal((await current.inbox.nextRequest("revoke-move-two")).type, "transform_applied");
+
+    // The former owner cannot release what is no longer its authority.
+    stale.socket.send(JSON.stringify({ ...editorLock("stale-user", "revoke-stale-release"), type: "lock_release" }));
+    assert.equal((await stale.inbox.nextRequest("revoke-stale-release")).code, "lock_not_owned");
+  } finally {
+    await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("a reconnecting Editor is admitted only for the signed Baseline it announces (#652)", async () => {
+  const runtime = await startServer();
+  const owner = keyMaterial();
+  const connections = [];
+  try {
+    const publisherPeer = await connectProject(runtime.url, { requestId: "reconnect-publisher", userId: "publisher-user" });
+    connections.push(publisherPeer);
+    const revisionOne = signedDescriptor({ owner, userId: "publisher-user" });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionOne, { requestId: "reconnect-publish-one" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("reconnect-publish-one")).type, "project_baseline_changed");
+    const first = await connectEditor(runtime, { userId: "returning-user", requestId: "reconnect-first" });
+    connections.push(first);
+    first.socket.send(JSON.stringify(announceMessage({ ...revisionOne, userId: "returning-user" }, {
+      connectionId: first.acknowledgement.connectionId, owner, requestId: "reconnect-announce-one",
+    })));
+    assert.equal((await first.inbox.nextRequest("reconnect-announce-one")).type, "project_peer_joined");
+    first.socket.send(JSON.stringify(editorLock("returning-user", "reconnect-lock-one")));
+    assert.equal((await first.inbox.nextRequest("reconnect-lock-one")).type, "lock_granted");
+    first.inbox.dispose();
+    await closeWebSocket(first.socket);
+
+    const revisionTwo = signedDescriptor({ owner, userId: "publisher-user", baselineRevision: 2, manifestHash: "9".repeat(64) });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionTwo, { requestId: "reconnect-publish-two" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("reconnect-publish-two")).type, "project_baseline_changed");
+
+    // Rejoining with the previous Baseline left in the Editor is not authority.
+    const returning = await connectEditor(runtime, { userId: "returning-user", requestId: "reconnect-second" });
+    connections.push(returning);
+    const snapshot = await returning.waitFor("transform_snapshot");
+    assert.deepEqual(snapshot.locks, []);
+    returning.socket.send(JSON.stringify(announceMessage({ ...revisionOne, userId: "returning-user" }, {
+      connectionId: returning.acknowledgement.connectionId, owner, requestId: "reconnect-announce-old",
+    })));
+    assert.equal((await returning.inbox.nextType("project_sync_required")).reason, "baseline_outdated");
+    returning.socket.send(JSON.stringify(editorLock("returning-user", "reconnect-lock-old")));
+    assert.equal((await returning.inbox.nextRequest("reconnect-lock-old")).code, "project_sync_required");
+
+    // Announcing the published Baseline makes the rejoined Editor current.
+    returning.socket.send(JSON.stringify(announceMessage({ ...revisionTwo, userId: "returning-user" }, {
+      connectionId: returning.acknowledgement.connectionId, owner, requestId: "reconnect-announce-current",
+    })));
+    assert.equal((await returning.inbox.nextRequest("reconnect-announce-current")).type, "project_peer_updated");
+    returning.socket.send(JSON.stringify(editorLock("returning-user", "reconnect-lock-current")));
+    assert.equal((await returning.inbox.nextRequest("reconnect-lock-current")).type, "lock_granted");
+  } finally {
+    await disposeConnections(connections);
+    await runtime.server.stop();
+  }
+});
+
+test("a current signed Baseline announced without transfer chunks stays admitted and gets no sync notice (#652)", async () => {
+  const runtime = await startServer();
+  const owner = keyMaterial();
+  const connections = [];
+  try {
+    const publisherPeer = await connectProject(runtime.url, { requestId: "chunkless-publisher", userId: "publisher-user" });
+    connections.push(publisherPeer);
+    const revisionOne = signedDescriptor({ owner, userId: "publisher-user" });
+    publisherPeer.socket.send(JSON.stringify(publishMessage(revisionOne, { requestId: "chunkless-publish-one" })));
+    assert.equal((await publisherPeer.inbox.nextRequest("chunkless-publish-one")).type, "project_baseline_changed");
+
+    const editor = await connectEditor(runtime, { userId: "chunkless-editor", requestId: "chunkless-editor" });
+    connections.push(editor);
+    editor.socket.send(JSON.stringify(announceMessage({ ...revisionOne, userId: "chunkless-editor" }, {
+      connectionId: editor.acknowledgement.connectionId, owner, requestId: "chunkless-announce",
+      completeBaseline: false, availableChunkCount: 0, totalChunkCount: 1,
+    })));
+    const joined = await editor.inbox.nextRequest("chunkless-announce");
+    assert.equal(joined.type, "project_peer_joined");
+    // Discovery metadata says this peer cannot serve baseline bytes, but that is
+    // not a signed Baseline mismatch and must not read as one to the Editor.
+    assert.equal(joined.peer.seedRank, 99);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(editor.frames.some((frame) => frame.type === "project_sync_required"), false,
+      JSON.stringify(editor.frames.map((frame) => frame.type)));
+    editor.socket.send(JSON.stringify(editorLock("chunkless-editor", "chunkless-lock")));
+    assert.equal((await editor.inbox.nextRequest("chunkless-lock")).type, "lock_granted");
   } finally {
     await disposeConnections(connections);
     await runtime.server.stop();

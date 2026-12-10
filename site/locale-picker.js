@@ -43,7 +43,7 @@ function injectStyles() {
       background: #17191d; color: #fff; border-radius: 3px; padding: .62rem .68rem;
       font: inherit; font-size: .82rem; outline: none;
     }
-    .locale-picker-search:focus { border-color: #777f89; box-shadow: 0 0 0 2px rgba(255,255,255,.08); }
+    .locale-picker-search:focus { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
     .locale-picker-heading { margin: .32rem .42rem .22rem; color: var(--quiet); font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
     .locale-picker-list { display: grid; gap: .08rem; }
     .locale-picker-option { display: flex !important; align-items: center; justify-content: space-between; gap: .6rem; }
@@ -140,11 +140,11 @@ export function recommendLocaleFromPreferences(
   browserLanguages = [],
 ) {
   const remembered = locales.find((locale) => locale.code === rememberedCode) || null;
-  if (remembered && remembered.code !== active?.code) return remembered;
+  if (remembered) return remembered.code === active?.code ? null : remembered;
 
   for (const browserLanguage of browserLanguages) {
     const match = locales.find((locale) => browserMatches(locale, browserLanguage));
-    if (match && match.code !== active?.code) return match;
+    if (match) return match.code === active?.code ? null : match;
   }
   return null;
 }
@@ -211,6 +211,33 @@ function captureStaticTargets(popover, locales) {
     if (code) targets.set(code, anchor.href);
   });
   return targets;
+}
+
+export function localeLinkWithSharedSection(href, hash, sharedSections, origin) {
+  if (!hash.startsWith('#') || !sharedSections.has(hash.slice(1))) return href;
+  const target = new URL(href);
+  if (target.origin !== origin || target.hash) return href;
+  target.hash = hash;
+  return target.href;
+}
+
+function preserveSharedSection(popover, staticTargets) {
+  // Only the rendered Docs Hub opts in. Its stable section IDs are shared by
+  // every locale. Other pages may have language-specific heading fragments.
+  const sharedSections = new Set((document.body.dataset.localeSharedSections || '').split(/\s+/u).filter(Boolean));
+  if (!sharedSections.size) return;
+  const links = [...popover.querySelectorAll('a[data-locale-code]')]
+    .flatMap((link) => {
+      const href = staticTargets.get(link.dataset.localeCode);
+      return href ? [[link, href]] : [];
+    });
+  const update = () => {
+    for (const [link, href] of links) {
+      link.href = localeLinkWithSharedSection(href, window.location.hash, sharedSections, window.location.origin);
+    }
+  };
+  update();
+  window.addEventListener('hashchange', update);
 }
 
 function buildOption(locale, activeCode, ui, staticTargets, searchLocales, { suggested = false } = {}) {
@@ -303,6 +330,7 @@ function enhanceMenu(details, registry) {
   results.className = 'locale-picker-results';
   results.append(suggested, allHeading, list, empty);
   popover.replaceChildren(searchWrap, results);
+  preserveSharedSection(popover, staticTargets);
   details.dataset.localePickerEnhanced = 'true';
 
   const applyFilter = () => {
@@ -320,7 +348,7 @@ function enhanceMenu(details, registry) {
 
   search.addEventListener('input', applyFilter);
   search.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
       details.open = false;
       details.querySelector('summary')?.focus();
@@ -356,6 +384,21 @@ function enhanceMenu(details, registry) {
   });
 }
 
+// A slow registry response must not replace the static links while someone
+// is using them. Enhance on the first real close, before the next open.
+export function whenLocaleMenuClosed(menu, enhance) {
+  if (!menu.open) {
+    enhance();
+    return;
+  }
+  const afterToggle = () => {
+    if (menu.open) return;
+    menu.removeEventListener('toggle', afterToggle);
+    enhance();
+  };
+  menu.addEventListener('toggle', afterToggle);
+}
+
 async function initializeLocalePicker() {
   const menus = [...document.querySelectorAll('.locale-menu')];
   if (!menus.length) return;
@@ -367,7 +410,7 @@ async function initializeLocalePicker() {
       throw new Error('unsupported locale registry schema');
     }
     injectStyles();
-    menus.forEach((menu) => enhanceMenu(menu, registry));
+    menus.forEach((menu) => whenLocaleMenuClosed(menu, () => enhanceMenu(menu, registry)));
   } catch (error) {
     // The server-rendered locale links remain usable when enhancement fails.
     console.warn('[TeamForge locale picker] Enhancement unavailable; using static language menu.', error);

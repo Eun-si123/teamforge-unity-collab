@@ -126,7 +126,7 @@ public partial class App : Application
     {
         if (_startupCancelled || Dispatcher.HasShutdownStarted) return;
         var target = MainWindow ?? _startupWindow;
-        if (target is null) return;
+        if (target is null or MainWindow { IsClosing: true }) return;
         if (target.WindowState == WindowState.Minimized) target.WindowState = WindowState.Normal;
         target.Show();
         target.Activate();
@@ -162,12 +162,7 @@ public partial class App : Application
                 return 3;
             }
 
-            if (!result.TryGetProperty("ready", out var ready)
-                || ready.ValueKind != JsonValueKind.True
-                || !HasExactString(result, "bridge", "teamforge-guest-bridge-v1")
-                || !HasExactString(result, "productVersion", "0.5.1")
-                || !HasExactString(result, "backend", "project-peer")
-                || !HasExactString(result, "runtimeStrategy", "bundled-verified-only"))
+            if (!RuntimeHealthContract.IsReady(result, pins.ExpectedProductVersion))
             {
                 Console.Out.WriteLine("{\"ok\":false,\"code\":\"runtime_not_ready\"}");
                 return 4;
@@ -183,10 +178,4 @@ public partial class App : Application
         }
     }
 
-    private static bool HasExactString(JsonElement element, string name, string expected)
-    {
-        return element.TryGetProperty(name, out var value)
-            && value.ValueKind == JsonValueKind.String
-            && string.Equals(value.GetString(), expected, StringComparison.Ordinal);
-    }
 }

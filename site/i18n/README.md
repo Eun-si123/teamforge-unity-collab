@@ -125,6 +125,12 @@ document generators share its rendering helper and link to the canonical localiz
 policy. The existing English UI digest covers this copy. Source comparisons are
 AI-assisted semantic reviews, not independent native-speaker certification.
 
+Document diagrams use a separate, registry-checked set of runtime control labels
+in `site/doc-diagrams.js`. The newly added labels were translated with AI assistance
+and checked for coverage, fallback behavior and accessible names, not independently
+reviewed by native speakers. They do not change any locale's publication status,
+document review pins, or the diagram source itself.
+
 `site/docs-hub.json` owns the English docs hub copy previously embedded in the renderer.
 `docs-hub.<locale>.json` translates that data directly from English. These are registered
 as documents with exact English blob pins; the renderer owns the card layout. The JSON

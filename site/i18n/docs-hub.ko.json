@@ -29,6 +29,11 @@
           "description": "플랫폼·Unity·네트워크 조건과 아직 측정되지 않은 한계."
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "Windows 미리보기 체험하기 (영어 안내)",
+          "description": "Windows x64 패키지 후보를 찾아 검증하세요. 소스 빌드는 필요하지 않습니다."
+        },
+        {
           "href": "security/",
           "label": "신뢰와 관련해 무엇을 알아야 하나요?",
           "description": "보안 경계와 취약점 제보 방법."

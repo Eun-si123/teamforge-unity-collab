@@ -34,8 +34,13 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator RealServer_ContinuousColliderUndoRemoteApplyAndReconnectRecovery()
         {
             var enabled = false;
+            var exerciseAutomaticReconnect = false;
             foreach (var argument in Environment.GetCommandLineArgs())
+            {
                 if (string.Equals(argument, "-teamforgeComponentE2E", StringComparison.OrdinalIgnoreCase)) enabled = true;
+                if (string.Equals(argument, "-teamforgeComponentAutoReconnect", StringComparison.OrdinalIgnoreCase))
+                    exerciseAutomaticReconnect = true;
+            }
             if (!enabled) Assert.Ignore("Production Collider E2E requires the isolated Node fixture and -teamforgeComponentE2E.");
 
             for (var index = 0; index < SceneManager.sceneCount; index++)
@@ -66,6 +71,12 @@ namespace EunSung.TeamForge.Tests
             var messages = new List<string>();
             Action<string, string> capture = (type, json) => { if (type == "component_property_applied") messages.Add(json); };
             TeamForgeConnectionService.ComponentMessageReceived += capture;
+            var releases = new List<LockReleasedMessage>();
+            Action<string, string> captureRelease = (type, json) =>
+            {
+                if (type == "lock_released") releases.Add(TeamForgeProtocol.Deserialize<LockReleasedMessage>(json));
+            };
+            TeamForgeConnectionService.TransformMessageReceived += captureRelease;
             var passed = false;
             try
             {
@@ -90,6 +101,7 @@ namespace EunSung.TeamForge.Tests
                     scenePath = scenePath, sceneId = inventory.SceneId,
                     objectId = boxId.ObjectId, componentId = boxId.ComponentId,
                     typeName = boxId.TypeName, unityVersion = Application.unityVersion,
+                    exerciseAutomaticReconnect = exerciseAutomaticReconnect,
                 };
                 var identities = new StringBuilder(); var properties = new StringBuilder();
                 foreach (var observation in inventory.Observations)
@@ -179,6 +191,18 @@ namespace EunSung.TeamForge.Tests
                     File.Exists(Path.Combine(fixtureRoot, "peer-result.json")), 30, "Node peer Collider commit and real Unity remote apply");
                 var peerResult = JsonUtility.FromJson<PeerResult>(File.ReadAllText(Path.Combine(fixtureRoot, "peer-result.json")));
                 Assert.That(peerResult.remoteCommitted, Is.True);
+                Assert.That(peerResult.releaseRequestId, Is.Not.Null.And.Not.Empty);
+                Assert.That(peerResult.releasedOwnerConnectionId, Is.Not.Null.And.Not.Empty);
+                // The sidecar can observe the server acknowledgement before this
+                // Editor processes its own release broadcast. The selection
+                // acquires once and refuses while a known foreign owner remains.
+                yield return Wait(() => releases.Exists(release => release != null &&
+                    release.requestId == peerResult.releaseRequestId &&
+                    release.previousOwnerConnectionId == peerResult.releasedOwnerConnectionId &&
+                    release.sceneId == inventory.SceneId && release.objectId == boxId.ObjectId &&
+                    release.reason == "client_release") &&
+                    !TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, boxId.ObjectId, out _),
+                    15, "Unity observed Node Collider lock release");
                 Assert.That(box.contactOffset, Is.EqualTo(0.02f), "Remote apply must preserve unrelated local Inspector work.");
                 Assert.That(sphere.radius, Is.EqualTo(2.5f));
                 Assert.That(box.isTrigger, Is.True);
@@ -294,20 +318,75 @@ namespace EunSung.TeamForge.Tests
                     15, "Distinct Editor apply report acknowledgement");
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 Assert.That(scene.isDirty, Is.False);
+                if (exerciseAutomaticReconnect)
+                {
+                    yield return VerifyAutomaticReconnect(fixtureRoot);
+                    Assert.That(box.center, Is.EqualTo(new Vector3(7f, 8f, 9f)));
+                    Assert.That(box.size, Is.EqualTo(new Vector3(3f, 4f, 5f)));
+                    Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                }
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                 { passed = true, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
                   continuousEdit = true, conditionalUndoRedo = true, remoteApply = true, reconnectRecovery = true,
-                  nativeUndoConflict = true, pendingAckLossRecovery = true, diagnostics = _diagnostics }));
+                  nativeUndoConflict = true, pendingAckLossRecovery = true,
+                  automaticReconnect = exerciseAutomaticReconnect, diagnostics = _diagnostics }));
             }
             finally
             {
                 TeamForgeConnectionService.ComponentMessageReceived -= capture;
+                TeamForgeConnectionService.TransformMessageReceived -= captureRelease;
                 BeginCleanupDisconnect();
                 if (!passed && Directory.Exists(fixtureRoot))
                     WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                     { passed = false, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
                         diagnostics = _diagnostics + " | " + TeamForgeColliderSyncService.Status }));
+            }
+        }
+
+        private IEnumerator VerifyAutomaticReconnect(string fixtureRoot)
+        {
+            var settings = TeamForgeConnectionService.Settings;
+            var previous = TeamForgeConnectionService.ConnectionId;
+            Assert.That(previous, Is.Not.Empty);
+            var heldRetryObserved = false;
+            Action reconnecting = () =>
+            {
+                if (TeamForgeConnectionService.State == TeamForgeConnectionState.Reconnecting &&
+                    TeamForgeConnectionService.ConnectionId == string.Empty &&
+                    TeamForgeConnectionService.ReconnectAttempt >= 2)
+                    heldRetryObserved = true;
+            };
+            TeamForgeConnectionService.Changed += reconnecting;
+            settings.AutoReconnect = true;
+            try
+            {
+                var phasePath = Path.Combine(fixtureRoot, "phase.json");
+                var interrupted = Path.Combine(fixtureRoot, "relay-interrupted.json");
+                var released = Path.Combine(fixtureRoot, "relay-released.json");
+                Assert.That(File.Exists(interrupted) || File.Exists(released), Is.False, "Expected fresh relay evidence.");
+                WriteAtomic(phasePath, JsonUtility.ToJson(new FixturePhase { phase = "interrupt_owned_relay" }));
+                yield return Wait(() => File.Exists(interrupted) && heldRetryObserved, 20,
+                    "Unexpected transport loss and a failed automatic retry while relay is held");
+                var interruptedReceipt = JsonUtility.FromJson<RelayReceipt>(File.ReadAllText(interrupted));
+                Assert.That(interruptedReceipt.closed, Is.True);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.False, "Disconnected Collider state must not look ready.");
+                WriteAtomic(phasePath, JsonUtility.ToJson(new FixturePhase { phase = "release_owned_relay" }));
+                yield return Wait(() => File.Exists(released), 10, "Relay release receipt");
+                var releasedReceipt = JsonUtility.FromJson<RelayReceipt>(File.ReadAllText(released));
+                Assert.That(releasedReceipt.released, Is.True);
+                Assert.That(releasedReceipt.blockedAttempts, Is.GreaterThan(0));
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                    !string.IsNullOrEmpty(TeamForgeConnectionService.ConnectionId) &&
+                    TeamForgeConnectionService.ConnectionId != previous && TeamForgeProjectService.RegistrySnapshotReceived &&
+                    TeamForgeHierarchySyncService.SnapshotReady && TeamForgeColliderSyncService.Ready, 30,
+                    "Automatic reconnect and fresh signed Project, Hierarchy and Collider snapshots");
+            }
+            finally
+            {
+                TeamForgeConnectionService.Changed -= reconnecting;
+                settings.AutoReconnect = false; // Restore the enclosing test's manual policy; teardown restores user settings.
             }
         }
 
@@ -375,6 +454,7 @@ namespace EunSung.TeamForge.Tests
         {
             public string scenePath; public string sceneId; public string objectId;
             public string componentId; public string typeName; public string unityVersion;
+            public bool exerciseAutomaticReconnect;
         }
         [Serializable] private sealed class IdentityRow
         { public string objectId; public string componentId; public string typeName; }
@@ -382,13 +462,15 @@ namespace EunSung.TeamForge.Tests
         { public string serverAddress; public string projectId; public string sessionId; public TeamForgeProjectDescriptor descriptor; }
         [Serializable] private sealed class FixturePhase
         { public string phase; public string sceneId; public string objectId; public string componentId; }
+        [Serializable] private sealed class RelayReceipt
+        { public bool closed; public bool released; public int blockedAttempts; }
         [Serializable] private sealed class PeerResult
-        { public bool remoteCommitted; }
+        { public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId; }
         [Serializable] private sealed class FixtureResult
         {
             public bool passed; public string unityVersion; public int editorCount; public int nodePeerCount;
             public bool continuousEdit; public bool conditionalUndoRedo; public bool remoteApply; public bool reconnectRecovery;
-            public bool nativeUndoConflict; public bool pendingAckLossRecovery; public string diagnostics;
+            public bool nativeUndoConflict; public bool pendingAckLossRecovery; public bool automaticReconnect; public string diagnostics;
         }
     }
 }

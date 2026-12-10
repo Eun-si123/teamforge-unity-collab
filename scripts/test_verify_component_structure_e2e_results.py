@@ -31,26 +31,39 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
     def write(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
-    def verify(self):
-        MODULE.verify(self.xml, self.root, "a" * 40)
+    def verify(self, **options):
+        MODULE.verify(self.xml, self.root, "a" * 40, "6000.3.21f1", **options)
+
+    def test_expected_editor_binds_both_receipts_to_matrix(self):
+        for version in ("6000.3.28f1", "", "latest"):
+            with self.subTest(version=version):
+                self.write("result.json", {**self.editor, "unityVersion": version})
+                self.write("fixture-result.json", {**self.peer, "unityVersion": version})
+                with self.assertRaisesRegex(ValueError, "expected Unity Editor"):
+                    self.verify()
+                if version == "6000.3.28f1":
+                    MODULE.verify(self.xml, self.root, "a" * 40, version)
+                else:
+                    with self.assertRaisesRegex(ValueError, "exact Unity Editor"):
+                        MODULE.verify(self.xml, self.root, "a" * 40, version)
 
     def test_real_matching_case_and_all_evidence_pass(self):
         self.verify()
 
     def test_primitive_gate_requires_each_editor_step_and_node_confirmation(self):
         with self.assertRaisesRegex(ValueError, "Shared primitive"):
-            MODULE.verify(self.xml, self.root, "a" * 40, require_primitive=True)
+            self.verify(require_primitive=True)
         editor = {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True)}
         self.write("result.json", editor)
         with self.assertRaisesRegex(ValueError, "Shared primitive"):
-            MODULE.verify(self.xml, self.root, "a" * 40, require_primitive=True)
+            self.verify(require_primitive=True)
         self.write("fixture-result.json", {**self.peer, "primitiveVerified": True})
         for name in MODULE.PRIMITIVE_CHECKS:
             self.write("result.json", {**editor, name: False})
             with self.assertRaisesRegex(ValueError, "Shared primitive"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_primitive=True)
+                self.verify(require_primitive=True)
         self.write("result.json", editor)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_primitive=True)
+        self.verify(require_primitive=True)
 
     def test_durable_gate_requires_distinct_epochs_exact_source_and_both_participants(self):
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
@@ -67,22 +80,22 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
         self.write("durable-restart-result.json", restart)
         self.write("durable-resubmit-result.json", resubmit)
         with self.assertRaisesRegex(ValueError, "Durable Session"):
-            MODULE.verify(self.xml, self.root, "a" * 40, require_durable=True)
+            self.verify(require_durable=True)
         self.write("fixture-result.json", {**self.peer, "primitiveVerified": True, "durableRestartVerified": True})
         for name, value in [("sourceSha", "b" * 40), ("newEpoch", restart["oldEpoch"]),
                             ("durableSessionId", "malformed"), ("serverRevision", True),
                             ("durableRestartVerified", False)]:
             self.write("durable-restart-result.json", {**restart, name: value})
             with self.assertRaisesRegex(ValueError, "Durable Session"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable=True)
+                self.verify(require_durable=True)
         self.write("durable-restart-result.json", restart)
         for name, value in [("authorityEpoch", restart["oldEpoch"]), ("componentId", "tf:c:" + "b" * 32),
                             ("value", 1.25), ("serverRevision", restart["serverRevision"])]:
             self.write("durable-resubmit-result.json", {**resubmit, name: value})
             with self.assertRaisesRegex(ValueError, "Durable Session"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable=True)
+                self.verify(require_durable=True)
         self.write("durable-resubmit-result.json", resubmit)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_durable=True)
+        self.verify(require_durable=True)
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   "durableRestartVerified": True, "durableTransformVerified": True})
         self.write("fixture-result.json", {**self.peer, "primitiveVerified": True,
@@ -95,9 +108,9 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
                             ("serverRevision", resubmit["serverRevision"]), ("localPosition", {"x": 4, "y": 1, "z": -2})]:
             self.write("durable-transform-result.json", {**transform, name: value})
             with self.assertRaisesRegex(ValueError, "Reviewed Transform"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_transform=True)
+                self.verify(require_durable_transform=True)
         self.write("durable-transform-result.json", transform)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_durable_transform=True)
+        self.verify(require_durable_transform=True)
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   "durableRestartVerified": True, "durableTransformVerified": True,
                                   "durableHierarchyVerified": True})
@@ -113,9 +126,9 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
                             ("serverRevision", before["serverRevision"]), ("name", before["name"]), ("operationId", "")]:
             self.write("durable-hierarchy-result.json", {**renamed, name: value})
             with self.assertRaisesRegex(ValueError, "Reviewed Hierarchy"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_hierarchy=True)
+                self.verify(require_durable_hierarchy=True)
         self.write("durable-hierarchy-result.json", renamed)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_durable_hierarchy=True)
+        self.verify(require_durable_hierarchy=True)
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   "durableRestartVerified": True, "durableTransformVerified": True,
                                   "durableHierarchyVerified": True, "durableReparentVerified": True})
@@ -133,9 +146,9 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
                             ("serverRevision", 26), ("localPosition", {"x": 5, "y": .5, "z": .75}), ("operationId", "")]:
             self.write("durable-reparent-result.json", {**placement, name: value})
             with self.assertRaisesRegex(ValueError, "Reviewed reparent"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_reparent=True)
+                self.verify(require_durable_reparent=True)
         self.write("durable-reparent-result.json", placement)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_durable_reparent=True)
+        self.verify(require_durable_reparent=True)
 
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   **dict.fromkeys(("durableRestartVerified", "durableTransformVerified",
@@ -155,7 +168,7 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
                             ("serverRevision", 30), ("objectId", sphere), ("operationId", "")]:
             self.write("durable-sibling-result.json", {**after_sibling, name: value})
             with self.assertRaisesRegex(ValueError, "Reviewed sibling"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_sibling=True)
+                self.verify(require_durable_sibling=True)
         self.write("durable-sibling-result.json", after_sibling)
         extra = "tf:" + "e" * 32
         concurrent = {"sourceSha": "a" * 40, "authorityEpoch": restart["newEpoch"], "durableSessionId": restart["durableSessionId"],
@@ -166,7 +179,7 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
         for name, value in [("serverRevision", 32), ("finalOrder", [sphere, owner, cube]), ("deletedObjectId", cube)]:
             self.write("durable-sibling-concurrent-result.json", {**deleted, name: value})
             with self.assertRaisesRegex(ValueError, "Concurrent sibling delete"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_sibling=True)
+                self.verify(require_durable_sibling=True)
         self.write("durable-sibling-concurrent-result.json", deleted)
         before_delete = {"sourceSha": "a" * 40, "authorityEpoch": restart["newEpoch"], "durableSessionId": restart["durableSessionId"],
                          "objectId": cube, "componentId": restart["cubeComponentId"], "createdRevision": 14, "serverRevision": 31}
@@ -178,9 +191,9 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
                             ("componentId", restart["sphereComponentId"]), ("authorityEpoch", restart["oldEpoch"])]:
             self.write("durable-delete-result.json", {**after_delete, name: value})
             with self.assertRaisesRegex(ValueError, "Reviewed primitive deletion"):
-                MODULE.verify(self.xml, self.root, "a" * 40, require_durable_sibling=True)
+                self.verify(require_durable_sibling=True)
         self.write("durable-delete-result.json", after_delete)
-        MODULE.verify(self.xml, self.root, "a" * 40, require_durable_sibling=True)
+        self.verify(require_durable_sibling=True)
 
     def test_missing_skipped_duplicate_or_different_test_cannot_pass(self):
         for cases, total in [("", "0"), (self.case.replace("Passed", "Skipped"), "1"),

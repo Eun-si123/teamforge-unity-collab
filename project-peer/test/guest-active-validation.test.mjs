@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ChunkStore } from "../src/content-store.mjs";
@@ -10,12 +10,13 @@ import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-async function activeFixture(root) {
+async function activeFixture(root, versionMarker) {
   const source = path.join(root, "source");
   const projectUuid = randomUUID().toLowerCase();
   await createUnityProject(source, {
     dependencies: { "com.eunsung.teamforge": "file:com.eunsung.teamforge" },
   });
+  if (versionMarker) await writeFile(path.join(source, "ProjectSettings", "ProjectVersion.txt"), versionMarker);
   const packageRoot = path.join(source, "Packages", "com.eunsung.teamforge");
   await mkdir(packageRoot, { recursive: true });
   await writeFile(path.join(packageRoot, "package.json"), `${JSON.stringify({
@@ -96,6 +97,19 @@ test("validated Active resolver rejects a changed embedded TeamForge Package ide
   }
 });
 
+test("a Launcher retry revalidates the existing Active package before reporting success (#651)", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const { managed, activated, descriptor, manifest } = await activeFixture(root);
+  const before = await readFile(managed.currentPath);
+  const same = await managed.activate({ descriptor, manifest, requireLaunchableProject: true });
+  assert.equal(same.alreadyActive, true);
+  await rm(path.join(activated.activePath, "Packages", "com.eunsung.teamforge", "package.json"));
+  await assert.rejects(managed.activate({ descriptor, manifest, requireLaunchableProject: true }),
+    { code: "active_teamforge_package_incompatible" });
+  assert.deepEqual(await readFile(managed.currentPath), before);
+});
+
 test("validated Active resolver rejects an intermediate redirected managed-root segment", async (context) => {
   const root = await temporaryRoot();
   try {
@@ -130,4 +144,15 @@ test("validated Active resolver rejects an intermediate redirected managed-root 
   } finally {
     await cleanup(root);
   }
+});
+
+test("verified Guest launch readiness accepts an exact BOM-prefixed Unity marker with trailing spaces", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const bytes = Buffer.from("\uFEFFm_EditorVersion: 6000.3.21f1 \t\r\n");
+  const { managed, activated, descriptor, manifest } = await activeFixture(root, bytes);
+  const active = await managed.activate({ descriptor, manifest, requireLaunchableProject: true });
+  assert.equal(active.alreadyActive, true);
+  assert.deepEqual(await readFile(path.join(activated.activePath, "ProjectSettings", "ProjectVersion.txt")), bytes);
+  assert.equal((await managed.validatedCurrent()).unityVersion, descriptor.unityVersion);
 });

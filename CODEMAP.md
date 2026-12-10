@@ -4,14 +4,14 @@ This document maps a TeamForge question to the **smallest relevant current sourc
 
 Product intent and user-acceptance scenarios: [owner interview contract](docs/PRODUCT_DECISIONS_2026-11-23.md) ([한국어](docs/PRODUCT_DECISIONS_2026-11-23.ko.md)). This is a proposed direction, not implementation evidence; see [STATUS](docs/STATUS.md) for live capability and release readiness.
 
-It is a navigation reference, not a release-status document. Routes describe checked-in source, not necessarily the published package or unmerged integration PRs. M5 preview, signed Guest refresh and checkpoint rotation are distinct; do not infer a complete operational M4-to-M5 transition from preview or storage primitives.
+It is a navigation reference, not a release-status document. Routes describe checked-in source. Use [STATUS](docs/STATUS.md) for published-package and physical field evidence, and [Draft #620](https://github.com/Eun-si123/teamforge-unity-collab/pull/620) for the separate, unmerged integration. M5 preview, signed Guest refresh and checkpoint rotation are distinct; do not infer a complete operational M4-to-M5 transition from preview or storage primitives.
 
 - Current capability/readiness: **[docs/STATUS.md](docs/STATUS.md)**
 - End-to-end conceptual behavior: **[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)**
 - Exact runtime/protocol/release selections: **[`release-contract.json`](release-contract.json)**
 - Current architecture and trust boundaries: **[docs/architecture.md](docs/architecture.md)**
 - Source setup and validation workflow: **[docs/SOURCE.md](docs/SOURCE.md)**
-- Cross-agent feature-to-regression review: **[agent-evals/FEATURE_QUALITY.md](agent-evals/FEATURE_QUALITY.md)** (small machine-readable subset; no pass claims)
+- Product feature-to-regression review: **[docs/FEATURE_REGRESSIONS.md](docs/FEATURE_REGRESSIONS.md)** (small machine-readable subset; no pass claims)
 - Named validation scenarios: **[docs/TEST_LAB.md](docs/TEST_LAB.md)**
 - Planned direction: **[docs/ROADMAP.md](docs/ROADMAP.md)**
 
@@ -28,11 +28,16 @@ It is a navigation reference, not a release-status document. Routes describe che
 | Where is same-Scene Hierarchy synchronization implemented? | `Editor/HierarchySync/TeamForgeHierarchySyncService.cs` | `server/src/hierarchy-model.mjs`, `server/src/session-authority.mjs` |
 | Where are the WP6 Component foundations and preflight checks reused by live M1–M3 synchronization? | `docs/ROADMAP.md` (WP6) | `server/src/component-foundation.mjs`, `server/src/component-property-foundation.mjs`, `server/src/component-structure-foundation.mjs`, `server/src/component-operation-preflight.mjs`, `server/src/component-authority-preflight.mjs`, paired `server/test/component-*foundation.test.mjs`, `server/test/component-*preflight.test.mjs` and `server/test/component-property-snapshot.test.mjs` (**identity, typed/bounded snapshots, exact target lookup, structural/property candidates and read-only replay/lease checks; live admission and mutations are owned by the collaboration runtime below**) |
 | Where are live Collider property, structure and primitive operations admitted and applied? | `server/src/component-collaboration.mjs`, `server/src/component-property-transaction.mjs` | `Editor/ComponentSync/`, `Editor/PrimitiveSync/`; `server/test/component-collaboration.test.mjs`, `server/test/primitive-collaboration.test.mjs`, Unity Collider E2E tests |
-| Where is M4 confirmed-state recovery implemented? | `server/src/durable-session-runtime.mjs`, `server/src/durable-session-store.mjs` | `server/src/teamforge-server.mjs`, `server/test/durable-session-store.test.mjs`, `server/test/primitive-collaboration.test.mjs`, `Editor/Connection/` |
-| Where are unconfirmed local edits and object identities preserved? | `Editor/TransformSync/TeamForgeSessionRecoveryWindow.cs`, `Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs` | Recovery stores, Collider bindings and scoped recovery tests below; local records are not server authority |
-| Where is Scene compatibility checked before joining? | `Editor/UX/TeamForgeBaselineFingerprint.cs`, `Editor/UX/TeamForgeJoinCode.cs` | `host-orchestrator.mjs`, `bootstrap-invite.mjs`, `host-orchestrator.test.mjs` |
+| Where is M4 confirmed-state recovery implemented? | `server/src/durable-session-runtime.mjs`, `server/src/durable-session-store.mjs` | `server/test/durable-session-store.test.mjs`, `server/test/primitive-collaboration.test.mjs` cover durable receipts after replay-cache eviction, scoped capacity refusal and restart; the Editor's local recovery records below are separate |
+| What refuses writes from a Guest still on an outdated signed revision? | [server realtime admission](server/src/teamforge-server.mjs) | [Project coordinator tests](server/test/project-coordinator.test.mjs) cover stale signed-Baseline lock and edit refusal; this is not the Active-pointer check |
+| Which contract freezes the Server message-admission ladder and the Component rejection envelope? | [server realtime admission](server/src/teamforge-server.mjs) (`componentRejectedMessage`) | [dispatch/rejection contracts](server/test/dispatch-rejection-contracts.test.mjs) cover admission order, the Session/Project command registries, each module's rejection result shape, repair-directive preservation, in-connection ordering and durable commit-before-ACK; domain modules keep their own rejection shapes on purpose |
+| Where do Server snapshot budgets meet Unity receive limits? | [Server policy](server/src/policy-profile.mjs), [Unity connection service](unity-package/com.eunsung.teamforge/Editor/Connection/TeamForgeConnectionService.cs), [Unity WebSocket receive loop](unity-package/com.eunsung.teamforge/Editor/Transport/ClientWebSocketTransport.cs) | [Policy tests](server/test/policy-profile.test.mjs) cover the Editor-bound budget ceiling; [Collider wire tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeColliderStructureLifecycleTests.cs) separate row counts from frame bounds; [Unity transport tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeTransportLifetimeTests.cs) check the fragmented UTF-8 message boundary |
+| Where are private pending edits recorded? | [Transform recovery](unity-package/com.eunsung.teamforge/Editor/TransformSync/TeamForgeTransformRecoveryStore.cs), [Hierarchy recovery](unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchyRecoveryFile.cs) | [Transform store tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeTransformRecoveryStoreTests.cs) and [Hierarchy recovery tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeHierarchyRecoveryTests.cs) cover local records. [Hierarchy identity](unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs) owns local aliases. Preserve pending intent when repairing a generated `Library`. |
+| Where are Scene compatibility and join confirmation checked? | [Scene fingerprint](unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs), [TF1 application](unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeJoinCode.cs) | [Guest handoff tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestHandoffRecoveryTests.cs) cover Scene validation. [Home action tests](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeHomeSessionActionTests.cs) cover Host transitions during confirmation and opening a Scene. |
+| Which JSON documents get an exact field-set admission check before `JsonUtility`? | [Field-set scan](unity-package/com.eunsung.teamforge/Editor/Protocol/TeamForgeJsonFieldSet.cs) | Project descriptor/invitation admission in [Project service](unity-package/com.eunsung.teamforge/Editor/ProjectTransfer/TeamForgeProjectService.cs) and Launcher handoff admission in [Guest handoff](unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeGuestHandoff.cs); [scan cases](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeJsonFieldSetTests.cs) and [boundary cases](unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeProjectJsonBoundaryTests.cs) freeze the rule. |
 | Where are M5 Host checkpoint preview and Guest revision review? | `host-checkpoint-preview.mjs`, `MainWindow.ProjectUpdate.cs` | `project-peer.mjs`, `guest-orchestrator.mjs`, `host-checkpoint-preview.test.mjs`, `guest-refresh.test.mjs` |
-| Where are Active generation selection, activation and destination ownership enforced? | `managed-project.mjs`, `guest-destination.mjs` | `project-peer.mjs`, `managed-project.test.mjs`, `guest-refresh.test.mjs`, `UnityLaunchPolicy.cs` |
+| Where are Active generation selection, activation and destination ownership enforced? | [Managed Project activation](project-peer/src/managed-project.mjs), [Guest destination](project-peer/src/guest-destination.mjs) | [Managed Project tests](project-peer/test/managed-project.test.mjs) cover monotonic pointer checks; [Guest refresh tests](project-peer/test/guest-refresh.test.mjs) cover first-receive publication advancement and reviewed refresh; [orphan activation tests](project-peer/test/orphan-active-activation.test.mjs) cover interrupted activation |
+| What if saved source changes during Publish, or local metadata fails after signed Coordinator approval? | [Host orchestration](project-peer/src/host-orchestrator.mjs), [Project Peer publication and repair](project-peer/src/project-peer.mjs) | [Manifest source safety](project-peer/test/manifest-source-safety.test.mjs), [capture boundary](project-peer/test/manifest-capture-boundary.test.mjs) and [Host tests](project-peer/test/host-orchestrator.test.mjs) cover capture/review changes; the capture contract itself is owned by [the saved source capture invariant](docs/ENGINEERING_GUIDE.md#saved-source-capture-project-publication); [publication recovery tests](project-peer/test/publication-recovery.test.mjs) cover exact remote approval, pointer failure and repair after a process exit |
 | How does Project bootstrap / direct transfer work? | [project-peer/README.md](project-peer/README.md) | Host/Guest orchestrators, direct transfer client/server, content store |
 | Where is signed Project coordination handled? | [server/README.md](server/README.md) | `server/src/project-coordinator-core.mjs`, `project-peer/src/coordinator-client.mjs` |
 | How does the Windows Guest Launcher work? | [launcher/README.md](launcher/README.md) | `MainWindow.xaml.cs`, Launcher Core policy classes, Guest orchestrator |
@@ -90,7 +95,8 @@ Key entry points:
 - `Editor/ComponentSync/TeamForgeColliderProperty.cs` / `TeamForgeColliderPropertyWire.cs` — exact allowlisted property identity/value application and bounded heterogeneous JSON codec
 - `Editor/ComponentSync/TeamForgeColliderSyncWindow.cs` — explicit Collider join, status and local recovery review
 - `Editor/UX/TeamForgeBaselineFingerprint.cs` / `TeamForgeJoinCode.cs` — saved Scene path, GUID and hash checks and realtime join compatibility
-- `Editor/UX/TeamForgeGuestHandoff.cs` / `TeamForgeVerifiedGuestReconnect.cs` — verified Guest handoff and reconnect boundary
+- `Editor/UX/TeamForgeGuestHandoff.cs` / `TeamForgeVerifiedGuestReconnect.cs` — verified Guest handoff and reconnect boundary; its field-set admission uses `Editor/Protocol/TeamForgeJsonFieldSet.cs` with the Project descriptor/invitation path
+- `Editor/Protocol/TeamForgeJsonFieldSet.cs` — raw-text exact field-set admission shared by the Project descriptor/invitation and Guest handoff boundaries, applied before `JsonUtility` so an unlisted or repeated name is refused
 - `Editor/UX/TeamForgeHostFlow.CheckpointPreview.cs` — read-only signed Project checkpoint preview bridge, not a commit/rotation implementation
 - `Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs` — logical-to-local object identity and persisted alias cache; current authority is separate
 - `Editor/TransformSync/TeamForgeSessionRecoveryWindow.cs` / `TeamForgeTransformRecoveryStore.cs` — unconfirmed local Transform intents and explicit review/resubmission
@@ -102,6 +108,7 @@ Key entry points:
 - `Tests/Editor/TeamForgeColliderLiveE2ETests.cs` / `TeamForgeColliderStructureE2ETests.cs` — supported live component/primitive workflows and recovery sequences
 - `Tests/Editor/TeamForgeTransformRecoveryStoreTests.cs`, `TeamForgeHierarchyRecoveryTests.cs`, `TeamForgeHierarchyRenameRecoveryStoreTests.cs`, `TeamForgeHierarchyReparentRecoveryStoreTests.cs`, `TeamForgeHierarchySiblingRecoveryStoreTests.cs` — local recovery records and reconciliation contracts
 - `Tests/Editor/TeamForgeIdentityAuthorityAuditTests.cs`, `TeamForgeDurableSessionWireTests.cs`, `TeamForgeGuestHandoffRecoveryTests.cs` — identity, durable wire and verified handoff
+- `Tests/Editor/TeamForgeJsonFieldSetTests.cs`, `TeamForgeProjectJsonBoundaryTests.cs`, `TeamForgeIdentityValidatorContractTests.cs` — exact field-set admission cases, both consuming boundaries, and the identity/key validator split
 - `Tests/` — Unity Editor regression/contract tests
 
 Before changing identity, revision, lock or reconnect semantics, read the corresponding Server authority code and [docs/architecture.md](docs/architecture.md).
@@ -146,6 +153,7 @@ Key files:
 
 - `src/project-peer.mjs` — publication preparation, approved pointer, Seed lifecycle and signed revision synchronization
 - `src/managed-project.mjs` — staging/materialization, verification and Active generation pointer; distinct from approved publication metadata
+- `src/orphan-active.mjs` and `test/orphan-active-activation.test.mjs` — interrupted signed Active activation, prior pointer preservation and retry; a discovered directory alone is not approval or current state
 - `src/process-bound-lock.mjs` — activation and approved-pointer lock files whose ownership ends with the owning process (named pipe on Windows, abstract socket on Linux); ambiguous legacy locks still stay busy
 - `src/guest-destination.mjs` — managed-root ownership, destination validation and protection of unmanaged content
 - `src/swarm-downloader.mjs` / `src/transfer-source.mjs` — verified chunk acquisition, scheduling, retry and source abstraction
@@ -164,11 +172,13 @@ Key files:
 - `src/path-policy.mjs` — content discovery, pinned full-file Owner-key JSON inspection and source identity snapshots
 - `src/manifest.mjs` — discovery-bound source hashing and manifest construction
 - `src/filesystem-safety.mjs` — canonical path / redirected-segment safety primitives
+- `src/exact-keys.mjs` — shared exact own-key-set predicate; each record's formats, error codes and durability stay with its own module
+- `src/cli-entry.mjs` — shared CLI entry seam that keeps importing a bridge module inert
 - `src/unity-version-policy.mjs` — shared source Publisher/preflight Unity-line admission; full version identity remains with existing transfer and launch checks
 - `src/path-resilience-contract.json` — shared Windows/Unity path-risk contract
 - `test/` — bootstrap/transfer/trust/recovery/path tests
 - `test/guest-refresh.test.mjs`, `test/managed-project.test.mjs` — signed update approval, activation and preservation contracts
-- `test/host-checkpoint-preview.test.mjs`, `test/host-orchestrator.test.mjs`, `test/project-engine.test.mjs`, `test/manifest-source-safety.test.mjs` — preview, publication and source safety
+- `test/host-checkpoint-preview.test.mjs`, `test/host-orchestrator.test.mjs`, `test/project-engine.test.mjs`, `test/manifest-source-safety.test.mjs`, `test/manifest-capture-boundary.test.mjs` — preview, publication and source safety
 - `test/swarm-downloader.test.mjs` — chunk scheduling, retries and transfer integrity
 
 Changes to invite validation, path handling, staging, activation, hashing or runtime execution are security-sensitive and should be reviewed as trust-boundary changes.
@@ -199,6 +209,7 @@ Key files:
 - `src/TeamForge.Launcher.Core/UnityLaunchPolicy.cs` — final Unity executable/project validation and process launch
 - `runtime-loader.mjs` — bundled Runtime verification and Guest bridge import
 - `test/`, `tests/` — Node and .NET Launcher tests, including `TeamForge.Diagnostics.Tests`
+- `tests/TeamForge.Launcher.Core.Tests/JsonReadContractTests.cs` — the four JSON string reader contracts (nullable, whitespace-collapsing, throwing) and the frame parser's last-duplicate-name policy
 - `tests/TeamForge.Launcher.Ui.Tests/` — Windows STA WPF input, credential cleanup and MainWindow startup/shutdown tests; `ShutdownTests.cs` drives the real BridgeClient with a bounded synthetic child
 - `tests/TeamForge.Launcher.Ui.Tests/UnityLaunchTests.cs` — gated handoff/context races using real temporary Active/refresh/path policies and synthetic probe/start effects; owned version-probe child cancellation
 

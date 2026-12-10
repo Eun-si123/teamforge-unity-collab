@@ -3,6 +3,33 @@ import unittest
 from doc_markdown import render_markdown
 
 class DocumentRendering(unittest.TestCase):
+    def test_status_keeps_the_four_e2e_jobs_under_their_unity_run(self):
+        from pathlib import Path
+        source = Path(__file__).resolve().parent.parent / "docs/STATUS.md"
+        result = render_markdown(source.read_text(encoding="utf-8"), "docs/STATUS.md")
+        self.assertIn(
+            "<li>Unity Tests run #73 — <strong>PASS</strong>\n<ul>\n"
+            "<li>Unity Lock Contention E2E</li>\n"
+            "<li>Unity Realtime Authority E2E</li>\n"
+            "<li>Realtime Authority Chaos E2E</li>\n"
+            "<li>Project Transfer Resume E2E</li>\n</ul>\n</li>\n"
+            "<li>Earlier local Unity Test Runner:",
+            result,
+        )
+
+    def test_mixed_nested_list_preserves_parent_and_following_paragraph(self):
+        result = render_markdown(
+            "1. Outer\n   - First child\n     1. Grandchild\n"
+            "   - Last child\n2. Sibling\n\nAfter the list.", "docs/example.md"
+        )
+        self.assertEqual(
+            result,
+            "<ol>\n<li>Outer\n<ul>\n<li>First child\n<ol>\n"
+            "<li>Grandchild</li>\n</ol>\n</li>\n"
+            "<li>Last child</li>\n</ul>\n</li>\n"
+            "<li>Sibling</li>\n</ol>\n<p>After the list.</p>",
+        )
+
     def test_code_inside_link_keeps_text_and_code_semantics(self):
         result = render_markdown('[`release-contract.json`](../release-contract.json)', 'docs/architecture.md')
         self.assertIn('<code>release-contract.json</code></a>', result)
@@ -16,6 +43,13 @@ class DocumentRendering(unittest.TestCase):
     def test_inline_html_remains_escaped(self):
         result = render_markdown('<script>alert(1)</script>', 'docs/example.md')
         self.assertNotIn('<script>', result)
+    def test_mermaid_source_stays_inert_but_readable_without_javascript(self):
+        result = render_markdown('```mermaid\nflowchart LR\n    HU["Host"] --> S["Server"]\n```', 'docs/HOW_IT_WORKS.md')
+        self.assertIn('<pre><code class="language-mermaid">', result)
+        self.assertIn('flowchart LR', result)
+        self.assertIn('Host', result)
+        self.assertNotIn('<svg', result)
+        self.assertNotIn('<script', result)
 
 class LocalizedDocumentNavigation(unittest.TestCase):
     def test_explicit_english_link_leaves_active_locale(self):
@@ -31,6 +65,22 @@ class LocalizedDocumentNavigation(unittest.TestCase):
                 self.assertNotIn(f'<a href="{BASE_URL}{code}/status/">English</a>', result)
 
 class SharedReadingDesign(unittest.TestCase):
+    def test_contents_precedes_article_in_generated_keyboard_order(self):
+        from pathlib import Path
+        from build_homepage_locales import load_registry, locale_by_code
+        from render_doc_pages import build_page, PAGES
+        registry = load_registry(Path(__file__).resolve().parent.parent)
+        page = next(page for page in PAGES if page['slug'] == 'status')
+        for code in ('en', 'ar'):
+            with self.subTest(locale=code):
+                rendered = build_page(
+                    page, '# Status\n\n## First topic\n\n[Link](STATUS.md)',
+                    {}, registry, locale_by_code(registry, code))
+                self.assertLess(rendered.index('class="doc-toc"'),
+                                rendered.index('class="doc-content"'))
+                self.assertIn('<a href="#first-topic">First topic</a>', rendered)
+                self.assertIn('id="first-topic"', rendered)
+
     def test_all_document_routes_use_native_brand_layout(self):
         from pathlib import Path
         from build_homepage_locales import load_registry, locale_by_code
@@ -50,6 +100,28 @@ class SharedReadingDesign(unittest.TestCase):
                     self.assertIn('class="doc-header"', markup)
                     self.assertIn('site-theme.css', markup)
                     self.assertIn('theme-toggle.js', markup)
+                    self.assertIn('doc-diagrams.js', markup)
+
+    def test_only_docs_hub_opts_into_shared_locale_sections(self):
+        from pathlib import Path
+        from build_homepage_locales import load_registry
+        from render_doc_pages import build_page, PAGES, document_variants, localized_metadata, route_for
+        root = Path(__file__).resolve().parent.parent
+        registry = load_registry(root)
+        for page in PAGES:
+            route = route_for(page)
+            for locale in document_variants(registry, route):
+                with self.subTest(locale=locale["code"], route=route):
+                    if page["slug"] == "docs":
+                        metadata = localized_metadata(page, locale, route)
+                        source = (root / metadata["repo_source"]).read_text()
+                        result = build_page(page, source, {}, registry, locale)
+                        self.assertIn('data-locale-shared-sections="machine-resources more-resources"', result)
+                        for anchor in ("machine-resources", "more-resources"):
+                            self.assertEqual(result.count(f'id="{anchor}"'), 1)
+                    else:
+                        result = build_page(page, '# Example', {}, registry, locale)
+                        self.assertNotIn("data-locale-shared-sections", result)
 
     def test_base_styles_are_shared_but_homepage_visuals_are_scoped(self):
         from pathlib import Path

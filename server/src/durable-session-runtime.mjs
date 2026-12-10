@@ -129,6 +129,26 @@ export class DurableSessionRuntime {
     return this.store.hasCapacityFor({projectId:connection.projectId, sessionId:connection.sessionId, projectUuid});
   }
 
+  inspectOperation(connection, session, operationId, fingerprint) {
+    const key = makeSessionKey(connection.projectId, connection.sessionId);
+    const retained = this.checkpoints.get(key);
+    if (!retained) return null;
+    if (!this.ready || this.authority.sessions.get(key) !== session || retained.revision !== session.revision)
+      throw new Error("The durable Session changed before receipt inspection.");
+    try {
+      return this.store.findOperation({
+        scope: retained.scope, epoch: session.durableEpoch, operationId,
+        userId: connection.userId, fingerprint, skipCheckpointOnMiss: true,
+      }) ? {
+        error: "operation_already_recorded",
+        reason: "This edit was already recorded. Refresh shared state before reviewing or retrying local work.",
+      } : null;
+    } catch (error) {
+      if (error.code !== "OPERATION_CONFLICT") throw error;
+      return { error: "operation_id_conflict", reason: "This operation ID already belongs to a different edit." };
+    }
+  }
+
   commit(connection, session, operation = null) {
     const descriptor = this.approvedProjects.get(connection.projectId);
     const liveDescriptor = this.coordinator.projects.get(connection.projectId)?.baseline;

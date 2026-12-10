@@ -1,27 +1,12 @@
-(() => {
-  'use strict';
-
-  const ready = (fn) => document.readyState === 'loading'
-    ? document.addEventListener('DOMContentLoaded', fn, { once: true })
-    : fn();
-
-  ready(async () => {
+export async function startEditorDemo({restoreLaunchFocus = false} = {}) {
     const lab = document.getElementById('collabLab');
     const demo = document.getElementById('demo');
-    if (!lab || !demo) return;
+    if (!lab || !demo) return false;
 
-    // Preserve the accessible lightweight interaction until WebGL is ready.
-    const announceFailure = () => {
-      // Keep existing event listeners alive on failure (the DOM is not replaced).
-      const start = document.getElementById('loadDemo');
-      if (start) { start.disabled = false; start.hidden = true; }
-      const status = document.getElementById('fallback-status');
-      if (status) status.textContent = 'The 3D illustration is unavailable. The lightweight controls and real capture still work.';
-    };
     // Probe the native context first: unavailable GPUs should not produce Three errors.
     const probeCanvas = document.createElement('canvas');
     const context = probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
-    if (!context) { announceFailure(); return; }
+    if (!context) return false;
     context.getExtension('WEBGL_lose_context')?.loseContext();
     let THREE, OrbitControls, TransformControls;
     try {
@@ -35,8 +20,7 @@
       TransformControls = modules[2].TransformControls;
       if (!THREE || !OrbitControls || !TransformControls) throw new Error('3D controls unavailable');
     } catch {
-      announceFailure();
-      return;
+      return false;
     }
     lab.classList.add('v4');
 
@@ -46,6 +30,16 @@
     const d2r = (v) => THREE.MathUtils.degToRad(v);
     const r2d = (v) => THREE.MathUtils.radToDeg(v);
     const numberOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+
+    // Shortcuts belong to the scene canvas, not form controls or browser commands.
+    function demoKeyboardAction(event,lab,canvas){
+      if(event.target!==lab&&event.target!==canvas)return null;
+      if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return null;
+      const key=event.key.toLowerCase();
+      if(key==='delete'&&event.repeat)return null;
+      const actions={q:'view',w:'move',e:'rotate',r:'scale',f:'frame',escape:'view',delete:'delete'};
+      return Object.hasOwn(actions,key)?actions[key]:null;
+    }
 
     class SharedScene {
       constructor() { this.records = new Map(); this.listeners = new Set(); this.nextId = 1; this.reset(false); }
@@ -79,21 +73,29 @@
       rename(id, value, editorId) { const r=this.records.get(id); if(!this.canEdit(r,editorId)) return false; const next=String(value||'').trim().slice(0,40); if(!next) return false; r.name=this.uniqueName(stripCount(next),id); this.emit('rename',{id,editorId}); return true; }
       setActive(id, active, editorId) { const r=this.records.get(id); if(!this.canEdit(r,editorId)) return false; r.active=!!active; this.emit('active',{id,editorId}); return true; }
       setTransform(id, t, editorId) { const r=this.records.get(id); if(!this.canEdit(r,editorId)) return false; r.position=t.position.slice(); r.rotation=t.rotation.slice(); r.scale=t.scale.map((v)=>Math.max(.05,v)); this.emit('transform',{id,editorId}); return true; }
+      // Match the lightweight illustration: step to the next integer in [0,4].
+      moveCubeStep(editorId) {
+        const r=this.records.get('cube');if(!this.canEdit(r,editorId))return false;
+        const x=((Math.floor(r.position[0])+1)%5+5)%5;
+        return this.setTransform(r.id,{position:[x,r.position[1],r.position[2]],rotation:r.rotation,scale:r.scale},editorId);
+      }
       toggleLock(id, editorId) { const r=this.records.get(id); if(!r || (r.lockedBy && r.lockedBy!==editorId)) return false; r.lockedBy=r.lockedBy===editorId?null:editorId; this.emit('lock',{id,editorId}); return true; }
     }
 
+    const restoreLabFocus = lab.contains(document.activeElement) ||
+      (restoreLaunchFocus && document.activeElement === document.body);
     const fallbackNodes = [...lab.childNodes];
     const allocatedRenderers = [];
     try {
     lab.innerHTML = `
       <div class="v4-sessionbar">
-        <div class="v4-session-status" aria-live="polite">session / <span id="v4Sync">connected</span> · <span id="v4Event">Shared Scene ready</span></div>
+        <div class="v4-session-status">session / <span id="v4Sync">connected</span> · <span id="v4Event" role="status">Shared Scene ready</span></div>
         <div class="v4-session-actions">
           <select id="v4Create" aria-label="Create GameObject"><option value="">+ Create</option><option value="cube">Cube</option><option value="sphere">Sphere</option><option value="light">Light</option></select>
           <button class="btn" id="v4Duplicate" type="button">Duplicate</button><button class="btn" id="v4Delete" type="button">Delete</button><button class="btn" id="v4Lock" type="button">Lock</button><button class="btn" id="v4Reset" type="button">Reset</button>
         </div>
       </div>
-      <div class="v4-quick"><button class="btn" id="v4Move" type="button">Move Cube +1</button><span id="v4Mirror" role="status">Editor A ↔ Editor B · Cube X 0.00</span></div>
+      <div class="v4-quick"><button class="btn" id="v4Move" type="button">Move Cube +1</button><span id="v4Mirror">Editor A ↔ Editor B · Cube X 0.00</span></div>
       <div class="v4-mobile-switch" role="group" aria-label="Choose editor"><button type="button" data-mobile-editor="a" class="active" aria-pressed="true">Editor A</button><button type="button" data-mobile-editor="b" aria-pressed="false">Editor B</button></div>
       <div class="v4-editor-pair" data-mobile-active="a" id="v4EditorPair"></div>
       <div class="v4-lab-foot"><div><strong>Interactive browser simulation.</strong> Shared objects and ownership are mirrored; Scene cameras, selections, and tools stay local to each editor.</div><span class="mono">concept interaction · real TeamForge capture ↓</span></div>`;
@@ -147,19 +149,45 @@
         this.root.querySelector('[data-space]').addEventListener('click',()=>{this.space=this.space==='world'?'local':'world';this.root.querySelector('[data-space]').textContent=this.space==='world'?'Global':'Local';this.transform.setSpace(this.tool==='scale'?'local':this.space);site.message(`${this.label} handles · ${this.space==='world'?'Global':'Local'}`);});
         this.root.querySelector('[data-frame]').addEventListener('click',()=>this.frameSelected());this.root.querySelectorAll('[data-view]').forEach((b)=>b.addEventListener('click',()=>this.setView(b.dataset.view)));this.root.querySelectorAll('[data-panel]').forEach((b)=>b.addEventListener('click',()=>{this.root.dataset.panel=b.dataset.panel;this.root.querySelectorAll('[data-panel]').forEach((x)=>x.classList.toggle('active',x===b));requestAnimationFrame(()=>this.resize());}));
         this.canvas.addEventListener('contextmenu',(e)=>e.preventDefault());
-        this.canvas.addEventListener('pointerdown',(e)=>{site.setActive(this);lab.focus({preventScroll:true});this.pointerDown={x:e.clientX,y:e.clientY,button:e.button};if(e.pointerType==='touch')return;if(e.button===0&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.LEFT=THREE.MOUSE.ROTATE;}else if(e.button===1){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;}else if(e.button===2&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}else if(e.button===0&&this.tool!=='view')this.orbit.enabled=false;},true);
+        this.canvas.addEventListener('pointerdown',(e)=>{site.setActive(this);this.canvas.focus({preventScroll:true});this.pointerDown={x:e.clientX,y:e.clientY,button:e.button};if(e.pointerType==='touch')return;if(e.button===0&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.LEFT=THREE.MOUSE.ROTATE;}else if(e.button===1){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;}else if(e.button===2&&e.altKey){this.navOverride=true;this.transform.enabled=false;this.orbit.enabled=true;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}else if(e.button===0&&this.tool!=='view')this.orbit.enabled=false;},true);
         const restore=()=>{this.navOverride=false;this.transform.enabled=true;this.orbit.enabled=true;this.configureOrbit();this.attachTransform();};
         this.canvas.addEventListener('pointerup',(e)=>{if(this.pointerDown&&!this.transformDragging&&!this.navOverride&&this.pointerDown.button===0&&Math.hypot(e.clientX-this.pointerDown.x,e.clientY-this.pointerDown.y)<6)this.select(this.pick(e),true);this.pointerDown=null;restore();});this.canvas.addEventListener('pointercancel',()=>{this.pointerDown=null;restore();});
-        this.transform.addEventListener('dragging-changed',(e)=>{this.transformDragging=!!e.value;this.orbit.enabled=!e.value;if(!e.value)this.configureOrbit();});
-        this.transform.addEventListener('objectChange',()=>{const r=this.selectedId?model.records.get(this.selectedId):null;const o=this.selectedId?this.objects.get(this.selectedId):null;if(!r||!o||!model.canEdit(r,this.id)){this.attachTransform();return;}model.setTransform(r.id,{position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]},this.id);site.message(`${r.name} Transform mirrored from ${this.label}`,true);});
+        this.transform.addEventListener('dragging-changed',(e)=>{this.transformDragging=!!e.value;this.orbit.enabled=!e.value;if(!e.value){this.configureOrbit();this.finishTransformAnnouncement();}});
+        this.transform.addEventListener('objectChange',()=>{const r=this.selectedId?model.records.get(this.selectedId):null;const o=this.selectedId?this.objects.get(this.selectedId):null;if(!r||!o||!model.canEdit(r,this.id)){this.attachTransform();return;}model.setTransform(r.id,{position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]},this.id);this.announceTransform(r.name);});
+      }
+      announceTransform(name){
+        const message=`${name} Transform mirrored from ${this.label}`;
+        if(this.transformDragging)this.pendingTransformAnnouncement=message;
+        else site.message(message,true);
+      }
+      finishTransformAnnouncement(){
+        if(!this.pendingTransformAnnouncement)return;
+        const message=this.pendingTransformAnnouncement;this.pendingTransformAnnouncement=null;
+        site.message(message,true);
       }
       configureOrbit(){this.orbit.mouseButtons.LEFT=this.tool==='view'?THREE.MOUSE.ROTATE:null;this.orbit.mouseButtons.MIDDLE=THREE.MOUSE.PAN;this.orbit.mouseButtons.RIGHT=THREE.MOUSE.DOLLY;}
       applyRecord(r){let o=this.objects.get(r.id);if(!o){o=makeVisual(r);this.objects.set(r.id,o);this.scene.add(o);}o.position.fromArray(r.position);o.rotation.set(d2r(r.rotation[0]),d2r(r.rotation[1]),d2r(r.rotation[2]),'XYZ');o.scale.fromArray(r.scale);o.visible=r.active!==false;o.updateMatrixWorld(true);}
       removeVisual(id){const o=this.objects.get(id);if(!o)return;if(this.selectedId===id)this.transform.detach();this.scene.remove(o);disposeVisual(o);this.objects.delete(id);}
       syncAll(){for(const[id]of this.objects)if(!model.records.has(id))this.removeVisual(id);model.records.forEach((r)=>this.applyRecord(r));if(this.selectedId&&!model.records.has(this.selectedId))this.selectedId=null;this.renderHierarchy();this.renderInspector();this.attachTransform();this.updateHelpers();this.updateMeta();}
       onModel(type,p){if(type==='reset'||type==='structure'){this.syncAll();return;}if(p.id){const r=model.records.get(p.id);if(r)this.applyRecord(r);else this.removeVisual(p.id);}if(type==='rename'||type==='lock'||type==='active')this.renderHierarchy();if(this.selectedId===p.id||type==='lock')this.renderInspector(true);this.attachTransform();this.updateHelpers();this.updateMeta();}
-      renderHierarchy(){const remote=[...site.selections.entries()].find(([eid])=>eid!==this.id)?.[1]||null;this.hierarchy.innerHTML='<div class="v4-scene-row">▾ SampleScene</div>'+[...model.records.values()].map((r)=>`<button type="button" class="v4-object-row${r.id===this.selectedId?' selected':''}${r.id===remote?' remote-selected':''}${r.lockedBy?' locked':''}" data-object-id="${r.id}"><span class="v4-object-icon ${r.type}"></span><span class="v4-object-name">${escapeHtml(r.name)}</span>${r.lockedBy?`<span class="v4-lock-chip">${r.lockedBy.toUpperCase()}</span>`:''}</button>`).join('');this.hierarchy.querySelectorAll('[data-object-id]').forEach((b)=>b.addEventListener('click',()=>this.select(b.dataset.objectId,true)));}
-      renderInspector(soft=false){const r=this.selectedId?model.records.get(this.selectedId):null;if(!r){this.inspector.innerHTML='<div class="v4-empty">Nothing selected.</div>';return;}if(soft&&this.inspector.dataset.objectId===r.id){this.fillTransformInputs();this.updateInspectorDisabled();return;}this.inspector.dataset.objectId=r.id;this.inspector.innerHTML=`<div class="v4-name-line"><input type="checkbox" data-active ${r.active!==false?'checked':''} aria-label="GameObject active"><input type="text" data-name value="${escapeHtml(r.name)}" aria-label="GameObject name"></div><div class="v4-component"><div class="v4-component-head">Transform</div>${['position','rotation','scale'].map((prop)=>`<div class="v4-transform-row"><span>${prop[0].toUpperCase()+prop.slice(1)}</span>${['x','y','z'].map((axis)=>`<label class="${axis}"><b>${axis.toUpperCase()}</b><input type="number" step="0.1" aria-label="${prop} ${axis.toUpperCase()}" data-prop="${prop}" data-axis="${axis}"></label>`).join('')}</div>`).join('')}</div><div class="v4-owner"><strong>TeamForge</strong><span>${r.lockedBy?`Owner · Editor ${r.lockedBy.toUpperCase()}`:'Owner · shared'}</span><span>Type · ${escapeHtml(r.type)}</span></div>`;this.fillTransformInputs();const active=this.inspector.querySelector('[data-active]');const name=this.inspector.querySelector('[data-name]');active.addEventListener('change',()=>model.setActive(r.id,active.checked,this.id));name.addEventListener('change',()=>{if(!model.rename(r.id,name.value,this.id))name.value=r.name;});this.inspector.querySelectorAll('input[data-prop]').forEach((input)=>input.addEventListener('change',()=>this.commitInspector(r,input)));this.updateInspectorDisabled();}
+      renderHierarchy(){
+        const focused=document.activeElement;
+        // A selection refresh replaces the button that dispatched the click.
+        // Keep the same object keyboard-reachable without moving outside focus.
+        const focusedId=this.hierarchy.contains(focused)?focused?.dataset.objectId:null;
+        const remote=[...site.selections.entries()].find(([eid])=>eid!==this.id)?.[1]||null;
+        this.hierarchy.innerHTML='<div class="v4-scene-row">▾ SampleScene</div>'+[...model.records.values()].map((r)=>`<button type="button" class="v4-object-row${r.id===this.selectedId?' selected':''}${r.id===remote?' remote-selected':''}${r.lockedBy?' locked':''}" data-object-id="${r.id}"><span class="v4-object-icon ${r.type}"></span><span class="v4-object-name">${escapeHtml(r.name)}</span>${r.lockedBy?`<span class="v4-lock-chip">${r.lockedBy.toUpperCase()}</span>`:''}</button>`).join('');
+        const rows=[...this.hierarchy.querySelectorAll('[data-object-id]')];
+        rows.forEach((b)=>b.addEventListener('click',()=>this.select(b.dataset.objectId,true)));
+        if(focusedId && document.activeElement===document.body)
+          rows.find((row)=>row.dataset.objectId===focusedId)?.focus({preventScroll:true});
+      }
+      renderInspector(soft=false){const r=this.selectedId?model.records.get(this.selectedId):null;if(!r){delete this.inspector.dataset.objectId;this.inspector.innerHTML='<div class="v4-empty">Nothing selected.</div>';return;}if(soft&&this.inspector.dataset.objectId===r.id){this.fillIdentityInputs(r);this.fillTransformInputs();this.updateInspectorDisabled();return;}this.inspector.dataset.objectId=r.id;this.inspector.innerHTML=`<div class="v4-name-line"><input type="checkbox" data-active ${r.active!==false?'checked':''} aria-label="GameObject active"><input type="text" data-name value="${escapeHtml(r.name)}" aria-label="GameObject name"></div><div class="v4-component"><div class="v4-component-head">Transform</div>${['position','rotation','scale'].map((prop)=>`<div class="v4-transform-row"><span>${prop[0].toUpperCase()+prop.slice(1)}</span>${['x','y','z'].map((axis)=>`<label class="${axis}"><b>${axis.toUpperCase()}</b><input type="number" step="0.1" aria-label="${prop} ${axis.toUpperCase()}" data-prop="${prop}" data-axis="${axis}"></label>`).join('')}</div>`).join('')}</div><div class="v4-owner"><strong>TeamForge</strong><span>${r.lockedBy?`Owner · Editor ${r.lockedBy.toUpperCase()}`:'Owner · shared'}</span><span>Type · ${escapeHtml(r.type)}</span></div>`;this.fillTransformInputs();const active=this.inspector.querySelector('[data-active]');const name=this.inspector.querySelector('[data-name]');active.addEventListener('change',()=>{model.setActive(r.id,active.checked,this.id);active.checked=r.active!==false;});name.addEventListener('change',()=>{model.rename(r.id,name.value,this.id);name.value=r.name;});name.addEventListener('blur',()=>{name.value=r.name;});this.inspector.querySelectorAll('input[data-prop]').forEach((input)=>input.addEventListener('change',()=>this.commitInspector(r,input)));this.updateInspectorDisabled();}
+      fillIdentityInputs(r){
+        const name=this.inspector.querySelector('[data-name]'),active=this.inspector.querySelector('[data-active]');
+        if(name&&(document.activeElement!==name||!model.canEdit(r,this.id)))name.value=r.name;
+        if(active)active.checked=r.active!==false;
+      }
       fillTransformInputs(){const r=this.selectedId?model.records.get(this.selectedId):null;const o=this.selectedId?this.objects.get(this.selectedId):null;if(!r||!o)return;const vals={position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]};this.inspector.querySelectorAll('input[data-prop]').forEach((input)=>{if(document.activeElement===input)return;const i=['x','y','z'].indexOf(input.dataset.axis);input.value=vals[input.dataset.prop][i].toFixed(input.dataset.prop==='rotation'?1:2);});}
       commitInspector(r,input){const o=this.objects.get(r.id);if(!o||!model.canEdit(r,this.id))return;const i=['x','y','z'].indexOf(input.dataset.axis);const prop=input.dataset.prop;if(prop==='position')o.position.setComponent(i,clamp(numberOr(input.value,o.position.getComponent(i)),-20,20));else if(prop==='rotation'){const v=[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)];v[i]=clamp(numberOr(input.value,v[i]),-360,360);o.rotation.set(d2r(v[0]),d2r(v[1]),d2r(v[2]),'XYZ');}else o.scale.setComponent(i,clamp(numberOr(input.value,o.scale.getComponent(i)),.05,10));model.setTransform(r.id,{position:[o.position.x,o.position.y,o.position.z],rotation:[r2d(o.rotation.x),r2d(o.rotation.y),r2d(o.rotation.z)],scale:[o.scale.x,o.scale.y,o.scale.z]},this.id);site.message(`${r.name} ${prop} edited in ${this.label}`,true);}
       updateInspectorDisabled(){const r=this.selectedId?model.records.get(this.selectedId):null;const disabled=!r||!model.canEdit(r,this.id);this.inspector.querySelectorAll('input').forEach((i)=>{i.disabled=disabled;});const owner=this.inspector.querySelector('.v4-owner span');if(owner&&r)owner.textContent=r.lockedBy?`Owner · Editor ${r.lockedBy.toUpperCase()}`:'Owner · shared';}
@@ -178,7 +206,7 @@
 
     const moveButton=document.getElementById('v4Move');
     function updateMirror(){const r=model.records.get('cube');const summary=document.getElementById('v4Mirror');summary.textContent=r?`Editor A ↔ Editor B · Cube X ${r.position[0].toFixed(2)} · ${r.lockedBy?'Owner '+r.lockedBy.toUpperCase():'shared'}`:'Cube deleted · Reset to restore';moveButton.disabled=!r||!model.canEdit(r,site.active?.id||'a');}
-    moveButton.addEventListener('click',()=>{const e=site.active||editorA;const r=model.records.get('cube');if(!model.canEdit(r,e.id))return;e.select('cube');model.setTransform('cube',{position:[(r.position[0]+1)%5,r.position[1],r.position[2]],rotation:r.rotation,scale:r.scale},e.id);site.message(`Cube Transform mirrored from ${e.label}`,true);});
+    moveButton.addEventListener('click',()=>{const e=site.active||editorA;const r=model.records.get('cube');if(!model.canEdit(r,e.id))return;e.select('cube');model.moveCubeStep(e.id);site.message(`Cube Transform mirrored from ${e.label}`,true);});
     const editorA=new Editor('a','Editor A · Eun',[6.4,4.8,7.2]);const editorB=new Editor('b','Editor B · Peer',[-6.2,4.1,6.4]);site.editors.set('a',editorA);site.editors.set('b',editorB);site.setActive(editorA);
     const unsubscribe=model.subscribe((type,payload)=>{site.editors.forEach((e)=>e.onModel(type,payload));site.updateActions();updateMirror();site.editors.forEach(e=>e.dirty=true);});site.editors.forEach((e)=>e.syncAll());editorA.select('cube');editorB.select('cube');site.setActive(editorA);site.message('Shared Scene ready · both editors are interactive');
 
@@ -189,19 +217,27 @@
     resetButton.addEventListener('click',()=>{model.reset();site.selections.clear();editorA.selectedId=null;editorB.selectedId=null;site.editors.forEach((e)=>e.syncAll());editorA.camera.position.set(6.4,4.8,7.2);editorB.camera.position.set(-6.2,4.1,6.4);editorA.camera.up.set(0,1,0);editorB.camera.up.set(0,1,0);editorA.orbit.target.set(0,.6,0);editorB.orbit.target.set(0,.6,0);editorA.select('cube');editorB.select('cube');site.editors.forEach(e=>{e.setTool('move',false);e.space='world';e.root.querySelector('[data-space]').textContent='Global';e.attachTransform();e.root.dataset.panel='scene';e.root.querySelectorAll('[data-panel]').forEach(b=>b.classList.toggle('active',b.dataset.panel==='scene'));});pair.dataset.mobileActive='a';document.querySelectorAll('[data-mobile-editor]').forEach(b=>{b.classList.toggle('active',b.dataset.mobileEditor==='a');b.setAttribute('aria-pressed',String(b.dataset.mobileEditor==='a'));});site.setActive(editorA);site.message('Demo reset · shared Scene restored');});
 
     document.querySelectorAll('[data-mobile-editor]').forEach((b)=>b.addEventListener('click',()=>{pair.dataset.mobileActive=b.dataset.mobileEditor;document.querySelectorAll('[data-mobile-editor]').forEach((x)=>{const active=x===b;x.classList.toggle('active',active);x.setAttribute('aria-pressed',String(active));});site.setActive(site.editors.get(b.dataset.mobileEditor));requestAnimationFrame(()=>site.editors.get(b.dataset.mobileEditor).resize());}));
-    lab.addEventListener('keydown',(event)=>{const t=event.target;if(t instanceof HTMLInputElement||t instanceof HTMLSelectElement||t instanceof HTMLTextAreaElement||t.isContentEditable)return;const e=site.active||editorA;const k=event.key.toLowerCase();if((event.ctrlKey||event.metaKey)&&k!=='d')return;if(event.target.closest('button')&&k!=='escape')return;if(k==='q')e.setTool('view');else if(k==='w')e.setTool('move');else if(k==='e')e.setTool('rotate');else if(k==='r')e.setTool('scale');else if(k==='f')e.frameSelected();else if((event.ctrlKey||event.metaKey)&&k==='d'){event.preventDefault();duplicateButton.click();}else if(k==='delete'||k==='backspace'){event.preventDefault();deleteButton.click();}else return;event.preventDefault();});
+    lab.addEventListener('keydown',(event)=>{
+      const e=site.active||editorA;
+      const action=demoKeyboardAction(event,lab,e.canvas);
+      if(!action||e.transformDragging||e.navOverride)return;
+      if(action==='frame')e.frameSelected();
+      else if(action==='delete')deleteButton.click();
+      else e.setTool(action);
+      event.preventDefault();
+    });
 
     const resizeObserver=new ResizeObserver(()=>site.editors.forEach((e)=>e.resize()));site.editors.forEach((e)=>{resizeObserver.observe(e.sceneEl);e.resize();});const intersectionObserver=new IntersectionObserver((entries)=>{site.running=entries.some((entry)=>entry.isIntersecting);},{rootMargin:'300px 0px'});intersectionObserver.observe(demo);
     const updateTheme=()=>{const light=document.documentElement.dataset.theme==='light';site.editors.forEach(e=>{const color=light?0xd6ddd2:0x303a34;e.scene.background.setHex(color);e.scene.fog.color.setHex(color);e.dirty=true;});};
     const themeObserver=new MutationObserver(updateTheme);themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});updateTheme();
     function animate(){requestAnimationFrame(animate);if(!site.running||document.hidden)return;site.editors.forEach(e=>{if(e.dirty&&e.root.getBoundingClientRect().width){e.render();e.dirty=false;}});}animate();
-    lab.focus({preventScroll:true});
+    if(restoreLabFocus && document.activeElement===document.body)editorA.canvas.focus({preventScroll:true});
     window.addEventListener('beforeunload',()=>{themeObserver.disconnect();unsubscribe();resizeObserver.disconnect();intersectionObserver.disconnect();},{once:true});
+    return true;
     } catch {
       allocatedRenderers.forEach(renderer => { renderer.dispose(); renderer.forceContextLoss(); });
       lab.replaceChildren(...fallbackNodes);
       lab.classList.remove('v4');
-      announceFailure();
+      return false;
     }
-  });
-})();
+}

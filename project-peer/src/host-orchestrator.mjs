@@ -21,6 +21,14 @@ import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
 export const DEFAULT_LAN_SEED_PORT = 5091;
 
+// Stop may only report Idle from verified child exit. A child that never
+// answers an authenticated stop would otherwise leave no reachable cleanup
+// path, because every retry waits on the same silent child while it still
+// holds its listener. The lifecycle manager proves ownership by fork, so this
+// is the same owned-only force fallback that already covers a failed startup;
+// an external or unproven listener is still never adopted, signalled or killed.
+const OWNED_STOP_OPTIONS = Object.freeze({ forceOwnedAfterTimeout: true });
+
 function normalizePreferredSeedPort(value) {
   if (value === undefined || value === null) return DEFAULT_LAN_SEED_PORT;
   if (!Number.isInteger(value) || value < 1 || value > 65_535) {
@@ -253,9 +261,14 @@ function exactDirectPeerMatches(peer, expectedIdentity, seedHandle) {
     peer.baselineRevision === expectedIdentity.baselineRevision &&
     peer.manifestHash === expectedIdentity.manifestHash &&
     peer.endpoint === seedHandle.identity.endpoint &&
-    peer.completeBaseline === true &&
-    Number.isInteger(peer.seedRank) && peer.seedRank < 99 &&
     transferTokenFingerprint === seedHandle.identity.transferTokenFingerprint;
+}
+
+function rejectIncompleteSeed() {
+  throw new TeamForgePeerError(
+    "baseline_unavailable",
+    "The owned Seed cannot verify all approved Baseline chunks. Restore the exact signed chunks or use another complete Seed.",
+  );
 }
 
 async function assertExactDirectPeerRegistered(
@@ -281,7 +294,8 @@ async function assertExactDirectPeerRegistered(
   const peer = Array.isArray(snapshot.peers)
     ? snapshot.peers.find((candidate) => exactDirectPeerMatches(candidate, expectedIdentity, seedHandle))
     : null;
-  if (!peer) {
+  if (peer?.completeBaseline === false) rejectIncompleteSeed();
+  if (!peer || peer.completeBaseline !== true || !Number.isInteger(peer.seedRank) || peer.seedRank >= 99) {
     throw new TeamForgePeerError(
       "host_direct_peer_unavailable",
       "Coordinator does not currently advertise the exact owned Direct Seed.",
@@ -349,6 +363,9 @@ async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publicati
 }
 
 export class TeamForgeHostOrchestrator {
+  #transition = null;
+  #requiresStop = false;
+
   constructor({ workspaceRoot, lifecycleManager = undefined } = {}) {
     if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
       throw new TeamForgePeerError("invalid_lifecycle_config", "Host orchestrator requires an absolute workspace root.");
@@ -384,8 +401,30 @@ export class TeamForgeHostOrchestrator {
     });
   }
 
+  #transitionFailure(operationId, operation, requireStopped) {
+    if (this.#transition) {
+      return failureResult(operationId, operation, {
+        code: "host_transition_busy",
+        message: "A Host operation is in progress. Retry after it finishes.",
+      });
+    }
+    if (requireStopped && this.#requiresStop) {
+      return failureResult(operationId, operation, {
+        code: "host_stop_required",
+        message: "Stop the current Host and confirm cleanup before planning or publishing again.",
+      });
+    }
+    return null;
+  }
+
   async planHost({ launchSettingsPath, forceNewRevision = false } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "planHost", true);
+    if (blocked) return blocked;
+    this.#transition = "planHost";
+    // A newly admitted review replaces the previous approval even if this
+    // attempt cannot produce a review. A busy/still-owned request is not admitted.
+    this.plans.clear();
     try {
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
@@ -394,7 +433,6 @@ export class TeamForgeHostOrchestrator {
       const launch = await loadLaunchSettings(launchSettingsPath, { requireSeedSource: true });
       const plan = await buildLocalPlan(launch, { forceNewRevision });
       const planId = randomUUID();
-      this.plans.clear();
       this.plans.set(planId, plan);
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
@@ -407,6 +445,8 @@ export class TeamForgeHostOrchestrator {
       });
     } catch (error) {
       return failureResult(operationId, "planHost", error);
+    } finally {
+      this.#transition = null;
     }
   }
 
@@ -419,6 +459,8 @@ export class TeamForgeHostOrchestrator {
     preferredSeedPort = DEFAULT_LAN_SEED_PORT,
   } = {}) {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "commitHost", true);
+    if (blocked) return blocked;
     const plan = this.plans.get(planId);
     if (!plan || plan.fingerprint !== reviewFingerprint || confirmation !== "PUBLISH") {
       return failureResult(operationId, "commitHost", {
@@ -427,6 +469,8 @@ export class TeamForgeHostOrchestrator {
       });
     }
     this.plans.clear();
+    this.#transition = "commitHost";
+    this.#requiresStop = true;
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
@@ -662,23 +706,37 @@ export class TeamForgeHostOrchestrator {
       this.healthContext = null;
       // Handles whose stop is not confirmed stay set, so a later stop() can
       // retry instead of reporting Idle over a live owned child (#667).
-      await this.#stopOwnedChildren();
+      const { complete } = await this.#stopOwnedChildren();
+      this.#requiresStop = !complete;
       return failureResult(operationId, "commitHost", error, stage);
+    } finally {
+      this.#transition = null;
     }
   }
 
   // Stops every owned child, including failed-startup records the lifecycle
   // manager retained without a handle here. A handle is dropped only after its
   // stop is confirmed; one failure never prevents the remaining attempts.
-  async #stopOwnedChildren() {
+  //
+  // forceOwnedAfterTimeout is reserved for an explicit Stop: nothing is in a
+  // publication transition then, so a child that ignores the authenticated
+  // stop can be force stopped without abandoning a partial publish. The
+  // failure cleanup after commitHost stays graceful so its retry keeps the
+  // same evidence and deadline the caller already sees.
+  async #stopOwnedChildren({ forceOwnedAfterTimeout = false } = {}) {
+    const options = forceOwnedAfterTimeout ? OWNED_STOP_OPTIONS : undefined;
     const stopped = [];
     let incomplete = false;
+    const record = (result) => {
+      stopped.push(result);
+      // owned:false means the manager no longer holds this record at all.
+      if (!(result?.stopped === true || result?.owned === false)) incomplete = true;
+    };
     const attempt = async (stop) => {
       try {
         const result = await stop();
-        stopped.push(result);
-        // owned:false means the manager no longer holds this record at all.
-        if (result?.stopped === true || result?.owned === false) return true;
+        record(result);
+        return result?.stopped === true || result?.owned === false;
       } catch {
         // Aggregated below; never let one child's failure skip the others.
       }
@@ -686,31 +744,61 @@ export class TeamForgeHostOrchestrator {
       return false;
     };
     const rearm = this.rearmSeedHandle;
-    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle))) {
+    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle, options))) {
       if (this.rearmSeedHandle?.handleId === this.seedHandle.handleId) this.rearmSeedHandle = null;
       this.seedHandle = null;
     }
-    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm))) {
+    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm, options))) {
       this.rearmSeedHandle = null;
     }
     if (this.coordinatorHandle && !this.coordinatorHandle.owned) {
       this.coordinatorHandle = null;
-    } else if (this.coordinatorHandle && await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle))) {
+    } else if (this.coordinatorHandle &&
+        await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle, options))) {
       this.coordinatorHandle = null;
     }
     if (typeof this.lifecycle.stopAll === "function") {
       try {
-        for (const result of await this.lifecycle.stopAll()) {
-          stopped.push(result);
-          if (result?.stopped !== true) incomplete = true;
-        }
+        // A record the handle pass already released is gone from the manager;
+        // only a child that stayed owned after its own attempt is retried here.
+        for (const result of await this.lifecycle.stopAll(options)) record(result);
       } catch {
         incomplete = true;
       }
     }
     const records = this.lifecycle.records instanceof Map ? [...this.lifecycle.records.values()] : [];
-    if (records.some((record) => record.owned)) incomplete = true;
+    if (records.some((entry) => entry.owned)) incomplete = true;
     return { stopped, complete: !incomplete };
+  }
+
+  // Bridge shutdown only: this process is leaving, so no later Stop can reach
+  // these records. Releasing our own IPC channel lets a still-owned child run
+  // its parent-disconnect cleanup instead of staying alive attached to a dead
+  // parent. This sends no signal, adopts no listener and drops no ownership;
+  // only the children this manager forked are released.
+  releaseUnconfirmedChildren() {
+    const records = this.lifecycle.records instanceof Map
+      ? [...this.lifecycle.records.values()]
+      : [];
+    let released = 0;
+    for (const entry of records) {
+      if (!entry?.owned || !entry.child) continue;
+      try {
+        if (entry.child.connected) {
+          entry.child.disconnect();
+          released += 1;
+        }
+        // The drained child pipes also hold the event loop open; releasing
+        // them is what lets this process finish exiting.
+        for (const stream of [entry.child.stdout, entry.child.stderr]) {
+          try { stream?.destroy(); } catch { /* already closed */ }
+        }
+        entry.child.unref?.();
+      } catch {
+        // A child that already lost IPC has nothing left to release.
+      }
+    }
+    return Object.freeze({ released });
   }
 
   async health() {
@@ -729,15 +817,23 @@ export class TeamForgeHostOrchestrator {
           "Owned Direct Seed is not currently connected to the Coordinator.",
         );
       }
-      // A registered complete Seed is only Ready while every required chunk is
-      // still present locally (#666). This is a bounded presence and size
-      // check per health tick; content is verified on every read already.
-      for (const chunk of this.healthContext.requiredChunks) {
-        if (!(await this.healthContext.chunkStore.has(chunk.hash, chunk.size))) {
-          throw new TeamForgePeerError(
-            "baseline_unavailable",
-            "A required chunk of the approved Baseline is missing locally, so this Host cannot serve a complete Project.",
-          );
+      const { seedAvailability } = seedStatus;
+      const { requiredChunks, chunkStore } = this.healthContext;
+      if (seedAvailability !== undefined) {
+        if (seedAvailability?.totalChunkCount !== requiredChunks.length ||
+            seedAvailability.availableChunkCount !== requiredChunks.length) {
+          rejectIncompleteSeed();
+        }
+      } else {
+        // Older Seed processes only report connection state. Preserve their
+        // existing presence and size check until they are restarted.
+        for (const chunk of requiredChunks) {
+          if (!(await chunkStore.has(chunk.hash, chunk.size))) {
+            throw new TeamForgePeerError(
+              "baseline_unavailable",
+              "A required chunk of the approved Baseline is missing locally, so this Host cannot serve a complete Project.",
+            );
+          }
         }
       }
       await assertExactDirectPeerRegistered(
@@ -769,25 +865,37 @@ export class TeamForgeHostOrchestrator {
 
   async stop() {
     const operationId = randomUUID();
+    const blocked = this.#transitionFailure(operationId, "stop", false);
+    if (blocked) return blocked;
+    this.#transition = "stop";
+    this.plans.clear();
+    this.#requiresStop = true;
     try {
       this.ready = null;
       this.healthContext = null;
-      const { stopped, complete } = await this.#stopOwnedChildren();
+      const { stopped, complete } = await this.#stopOwnedChildren({ forceOwnedAfterTimeout: true });
       if (!complete) {
         throw new TeamForgePeerError(
           "host_stop_incomplete",
           "An owned Host process did not confirm shutdown. Retry Stop before treating the Host as stopped.",
         );
       }
+      this.#requiresStop = false;
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
         operation: "stop",
         state: "idle",
         stopped: Object.freeze(stopped),
+        // Idle always means a verified exit. This only says how it was reached:
+        // an owned child ignored the authenticated stop and the manager's
+        // owned-only fallback ended it, which is worth showing and diagnosing.
+        ...(stopped.some((entry) => entry?.forced === true) ? { forcedCleanup: true } : {}),
       });
     } catch (error) {
       return failureResult(operationId, "stop", error);
+    } finally {
+      this.#transition = null;
     }
   }
 }

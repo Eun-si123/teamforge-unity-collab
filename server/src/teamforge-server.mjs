@@ -1,5 +1,6 @@
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import { performance } from "node:perf_hooks";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { configFromEnv } from "./config.mjs";
@@ -22,7 +23,15 @@ import {
   createSessionAuthority,
   makeSessionKey,
 } from "./session-authority.mjs";
-import { assertEditorReceivableBudgets } from "./policy-profile.mjs";
+import {
+  MAX_INBOUND_MESSAGE_BYTES,
+  UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
+  assertEditorReceivableBudgets,
+  budgetAlignmentWarnings,
+  clientReceiveBudget,
+  effectiveSnapshotBudget,
+  inboundMessageBudget,
+} from "./policy-profile.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import {
@@ -36,13 +45,17 @@ const NOOP_LOGGER = Object.freeze({
   error() {},
 });
 const MAX_BUFFERED_BYTES = Symbol("teamForgeMaxBufferedBytes");
+const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
-// Requests that would change shared realtime state or acquire edit authority.
-// lock_release, snapshots and reports stay allowed so an outdated Editor can
-// always let go of its locks and recover.
+// Requests that would change shared realtime state, acquire edit authority or
+// seed a signed Scene into the local ledger. A connection whose announced
+// signed Project Baseline is not the published one is refused these while it
+// still keeps its local work (#652). lock_release, snapshots, reports and
+// presence stay allowed so an outdated Editor can always let go of its locks
+// and see how to recover.
 const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request",
-  "component_property_set", "component_structure_set"]);
+  "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
   PENDING: "pending/unidentified",
@@ -136,7 +149,7 @@ function serializeOutboundMessage(message) {
   return JSON.stringify(message);
 }
 
-function safeSend(socket, message) {
+function safeSend(socket, message, lazyPayload) {
   if (socket.readyState !== WebSocket.OPEN) {
     return false;
   }
@@ -147,13 +160,50 @@ function safeSend(socket, message) {
     return false;
   }
 
+  let payload;
   try {
-    socket.send(serializeOutboundMessage(message));
+    payload = lazyPayload === undefined ? serializeOutboundMessage(message) : lazyPayload();
+  } catch {
+    socket.terminate();
+    return false;
+  }
+  // One frame that a client cannot receive is a delayed, opaque disconnect on
+  // that client. Refuse it here with the byte counts and the remedy instead
+  // (#658). Admission normally prevents this; this is the last boundary.
+  const maximumOutboundBytes = socket[MAX_OUTBOUND_BYTES];
+  const payloadBytes = Buffer.byteLength(payload, "utf8");
+  if (Number.isSafeInteger(maximumOutboundBytes) && payloadBytes > maximumOutboundBytes) {
+    refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes);
+    return false;
+  }
+
+  try {
+    socket.send(payload);
     return true;
   } catch {
     socket.terminate();
     return false;
   }
+}
+
+function refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes) {
+  const refusal = JSON.stringify({
+    type: "error",
+    protocolVersion: PROTOCOL_VERSION,
+    requestId: "",
+    code: "outbound_message_budget_exceeded",
+    message: `A ${payloadBytes}-byte message exceeds this connection's ${maximumOutboundBytes}-byte ` +
+      "outbound budget, so it was not sent. Lower the server's message/snapshot budgets or " +
+      `reconnect with a client that can receive at least ${payloadBytes} bytes per message.`,
+  });
+  try {
+    if (socket.readyState === WebSocket.OPEN && Buffer.byteLength(refusal, "utf8") <= maximumOutboundBytes) {
+      socket.send(refusal);
+    }
+  } catch {
+    // The connection is closed below either way.
+  }
+  socket.close(1009, "outbound_message_budget_exceeded");
 }
 
 function closeWithProtocolError(socket, code, message, requestId = "") {
@@ -190,6 +240,9 @@ export function createTeamForgeServer(options = {}) {
   // Explicitly application-only opt-in; no environment variable or
   // package default can silently expose the experimental read-only path.
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
+  // Releasing a retained Collider ledger is destructive authority state, so it
+  // is also application-only and off unless the operator opts in explicitly.
+  const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
   const enableComponentPropertySync = config.enableComponentPropertySync === true &&
     typeof config.componentProjectManagedRoot === "string" && config.componentProjectManagedRoot.trim() !== "";
   const enableComponentStructureSync = config.enableComponentStructureSync === true;
@@ -198,6 +251,8 @@ export function createTeamForgeServer(options = {}) {
   const enablePrimitiveTemplateSync = config.enablePrimitiveTemplateSync === true;
   if (enablePrimitiveTemplateSync && (!enableComponentPropertySync || !enableComponentStructureSync))
     throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
+  if (enableComponentLedgerRetirement && !enableComponentPropertySync)
+    throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -210,8 +265,12 @@ export function createTeamForgeServer(options = {}) {
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
+  delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
+  // A snapshot budget wider than the wire message budget still runs, but the
+  // smaller value is what applies; say so at startup instead of failing later.
+  for (const warning of budgetAlignmentWarnings(config)) logger.warn(warning);
   if (config.wsPath === config.healthPath) {
     throw new Error("WebSocket and health paths must be different.");
   }
@@ -239,7 +298,7 @@ export function createTeamForgeServer(options = {}) {
     prepare:(...args)=>componentCollaboration.prepareHierarchyTopology(...args),
     replay:(...args)=>componentCollaboration.replayHierarchyTopology(...args),
   };
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   let lockSweepTimer = null;
   let connectionSweepTimer = null;
   let stopping = false;
@@ -258,6 +317,20 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1011,"durable_storage_unavailable");
     }
   }
+
+  if (durableSessionDatabasePath) authority.inspectDurableOperation = (connection, session, operationId, fingerprint) => {
+    if (!operationId.isWellFormed()) {
+      return { error: "invalid_operation_identity", reason: "The operation ID must contain valid Unicode text." };
+    }
+    try {
+      if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
+      if (session.operations.has(operationId)) return null;
+      return durable.inspectOperation(connection, session, operationId, fingerprint);
+    } catch (error) {
+      faultDurableStorage(error);
+      return { error: "durable_storage_unavailable", reason: "The confirmed Session was retained on disk." };
+    }
+  };
 
   function persistDurableResult(connection, session, operationId = null, response = null) {
     try {
@@ -288,15 +361,24 @@ export function createTeamForgeServer(options = {}) {
     tail.finally(() => { if (connection.durableOrderTail === tail) connection.durableOrderTail = null; });
   }
 
-  function inConnectionOrder(connection, task) {
-    if (durable && connection.durableOrderTail) chainInConnectionOrder(connection, task);
-    else task();
+  function isLiveRealtimeConnection(socket, connection) {
+    return !durableFaulted && !stopping && socket.readyState === WebSocket.OPEN &&
+      authority.activeSession(connection) !== null;
+  }
+
+  function inConnectionOrder(socket, connection, message, task) {
+    if (!durable || !connection.durableOrderTail) return task();
+    chainInConnectionOrder(connection, () => {
+      if (isLiveRealtimeConnection(socket, connection) && admitRealtimeRequest(socket, connection, message))
+        return task();
+    });
   }
 
   function withDurableSource(socket, connection, message, dispatch) {
     if (!durable) { dispatch(); return; }
-    const admit = approved => {
-      if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN || !authority.activeSession(connection)) return;
+    const admit = (approved, waited = false) => {
+      if (!isLiveRealtimeConnection(socket, connection) ||
+          (waited && !admitRealtimeRequest(socket, connection, message))) return;
       if (coordinator.projects.get(connection.projectId)?.baseline?.descriptorHash !== approved.descriptorHash) {
         safeSend(socket,errorMessage("durable_source_required","The current approved Project changed. Reconnect to recover its state.",message.requestId ?? ""));
         return;
@@ -316,14 +398,67 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
     // The baseline is read when this request's turn comes, not when queued.
-    chainInConnectionOrder(connection, () => durable.approveProject(connection.projectId,
-      coordinator.projects.get(connection.projectId)?.baseline).then(admit, refuse));
+    chainInConnectionOrder(connection, () => {
+      if (!isLiveRealtimeConnection(socket, connection)) return;
+      return durable.approveProject(connection.projectId, coordinator.projects.get(connection.projectId)?.baseline)
+        .then(approved => admit(approved, true), refuse);
+    });
+  }
+
+  // The one projection from a Component rejection to the wire (#751). Domain
+  // modules keep their own result shapes; only the socket envelope, its bounded
+  // identity echoes and the default repair directive are shared here. Consumers
+  // must pass the exact error/reason/repair they own: a domain directive such as
+  // "none" is preserved, and only a missing one becomes "resnapshot_required".
+  function componentRejectedMessage(state, message, {error, reason, repair, epoch, ledger, stale}) {
+    return {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
+      requestId:typeof message.requestId === "string" ? message.requestId : "",
+      operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
+      sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
+      epoch:epoch ?? "",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
+      error,reason,repair:repair ?? "resnapshot_required",
+      // Domain extras a Component module already reported (retained-ledger
+      // identity and stale view, #560) are passed through, never invented here.
+      ...(ledger ? {ledger} : {}),...(stale ? {stale} : {})};
+  }
+
+  function admitRealtimeRequest(socket, state, message) {
+    if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
+        (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
+          message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
+      safeSend(socket,errorMessage("authority_epoch_mismatch","Reconnect and review local work against the current durable Session.",message.requestId ?? ""));
+      return false;
+    }
+    if (!REALTIME_MUTATION_TYPES.has(message.type)) return true;
+    const blocked = coordinator.realtimeWriteBlockReason(state);
+    if (!blocked) return true;
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    safeSend(socket, message.type.startsWith("component_")
+      ? componentRejectedMessage(state, message, {error:"project_sync_required",
+        reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
+        repair:"resnapshot_required"})
+      : errorMessage("project_sync_required",
+        `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
+    return false;
   }
 
   function identifyClientRole(state, role) {
     if (state.clientRole === role) return;
     state.clientRole = role;
     logger.info(`WebSocket identified (${state.connectionId}) [${role}].`);
+  }
+
+  function sendBroadcast({ connectionIds, message }) {
+    let serialized;
+    // Keep the first serialization inside safeSend, after that recipient's
+    // eligibility checks. Only the immutable string is reused.
+    const lazyPayload = connectionIds.length > 1
+      ? () => (serialized ??= serializeOutboundMessage(message))
+      : undefined;
+    for (const connectionId of connectionIds) {
+      const target = clientsByConnectionId.get(connectionId);
+      if (target) safeSend(target.socket, message, lazyPayload);
+    }
   }
 
   function executeAuthorityEffects(effects) {
@@ -336,12 +471,7 @@ export function createTeamForgeServer(options = {}) {
         continue;
       }
       if (effect.type === AUTHORITY_EFFECTS.BROADCAST) {
-        for (const connectionId of effect.connectionIds) {
-          const target = clientsByConnectionId.get(connectionId);
-          if (target) {
-            safeSend(target.socket, effect.message);
-          }
-        }
+        sendBroadcast(effect);
         continue;
       }
       if (effect.type === AUTHORITY_EFFECTS.CLOSE) {
@@ -408,10 +538,7 @@ export function createTeamForgeServer(options = {}) {
         continue;
       }
       if (effect.type === COORDINATOR_EFFECTS.BROADCAST) {
-        for (const connectionId of effect.connectionIds) {
-          const target = clientsByConnectionId.get(connectionId);
-          if (target) safeSend(target.socket, effect.message);
-        }
+        sendBroadcast(effect);
         continue;
       }
       if (effect.type === COORDINATOR_EFFECTS.CLOSE) {
@@ -488,7 +615,36 @@ export function createTeamForgeServer(options = {}) {
     });
     if (!result.error) {
       identifyClientRole(state, CLIENT_ROLE.PROJECT_PEER);
+      // An announce can itself leave this connection on a signed Baseline the
+      // Server does not admit. It must not keep edit authority it held before.
+      if (coordinator.realtimeWriteBlockReason(state))
+        revokeLocksForFrozenWriters([state.connectionId], "project_baseline_mismatch");
     }
+  }
+
+  // Release edit authority held by connections the Coordinator already reports
+  // as not-admitted, so a Server refusal and the Session's authority agree
+  // (#652). The connection itself stays connected and keeps its local work; it
+  // recovers by announcing the current signed Baseline. No lock release is
+  // invented for a connection that is still admitted.
+  function revokeLocksForFrozenWriters(connectionIds, reason) {
+    if (!connectionIds || connectionIds.length === 0) return;
+    executeAuthorityCommand({
+      type: "revoke_locks",
+      connectionIds,
+      reason,
+      nowUnixMs: Date.now(),
+    });
+  }
+
+  function frozenWriterConnectionIds(projectId) {
+    const connectionIds = [];
+    for (const target of clientsByConnectionId.values()) {
+      const state = target?.state;
+      if (!state || state.projectId !== projectId) continue;
+      if (coordinator.realtimeWriteBlockReason(state)) connectionIds.push(state.connectionId);
+    }
+    return connectionIds;
   }
 
   function handleProjectBaselinePublish(socket, state, message) {
@@ -502,12 +658,19 @@ export function createTeamForgeServer(options = {}) {
       safeSend(socket,errorMessage(transition.error,transition.reason,message.requestId ?? ""));
       return;
     }
+    const publishedBefore = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
     executeCoordinatorCommand({
       type: "baseline_publish",
       connection: state,
       message,
       nowUnixMs: Date.now(),
     });
+    const publishedAfter = coordinator.projects.get(state.projectId)?.baseline?.descriptorHash ?? "";
+    // A published signed Baseline change freezes every already-announced
+    // connection that no longer matches it, in the same turn as the change, so
+    // no request queued behind this publication can inherit stale authority.
+    if (publishedAfter !== publishedBefore)
+      revokeLocksForFrozenWriters(frozenWriterConnectionIds(state.projectId), "project_baseline_changed");
   }
   function sweepExpiredLocks() {
     if (stopping) {
@@ -521,7 +684,7 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
-    const now = Date.now();
+    const now = performance.now();
     for (const socket of clients) {
       const state = socket[CLIENT_STATE];
       if (!state) {
@@ -589,8 +752,8 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleLockRequest(_socket, state, message) {
-    inConnectionOrder(state, () => executeAuthorityCommand({
+  function handleLockRequest(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_request",
       connection: state,
       message,
@@ -599,8 +762,8 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleLockRelease(_socket, state, message) {
-    inConnectionOrder(state, () => executeAuthorityCommand({
+  function handleLockRelease(socket, state, message) {
+    inConnectionOrder(socket, state, message, () => executeAuthorityCommand({
       type: "lock_release",
       connection: state,
       message,
@@ -620,7 +783,7 @@ export function createTeamForgeServer(options = {}) {
 
 
   const httpServer = createServer((request, response) => {
-    if (request.method === "GET" && requestPath(request) === config.healthPath) {
+    if ((request.method === "GET" || request.method === "HEAD") && requestPath(request) === config.healthPath) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
@@ -631,7 +794,7 @@ export function createTeamForgeServer(options = {}) {
         wsPath: config.wsPath,
         authenticationRequired: Boolean(config.authToken),
         lifecycleInstanceId: lifecycleInstanceId || null,
-        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1_000),
+        uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
         connections: clients.size,
         sessions: aggregateSessionCount(sessions, projectSessions),
         presenceMembers: countMembers(sessions),
@@ -658,7 +821,7 @@ export function createTeamForgeServer(options = {}) {
   const webSocketServer = new WebSocketServer({
     noServer: true,
     clientTracking: false,
-    maxPayload: config.maxMessageBytes,
+    maxPayload: inboundMessageBudget(config),
     perMessageDeflate: false,
   });
 
@@ -682,7 +845,9 @@ export function createTeamForgeServer(options = {}) {
   });
 
   webSocketServer.on("connection", (socket) => {
-    const connectedAt = Date.now();
+    // Transport deadlines and message windows measure elapsed time. Protocol
+    // timestamps and authority leases keep using Unix time.
+    const connectedAt = performance.now();
     const state = {
       connectionId: randomUUID(),
       helloAccepted: false,
@@ -713,6 +878,10 @@ export function createTeamForgeServer(options = {}) {
     };
 
     socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes;
+    // Every outbound frame must fit what this connection can receive. Until a
+    // Hello announces a receive budget, the Editor limit is the conservative
+    // bound that all current clients honour (#658).
+    socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES);
     socket[CLIENT_STATE] = state;
     clients.add(socket);
     clientsByConnectionId.set(state.connectionId, { socket, state });
@@ -723,7 +892,7 @@ export function createTeamForgeServer(options = {}) {
         socket.close(1011,"durable_storage_unavailable");
         return;
       }
-      const now = Date.now();
+      const now = performance.now();
       if (now - state.rateWindowStartedAt >= 1_000) {
         state.rateWindowStartedAt = now;
         state.messagesInWindow = 0;
@@ -836,7 +1005,16 @@ export function createTeamForgeServer(options = {}) {
             ? "Read-only Component preview requires Hierarchy Sync capability."
             : null) ??
           (wantsPresence || wantsProjectTransfer ? validateText(message.userId, "userId", 128) : null) ??
-          (wantsPresence ? validateHtmlColor(message.userColor) : null);
+          (wantsPresence ? validateHtmlColor(message.userColor) : null) ??
+          // Optional #658 capability: the largest single message this client
+          // can receive. Absent keeps the Editor limit that current clients
+          // honour. It may not exceed the server's inbound read budget.
+          (message.maxReceivedMessageBytes === undefined ||
+           (Number.isSafeInteger(message.maxReceivedMessageBytes) &&
+            message.maxReceivedMessageBytes >= 1_024 &&
+            message.maxReceivedMessageBytes <= MAX_INBOUND_MESSAGE_BYTES)
+            ? null
+            : `maxReceivedMessageBytes must be an integer between 1024 and ${MAX_INBOUND_MESSAGE_BYTES}.`);
 
         if (validationError) {
           safeSend(socket, errorMessage("invalid_hello", validationError, message.requestId ?? ""));
@@ -844,7 +1022,10 @@ export function createTeamForgeServer(options = {}) {
         }
 
         state.helloAccepted = true;
-        state.lastPongAt = Date.now();
+        // Never send a frame larger than this client announced it can receive.
+        socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
+          clientReceiveBudget(message.maxReceivedMessageBytes));
+        state.lastPongAt = performance.now();
         state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
         state.supportsPresence = wantsPresence;
         state.supportsTransformSync = wantsTransformSync;
@@ -896,6 +1077,12 @@ export function createTeamForgeServer(options = {}) {
           connectionId: state.connectionId,
           serverVersion: SERVER_VERSION,
           serverTimestampUnixMs: Date.now(),
+          // Effective #658 budgets: the client can plan without guessing, and
+          // none of them can exceed what a Unity Editor receives in one frame.
+          maxInboundMessageBytes: inboundMessageBudget(config),
+          maxOutboundMessageBytes: socket[MAX_OUTBOUND_BYTES],
+          maxHierarchySnapshotBytes: effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"),
+          maxSnapshotBytes: effectiveSnapshotBudget(config, "maxSnapshotBytes"),
           presenceEnabled: state.supportsPresence,
           transformSyncEnabled: state.supportsTransformSync,
           hierarchySyncEnabled: state.supportsHierarchySync,
@@ -949,12 +1136,7 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
-          (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
-            message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
-        safeSend(socket,errorMessage("authority_epoch_mismatch","Reconnect and review local work against the current durable Session.",message.requestId ?? ""));
-        return;
-      }
+      if (!admitRealtimeRequest(socket, state, message)) return;
 
       if (message.type === "ping") {
         const validationError = validateText(message.requestId, "requestId", 128);
@@ -979,41 +1161,35 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (REALTIME_MUTATION_TYPES.has(message.type)) {
-        const blocked = coordinator.realtimeWriteBlockReason(state);
-        if (blocked) {
-          const requestId = typeof message.requestId === "string" ? message.requestId : "";
-          safeSend(socket, message.type.startsWith("component_")
-            ? {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,requestId,
-              operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-              sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-              epoch:"",serverRevision:authority.activeSession(state)?.session?.revision ?? 0,
-              error:"project_sync_required",
-              reason:"Update to the current signed Project before editing. Local unconfirmed work is kept.",
-              repair:"resnapshot_required"}
-            : errorMessage("project_sync_required",
-              `Update to the current signed Project before editing (${blocked}). Local unconfirmed work is kept.`, requestId));
-          return;
-        }
-      }
-
-      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report"].includes(message.type)) {
+      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report", "component_ledger_retire"].includes(message.type)) {
         const rejectComponent = result => {
           const live = authority.activeSession(state)?.session;
           const ledger = live && componentCollaboration?.ledgers.get(live);
-          safeSend(socket, {type:"component_property_rejected",protocolVersion:PROTOCOL_VERSION,
-            requestId:typeof message.requestId === "string" ? message.requestId : "",
-            operationId:validateText(message.operationId,"operationId",128) === null ? message.operationId : "",
-            sceneId:typeof message.sceneId === "string" && /^[0-9a-f]{32}$/u.test(message.sceneId) ? message.sceneId : "",
-            epoch:ledger?.epoch ?? "",serverRevision:live?.revision ?? 0,
-            error:result.error,reason:result.reason,repair:result.repair ?? "resnapshot_required"});
+          safeSend(socket, componentRejectedMessage(state, message, {error:result.error,
+            reason:result.reason,repair:result.repair,epoch:ledger?.epoch ?? "",
+            ledger:result.ledger,stale:result.stale}));
         };
         if (!componentCollaboration || !state.supportsComponentPropertySync) {
           rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
           return;
         }
+        if (message.type === "component_ledger_retire") {
+          // Retiring a retained ledger releases accepted work and reclaims a
+          // capacity slot. It stays off unless the operator opts in, and a
+          // durable Session is never released behind its SQLite checkpoint.
+          if (!enableComponentLedgerRetirement) {
+            rejectComponent({error:"component_ledger_retire_not_enabled",
+              reason:"Collider ledger retirement is not enabled on this Coordinator."});
+            return;
+          }
+          if (durable) {
+            rejectComponent({error:"component_ledger_retire_durable_session",
+              reason:"A durable Session retains its Collider ledger on disk; retire it only through its durable Project checkpoint transition."});
+            return;
+          }
+        }
         const deliverComponent = result => {
-          if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN || !authority.activeSession(state)) return;
+          if (!isLiveRealtimeConnection(socket, state)) return;
           if (result.error) { rejectComponent(result); return; }
           if (message.type === "component_scene_join") {
             const current = authority.activeSession(state)?.session;
@@ -1042,11 +1218,26 @@ export function createTeamForgeServer(options = {}) {
           } else safeSend(socket,result);
         };
         if (message.type === "component_scene_join") {
-          withDurableSource(socket,state,message,() => componentCollaboration.join(state,message).then(deliverComponent).catch(() => {
-            rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
-          }));
-        } else inConnectionOrder(state, () => {
+          withDurableSource(socket, state, message, () => componentCollaboration
+            .join(state, message, () => isLiveRealtimeConnection(socket, state))
+            .then(deliverComponent).catch(() => {
+              rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
+            }));
+        } else inConnectionOrder(socket, state, message, () => {
           if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
+          if (message.type === "component_ledger_retire") {
+            const retired = componentCollaboration.retire(state,message,Date.now());
+            if (!retired.message) { rejectComponent(retired); return; }
+            // Every other Editor that still points at the released ledger must
+            // stop using it; the receipt names exactly what was released.
+            for (const id of retired.connectionIds) {
+              if (id === state.connectionId) continue;
+              const peer = clientsByConnectionId.get(id);
+              if (peer) safeSend(peer.socket, {...retired.message,requestId:""});
+            }
+            safeSend(socket, retired.message);
+            return;
+          }
           const result = message.type === "component_property_set"
             ? componentCollaboration.commit(state,message,Date.now())
             : message.type === "component_structure_set"
@@ -1219,7 +1410,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = Date.now();
+      state.lastPongAt = performance.now();
     });
 
     socket.on("close", () => {

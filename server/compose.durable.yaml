@@ -1,0 +1,19 @@
+# Opt-in overlay; use together with compose.yaml. The approved Project store
+# is read by the Coordinator. Only the dedicated SQLite directory is writable.
+services:
+  teamforge-server:
+    environment:
+      TEAMFORGE_DURABLE_SESSION_DB: /var/lib/teamforge/sessions.sqlite
+      TEAMFORGE_COMPONENT_PROJECT_ROOT: /var/lib/teamforge-projects
+    volumes:
+      - type: bind
+        source: ${TEAMFORGE_DURABLE_STATE_DIR:?Set TEAMFORGE_DURABLE_STATE_DIR to an existing private directory}
+        target: /var/lib/teamforge
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TEAMFORGE_MANAGED_PROJECT_DIR:?Set TEAMFORGE_MANAGED_PROJECT_DIR to the existing approved managed Project store}
+        target: /var/lib/teamforge-projects
+        read_only: true
+        bind:
+          create_host_path: false

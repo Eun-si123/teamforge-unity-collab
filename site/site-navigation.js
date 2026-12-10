@@ -2,16 +2,33 @@
 (() => {
   const desktop = matchMedia('(min-width: 961px)');
   const menus = [...document.querySelectorAll('.site-menu')];
-  const sync = () => menus.forEach(menu => { menu.open = desktop.matches; });
+  const toc = document.querySelector('.doc-toc');
+  const localeMenus = [...document.querySelectorAll('.locale-menu')];
+  const syncDisclosure = panel => {
+    if (!desktop.matches && panel.open && panel.contains(document.activeElement)) {
+      panel.querySelector('summary')?.focus();
+    }
+    panel.open = desktop.matches;
+  };
+  const sync = () => {
+    menus.forEach(syncDisclosure);
+    if (toc) syncDisclosure(toc);
+  };
   sync();
   desktop.addEventListener('change', sync);
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    document.querySelectorAll('details[open]').forEach(menu => {
-      if (menu.classList.contains('site-menu') && desktop.matches) return;
-      if (menu.contains(document.activeElement)) menu.querySelector('summary')?.focus();
-      menu.open = false;
-    });
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+    const panel = event.target.closest?.('.site-menu[open], .doc-toc[open], .locale-menu[open]');
+    if (!panel || (desktop.matches && panel.classList.contains('site-menu'))) return;
+    event.preventDefault();
+    panel.querySelector('summary')?.focus();
+    panel.open = false;
+  });
+  document.addEventListener('focusin', event => {
+    // Tab may leave the language picker; close it without sending focus back.
+    for (const menu of localeMenus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
   });
   document.addEventListener('click', event => {
     menus.forEach(menu => {
@@ -21,27 +38,36 @@
   document.querySelectorAll('.site-menu-links a').forEach(link => {
     if (new URL(link.href).pathname === location.pathname && !link.hash) link.setAttribute('aria-current', 'page');
   });
-  const toc = document.querySelector('.doc-toc');
   if (toc) {
     const nav = document.querySelector('.site-nav');
     const syncTocOffset = () => {
-      if (desktop.matches) {
+      if (desktop.matches || getComputedStyle(toc).position !== 'sticky') {
         toc.style.removeProperty('top');
         return;
       }
       const navHeight = nav?.getBoundingClientRect().height;
       if (navHeight) toc.style.top = `${Math.ceil(navHeight)}px`;
     };
-    toc.open = desktop.matches;
     syncTocOffset();
     desktop.addEventListener('change', syncTocOffset);
     window.addEventListener('resize', syncTocOffset, {passive: true});
     toc.addEventListener('click', event => {
-      const link = event.target.closest('a');
-      if (desktop.matches || !link) return;
+      if (desktop.matches || event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest?.('a');
+      if (!link?.hash) return;
+      let fragment;
+      try {
+        fragment = decodeURIComponent(link.hash.slice(1));
+      } catch {
+        return; // Keep native navigation for any fragment we cannot resolve.
+      }
+      const target = document.getElementById(fragment);
+      if (!target) return;
+      target.tabIndex = -1;
+      target.focus({preventScroll: true});
       toc.open = false;
-      const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
-      if (target) { target.tabIndex = -1; target.focus({preventScroll: true}); }
+      // Do not consume the click: the browser still updates history and scrolls.
     });
   }
 })();

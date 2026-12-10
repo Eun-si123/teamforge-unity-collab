@@ -1,0 +1,44 @@
+using NUnit.Framework;
+
+namespace EunSung.TeamForge
+{
+    public sealed class TeamForgeHostRecoveryPresentationTests
+    {
+        [Test]
+        public void UnverifiedLifecycleDoesNotPresentAConfirmedPortConflict()
+        {
+            var mismatch = TeamForgeRecoveryUx.FromStableCode("lifecycle_identity_mismatch");
+            Assert.That(mismatch.Code, Is.EqualTo("lifecycle_identity_mismatch"));
+            Assert.That(mismatch.Title, Does.Contain("could not verify the Host service"));
+            Assert.That(mismatch.Message, Does.Contain("Technical Details"));
+            Assert.That(mismatch.Message, Does.Contain("has stopped before retrying"));
+            Assert.That(mismatch.Message, Does.Not.Contain("choose another port"));
+            Assert.That(mismatch.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OversizedSharingMetadataExplainsTheLimitWithoutAssumingTheFileList(bool previouslyVerified)
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("metadata_too_large", previouslyVerified);
+            Assert.That(result.Code, Is.EqualTo("metadata_too_large"));
+            Assert.That(result.Title, Is.EqualTo("Project sharing metadata is too large"));
+            Assert.That(result.Message, Does.Contain("separate limit from total asset size"));
+            Assert.That(result.Message, Does.Contain("If the file list is too large"));
+            Assert.That(result.Message, Does.Contain("Technical Details"));
+            Assert.That(result.Message, Does.Contain("Keep your original project"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
+        [Test]
+        public void ConfirmedPortConflictRetainsItsSpecificRecovery()
+        {
+            var conflict = TeamForgeRecoveryUx.FromStableCode("port_conflict");
+            Assert.That(conflict.Code, Is.EqualTo("port_conflict"));
+            Assert.That(conflict.Title, Does.Contain("already using this port"));
+            Assert.That(conflict.Message, Does.Contain("not terminated"));
+            Assert.That(conflict.Message, Does.Contain("choose another port"));
+            Assert.That(conflict.PrimaryAction, Is.EqualTo("Retry"));
+        }
+    }
+}

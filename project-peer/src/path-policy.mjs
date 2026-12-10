@@ -1,15 +1,18 @@
 import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
+import { isUtf8 } from "node:buffer";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fail } from "./errors.mjs";
+import { isPathInsideOrEqual as isInside } from "./filesystem-safety.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_INVALID_SEGMENT_CHARACTERS = /[<>:"|?*]/u;
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const EXCLUDED_DIRECTORY_NAMES = new Set([
   "library", "temp", "logs", "obj", "usersettings", ".git", ".vs", ".idea",
   ".vscode", "build", "builds", "crash", "crashes", "memorycaptures",
@@ -24,7 +27,7 @@ const UNITY_META_ASSET_DIRECTORY_NAMES = new Set([
   "crash", "crashes", "memorycaptures", "recordings", "artifacts",
 ]);
 const EXCLUDED_FILE_NAMES = new Set([
-  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json",
+  ".ds_store", "thumbs.db", "desktop.ini", "teamforgeproject.json", "teamforgeproject.json.lock",
 ]);
 const EXCLUDED_FILE_PATTERNS = [
   /^\.env(?:\..*)?$/i,
@@ -48,11 +51,6 @@ const SCRIPT_EXTENSIONS = new Set([
   ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".asmdef", ".asmref", ".rsp",
 ]);
 
-function isInside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-}
-
 async function requireRegularFile(filePath, code, label) {
   const info = await lstat(filePath).catch((error) => {
     if (error.code === "ENOENT") {
@@ -66,20 +64,40 @@ async function requireRegularFile(filePath, code, label) {
   return info;
 }
 
-async function requireJsonObject(filePath, code, label) {
+export function packageMetadataBomMessage(label) {
+  return label + " starts with a UTF-8 byte order mark (BOM). Save it as UTF-8 without BOM and retry.";
+}
+
+function parsePackageObject(bytes, code, label) {
+  const source = bytes.toString("utf8");
+  const bom = source.startsWith("\uFEFF");
   let value;
   try {
-    value = JSON.parse(await readFile(filePath, "utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      fail(code, `${label} is not valid JSON.`);
-    }
-    fail(code, `${label} is not valid JSON: ${error.message}`);
+    value = JSON.parse(bom ? source.slice(1) : source);
+  } catch {
+    fail(code, label + " is not valid JSON.");
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    fail(code, `${label} must contain a JSON object.`);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  // Diagnose the encoding only when removing a single BOM would suffice.
+  // Never repair, rewrite or admit the source on the user's behalf.
+  if (bom) {
+    if (!isObject || !isUtf8(bytes)) fail(code, label + " is not valid JSON.");
+    fail(code, packageMetadataBomMessage(label), { reason: "utf8_bom" });
+  }
+  if (!isObject) {
+    fail(code, label + " must contain a JSON object.");
   }
   return value;
+}
+
+async function requireJsonObject(filePath, code, label) {
+  let bytes;
+  try {
+    bytes = await readFile(filePath);
+  } catch (error) {
+    fail(code, label + " is not valid JSON: " + error.message);
+  }
+  return parsePackageObject(bytes, code, label);
 }
 
 async function assertContainedRealPath(absoluteRoot, canonicalRoot, candidate, label) {
@@ -307,7 +325,7 @@ function isScript(relativePath) {
 async function localPackageRoots(projectRoot, manifestPath) {
   let source;
   try {
-    source = await readFile(manifestPath, "utf8");
+    source = await readFile(manifestPath);
   } catch (error) {
     if (error.code === "ENOENT") {
       return [];
@@ -315,15 +333,7 @@ async function localPackageRoots(projectRoot, manifestPath) {
     throw error;
   }
 
-  let manifest;
-  try {
-    manifest = JSON.parse(source);
-  } catch {
-    fail("invalid_packages_manifest", "Packages/manifest.json is not valid JSON.");
-  }
-  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
-    fail("invalid_packages_manifest", "Packages/manifest.json must contain a JSON object.");
-  }
+  const manifest = parsePackageObject(source, "invalid_packages_manifest", "Packages/manifest.json");
 
   const roots = [];
   for (const [packageName, specification] of Object.entries(manifest.dependencies ?? {})) {
@@ -469,9 +479,60 @@ async function embeddedPackageRoots(projectRoot) {
   return result;
 }
 
-export async function discoverProjectContent(projectRoot) {
+export async function requireUnityPackageMetadata(projectRoot) {
+  const packageManifest = path.join(projectRoot, "Packages", "manifest.json");
+  const packageLock = path.join(projectRoot, "Packages", "packages-lock.json");
+  await requireRegularFile(packageManifest, "required_packages_manifest_missing", "Packages/manifest.json");
+  await requireRegularFile(packageLock, "required_packages_lock_missing", "Packages/packages-lock.json");
+  return { packageManifest, packageLock };
+}
+
+// Preflight checks only the two existing local JSON documents. Large files
+// are left for publication, not rejected or reported as shape-verified.
+async function verifyBoundedPackageObject(filePath, label, code, maximumBytes) {
+  const before = await lstat(filePath, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink()) {
+    fail("source_changed", "Unity package metadata changed before preflight.");
+  }
+  if (before.size > BigInt(maximumBytes)) return false;
+  const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 :
+    ((constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
+  const handle = await open(filePath, flags);
+  try {
+    if (!sameSourceIdentity(before, await handle.stat({ bigint: true }))) {
+      fail("source_changed", "Unity package metadata changed before preflight.");
+    }
+    const bytes = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) fail("source_changed", "Unity package metadata changed during preflight.");
+      offset += bytesRead;
+    }
+    if (!sameSourceIdentity(before, await handle.stat({ bigint: true })) ||
+        !sameSourceIdentity(before, await lstat(filePath, { bigint: true }))) {
+      fail("source_changed", "Unity package metadata changed during preflight.");
+    }
+    parsePackageObject(bytes, code, label);
+    return true;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function validateUnityPackageMetadataShape(projectRoot, maximumBytes) {
   const absoluteRoot = path.resolve(projectRoot);
-  const rootInfo = await lstat(absoluteRoot).catch((error) => {
+  const canonicalRoot = await realpath(absoluteRoot);
+  const { packageManifest, packageLock } = await requireUnityPackageMetadata(absoluteRoot);
+  await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
+  await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
+  const lockChecked = await verifyBoundedPackageObject(packageLock, "Packages/packages-lock.json", "invalid_packages_lock", maximumBytes);
+  const manifestChecked = await verifyBoundedPackageObject(packageManifest, "Packages/manifest.json", "invalid_packages_manifest", maximumBytes);
+  return lockChecked && manifestChecked;
+}
+
+async function scanProjectContent(projectRoot, expectedFiles = null) {
+  const absoluteRoot = path.resolve(projectRoot);
+  const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
     fail("project_root_unavailable", `Project root is unavailable: ${error.message}`);
   });
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
@@ -482,10 +543,7 @@ export async function discoverProjectContent(projectRoot) {
     fail("project_root_alias", "Project root must not resolve through a symbolic-link alias.");
   }
 
-  const packageManifest = path.join(absoluteRoot, "Packages", "manifest.json");
-  const packageLock = path.join(absoluteRoot, "Packages", "packages-lock.json");
-  await requireRegularFile(packageManifest, "required_packages_manifest_missing", "Packages/manifest.json");
-  await requireRegularFile(packageLock, "required_packages_lock_missing", "Packages/packages-lock.json");
+  const { packageManifest, packageLock } = await requireUnityPackageMetadata(absoluteRoot);
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
   await requireJsonObject(packageLock, "invalid_packages_lock", "Packages/packages-lock.json");
@@ -577,7 +635,14 @@ export async function discoverProjectContent(projectRoot) {
     if (info.size < 0n || info.size > BigInt(Number.MAX_SAFE_INTEGER)) {
       fail("source_changed", "Source file exceeds the supported manifest size.");
     }
-    await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    if (expectedFiles) {
+      const expected = expectedFiles.get(relative);
+      if (!expected || !sameSourceIdentity(expected.sourceIdentity, info)) {
+        fail("source_changed", "Transfer source changed after content discovery.");
+      }
+    } else {
+      await rejectOwnerPrivateKeyContent(absolute, relative, info);
+    }
     const folded = relative.toLowerCase();
     const collision = caseFolded.get(folded);
     if (collision && collision !== relative) {
@@ -692,7 +757,27 @@ export async function discoverProjectContent(projectRoot) {
       );
     }
   }
-  return { files, embeddedPackages, canonicalRoot };
+  return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
+}
+
+export function discoverProjectContent(projectRoot) {
+  return scanProjectContent(projectRoot);
+}
+
+// Reuse the exact include/exclude rules once after hashing. Identical file
+// identities already passed Owner-file checks during discovery.
+export async function assertProjectContentUnchanged(projectRoot, discovery) {
+  const expectedFiles = new Map(discovery.files.map(file => [file.path, file]));
+  const checked = await scanProjectContent(projectRoot, expectedFiles).catch(() => {
+    fail("source_changed", "Publish source changed or could not be verified after hashing. Review the saved Project again.");
+  });
+  if (path.relative(checked.canonicalRoot, discovery.canonicalRoot) !== "" ||
+      !isDeepStrictEqual(checked.rootIdentity, discovery.rootIdentity) ||
+      !isDeepStrictEqual(checked.embeddedPackages, discovery.embeddedPackages) ||
+      checked.files.length !== expectedFiles.size ||
+      checked.files.some(file => file.kind !== expectedFiles.get(file.path).kind)) {
+    fail("source_changed", "Publish source changed after hashing. Review the saved Project again.");
+  }
 }
 
 export async function discoverProjectFiles(projectRoot) {

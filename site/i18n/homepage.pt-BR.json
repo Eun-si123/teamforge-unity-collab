@@ -5,13 +5,13 @@
   "htmlLang": "pt-BR",
   "path": "pt-br/",
   "reviewedSources": {
-    "site/index.html": "a989e3114dc50d59f10d0045e0bacd0de48ac667",
-    "site/editor-demo-v2.js": "f57701ab57fbd9b503131c2df380059261dcff39",
-    "site/editor-demo-v4.js": "120c345a588ea630c6d14a8e6b7362ca8725abee",
+    "site/index.html": "2abb33c228a097e7bb94c64215b3789e901d0ca3",
+    "site/editor-demo-v2.js": "51ae802603f03eecd98c0db4373fd77ca5c1e599",
+    "site/editor-demo-v4.js": "3db809ac9011919a8b113070e7891754742e4840",
     "scripts/build-agent-web.py": "277403f0e2beb869592a8278d54dd03a80173246",
-    "docs/STATUS.md": "a698bef01854987af8ebdd9f6d4989459e8d0f8e",
-    "release-contract.json": "4622b7e53d930165ebb57d5f1d97aaf06a7344b4",
-    "site/theme-toggle.js": "44bfcc7f81dacb0bddf988cf54b3c82685a1dbcf"
+    "docs/STATUS.md": "c6176a15bc97bb81009e1cba079d94c398421dfa",
+    "release-contract.json": "87179d3ff61c84bddd0687fc97d5fd76643852bb",
+    "site/theme-toggle.js": "b707330458c8577e7b908f7ab172b3121e139955"
   },
   "metadata": {
     "title": "TeamForge — Colaboração em tempo real de código aberto no Unity Editor",
@@ -20,7 +20,6 @@
     "ogDescription": "Prévia pública inicial do código para colaboração no Unity Editor: sincronização de Scene, presença, colaboração em Hierarchy, bloqueios e preparação de projetos por P2P."
   },
   "forbiddenEnglish": [
-    "One Scene. Two perspectives.",
     "The working prototype.",
     "Help shape the next iteration.",
     "Keep your history."
@@ -75,10 +74,6 @@
       "target": "> conecta as pessoas que colaboram dentro do Unity Editor. Compartilhe determinadas edições de Scene, veja quem está trabalhando e coordene a propriedade de edição entre commits do controle de versão.<"
     },
     {
-      "source": ">Try the collaboration<",
-      "target": ">Experimentar a colaboração<"
-    },
-    {
       "source": ">Explore the docs <",
       "target": ">Explorar a documentação <"
     },
@@ -87,52 +82,8 @@
       "target": ">Código aberto · AGPLv3 · Um protótipo funcional<"
     },
     {
-      "source": ">01 / Interactive illustration<",
-      "target": ">01 / Demonstração interativa<"
-    },
-    {
-      "source": ">One Scene. Two perspectives.<",
-      "target": ">Uma Scene. Duas perspectivas.<"
-    },
-    {
-      "source": ">Move the Cube in Editor A, then try the lock. Watch what changes in Editor B. This is a browser illustration, not Unity.<",
-      "target": ">Mova o Cube no Editor A e experimente o bloqueio. Observe o que muda no Editor B. Esta é uma demonstração no navegador, não o Unity.<"
-    },
-    {
-      "source": ">Cube selected<",
-      "target": ">Cube selecionado<"
-    },
-    {
-      "source": ">Move Cube +1<",
-      "target": ">Mover Cube +1<"
-    },
-    {
-      "source": ">Lock object<",
-      "target": ">Bloquear objeto<"
-    },
-    {
-      "source": ">Reset demo<",
-      "target": ">Reiniciar demo<"
-    },
-    {
-      "source": ">Both editors share the same position. Locking gives Editor A ownership.<",
-      "target": ">Os dois editores compartilham a mesma posição. O bloqueio dá a propriedade de edição ao Editor A.<"
-    },
-    {
-      "source": ">Open the 3D illustration<",
-      "target": ">Abrir a demonstração 3D<"
-    },
-    {
-      "source": ">The lightweight controls above also work without WebGL.<",
-      "target": ">Os controles leves acima também funcionam sem WebGL.<"
-    },
-    {
-      "source": ">JavaScript is off. The illustration shows two editors sharing one Cube. Watch the real capture below.<",
-      "target": ">O JavaScript está desativado. A ilustração mostra dois editores compartilhando um Cube. Assista à gravação real abaixo.<"
-    },
-    {
-      "source": ">02 / Actual Unity capture<",
-      "target": ">02 / Gravação real do Unity<"
+      "source": ">Actual Unity capture<",
+      "target": ">Gravação real do Unity<"
     },
     {
       "source": ">The working prototype.<",
@@ -151,10 +102,6 @@
       "target": ">Gravação do desenvolvimento do TeamForge mostrando duas instâncias do Unity Editor compartilhando alterações em tempo real.<"
     },
     {
-      "source": ">Development capture · two connected Unity Editors <",
-      "target": ">Gravação de desenvolvimento · duas instâncias do Unity Editor conectadas <"
-    },
-    {
       "source": ">Open video ↗<",
       "target": ">Abrir vídeo ↗<"
     },
@@ -163,8 +110,8 @@
       "target": ">Ver a gravação original<"
     },
     {
-      "source": ">03 / Selected workflows<",
-      "target": ">03 / Fluxos de trabalho selecionados<"
+      "source": ">01 / Selected workflows<",
+      "target": ">01 / Fluxos de trabalho selecionados<"
     },
     {
       "source": ">Shared context.<",
@@ -215,8 +162,8 @@
       "target": ">Entre por um convite assinado e uma transferência direta do projeto com verificação. O acesso pela internet exige configuração.<"
     },
     {
-      "source": ">04 / Between commits<",
-      "target": ">04 / Entre commits<"
+      "source": ">02 / Between commits<",
+      "target": ">02 / Entre commits<"
     },
     {
       "source": ">Keep your history.<",
@@ -347,20 +294,16 @@
       "target": "aria-label=\"Navegação principal\""
     },
     {
-      "source": "aria-label=\"Interactive collaboration illustration\"",
-      "target": "aria-label=\"Demonstração interativa de colaboração\""
-    },
-    {
       "source": "aria-label=\"TeamForge demo showing two Unity Editor instances sharing changes in real time\"",
       "target": "aria-label=\"Demo do TeamForge mostrando duas instâncias do Unity Editor compartilhando alterações em tempo real\""
     },
     {
-      "source": ">Try Editor B<",
-      "target": ">Experimentar o Editor B<"
-    },
-    {
       "source": ">Compatibility<",
       "target": ">Compatibilidade e requisitos<"
+    },
+    {
+      "source": ">Get started<",
+      "target": ">Começar<"
     }
   ],
   "reviewedEnglishUi": "d4f33275a8ba2dc82e463e8645c348168cb1f945c7c239050211da2f282c3de9"

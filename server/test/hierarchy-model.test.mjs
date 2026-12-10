@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  hierarchyExceedsSnapshotAdmission,
+  hierarchySnapshotMessage,
+  snapshotAdmissionByteLength,
+  exceedsSnapshotAdmission,
+  SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   isLogicalHierarchyObjectId,
   prepareHierarchyOperation,
   prepareHierarchySeed,
@@ -52,6 +57,45 @@ function session() {
     hierarchySceneIds: new Set(),
   };
 }
+
+test("Hierarchy byte admission preserves the exact sorted wire budget", () => {
+  const state = session();
+  state.revision = 12;
+  state.hierarchySceneIds = new Set(["scene-b", "scene-a"]);
+  state.hierarchyObjects.set("b", {
+    ...saved("b"),
+    sceneId: "scene-b",
+    name: "  받은 오브젝트 🎭  ",
+    createdRevision: 1,
+    hierarchyRevision: 12,
+  });
+  state.hierarchyObjects.set("a", {
+    ...saved("a"),
+    sceneId: "scene-a",
+    name: "Café",
+    createdRevision: 2,
+    hierarchyRevision: 12,
+  });
+  for (const [objectId, deletedRevision] of [["late", 11], ["early", 3]]) {
+    state.hierarchyTombstones.set(objectId, {
+      sceneId: "scene-a",
+      objectId,
+      deletedRevision,
+      deletedByUserId: "유저",
+      serverTimestampUnixMs: 1700000000000,
+    });
+  }
+  const worst = Number.MAX_SAFE_INTEGER;
+  const wire = hierarchySnapshotMessage({ ...state, revision: worst }, "", worst);
+  assert.deepEqual(wire.sceneIds, ["scene-a", "scene-b"]);
+  assert.deepEqual(wire.objects.map(({ objectId }) => objectId), ["a", "b"]);
+  assert.deepEqual(wire.tombstones.map(({ objectId }) => objectId), ["early", "late"]);
+  const limit = Buffer.byteLength(JSON.stringify(wire)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit - 1), true);
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit), false);
+  assert.equal(hierarchyExceedsSnapshotAdmission(state, limit + 1), false);
+  assert.deepEqual([...state.hierarchyObjects.keys()], ["b", "a"]);
+});
 
 test("hierarchy names preserve printable leading/trailing spaces instead of revision-loop normalization", () => {
   const message = seed("scene-spaces", 0, [{ ...saved("global-spaced"), name: "  Spaced Name  " }]);
@@ -119,6 +163,25 @@ test("clean hierarchy seed canonicalizes independent sibling groups without mixi
   for (const record of prepared.nextObjects.values()) {
     assert.equal(record.hierarchyRevision, 0);
   }
+});
+
+test("first Hierarchy seed ignores expired leases and edit state in other Scenes (#671)", () => {
+  const model = session();
+  const now = 100;
+  const key = (sceneId) => JSON.stringify([sceneId, "global-missing"]);
+  const expired = { sceneId: "scene-a", expiresAtUnixMs: now };
+  model.locks = new Map([
+    [key("scene-a"), expired],
+    [key("scene-b"), { sceneId: "scene-b", expiresAtUnixMs: now + 1 }],
+  ]);
+  model.transforms = new Map([[key("scene-b"), { sceneId: "scene-b" }]]);
+  const message = seed("scene-a", 0, []);
+  assert.equal(prepareHierarchySeed(model, message, config, now).error, undefined);
+
+  expired.expiresAtUnixMs = now + 1;
+  const refused = prepareHierarchySeed(model, message, config, now);
+  assert.equal(refused.error, "hierarchy_seed_conflict");
+  assert.match(refused.reason, /locked object/);
 });
 
 test("clean hierarchy seed identifies parent cycles separately from excessive acyclic depth", () => {
@@ -455,4 +518,33 @@ test("missing parents, cycles, and concurrent same-revision edits fail closed wi
   assert.equal(staleSecond.conflict, "stale_revision");
   assert.equal(state.revision, 1);
   assert.equal(state.hierarchyObjects.get(JSON.stringify(["scene-ops", "global-child"])).name, "First Writer");
+});
+
+test("snapshot admission counts the envelope and UTF-8 bytes at the exact boundary (#658)", () => {
+  const record = {
+    sceneId: "scene-가나다", objectId: "GlobalObjectId_V1-2-가-1-0", name: "한글 이름 🎈",
+    parentObjectId: "", siblingIndex: 0,
+    localPosition: { x: 1, y: 2, z: 3 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, createdRevision: 0, hierarchyRevision: 3,
+  };
+  const session = {
+    revision: 3,
+    hierarchySceneIds: new Set(["scene-가나다"]),
+    hierarchyObjects: new Map([[JSON.stringify(["scene-가나다", record.objectId]), record]]),
+    hierarchyTombstones: new Map(),
+  };
+  const snapshot = hierarchySnapshotMessage(session, "r", 1);
+  const encoded = Buffer.byteLength(JSON.stringify(snapshot));
+  const bytes = snapshotAdmissionByteLength(snapshot);
+  assert.ok(encoded > JSON.stringify(snapshot).length, "Korean names and the emoji are multi-byte");
+  // The admission envelope also reserves the widest revision and timestamp.
+  assert.ok(bytes >= encoded + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES);
+  // The exact budget is receivable; one byte less is not.
+  assert.equal(exceedsSnapshotAdmission(snapshot, bytes), false);
+  assert.equal(exceedsSnapshotAdmission(snapshot, bytes - 1), true);
+  // The requestId headroom covers the largest escaping correlation ID, so an
+  // admitted snapshot cannot grow past its budget in the wire envelope.
+  const longest = hierarchySnapshotMessage(session, "\u0001".repeat(128), 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
+  assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
 });

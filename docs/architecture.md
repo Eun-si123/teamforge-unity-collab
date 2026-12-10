@@ -133,6 +133,14 @@ The Session Authority Core owns the authoritative in-memory collaboration state 
 
 Unity clients observe and apply authority; they do not become authoritative merely because local Editor state differs.
 
+### Signed Project admission for realtime writes
+
+- The Project Coordinator's published signed Baseline is the only content identity a realtime connection may edit against. A connection that announced a signed Baseline (a Project peer/seed) is admitted for Presence-independent writes — Hierarchy seed/operation, Transform, lock acquisition and Collider Scene/property/structure writes — only while that announcement is exactly current: same Project UUID, revision, manifest hash and descriptor hash.
+- Every other announced state is refused with `project_sync_required` and the exact reason the connection was shown: `baseline_outdated`, `baseline_not_published` (a revision this Server has not published), `incompatible_descriptor`, or `manifest_mismatch` (a same-revision change). The advisory notice and the write refusal are one predicate, so an Editor's indicator cannot disagree with Server admission. Peer seed availability (whether a peer can serve baseline bytes) is discovery metadata, not a sync requirement.
+- A published Baseline change also retires the edit authority an outdated connection already holds: its lock leases are released and broadcast in the same turn as the change, so a current Editor is never blocked by a connection that can no longer commit. Refusal never forces a sync, disconnects the Editor, or discards local unconfirmed work; recovery is announcing the current signed Baseline. `lock_release`, snapshots, reports and presence stay allowed.
+- Connections that never announced a signed Baseline keep the legacy standalone realtime behavior. The announcement is the explicit distinction between a managed Project Editor and a standalone session; a Project with no published signed Baseline has no admission rule to apply.
+- Unity Editor connections do not announce a signed Project Baseline today, so this rule currently binds clients that do (Project peers and the WebSocket regression fixtures). An Editor-side announcement and its indicator remain a separate protocol change.
+
 Unsupported or ambiguous edits should remain protected/fail-closed until the relevant synchronization surface has an explicit identity, authority, conflict and recovery contract.
 
 ## Project bootstrap, transfer and activation contract
@@ -168,12 +176,13 @@ Architecturally:
 
 ## State lifetime
 
-- Server Session Authority state is currently memory-resident.
+- Server Session Authority state is memory-resident by default. Optional M4 durable mode transactionally persists confirmed supported Hierarchy, Transform and Collider state and operation outcomes to local SQLite before acknowledgement.
+- A retained Collider Session ledger is never dropped implicitly. When its signed Project baseline or admitted Scene diverges, every operation and recovery is refused with the exact retained ledger identity, and only an explicit opt-in retirement that repeats that identity and content digest releases the ledger and its capacity slot after returning a bounded preservation receipt. Durable Sessions are refused because their SQLite checkpoint still pins the previous signed Project. This does not make baseline rotation atomic or supported by default: a different signed baseline stays refused while any ledger retains accepted work, and retired values are never merged into the new baseline. See [M5 Collider ledger retirement](work-state/M5_COLLIDER_LEDGER_RETIREMENT_2026-12-07.md).
 - Project Coordinator registries are currently memory-resident.
 - Unity Authority View is transient to the live connection.
 - Project Peer content/staging/immutable Active revisions provide the implemented durable Project-data path.
 - Diagnostic history is bounded and current-run oriented.
-- Persistent server/session operation history, durable authority snapshots and old-session restart recovery are separate future capabilities rather than implicit current behavior.
+- M4 restores the same verified signed Session under a new authority epoch; old sockets, Presence and lock leases are not restored. Unconfirmed local edits require separate recovery/review; arbitrary offline reconciliation and atomic running M4-to-M5 Project rotation are not implemented. See [STATUS.md](STATUS.md) for evidence and [Coordinator setup](../server/README.md#m4-coordinator-restart-recovery) for configuration.
 
 ## Network and security boundary
 
@@ -188,7 +197,7 @@ Architecturally:
 
 The current supported collaboration model is narrower than arbitrary Unity project synchronization.
 
-General Component/Inspector/Prefab/Asset synchronization, cross-Scene structural collaboration, persistent restart recovery, platform-equivalent launchers and broader Internet transport are tracked through [STATUS.md](STATUS.md) and [ROADMAP.md](ROADMAP.md), not asserted here as current capabilities.
+General Component/Inspector/Prefab/Asset synchronization, cross-Scene structural collaboration, broader recovery beyond the optional M4 scope, platform-equivalent launchers and broader Internet transport are tracked through [STATUS.md](STATUS.md) and [ROADMAP.md](ROADMAP.md), not asserted here as current capabilities.
 
 ## Architecture decisions
 

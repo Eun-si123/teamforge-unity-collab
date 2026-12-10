@@ -5,8 +5,11 @@ import { pathToFileURL } from "node:url";
 
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
 const READINESS = ["agent-ready", "needs-decision", "needs-field-test", "blocked", "triage"];
-const CLAIM_RE = /<!--\s*teamforge-agent-(claim|release)-v1\s+(\{[^\r\n]*\})\s*-->/gu;
-const TASK_RE = /<!--\s*teamforge-task-v1\s+(\{[^\r\n]*\})\s*-->/gu;
+const CLAIM_RE = /<!--[^\S\r\n]*teamforge-agent-(claim|release)-v1[^\S\r\n]+(\{[^\r\n]*\})[^\S\r\n]*-->/gu;
+const TASK_RE = /<!--[^\S\r\n]*teamforge-task-v1[^\S\r\n]+(\{[^\r\n]*\})[^\S\r\n]*-->/gu;
+// Count attempted protocol markers even when the payload/terminator is incomplete.
+const TASK_PREFIX_RE = /<!--\s*teamforge-task-v1\b/gu;
+const CLAIM_PREFIX_RE = /<!--\s*teamforge-agent-(?:claim|release)-v1\b/gu;
 const MAX_LEASE_MS = 6 * 60 * 60 * 1000;
 const API_PAGE_LIMIT = 5;
 
@@ -15,14 +18,16 @@ function hasCompleteClaimComments(comments) {
     comment && typeof comment === "object" && !Array.isArray(comment) &&
     typeof comment.body === "string" &&
     Number.isSafeInteger(comment.id) && comment.id > 0 &&
-    typeof comment.created_at === "string" && Number.isFinite(Date.parse(comment.created_at)));
+    typeof comment.created_at === "string" && Number.isFinite(Date.parse(comment.created_at))) &&
+    new Set(comments.map(comment => comment.id)).size === comments.length;
 }
 
 function asMetadata(body = "", labels = []) {
   const matches = [...String(body).matchAll(TASK_RE)];
   const ownLabels = labels.map(x => typeof x === "string" ? x : x.name).filter(Boolean);
   let raw = {};
-  let malformed = matches.length > 1;
+  let malformed = matches.length > 1 ||
+    [...String(body).matchAll(TASK_PREFIX_RE)].length !== matches.length;
   if (matches.length === 1) {
     try {
       const parsed = JSON.parse(matches[0][1]);
@@ -80,7 +85,11 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
   let rejectedEvents = 0;
   const sorted = [...comments].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
   for (const comment of sorted) {
-    for (const match of String(comment.body || "").matchAll(CLAIM_RE)) {
+    const matches = [...comment.body.matchAll(CLAIM_RE)];
+    const attempted = [...comment.body.matchAll(CLAIM_PREFIX_RE)].length;
+    // A partially saved claim/release is uncertain, not absence of a claim.
+    rejectedEvents += Math.max(0, attempted - matches.length);
+    for (const match of matches) {
       let event;
       try { event = JSON.parse(match[2]); }
       catch { rejectedEvents++; continue; }
@@ -98,10 +107,11 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
       const key = branch + "\0" + actor;
       const previous = byClaimant.get(key);
       if (match[1] === "release") {
-        if (previous && previous.created < created) byClaimant.delete(key);
+        if (previous && (previous.created < created ||
+          (previous.created === created && previous.commentId < comment.id))) byClaimant.delete(key);
       } else {
         // A comment is an advisory coordination signal, not an authenticated lease.
-        byClaimant.set(key, { branch, agent: actor, created, expiresAt: event.expiresAt,
+        byClaimant.set(key, { branch, agent: actor, created, commentId: comment.id, expiresAt: event.expiresAt,
           commentUrl: comment.html_url || null });
       }
     }
@@ -117,12 +127,16 @@ export function checkIssue(issue, pulls, comments, nowIso) {
   }
   const row = planQueue([issue], pulls)[0];
   const claimState = evaluateClaims(comments, nowIso);
-  return { ...row, ...claimState,
-    result: row.selection !== "CHECK_CLAIMS_BEFORE_WORK" || claimState.rejectedEvents
-      ? "NOT_READY_OR_UNCERTAIN"
-      : row.activePRs.length || claimState.activeClaims.length
-        ? "CONFLICT_OR_OWNED"
-        : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM",
+  // A matching open PR reference already disqualifies an Issue in the plan.
+  // Surface that observation in the focused check without granting a claim.
+  let result = "NOT_READY_OR_UNCERTAIN";
+  if (!row.metadataConflict && !claimState.rejectedEvents) {
+    if (row.activePRs.length) result = "CONFLICT_OR_OWNED";
+    else if (row.selection === "CHECK_CLAIMS_BEFORE_WORK") {
+      result = claimState.activeClaims.length ? "CONFLICT_OR_OWNED" : "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM";
+    }
+  }
+  return { ...row, ...claimState, result,
     warning: "GitHub Issue comments are non-atomic advisory signals. A second agent can race; never infer an exclusive lock." };
 }
 
@@ -218,7 +232,16 @@ export async function runCli(args) {
   const repo = repoName(flag(args, "--repo", "Eun-si123/teamforge-unity-collab"));
   const fixturePath = flag(args, "--fixture", null);
   const fixture = fixturePath ? JSON.parse(await readFile(fixturePath, "utf8")) : null;
-  const issues = fixture ? fixture.issues : await fetchPages(repo, "issues?state=open");
+  let number;
+  if (command === "check") {
+    const raw = flag(args, "--issue", null);
+    number = Number(raw);
+    if (!raw || !Number.isSafeInteger(number) || number < 1) throw Error("check requires --issue <positive integer>.");
+  }
+  // A targeted check still needs all open PRs and every claim comment,
+  // but unrelated issues cannot affect its result.
+  let issues = fixture?.issues;
+  if (!fixture && command !== "check") issues = await fetchPages(repo, "issues?state=open");
   const pulls = fixture ? fixture.pulls : await fetchPages(repo, "pulls?state=open");
   let result;
   if (command === "audit") {
@@ -235,9 +258,6 @@ export async function runCli(args) {
     result = { repository: repo, observed: "live-or-fixture-READ_ONLY", issues: planQueue(issues, pulls),
       warning: "Priority/readiness are metadata, not proof. Run check on any candidate immediately before an explicit claim." };
   } else {
-    const raw = flag(args, "--issue", null);
-    const number = Number(raw);
-    if (!raw || !Number.isSafeInteger(number) || number < 1) throw Error("check requires --issue <positive integer>.");
     const issue = fixture ? issues.find(i => i.number === number) : await fetchJson(repo, "issues/" + number);
     const comments = fixture ? fixture.comments?.[String(number)] :
       await fetchPages(repo, "issues/" + number + "/comments");

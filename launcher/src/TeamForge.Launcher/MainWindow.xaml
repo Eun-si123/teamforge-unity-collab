@@ -63,6 +63,9 @@
                 </StackPanel>
                 <ProgressBar x:Name="ReceiveProgress" Height="12" Margin="0,14,0,0" Minimum="0" Maximum="100" />
                 <TextBlock x:Name="StatusText" Margin="0,8,0,0" Text="Checking the bundled TeamForge runtime…" TextWrapping="Wrap" />
+                <Button x:Name="OpenExistingProjectButton" Content="Open existing verified project (without joining)"
+                        Margin="0,8,0,0" HorizontalAlignment="Left" Click="OpenExistingProjectRecovery_Click"
+                        Visibility="Collapsed" IsEnabled="False" />
             </StackPanel>
 
             <Border Grid.Row="5" x:Name="FailureBorder" Margin="0,20,0,0" Padding="14" Background="#FFF4E5" CornerRadius="4" Visibility="Collapsed">
@@ -75,7 +78,6 @@
                         <Button x:Name="PasteNewInviteButton" Content="Paste new Invite" Click="PasteNewInviteRecovery_Click" Visibility="Collapsed" />
                         <Button x:Name="EnterAccessCodeButton" Content="Enter access code again" Click="EnterAccessCodeRecovery_Click" Visibility="Collapsed" />
                         <Button x:Name="UseLatestProjectButton" Content="Use latest project" Click="UseLatestProjectRecovery_Click" Visibility="Collapsed" />
-                        <Button x:Name="OpenExistingProjectButton" Content="Open existing verified project" Click="OpenExistingProjectRecovery_Click" Visibility="Collapsed" />
                         <Button x:Name="ChooseUnityRecoveryButton" Content="Choose Unity executable" Click="ChooseUnity_Click" Visibility="Collapsed" />
                         <Button x:Name="ChooseShorterLocationButton" Content="Choose a shorter project location" Click="ChooseDestination_Click" Visibility="Collapsed" />
                         <Button x:Name="CopyDiagnosticsRecoveryButton" Content="Copy diagnostics" Click="CopyDiagnostics_Click" />

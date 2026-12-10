@@ -91,3 +91,43 @@ test("external cancellation settles even when the adapter ignores abort and neve
   await assert.rejects(bounded(pending), { code: "download_cancelled" });
   assert.equal(requestSignal?.aborted, true);
 });
+
+test("a chunk that stops making progress is interrupted without waiting for its total budget (#675)", async () => {
+  let requestSignal;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(Uint8Array.of(1)); },
+    cancel() { return new Promise(() => {}); },
+  });
+  const direct = client(async (_, { signal }) => {
+    requestSignal = signal;
+    return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+  });
+  await assert.rejects(bounded(direct.chunk("a".repeat(64), 65_536)), { code: "peer_timeout" });
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(body.locked, false);
+});
+
+test("continuous chunk progress cannot extend the total request budget (#675)", async () => {
+  let timer;
+  let requestSignal;
+  const direct = new DirectTransferClient({
+    ...fixture,
+    timeoutMilliseconds: 300,
+    fetchImplementation: async (_, { signal }) => {
+      requestSignal = signal;
+      return new Response(new ReadableStream({
+        start(controller) { timer = setInterval(() => controller.enqueue(Uint8Array.of(1)), 15); },
+        cancel() { clearInterval(timer); },
+      }), { headers: { "content-type": "application/octet-stream" } });
+    },
+  });
+  try {
+    const finished = assert.rejects(bounded(direct.chunk("a".repeat(64), 3_072)), { code: "peer_timeout" });
+    await Promise.race([finished, new Promise((resolve) => setTimeout(resolve, 425))]);
+    assert.equal(requestSignal.aborted, false, "continuous chunk progress can exceed the idle deadline");
+    await finished;
+    assert.equal(requestSignal.aborted, true);
+  } finally {
+    clearInterval(timer);
+  }
+});

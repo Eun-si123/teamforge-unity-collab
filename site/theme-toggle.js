@@ -4,6 +4,8 @@
   const STORAGE_KEY = 'teamforge-theme';
   const THEMES = new Set(['light', 'dark']);
   const root = document.documentElement;
+  // The homepage and the reading pages share one graphite surface, so the
+  // browser chrome follows the theme with the same colour on every page.
   const media = window.matchMedia?.('(prefers-color-scheme: light)');
 
   const english = { light: 'Light', dark: 'Dark', toLight: 'Switch to light theme', toDark: 'Switch to dark theme' };
@@ -30,7 +32,8 @@
       meta.name = 'theme-color';
       document.head.appendChild(meta);
     }
-    meta.content = theme === 'light' ? '#f6f8ef' : '#090d0a';
+    const chrome = theme === 'light' ? '#f1f3f5' : '#232629';
+    meta.content = chrome;
   };
 
   const updateControl = () => {
@@ -44,14 +47,13 @@
     button.setAttribute('title', theme === 'light' ? labels.toDark : labels.toLight);
   };
 
-  const applyTheme = (theme, persist = false) => {
-    const next = THEMES.has(theme) ? theme : systemTheme();
+  // A manual choice still applies to the current page if storage is blocked.
+  let preferredTheme = storedTheme();
+  const applyTheme = () => {
+    const next = preferredTheme || systemTheme();
     root.dataset.theme = next;
     root.style.colorScheme = next;
     updateMetaColor(next);
-    if (persist) {
-      try { localStorage.setItem(STORAGE_KEY, next); } catch {}
-    }
     updateControl();
   };
 
@@ -66,7 +68,9 @@
     button.dataset.themeToggle = 'true';
     button.addEventListener('click', () => {
       const current = root.dataset.theme === 'light' ? 'light' : 'dark';
-      applyTheme(current === 'light' ? 'dark' : 'light', true);
+      preferredTheme = current === 'light' ? 'dark' : 'light';
+      try { localStorage.setItem(STORAGE_KEY, preferredTheme); } catch {}
+      applyTheme();
     });
 
     const localeMenu = host.querySelector('.locale-menu');
@@ -75,7 +79,7 @@
     updateControl();
   };
 
-  applyTheme(storedTheme() || systemTheme());
+  applyTheme();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', createControl, { once: true });
@@ -84,11 +88,15 @@
   }
 
   window.addEventListener('storage', (event) => {
-    if (event.key !== STORAGE_KEY) return;
-    applyTheme(event.newValue);
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    try {
+      if (event.storageArea !== localStorage) return;
+    } catch { return; }
+    preferredTheme = THEMES.has(event.newValue) ? event.newValue : null;
+    applyTheme();
   });
 
   media?.addEventListener?.('change', () => {
-    if (!storedTheme()) applyTheme(systemTheme());
+    if (!preferredTheme) applyTheme();
   });
 })();

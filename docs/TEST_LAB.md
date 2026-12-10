@@ -17,7 +17,7 @@ Test Lab follows a few deliberate rules:
 - No automatic retry hides a flaky failure.
 - Successful command logs are discarded by default; failed-step logs are retained as bounded evidence.
 - `--keep-logs` can retain successful command logs during focused debugging.
-- Command steps have a 60-minute safety deadline by default; a scenario can set `timeoutMs` (positive integer up to 3,600,000) for a shorter deadline. A timed-out step fails, retains its bounded log and prevents subsequent steps from running. The runner attempts process-tree termination (POSIX process group / Windows parent-process snapshot with taskkill fallback, each Windows cleanup helper bounded to 2.5 seconds) and closes lingering output streams after a short cleanup grace; this is not a guarantee against detached descendants. Set shorter deadlines only for commands with known expected durations.
+- Command steps have a 60-minute safety deadline by default; a scenario can set `timeoutMs` (positive integer up to 3,600,000) for a shorter deadline. A timed-out step fails, retains its bounded log and prevents subsequent steps from running. The runner attempts process-tree termination (POSIX process group / Windows parent-process snapshot with taskkill fallback, each Windows cleanup helper bounded to 8 seconds) and closes lingering output streams after a 2-second POSIX or 10-second Windows cleanup grace; this is not a guarantee against detached descendants. Set shorter deadlines only for commands with known expected durations.
 - If a running command is interrupted, the runner records `interruptedSignal`, reports that step as `failed` and leaves later steps `not-run`. On POSIX SIGINT/SIGTERM/SIGHUP, it attempts to terminate its owned process group before producing the summary; on Windows SIGINT/SIGTERM, it attempts a bounded process-tree cleanup, but cannot guarantee removal of detached processes or an externally terminated runner.
 - External or manual lanes are never converted into a fake PASS.
 - Unity, exact Release, and physical field evidence keep their real environment boundaries.
@@ -48,11 +48,36 @@ npm run testlab -- run launcher
 npm run testlab -- run all-local
 ```
 
+### Batch validation
+
+Pass several scenario names to `plan`, `doctor`, or `run`:
+
+```powershell
+npm run testlab -- plan all-local source core launcher
+npm run testlab -- doctor source core --json
+npm run testlab -- run source core --keep-logs
+npm run testlab -- run source field-two-pc-selftest --keep-going
+```
+
+Batch `doctor` shows which scenarios are ready on this machine and which have blockers, unverified prerequisites, or unrun external/manual evidence. It checks shared prerequisites once. `--json` includes the individual results in `scenarioReadiness` alongside the existing `scenarios` names. The aggregate status and exit code still describe the whole selection. Doctor never runs or silently drops a scenario.
+
+Use `plan` before selecting lanes for the current machine. The first example plans **10 unique commands instead of 20 separate command launches**. This is not a claim about wall-clock time; the Launcher lane still needs its declared environment. Batch execution runs each shared declared step once and preserves the required order of each scenario. Equal-looking commands declared separately are not treated as the same check. Conflicting scenario orders fail before any command starts.
+
+By default, commands stop on the first failure. With `--keep-going` and at least two distinct scenarios, an ordinary nonzero exit only skips later steps that depend on the failure. Independent checks continue in order, but the batch still exits with status 1. A timeout, interruption or abnormal process exit still stops the whole batch. One `summary.json` records the actual result of each command, the scenarios it served, and a status for each requested scenario. An unrun dependency is not a pass. External/manual work remains incomplete. A batch containing a physical-field scenario can be planned or checked with `doctor`, but cannot be run as a batch; use its dedicated field procedure on the correct machines.
+
+The `core` scenario requires each Node suite to report at least one executed test. An empty discovery or a suite containing only skipped/TODO tests fails that step even if the Node runner would otherwise exit successfully.
+
+Each `run` summary records a `source` receipt: Git commit, tree, and clean/dirty observations before and after execution. A normal Git checkout or linked worktree can report evidence; source exports or separately redirected Git directories without a linked worktree back-reference report unavailable. Only `same-clean-checkout` reports matching clean endpoints; a changed, dirty, or unavailable checkout does not pin the evidence to a Git tree. The receipt does not change test results or exit status. These observations are not an attestation: cleanliness is as reported by Git (for example, its sparse checkout or assume-unchanged settings); ignored files and dependencies are not measured, and a change made and reverted during the run can go unnoticed.
+
+For more than one PR, use an isolated checkout of the intended combined tree. Pin the base and each PR head before combining, check for conflicts, and record the tested tree together with the summary. Use the combined list of touched paths with `scripts/classify-change.mjs --stdin` to help select scenarios (one path per line); the classifier does not execute them. A batch pass describes that combined tree, not any individual PR head, required GitHub checks, a packaged build, or field acceptance.
+
 Keep logs even for successful command steps:
 
 ```powershell
 npm run testlab -- run launcher --keep-logs
 ```
+
+A step-log write failure stops the batch without marking the step passed. If the summary can still be written, it records the log error without claiming a complete log.
 
 Validate the Test Lab configuration itself:
 
@@ -71,7 +96,7 @@ npm run testlab -- doctor unity --unity-root "D:/Unity/Hub/Editor"
 npm run testlab -- doctor unity --editor "/opt/Unity/Hub/Editor/6000.3.21f1/Editor/Unity"
 ```
 
-`doctor` checks the running Node version against `release-contract.json`, command availability, declared scenario prerequisites, pinned `ws` installation for core tests, and the required .NET SDK major where applicable. Requirements are inherited from included scenarios. It discovers Editor candidates in standard Unity Hub locations or supplied `--unity-root` directories. `--editor` overrides `UNITY_EDITOR`; an invalid or different explicit selection cannot fall back to another baseline candidate. Custom Hub locations require `--unity-root` or an explicit Editor path.
+`doctor` checks the running Node version against `release-contract.json`, command availability, declared scenario prerequisites, pinned `ws` installation for core tests, and whether .NET selects a compatible SDK from the checkout (including its global.json rules) where applicable. Requirements are inherited from included scenarios. It discovers Editor candidates in standard Unity Hub locations or supplied `--unity-root` directories. `--editor` overrides `UNITY_EDITOR`; an invalid or different explicit selection cannot fall back to another baseline candidate. Custom Hub locations require `--unity-root` or an explicit Editor path.
 
 This is **environment preflight**, not test evidence. `READY` (exit 0) describes the checked prerequisites only. `BLOCKED` or `INCOMPLETE` exits 2; invalid commands/configuration exit 1. Unity folder names remain unverified version hints, and Unity license/compilation/EditMode tests remain **NOT RUN** even when an executable is discovered. External/manual and physical field lanes stay incomplete. Field preflight finds local Git/SSH but leaves `TEAMFORGE_FIELD_*` configuration (including `TEAMFORGE_FIELD_UNITY_EDITOR`), trusted remote access and physical topology to the owning field runner. Discovery never launches Editors, creates Projects, starts servers or retries tests. It neither installs missing tools nor validates field credentials, dependency integrity, exact Release artifacts or physical PCs. Other discovered Unity versions do not expand the supported version range.
 
@@ -87,7 +112,7 @@ For a source checkout that references TeamForge outside the Project through a lo
 
 1. Open the **same saved Host Project/Scene** (or a verified host copy/sync) with the same TeamForge package on both Unity Editors; back up important work first. The Guest must preserve Project UUID and Scene baseline rather than editing IDs to bypass them.
 2. PC A: click **Host: Start**, follow existing authenticated LAN, Windows Firewall, and explicit Publish Review prompts, and wait for Host Ready. Click **Copy TF1**, share that with PC B, then **Copy access code** and share it separately in a trusted channel. The session invite intentionally **does not include a password**.
-3. PC B: paste the TF1 code and separate access code into the Test Lab Guest fields; click **Guest: Join & check**. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
+3. PC B: if the Guest is already connected to the intended Host, click **Run checks** without entering either code again. Otherwise, paste the TF1 session code and separate Host access code into the Test Lab Guest fields and click **Guest: Join & check**. If a different manual access code is already saved, the current source offers **Use for this join** or **Cancel**. The supplied code is scoped to that Host, Project and session; the saved code is not overwritten. To switch sessions, disconnect first and use the new Host's codes. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
 4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting.
 
 This smoke flow uses the packaged TeamForge Coordinator/Seed and existing Join Code/Host Flow mechanisms. A **smoke PASS** reports only the named observations. It does not prove the peers are physically distinct (two local Editors can also match Presence), mutate or compare Transform/Lock state, perform Launcher install/Project Transfer, inject faults, or close the exact release two-PC field gate. The separate CLI `field-two-pc-automated` suite remains a **developer diagnostic**, not a required install for this Editor smoke flow.
@@ -283,6 +308,7 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 
 | Order | Hands-on scenario | Required observation / failure proof |
 | --- | --- | --- |
+| 0. Clean Windows Launcher boot | On a supported Windows x64 VM or PC with no separately installed Node.js/npm/.NET runtime or SDK, launch the official extracted Guest Launcher as a standard user from a writable path with spaces and Unicode. Close it, move the entire extracted folder, and launch again | Record whether the normal GUI actually opens both times without installing prerequisites or elevating for setup. A CLI runtime self-test is not this result, and GUI launch alone does not prove Guest bootstrap or Unity |
 | 1. Host onboarding | First-run authentication generation, existing-code preservation, mask/reveal/copy/rotation while stopped; correct Host-vs-Guest field; auto route vs manually selected adapter; incomplete IPv4 refusal | Host must not silently change a working secret or infer a missing IP. Record the *error code and stage*, never the secret |
 | 2. Host network/security | Authenticated LAN with Private/LocalSubnet firewall rule inspection, expected Coordinator listener and actual Seed port; verify a Public profile is not silently opened | Record allowed/refused connection **from the intended Guest**, not just a Host self-test. Never weaken firewall/auth merely to obtain PASS |
 | 3. Fresh Guest bootstrap | Same-version signed Invite preview, Publisher/Project trust confirmation, empty managed root, direct chunk receive/hash/activation, short/long-path handling, Unity launch and realtime join | Verify the published Baseline, verified Active revision and Editor collaboration; a Host Ready label alone is insufficient |
@@ -290,7 +316,7 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 | 5. Realtime collaboration | Two Editors present, selection/camera, Transform and locks under contention, same-Scene supported Hierarchy actions, late join, reconnect and foreign-lock notification | Compare observed authority/revision, ownership, saved Scene state and recovery; do not assume Component/Inspector/Prefab sync exists |
 | 6. Negative boundary & cleanup | Malformed address, mismatched project/invite, absent Seed after apparent Ready, Guest unreachable due to routing/profile, second stop/start and final firewall cleanup | Capture sanitized stable failure codes and whether retries truly recover without bypassing identity/trust/hash checks |
 
-**Current live-created Cube limitation (#303):** when a peer receives an entirely new logical GameObject, only its Hierarchy identity, name and Transform are reconstructed. Even a new object named “Cube” has no MeshFilter, MeshRenderer, BoxCollider, material or Prefab backing on the peer. The Editor emits one session-scoped diagnostic on the first such remote creation (rather than warning for every object). Check the peer Inspector before calling visible primitive synchronization a PASS. To compare shaded objects now, add them to the **saved shared Project baseline before Host publish**. This warning does **not** mean primitive/component synchronization has been implemented.
+**Primitive evidence is candidate-specific.** Use the [exact candidate's documented M3 scope](STATUS.md) to choose the creation command. The r11 ZIP includes the opt-in TeamForge shared Cube/Sphere command; ordinary Unity-menu Cube/Sphere auto-sharing arrived after r11 in [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601). Run and record these paths separately rather than substituting one for the other. On the receiving Editor, inspect the actual MeshFilter, MeshRenderer and matching Box/SphereCollider, not just the object name or Transform. Unsupported Prefab or custom Component behavior is a separate boundary. A Test Lab connection smoke PASS does not validate any primitive creation path.
 
 For **each row and each retry**, mark `PASS`, `FAIL`, `BLOCKED`, or `NOT RUN`; attach exact candidate identity, steps, expected/actual result, timestamps and sanitized diagnostics/screenshots. A blocked earlier stage leaves dependent later stages **NOT RUN**, not PASS. If a fix requires rebuilding, assign the next distinct artifact identity and rerun the affected end-to-end steps, preserving prior failed evidence. Do not test future WP6 Component synchronization, no-code trusted LAN or one-paste scoped invites as existing features before their own explicit release gates are implemented.
 

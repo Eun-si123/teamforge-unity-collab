@@ -29,6 +29,11 @@
           "description": "平台、Unity 和网络要求，以及尚未测定的限制。"
         },
         {
+          "href": "https://github.com/Eun-si123/teamforge-unity-collab/blob/main/docs/deployment.md",
+          "label": "试用 Windows 预览版（英文指南）",
+          "description": "找到并验证 Windows x64 打包候选版。无需从源码构建。"
+        },
+        {
           "href": "security/",
           "label": "关于信任，我需要了解什么？",
           "description": "安全边界与漏洞报告方式。"

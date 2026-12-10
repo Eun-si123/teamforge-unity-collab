@@ -53,6 +53,25 @@ The packaged Host flow keeps the local bind address separate from the concrete G
 
 A non-loopback listener requires authentication according to current policy. The shared access-code model is intended for a trusted team/LAN/VPN environment, not an untrusted public-Internet identity system.
 
+## Docker Compose (legacy in-memory Coordinator)
+
+Compose requires a nonempty `TEAMFORGE_AUTH_TOKEN` in the operator's environment or private local environment file. Do not commit or share that file. The published port defaults to IPv4 loopback (`127.0.0.1:5080`); the container itself listens on its internal network. Set `TEAMFORGE_PUBLISH_HOST` to the intended LAN interface only when authenticated LAN access is required. The port can be overridden with `TEAMFORGE_PORT`.
+
+Run `docker compose up --build` from the server directory after configuring the access code. If building the image directly, use `docker build -f server/Dockerfile .` from the repository root so the required Project Peer modules are available. The Dockerfile-specific allowlist excludes local environment files and dependency installs. The default Compose service is read-only, drops Linux capabilities and disables privilege escalation; its existing image runs as the non-root node user. Direct source execution on loopback remains available for deliberate unauthenticated local development.
+
+This Compose profile is memory-resident. It does not enable Collider admission or durable Session storage. Those features require separately reviewed writable database mounts, an existing managed Project store and correct permissions. Do not use this profile to claim durable restart recovery. Treat resolved Compose configuration and container environment inspection as credential-bearing; do not share their output.
+
+### Optional Compose storage for M4
+
+For M4 durable Sessions without experimental Collider/primitive capabilities, combine the two Compose files. Set `TEAMFORGE_DURABLE_STATE_DIR` to an **existing private writable directory** on local disk and `TEAMFORGE_MANAGED_PROJECT_DIR` to the **existing approved managed Project store**. Use absolute host paths. The container's non-root `node` user needs write access to the state directory (including SQLite's journal/WAL files) and only read/search access to the Project store. The overlay will not create missing host directories or grant permissions.
+
+```sh
+docker compose -f compose.yaml -f compose.durable.yaml up --build
+```
+
+Set the access code just as for the default service. The image still runs non-root, with a read-only root filesystem and loopback publication by default. The Project store is mounted read-only and is not approved or created by starting the service. Keep the same private state directory and approved store for a restart, and never open one database from two running Coordinators. The overlay does not enable experimental features or migrate a database from a different feature profile. To stop and return to in-memory operation, bring down the durable configuration before starting the base service; this does not delete the host database. See [M4 Coordinator restart recovery](#m4-coordinator-restart-recovery).
+
+
 ## Authority / state boundary
 
 - Session authority and Project Coordinator registries are memory-resident during operation. Opt-in M4 recovery stores committed Session state and its signed Project publication record in SQLite.
@@ -127,7 +146,16 @@ recover those commits until M4. Current Unity/package/field evidence is in
 [STATUS](../docs/STATUS.md); Node peer tests are not two-Unity proof.
 While a Project retains an M1 ledger, publishing a different baseline is refused
 with `component_checkpoint_required` and existing shared edits remain available.
-An explicit Project checkpoint/refresh transition belongs to M5.
+A Session whose ledger no longer matches the signed baseline or its admitted
+Scene is also refused with the exact ledger identity rather than having its work
+dropped. An embedding application may opt in to the explicit
+`component_ledger_retire` request (`enableComponentLedgerRetirement`, off by
+default; no environment switch and no Unity Editor sender yet): it requires the
+exact `sceneId`/`epoch`/`serverRevision`/`snapshotHash` and the `retire_ledger`
+confirmation, returns a bounded preservation receipt and only then releases the
+ledger and its capacity slot. Durable Sessions and any different signed baseline
+stay fail-closed. See
+[M5 Collider ledger retirement](../docs/work-state/M5_COLLIDER_LEDGER_RETIREMENT_2026-12-07.md).
 
 ## M2 shared Collider add and remove
 
@@ -179,6 +207,25 @@ Colliders on ordinary GameObjects still requires those Colliders to be removed
 first. The catalog also supports removing an individual Collider without
 deleting the visual object. Shared primitive templates use Unity's built-in
 references. Current verification and package status are in [STATUS](../docs/STATUS.md).
+
+### Ordinary Unity Cube and Sphere creation
+
+In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
+through the same signed operation as the TeamForge menu above when the object is an
+unmodified built-in primitive at the Scene root and every participating Editor has
+negotiated the shared primitive capability. The local object, its built-in Mesh,
+material, Collider and Undo state stay in place while the Coordinator approves the
+Scene identity and Component catalog. Anything else (another 3D Object primitive,
+a modified Cube, a child or a Prefab instance) is never guessed from its name: the
+Editor reports why it was not shared in the TeamForge status and preserves the
+local object, including every Component.
+
+A Cube or Sphere that was preserved locally can be retried without deleting and
+recreating it. Select it and use **GameObject → TeamForge → Share Selected Local
+Primitive** once the reported cause is fixed, or reconnect to try again in the new
+session. A request the Coordinator refused is not resubmitted automatically under
+a new operation ID; the exact reason stays visible until an explicit retry or a
+reconnect.
 
 ## M4 Coordinator restart recovery
 

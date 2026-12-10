@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -196,5 +197,54 @@ for (const genericEntry of ["build-launcher.mjs", "verify-launcher.mjs", "stage-
     `scripts/README.md must advertise the WP-neutral release entry point ${genericEntry}.`);
 }
 assert(scriptsReadme.includes("test-lab.mjs"), "scripts/README.md must advertise the Test Lab runner.");
+
+// Exercise the actual CLI/config boundary rather than only checking rule shapes.
+const classify = (...paths) => JSON.parse(execFileSync(process.execPath,
+  [resolve(root, "scripts/classify-change.mjs"), ...paths], { encoding: "utf8", cwd: root }));
+const names = result => result.gates.map(gate => gate.name);
+const expectGates = (result, expected) => {
+  for (const name of expected) assert(names(result).includes(name), "Missing recommended gate: " + name);
+};
+for (const path of ["package.json", "package-lock.json"]) {
+  const result = classify(path);
+  assert.notEqual(result.risk, "low", path);
+  expectGates(result, ["server", "project-peer", "public-source", "security-analysis"]);
+}
+for (const path of [".githooks/pre-push", "quality-gates.json", "scripts/validate-public-source.mjs",
+  "scripts/validate-engineering.mjs", "scripts/classify-change.mjs"]) {
+  const result = classify(path);
+  assert.notEqual(result.risk, "low", path);
+  expectGates(result, ["engineering-policy", "public-source"]);
+}
+expectGates(classify("scripts/validate-workflows.mjs"), ["workflow-policy"]);
+for (const path of ["llms.txt", "scripts/build-sitemap.py", "scripts/build_homepage_locales.py", "docs/overview.md"]) {
+  const result = classify(path);
+  assert.equal(result.risk, "low", path);
+  expectGates(result, ["documentation"]);
+  assert(!names(result).some(name => ["server", "project-peer", "unity", "release", "launcher"].includes(name)), path);
+}
+const launcher = classify("launcher/src/TeamForge.Launcher/MainWindow.xaml.cs").gates.find(gate => gate.name === "launcher");
+assert(launcher.commands.some(command => command.includes("runtime-loader.test.mjs")));
+assert.deepEqual(launcher.windowsCommands, ["npm run testlab -- run launcher", "npm run testlab -- run launcher-ui"]);
+for (const command of launcher.windowsCommands) {
+  assert(testLab.scenarios[command.split(" ").at(-1)], "Unknown Launcher Test Lab lane.");
+}
+assert.deepEqual(classify("unknown-fixture.xyz").unmatchedFiles, ["unknown-fixture.xyz"]);
+const mixed = classify("docs/overview.md", "server/src/session-authority.mjs", "package.json", "unknown-fixture.xyz");
+assert.equal(mixed.risk, "high");
+expectGates(mixed, ["documentation", "server", "project-peer", "authority-chaos", "field-review"]);
+assert.deepEqual(mixed.unmatchedFiles, ["unknown-fixture.xyz"]);
+assert.deepEqual(classify().matchedRules, ["no-paths"]);
+assert.deepEqual(classify().unmatchedFiles, []);
+assert.deepEqual(classify(".githooks\\pre-push", ".githooks/pre-push").changedFiles, [".githooks/pre-push"]);
+console.log("Change-classification CLI regression matrix passed.");
+// Keep the missing ledger syntax check in CI without competing with the
+// pending Server check-script changes in other branches.
+execFileSync(process.execPath, ["--check", resolve(root, "server/src/component-structure-ledger.mjs")], { stdio: "inherit" });
+// The opt-in pre-push hook is engineering policy for this repository: run its
+// scope and fail-closed regression matrix instead of keeping that claim in prose.
+execFileSync(process.execPath, ["--test", resolve(root, "scripts/pre-push-secret-scan.test.mjs")],
+  { stdio: "inherit", cwd: root });
+
 
 console.log(`Engineering policy passed: ${config.rules.length} change-classification rule(s), ${gateNames.size} gate(s).`);

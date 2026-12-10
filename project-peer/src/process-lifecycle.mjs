@@ -903,11 +903,22 @@ export class TeamForgeProcessLifecycleManager {
     if (record.startupPending) {
       record.startupCancelled = true;
       if (!record.startupStopPromise) {
+        record.startupStopForce = forceOwnedAfterTimeout;
         record.startupStopPromise = this.#stopOwnedRecord(record, { timeoutMilliseconds, forceOwnedAfterTimeout });
       }
       const stopping = record.startupStopPromise;
+      const stoppingCanForce = record.startupStopForce;
       try {
         return await stopping;
+      } catch (error) {
+        // An authorized failed-start cleanup can join an ordinary Stop, but
+        // must not inherit its refusal to force a freshly owned child.
+        // Only retry after the shared attempt settles, with ownership intact.
+        if (!forceOwnedAfterTimeout || stoppingCanForce || this.records.get(record.handleId) !== record) {
+          throw error;
+        }
+        if (record.startupStopPromise === stopping) record.startupStopPromise = null;
+        return this.#stop(handle, expectedKind, { timeoutMilliseconds, forceOwnedAfterTimeout: true });
       } finally {
         if (record.startupStopPromise === stopping) record.startupStopPromise = null;
       }
@@ -993,7 +1004,17 @@ export class TeamForgeProcessLifecycleManager {
   async stopAll(options) {
     const results = [];
     for (const record of Array.from(this.records.values()).filter((item) => item.owned)) {
-      results.push(await this.#stop(publicHandle(this.managerId, record, true), record.kind, options));
+      try {
+        results.push(await this.#stop(publicHandle(this.managerId, record, true), record.kind, options));
+      } catch (error) {
+        // Without exit evidence the manager retains this record for retry.
+        results.push(Object.freeze({
+          state: "needs_action",
+          stopped: false,
+          owned: true,
+          failure: failure(error?.code ?? "lifecycle_child_failed", "Owned child did not confirm shutdown."),
+        }));
+      }
     }
     return Object.freeze(results);
   }
