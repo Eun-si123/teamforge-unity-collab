@@ -59,6 +59,7 @@ namespace EunSung.TeamForge
             public bool recoverable;
             public string action;
             public string stage;
+            public bool previousSessionArchived;
         }
 
         [Serializable]
@@ -1565,6 +1566,11 @@ namespace EunSung.TeamForge
             {
                 _processOwnershipState = "unknown_listener_not_terminated";
                 _healthIdentity = "unverified_or_incompatible_listener";
+            }
+            if (failure?.previousSessionArchived == true)
+            {
+                message += "\n\nThe previous collaboration Session was archived, not deleted. " +
+                    "Starting again will not automatically reopen that archived Session.";
             }
             var backendDetail = FormatHostFailureDetail(failure);
             SetState(
