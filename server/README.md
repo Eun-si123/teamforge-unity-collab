@@ -136,8 +136,10 @@ In each source Unity Editor:
    clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes.
 3. Select the owning GameObject and acquire its normal TeamForge lock. Edit
    Is Trigger, Center and Size/Radius repeatedly in the Inspector. Subsequent
-   edits do not require saving. Finite Center values are bounded to ±100;
-   Size/Radius are bounded to 0–100.
+   edits do not require saving. Center values must be finite and within
+   ±100,000; Size/Radius within 0–100,000. That is where Unity's Inspector
+   starts warning about float precision, so ordinary level geometry (a
+   500-unit floor) is admitted and edited normally.
 4. Use **Undo my shared edit / Redo my shared edit** for conditional own
    compensation. A newer edit to the same property prevents compensation.
 5. After a rejection or reconnect, review the recovery inbox's local/shared

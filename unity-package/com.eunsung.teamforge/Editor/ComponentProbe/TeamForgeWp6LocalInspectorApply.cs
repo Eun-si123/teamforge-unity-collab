@@ -266,11 +266,8 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool Finite(float value, bool nonnegative = false)
-        {
-            return !float.IsNaN(value) && !float.IsInfinity(value) &&
-                value >= (nonnegative ? 0 : -100f) && value <= 100f;
-        }
+        private static bool Finite(float value, bool nonnegative = false) =>
+            TeamForgeColliderProperty.InRange(value, nonnegative);
 
         private static bool ValidProperty(string typeName,
             TeamForgeWp6InspectorProbe.PropertyObservation property)
