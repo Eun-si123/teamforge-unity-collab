@@ -131,9 +131,12 @@ In each source Unity Editor:
 1. Open **Window → TeamForge → Collider Collaboration** and check that
    **Enable when connecting** is on (the default), then connect to the same
    signed Project and Session using the existing TeamForge connection flow.
-2. Open the saved Scene containing direct BoxCollider/SphereCollider Components
-   and choose **Join active Scene / reconnect**. The first admission requires a
-   clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes.
+2. Open the saved Scene. A connected Editor joins it automatically once its
+   Project and Hierarchy snapshot are current; **Join active Scene / reconnect**
+   is only needed after a paused request. The first admission requires a
+   clean saved Scene matching the actual signed stored `.unity`/`.meta` bytes;
+   a Scene with unsaved changes is joined after it is saved. A refused first
+   admission leaves the Scene unjoined, so ordinary edits continue.
 3. Select the owning GameObject and acquire its normal TeamForge lock. Edit
    Is Trigger, Center and Size/Radius repeatedly in the Inspector. Subsequent
    edits do not require saving. Center values must be finite and within

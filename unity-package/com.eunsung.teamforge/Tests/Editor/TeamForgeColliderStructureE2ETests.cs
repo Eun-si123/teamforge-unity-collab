@@ -142,6 +142,9 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out var error), Is.True, error);
+                // This scenario drives each join itself (ACK loss, reopen, durable
+                // rejoin). The production M1 E2E covers automatic admission.
+                TeamForgeColliderSyncService.AutomaticAdmission = false;
                 Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(true, out error), Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetComponentStructureSyncOptIn(true, out error), Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetPrimitiveTemplateSyncOptIn(_primitiveEnabled, out error), Is.True, error);
@@ -411,6 +414,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator RestoreAfterActualTransportDisconnect()
         {
+            TeamForgeColliderSyncService.AutomaticAdmission = true;
             var cleanup = _cleanup;
             if (cleanup == null) yield break;
             try
