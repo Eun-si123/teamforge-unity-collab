@@ -31,7 +31,7 @@ export async function previewMatchingProjectCopy(options) {
 
 async function inspectMatchingProjectCopy({
   selectedProjectRoot, expectedBaseline, trustedOwnerKeyId, descriptor, manifest, maximumScanBytes, signal,
-} = {}, maximumBufferedBytes = 0) {
+} = {}, maximumBufferedBytes = 0, hasVerifiedChunk) {
   throwIfDownloadCancelled(signal);
   const pin = expectedBaseline ? { ...expectedBaseline } : null;
   if (!Number.isSafeInteger(maximumScanBytes) || maximumScanBytes < 1 ||
@@ -81,16 +81,22 @@ async function inspectMatchingProjectCopy({
     ? new Map(uniqueManifestChunks(target).map(chunk => [chunk.hash, chunk.size]))
     : null;
   const buffered = new Map();
+  const verifiedCached = new Set();
   let bufferedBytes = 0;
-  const store = { put(buffer, hash) {
+  const store = { async put(buffer, hash) {
     if (versionSizes.get(hash) === buffer.length && !versionContent.has(hash)) {
       versionContent.set(hash, Buffer.from(buffer));
     }
-    if (acceptedSizes?.get(hash) === buffer.length && !buffered.has(hash) &&
-        buffer.length <= maximumBufferedBytes - bufferedBytes) {
-      buffered.set(hash, Buffer.from(buffer));
-      bufferedBytes += buffer.length;
+    if (acceptedSizes?.get(hash) !== buffer.length || buffered.has(hash) || verifiedCached.has(hash) ||
+        buffer.length > maximumBufferedBytes - bufferedBytes) return;
+    if (hasVerifiedChunk && await hasVerifiedChunk(hash, buffer.length)) {
+      // Reserve the limited donor buffer for bytes the Guest does not already have.
+      // The downloader rechecks the cache before relying on a chunk.
+      verifiedCached.add(hash);
+      return;
     }
+    buffered.set(hash, Buffer.from(buffer));
+    bufferedBytes += buffer.length;
   } };
   let scanned;
   try {
@@ -201,7 +207,14 @@ export async function prepareMatchingCopyCache({
     throwIfDownloadCancelled(signal);
   };
   await check();
-  const { preview, buffered } = await inspectMatchingProjectCopy(options, maximumBufferedBytes);
+  const { preview, buffered } = await inspectMatchingProjectCopy(
+    options, maximumBufferedBytes, async (hash, size) => {
+      throwIfDownloadCancelled(signal);
+      const cached = await cache.has(hash, size, true);
+      throwIfDownloadCancelled(signal);
+      return cached;
+    },
+  );
   await check();
   let copiedChunkCount = 0;
   let copiedChunkBytes = 0;

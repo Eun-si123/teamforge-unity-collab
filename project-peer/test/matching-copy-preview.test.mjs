@@ -392,3 +392,93 @@ test("cancel after first real donor cache commit stops further writes and permit
   for (const chunk of signed) assert.equal(await cache.has(chunk.hash, chunk.size, true), true);
   assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
 });
+
+test("the bounded donor skips verified cache hits, repairs corrupt bytes and allows a later Seed fallback", async t => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const chunk = 4 * 1024 * 1024;
+  const first = Buffer.alloc(chunk, 1);
+  const second = Buffer.alloc(chunk, 2);
+  const later = Buffer.alloc(chunk, 3);
+  const tail = Buffer.alloc(65_536, 4);
+  const f = await publicationFixture(root, { chunkSize: chunk, assetFiles: {
+    "Assets/A-duplicate.bin": first,
+    "Assets/A.bin": first,
+    "Assets/B.bin": second,
+    "Assets/C.bin": later,
+    "Assets/D.bin": tail,
+  } });
+  const selectedProjectRoot = path.join(root, "donor");
+  await cp(f.projectRoot, selectedProjectRoot, { recursive: true });
+  const pin = unityProjectDescriptorFromBaseline(f.descriptor);
+  await writeFile(path.join(selectedProjectRoot, UNITY_DESCRIPTOR_RELATIVE_PATH), JSON.stringify(pin));
+  const { hash: firstHash } = f.manifest.files.find(file => file.path === "Assets/A.bin").chunks[0];
+  const { hash: secondHash } = f.manifest.files.find(file => file.path === "Assets/B.bin").chunks[0];
+  const { hash: laterHash } = f.manifest.files.find(file => file.path === "Assets/C.bin").chunks[0];
+  const sessionId = "bounded-warm-donor";
+  const transferToken = createTransferToken();
+  const server = new DirectTransferServer({
+    host: "127.0.0.1", port: 0, projectUuid: pin.projectUuid,
+    sessionId, descriptor: f.descriptor, manifest: f.manifest, store: f.store, transferToken,
+  });
+  const { endpoint } = await server.start();
+  t.after(() => server.stop());
+  const seeds = [{ id: "warm-donor-seed", endpoint, transferToken }];
+  for (const mode of ["cold", "warm", "corrupt", "lost-after-probe"]) {
+    const managedRoot = path.join(root, "Guest-" + mode);
+    const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+    await mkdir(cache.root, { recursive: true });
+    if (mode !== "cold") {
+      await cache.put(first, firstHash);
+      await cache.put(second, secondHash);
+    }
+    if (mode === "corrupt") {
+      await writeFile(cache.pathForHash(secondHash), later); // same size, different digest
+      assert.equal(await cache.has(secondHash, chunk, false), true);
+      assert.equal(await cache.has(secondHash, chunk, true), false);
+    }
+    let committing = false;
+    const probes = [];
+    const has = cache.has.bind(cache);
+    const put = cache.put.bind(cache);
+    cache.has = (hash, size, verify) => {
+      if (!committing) probes.push({ hash, verify });
+      return has(hash, size, verify);
+    };
+    cache.put = (bytes, hash) => {
+      committing = true;
+      return put(bytes, hash);
+    };
+    // The explicit pre-commit duplicate has() is recorded just before first put().
+    const result = await prepareMatchingCopyCache({
+      selectedProjectRoot, expectedBaseline: pin, trustedOwnerKeyId: f.owner.keyId,
+      descriptor: f.descriptor, manifest: f.manifest, managedRoot, cache,
+      maximumScanBytes: 16 * chunk, maximumBufferedBytes: 2 * chunk,
+      isSelectedBaselineCurrent: () => true,
+    });
+    assert.equal(result.missingChunkCount, 0);
+    assert.ok(result.copiedChunkBytes <= 2 * chunk);
+    assert.equal(await has(secondHash, chunk, true), true);
+    assert.ok(probes.every(probe => probe.verify === true));
+    if (mode === "cold") {
+      assert.deepEqual(new Set(probes.map(probe => probe.hash)), new Set([firstHash, secondHash]));
+      assert.equal(result.copiedChunkBytes, 2 * chunk);
+      continue;
+    }
+    assert.equal(await has(laterHash, chunk, true), true);
+    assert.equal(probes.filter(probe => probe.hash === firstHash).length, 1);
+    if (mode === "corrupt") {
+      assert.equal(result.copiedChunkBytes, 2 * chunk);
+      continue;
+    }
+    assert.ok(result.copiedChunkBytes >= chunk + tail.length);
+    if (mode === "lost-after-probe") {
+      await writeFile(cache.pathForHash(firstHash), later);
+      assert.equal(await has(firstHash, chunk, true), false);
+    }
+    const received = await new SwarmDownloader({ store: cache }).download({ seeds, manifest: f.manifest, sessionId });
+    assert.equal(received.transferredBytes, mode === "warm" ? 0 : chunk);
+    assert.equal(received.peers[0]?.chunkAttempts ?? 0, mode === "warm" ? 0 : 1);
+    assert.equal(await has(firstHash, chunk, true), true);
+  }
+});
