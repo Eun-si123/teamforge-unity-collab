@@ -158,9 +158,23 @@ namespace EunSung.TeamForge
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
         internal static string RequiredComponentSceneId { get; private set; } = string.Empty;
-        public static bool ComponentPropertySyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderSync.Enabled.v1", false);
-        public static bool ComponentStructureSyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderStructureSync.Enabled.v1", false);
-        public static bool PrimitiveTemplateSyncOptIn => SessionState.GetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", false);
+        // M1-M3 are on by default; the Collider Collaboration window can turn
+        // them off for this Editor session.
+        public static bool ComponentPropertySyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderSync.Enabled.v1", true);
+        public static bool ComponentStructureSyncOptIn => SessionState.GetBool("EunSung.TeamForge.ColliderStructureSync.Enabled.v1", true);
+        public static bool PrimitiveTemplateSyncOptIn => SessionState.GetBool("EunSung.TeamForge.PrimitiveTemplateSync.Enabled.v1", true);
+
+        // The capabilities this Editor offers in Hello, and the ones its owned
+        // Host Coordinator must enable: a Coordinator that requires shared
+        // primitives refuses an Editor that cannot offer them. A Project outside
+        // the built-in render pipeline therefore omits primitives instead of
+        // failing every connection.
+        internal static void ResolveComponentOffers(out bool property, out bool structure, out bool primitive)
+        {
+            property = ComponentPropertySyncOptIn;
+            structure = property && ComponentStructureSyncOptIn;
+            primitive = structure && PrimitiveTemplateSyncOptIn && TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline;
+        }
         public static bool ComponentRecoveryPreviewOptInForTestLab => _componentPreviewOptInForTestLab;
         public static string ComponentSourceChallengeStatus => SourceChallenge.Status;
         public static string ComponentRecoveryPreviewStatus { get; private set; } =
@@ -430,9 +444,8 @@ namespace EunSung.TeamForge
 
             _durableSessionRecoveryOffered = true;
             _componentPreviewOffered = _componentPreviewOptInForTestLab;
-            _componentPropertyOffered = ComponentPropertySyncOptIn;
-            _componentStructureOffered = _componentPropertyOffered && ComponentStructureSyncOptIn;
-            _primitiveTemplateOffered = _componentStructureOffered && PrimitiveTemplateSyncOptIn;
+            ResolveComponentOffers(out _componentPropertyOffered, out _componentStructureOffered,
+                out _primitiveTemplateOffered);
             if (_primitiveTemplateOffered && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var primitiveError))
             { HandleConnectionLoss(epoch, transport, primitiveError, false); return; }
             HelloMessage hello = _primitiveTemplateOffered

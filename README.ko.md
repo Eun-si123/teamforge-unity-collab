@@ -37,10 +37,10 @@ Host를 시작했을 때 내부에서 무엇이 일어나고, Fresh Guest가 Pro
 | Direct P2P Project transfer | 🟡 구현 / 안정화 중; 직접 연결 가능해야 함 |
 | Resume, Integrity check, Staging, Diagnostics, Recovery | 🟡 구현 / 안정화 중 |
 | Windows Path resilience / Managed short execution path | 🟡 구현 / 안정화 중 |
-| Collider 속성 공동 편집 (M1) | 🟡 제한된 선택형 속성 공동 편집 구현; 배포·검증 범위는 STATUS 참고 |
-| Collider 공동 추가·삭제 (M2) | 🟡 제한된 선택형 Component 추가·삭제 구현; 검증 범위는 STATUS 참고 |
+| Collider 속성 공동 편집 (M1) | 🟡 제한된 속성 공동 편집 구현, Unity Host 흐름에서 기본 켜짐; 배포·검증 범위는 STATUS 참고 |
+| Collider 공동 추가·삭제 (M2) | 🟡 제한된 Component 추가·삭제 구현, Unity Host 흐름에서 기본 켜짐; 검증 범위는 STATUS 참고 |
 | 기본 Cube·Sphere 공유 Primitive (M3) | 🟡 제한된 기본 Primitive 공동 작업 구현; 검증 범위는 STATUS 참고 |
-| 확정 Session 영속 복구 (M4) | 🟡 선택형 SQLite 복구 구현; 검증 범위는 STATUS 참고 |
+| 확정 Session 영속 복구 (M4) | 🟡 SQLite 복구 구현, Unity Host 흐름에서 기본 켜짐; 바뀐 Baseline을 게시하면 이전 Session은 보관됨; 검증 범위는 STATUS 참고 |
 | Project checkpoint / refresh (M5) | 🟡 부분 구현; 통합 범위는 STATUS 참고 |
 | 일반 Component / Inspector / Prefab / Asset 협업 | ⏳ M1–M3 명시 범위 밖의 임의 Component/Inspector/Prefab/Asset 동기화 미지원 |
 | 일반 사용자용 Packaged Alpha | ⏳ 아직 준비되지 않음 |
