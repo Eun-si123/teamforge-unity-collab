@@ -4,16 +4,22 @@ import { pipeline } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 
-const [mode, expectedName, file, ...extra] = process.argv.slice(2);
+const [mode, first, second, ...extra] = process.argv.slice(2);
 const exact = mode === "--exact";
+const expectedName = exact ? first : undefined;
+const file = exact ? second : mode === "--file" ? first : undefined;
+if (mode === "--file" && (!file?.trim() || second !== undefined)) {
+  console.error("Usage: test-lab-verified-node-tests.mjs --file <test file>");
+  process.exit(1);
+}
 if (exact && (!expectedName?.trim() || !file?.trim() || extra.length)) {
   console.error("Usage: test-lab-verified-node-tests.mjs --exact <case name> <test file>");
   process.exit(1);
 }
 
 const exactName = exact ? new RegExp(`^${expectedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "u") : null;
-const tests = run(exact
-  ? { files: [resolve(file)], testNamePatterns: [exactName] }
+const tests = run(file !== undefined
+  ? { files: [resolve(file)], ...(exact && { testNamePatterns: [exactName] }) }
   : { concurrency: mode === "4" ? 4 : true });
 let exactPasses = 0;
 if (exact) {
