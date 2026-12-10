@@ -26,6 +26,11 @@ const finish = () => {
 };
 process.on("message", () => {});
 process.on("disconnect", finish);
+if (process.env.TEAMFORGE_TEST_BRIDGE_READY === "1") {
+  process.send({ type: "bridge_fixture_ready" });
+  // This real child must not outlive a failed fixture.
+  setTimeout(() => process.exit(2), 30_000).unref();
+}
 if (process.env.TEAMFORGE_TEST_SEED_READY === "1") {
   process.send({
     channel: "teamforge-lifecycle-v1",
@@ -69,8 +74,9 @@ function exited(pid) {
   try {
     process.kill(pid, 0);
     return false;
-  } catch {
-    return true;
+  } catch (error) {
+    if (error?.code === "ESRCH") return true;
+    throw error;
   }
 }
 
@@ -258,19 +264,41 @@ test("Host bridge exits after an unconfirmed shutdown instead of lingering with 
   try {
     const fixturePath = await writeStuckSeed(root);
     const marker = path.join(root, "bridge-child-exited.txt");
+    const releasedMarker = path.join(root, "bridge-released-child.json");
     const orchestratorUrl = new URL("../src/host-orchestrator.mjs", import.meta.url).href;
     // The injected Stop leaves one real, still-owned child behind and reports
     // the unconfirmed outcome; the bridge itself must then release and exit.
     const preload = `
       import { fork } from "node:child_process";
+      import { once } from "node:events";
+      import { writeFileSync } from "node:fs";
       import { TeamForgeHostOrchestrator } from ${JSON.stringify(orchestratorUrl)};
+      const release = TeamForgeHostOrchestrator.prototype.releaseUnconfirmedChildren;
+      TeamForgeHostOrchestrator.prototype.releaseUnconfirmedChildren = function () {
+        const owned = this.lifecycle.records.get("stuck").child;
+        const result = release.call(this);
+        writeFileSync(${JSON.stringify(releasedMarker)}, JSON.stringify({
+          pid: owned.pid, connected: owned.connected, released: result.released,
+        }));
+        return result;
+      };
       TeamForgeHostOrchestrator.prototype.stop = async function () {
         const child = fork(${JSON.stringify(fixturePath)}, [], {
           stdio: ["ignore", "pipe", "pipe", "ipc"],
-          env: { ...process.env, TEAMFORGE_TEST_EXIT_MARKER: ${JSON.stringify(marker)} },
+          execArgv: [],
+          env: { ...process.env, TEAMFORGE_TEST_EXIT_MARKER: ${JSON.stringify(marker)}, TEAMFORGE_TEST_BRIDGE_READY: "1" },
         });
         child.stdout.on("data", () => {});
         child.stderr.on("data", () => {});
+        // A spawned OS process is not yet a started Node fixture. Wait for
+        // its disconnect handler before the bridge can release the IPC pipe.
+        try {
+          const [ready] = await once(child, "message", { signal: AbortSignal.timeout(10_000) });
+          if (ready?.type !== "bridge_fixture_ready") throw new Error("fixture did not announce readiness");
+        } catch (error) {
+          child.kill();
+          throw error;
+        }
         this.lifecycle = { records: new Map([["stuck", { owned: true, child }]]) };
         return { apiVersion: 1, operation: "stop", state: "needs_action" };
       };`;
@@ -290,8 +318,18 @@ test("Host bridge exits after an unconfirmed shutdown instead of lingering with 
     assert.equal(code, 1);
     assert.equal(JSON.parse(stdout.trim()).requestId, "health-before-eof");
     assert.equal(stderr, "TeamForge Host bridge stopped: host_stop_incomplete\n");
-    assert.equal(await markerText(marker), "parent_disconnect",
-      "the released child must clean itself up instead of being left with no owner");
+    const released = JSON.parse(await readFile(releasedMarker, "utf8"));
+    assert.ok(Number.isSafeInteger(released.pid) && released.pid > 0);
+    assert.equal(released.released, 1);
+    assert.equal(released.connected, false);
+    await waitFor(() => exited(released.pid), "the released owned child exited");
+    // Windows may terminate the non-detached process itself before it
+    // writes its own receipt. Above, require the real release and the exact
+    // owned PID to exit on every platform. On POSIX also require that receipt.
+    if (process.platform !== "win32") {
+      assert.equal(await markerText(marker), "parent_disconnect",
+        "the released child must clean itself up instead of being left with no owner");
+    }
   } finally {
     // A bridge that does not stop must not keep the test run alive.
     if (bridge && bridge.exitCode === null && bridge.signalCode === null) bridge.kill("SIGKILL");

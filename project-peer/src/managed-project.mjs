@@ -24,7 +24,7 @@ import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
-import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
+import { assetFolderCandidates, unityFolderMetadataLayout, UNITY_FOLDER_LAYOUT_WITH_LEGACY } from "./unity-asset-folders.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -217,7 +217,8 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
   if (intent?.schemaVersion !== 1 || intent.descriptorHash !== descriptor.descriptorHash ||
       intent.manifestHash !== descriptor.manifestHash || intent.baselineRevision !== descriptor.baselineRevision ||
       typeof intent.downloadId !== "string" || !UUID_PATTERN.test(intent.downloadId) ||
-      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true) ||
+      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true &&
+        intent.restoredAssetFolders !== UNITY_FOLDER_LAYOUT_WITH_LEGACY) ||
       (intent.previous !== null && (typeof intent.previous !== "object" ||
         Object.keys(intent.previous).length !== CURRENT_POINTER_KEYS.length ||
         CURRENT_POINTER_KEYS.some((key) => !Object.hasOwn(intent.previous, key)))) ||
@@ -435,6 +436,7 @@ export class ManagedProjectStore {
     await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
     const folderCandidates = assetFolderCandidates(manifest);
     const assetFolders = [];
+    let folderLayout = 0;
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
@@ -466,7 +468,13 @@ export class ManagedProjectStore {
       if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
         fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
       }
-      if (metaParts && isUnityFolderMetadata(Buffer.concat(metaParts, position))) assetFolders.push(folder);
+      if (metaParts) {
+        const layout = unityFolderMetadataLayout(Buffer.concat(metaParts, position));
+        if (layout) {
+          assetFolders.push(folder);
+          folderLayout = Math.max(folderLayout, layout);
+        }
+      }
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
       }
@@ -485,7 +493,9 @@ export class ManagedProjectStore {
       await assertNoRedirectedDirectorySegments(path.dirname(destination));
       await mkdir(destination).catch(rethrowStagedPathError);
     }
-    return assetFolders.length > 0;
+    // Keep the old boolean record for a canonical-only layout. A layout
+    // with legacy folders must be recognized explicitly by the retry path.
+    return folderLayout === UNITY_FOLDER_LAYOUT_WITH_LEGACY ? folderLayout : folderLayout > 0;
   }
 
   async #verifyUnityProject(projectPath, descriptor, manifest,
@@ -675,7 +685,7 @@ export class ManagedProjectStore {
               descriptorHash: descriptor.descriptorHash,
               manifestHash: descriptor.manifestHash,
               baselineRevision: descriptor.baselineRevision,
-              ...(restoredAssetFolders ? { restoredAssetFolders: true } : {}),
+              ...(restoredAssetFolders ? { restoredAssetFolders } : {}),
             }, { flush: true });
           }
           if (await exists(activePath)) refuseOrphanActive();

@@ -23,6 +23,11 @@ test("signed Project transfer preserves nested empty Asset folders and their GUI
     const nested = folderMeta("576dd7e614554c1aa125b280bfd8ffbf");
     const collision = folderMeta("6aaea6258f3e4b04be585f9a47821113");
     const duplicate = folderMeta("772b58894f804c9da1640d525d626d5f") + "folderAsset: no\r\n";
+    const historical = (guid, licence) => folderMeta(guid).replace("DefaultImporter:",
+      `timeCreated: 1488201031\r\nlicenseType: ${licence}\r\nDefaultImporter:`);
+    const historicalPro = historical("81e0a3e634d640d39c7f7a79d7cdf1e5", "Pro");
+    const historicalFree = historical("823e4cda94944ebaae867529b04d1633", "Free");
+    const historicalUnknown = historical("b7ae11c6bf324caeaef04e7ab1328a97", "Unknown");
     await createUnityProject(source, {
       dependencies: { "com.eunsung.teamforge": "0.5.1" },
       assetFiles: {
@@ -33,11 +38,16 @@ test("signed Project transfer preserves nested empty Asset folders and their GUI
         "Assets/Collision": "signed file occupies the path",
         "Assets/collision.meta": collision,
         "Assets/Ambiguous.meta": duplicate,
+        "Assets/Older Pro.meta": historicalPro,
+        "Assets/Older Free.meta": historicalFree,
+        "Assets/Older Unknown.meta": historicalUnknown,
         "Assets/Unsafe..meta": folderMeta("89cb840de9fb40bdae357fc4392f1f1b"),
       },
     });
     await mkdir(path.join(source, "Assets", "Empty"));
     await mkdir(path.join(source, "Assets", "Nested", "Leaf"));
+    await mkdir(path.join(source, "Assets", "Older Pro"));
+    await mkdir(path.join(source, "Assets", "Older Free"));
     const projectId = "signed-folders";
     const sessionId = "signed-folders";
     const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host") });
@@ -78,7 +88,12 @@ test("signed Project transfer preserves nested empty Asset folders and their GUI
     assert.equal(await readFile(path.join(firstAssets, "Collision"), "utf8"), "signed file occupies the path");
     assert.equal((await readdir(firstAssets)).includes("Unsafe."), false);
     assert.equal((await lstat(path.join(firstAssets, "Unsafe..meta"))).isFile(), true);
-    for (const absent of ["Missing.txt", "Ambiguous"]) {
+    for (const [name, bytes] of [["Older Pro", historicalPro], ["Older Free", historicalFree]]) {
+      assert.deepEqual(await readdir(path.join(firstAssets, name)), []);
+      assert.equal(await readFile(path.join(firstAssets, name + ".meta"), "utf8"), bytes);
+    }
+    assert.equal(await readFile(path.join(firstAssets, "Older Unknown.meta"), "utf8"), historicalUnknown);
+    for (const absent of ["Missing.txt", "Ambiguous", "Older Unknown"]) {
       await assert.rejects(lstat(path.join(firstAssets, absent)), { code: "ENOENT" });
     }
 

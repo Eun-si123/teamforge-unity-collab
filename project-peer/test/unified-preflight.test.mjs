@@ -650,23 +650,29 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
     assert.ifError(execution.error);
     return { status: execution.status, result: JSON.parse(execution.stdout) };
   };
-  async function expectPackageFailure(code) {
+  async function expectPackageFailure(code, bom = false) {
     await assert.rejects(discoverProjectContent(project), { code });
     const { status, result } = invoke();
     assert.equal(status, 2, JSON.stringify(result.failures));
     assert.equal(result.state, "needs_action");
     assert.equal(result.mutatesLocalState, false);
     assert.equal(result.checks.find(({ id }) => id === "project.version").status, "pass");
-    assert.equal(result.checks.find(({ id }) => id === "project.packages").failure.rawCode, code);
+    const check = result.checks.find(({ id }) => id === "project.packages");
+    assert.equal(check.failure.rawCode, code);
+    assert.equal(check.message.includes("Save it as UTF-8 without BOM"), bom);
   }
   await expectPackageFailure("required_packages_manifest_missing");
   await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
   await expectPackageFailure("required_packages_lock_missing");
   await writeFile(path.join(project, "Packages", "packages-lock.json"), "[");
   await expectPackageFailure("invalid_packages_lock");
+  await writeFile(path.join(project, "Packages", "packages-lock.json"), '\uFEFF{"dependencies":{}}');
+  await expectPackageFailure("invalid_packages_lock", true);
   await writeJson(path.join(project, "Packages", "packages-lock.json"), { dependencies: {} });
   await writeJson(path.join(project, "Packages", "manifest.json"), []);
   await expectPackageFailure("invalid_packages_manifest");
+  await writeFile(path.join(project, "Packages", "manifest.json"), '\uFEFF{"dependencies":{}}');
+  await expectPackageFailure("invalid_packages_manifest", true);
   await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
   const { status, result } = invoke();
   assert.equal(status, 0, JSON.stringify(result.failures));
@@ -690,4 +696,44 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
   await discoverProjectContent(project);
   await writeJson(path.join(project, "Packages", "manifest.json"), []);
   await expectPackageFailure("invalid_packages_manifest");
+});
+
+test("Host and preflight diagnose only a repairable leading package JSON BOM without changing bytes", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { projectRoot, launchPath } = await createLaunchFixture(root);
+  await mkdir(path.join(projectRoot, "Assets"));
+  const bom = Buffer.from("\uFEFF");
+  const object = Buffer.from('{"dependencies":{},"note":"한글\uFEFF"}\r\n');
+  for (const [name, code] of [["manifest.json", "invalid_packages_manifest"], ["packages-lock.json", "invalid_packages_lock"]]) {
+    const file = path.join(projectRoot, "Packages", name);
+    for (const [bytes, expected] of [
+      [Buffer.concat([bom, object]), "bom"],
+      [Buffer.concat([bom, bom, object]), "invalid"],
+      [Buffer.from('\uFEFF{"private-fixture":'), "invalid"],
+      [Buffer.from("\uFEFF[]"), "invalid"],
+      [Buffer.from("\uFEFFnull"), "invalid"],
+      [Buffer.concat([bom, Buffer.from('{"x":"'), Buffer.from([0xff]), Buffer.from('"}')]), "invalid"],
+      [object, "pass"],
+    ]) {
+      await writeFile(file, bytes);
+      const result = await inspectPreflight({ ...runtimeOptions(root), launchSettingsPath: launchPath });
+      const check = result.checks.find(({ id }) => id === "project.packages");
+      if (expected === "pass") {
+        assert.equal(check.status, "pass");
+        await discoverProjectContent(projectRoot);
+      } else {
+        assert.equal(check.failure.rawCode, code);
+        const advice = "Save it as UTF-8 without BOM";
+        assert.equal(check.message.includes(advice), expected === "bom");
+        assert.ok(check.message.includes("Packages/" + name));
+        assert.ok(!check.message.includes("private-fixture"));
+        await assert.rejects(discoverProjectContent(projectRoot), (error) =>
+          error.code === code && error.message.includes(advice) === (expected === "bom") &&
+          !error.message.includes("private-fixture") &&
+          (expected === "bom" || error.message === "Packages/" + name + " is not valid JSON."));
+      }
+      assert.deepEqual(await readFile(file), bytes);
+    }
+  }
 });
