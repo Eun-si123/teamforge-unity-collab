@@ -63,6 +63,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("Unity version probe preserves exact version and cancellation", VersionProbeTests.NormalAndCancelledAsync),
     ("Unity version probe bounds stdout and stderr bytes while the child is alive", VersionProbeTests.OutputBudgetAsync),
     ("WP5 recovery model is stable-code and state driven", TestWp5RecoveryModelAsync),
+    ("unusable matching copy offers ordinary retry and preserves the verified previous option", TestMatchingCopyRecoveryAsync),
     ("receive progress separates transfer bytes from verification and rejects non-finite counters", TestReceiveProgressAsync),
     ("Launcher JSON readers keep nullable, collapsed and throwing contracts apart", JsonReadContractTests.ReaderContractsAsync),
     ("Launcher frame parser resolves a repeated name to its last value before any reader", JsonReadContractTests.DuplicateNamePolicyAsync),
@@ -960,6 +961,31 @@ static Task TestDeclinedPublisherRecoveryAsync()
     var update = RecoveryUx.Resolve("project_update_declined", previous);
     Equal("Project update declined", update.Title);
     True(update.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    return Task.CompletedTask;
+}
+
+static Task TestMatchingCopyRecoveryAsync()
+{
+    var codes = new[]
+    {
+        "matching_copy_path_unavailable", "matching_copy_descriptor_unavailable", "matching_copy_identity_mismatch",
+        "matching_copy_version_mismatch", "matching_copy_identity_changed", "matching_copy_scan_limit",
+        "matching_copy_scan_failed",
+    };
+    foreach (var code in codes)
+    {
+        var first = RecoveryUx.Resolve(code, new DiagnosticContext());
+        Equal("The selected copy could not be reused", first.Title);
+        True(first.Message.Contains("Retry without using the selected copy", StringComparison.Ordinal));
+        True(first.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+        var withPrevious = RecoveryUx.Resolve(code, new DiagnosticContext
+        {
+            PreviousVerifiedActiveAvailable = true,
+            ActivePath = "previous-verified-fixture",
+        });
+        True(withPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+        False(withPrevious.Message.Contains("previous-verified-fixture", StringComparison.Ordinal));
+    }
     return Task.CompletedTask;
 }
 

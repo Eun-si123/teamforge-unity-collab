@@ -357,3 +357,38 @@ test("the real CLI reuses a separately selected signed copy over a live Coordina
   assert.deepEqual(await readFile(path.join(received.activePath, ASSET)), original);
   assert.deepEqual(await snapshot(donor), donorBefore);
 });
+
+test("cancel after first real donor cache commit stops further writes and permits a verified retry", async t => {
+  const { options, root } = await fixture(t);
+  const before = await snapshot(options.selectedProjectRoot);
+  const managedRoot = path.join(root, "Guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const signalOwner = new AbortController();
+  const writes = [];
+  const originalPut = cache.put.bind(cache);
+  cache.put = async (bytes, hash) => {
+    const result = await originalPut(bytes, hash);
+    writes.push(hash);
+    if (writes.length === 1) signalOwner.abort();
+    return result;
+  };
+  const request = { ...options, managedRoot, cache, maximumBufferedBytes: options.maximumScanBytes,
+    isSelectedBaselineCurrent: () => true };
+  await assert.rejects(prepareMatchingCopyCache({ ...request, signal: signalOwner.signal }),
+    { code: "download_cancelled" });
+  assert.equal(writes.length, 1);
+  const signed = uniqueManifestChunks(options.manifest);
+  const stored = signed.find(chunk => chunk.hash === writes[0]);
+  assert.ok(stored);
+  assert.equal(await cache.has(stored.hash, stored.size, true), true);
+  const actualAfterCancel = [];
+  for (const bucket of await readdir(cache.root)) actualAfterCancel.push(...await readdir(path.join(cache.root, bucket)));
+  assert.deepEqual(actualAfterCancel, [stored.hash]);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+  const retry = await prepareMatchingCopyCache(request);
+  assert.equal(retry.copiedChunkCount, signed.length - 1);
+  assert.equal(writes.length, signed.length);
+  for (const chunk of signed) assert.equal(await cache.has(chunk.hash, chunk.size, true), true);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});

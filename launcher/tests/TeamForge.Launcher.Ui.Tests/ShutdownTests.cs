@@ -96,7 +96,7 @@ internal static class ShutdownTests
                     {
                         Console.WriteLine(JsonSerializer.Serialize(new
                         {
-                            id, @event = "error", code = "coordinator_timeout",
+                            id, @event = "error", code = expectCopy ? "matching_copy_descriptor_unavailable" : "coordinator_timeout",
                             message = $"Verified synthetic start attempt {retryStartCount}.",
                         }));
                         continue;
@@ -1012,6 +1012,10 @@ internal static class ShutdownTests
             first.GetAwaiter().GetResult();
             Require(status.Text == "Verified synthetic start attempt 1." && !File.Exists(paths.StateFile),
                 "A checked one-shot copy must not write Launcher preferences ahead of the runtime.");
+            Require(retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+                    ((TextBlock)fixture.Window.FindName("FailureMessageText")).Text.Contains(
+                        "Retry without using the selected copy", StringComparison.Ordinal),
+                "An unusable copy must offer a direct ordinary Retry and explain what it does.");
             retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitUntil(() => !(bool)GetField(fixture.Window, "_receiving")! &&
                 status.Text == "Verified synthetic start attempt 2.", pump,
