@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import filesystem from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { generateIdentity } from "../src/identity.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
+import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
+import { SwarmDownloader } from "../src/swarm-downloader.mjs";
+import { uniqueManifestChunks } from "../src/manifest.mjs";
+import { prepareMatchingCopyCache, previewMatchingProjectCopy } from "../src/matching-copy-preview.mjs";
+import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
+import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
+
+const CHUNK = 65_536;
+const ASSET = "Assets/Mesh.bin";
+const VERSION = "ProjectSettings/ProjectVersion.txt";
+
+async function fixture(t) {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const original = Buffer.concat([Buffer.alloc(CHUNK, 1), Buffer.alloc(CHUNK, 2)]);
+  const f = await publicationFixture(root, {
+    baselineRevision: 7,
+    assetFiles: { [ASSET]: original, "Assets/SameChunk.bin": original.subarray(0, CHUNK) },
+  });
+  const selectedProjectRoot = path.join(root, "selected");
+  await cp(f.projectRoot, selectedProjectRoot, { recursive: true });
+  const descriptorPath = path.join(selectedProjectRoot, UNITY_DESCRIPTOR_RELATIVE_PATH);
+  const local = unityProjectDescriptorFromBaseline(f.descriptor);
+  await writeFile(descriptorPath, JSON.stringify(local));
+  const { projectUuid, baselineRevision, manifestHash, descriptorHash, unityVersion } = local;
+  return {
+    options: {
+      selectedProjectRoot,
+      trustedOwnerKeyId: f.owner.keyId,
+      expectedBaseline: { projectUuid, baselineRevision, manifestHash, descriptorHash, unityVersion },
+      descriptor: f.descriptor,
+      manifest: f.manifest,
+      maximumScanBytes: 256 * 1024,
+    },
+    descriptorPath, local, original, root, hostStore: f.store,
+  };
+}
+
+async function snapshot(root) {
+  const entries = (await readdir(root, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+  const pairs = await Promise.all(entries.map(async entry => {
+    const file = path.join(entry.parentPath, entry.name);
+    return [path.relative(root, file), { content: await readFile(file), mtimeMs: (await stat(file)).mtimeMs }];
+  }));
+  return new Map(pairs.sort(([a], [b]) => a.localeCompare(b)));
+}
+
+test("matching copy preview counts verified unique content and does not change folder bytes, names or mtimes", async t => {
+  const { options, root } = await fixture(t);
+  const before = await snapshot(root);
+  const chunks = uniqueManifestChunks(options.manifest);
+  assert.ok(chunks.length > 2);
+  const actual = await previewMatchingProjectCopy(options);
+  assert.deepEqual(actual, {
+    state: "matching_copy_preview",
+    matchingFileCount: options.manifest.totalFiles, missingOrChangedFileCount: 0,
+    matchingChunkCount: chunks.length, matchingChunkBytes: chunks.reduce((a, b) => a + b.size, 0),
+    missingChunkCount: 0, missingChunkBytes: 0,
+  });
+  assert.deepEqual(await snapshot(root), before);
+});
+
+test("one changed chunk reduces reuse, despite equal file size and unchanged pinned descriptor", async t => {
+  const { options, original } = await fixture(t);
+  const changed = Buffer.from(original);
+  changed[CHUNK] = 99;
+  await writeFile(path.join(options.selectedProjectRoot, ASSET), changed);
+  const actual = await previewMatchingProjectCopy(options);
+  assert.equal(actual.missingOrChangedFileCount, 1);
+  assert.equal(actual.matchingFileCount, options.manifest.totalFiles - 1);
+  assert.equal(actual.missingChunkCount, 1);
+  assert.equal(actual.missingChunkBytes, CHUNK);
+  const chunks = uniqueManifestChunks(options.manifest);
+  assert.equal(actual.matchingChunkCount, chunks.length - 1);
+  assert.equal(actual.matchingChunkBytes, chunks.reduce((a, b) => a + b.size, 0) - CHUNK);
+});
+
+test("wrong UUID, revision, either digest or descriptor Editor version is rejected before a tiny scan budget", async t => {
+  const { options, descriptorPath, local } = await fixture(t);
+  const overrides = [
+    { projectUuid: randomUUID() },
+    { baselineRevision: 8 },
+    { descriptorHash: "a".repeat(64) },
+    { manifestHash: "b".repeat(64) },
+    { unityVersion: "6000.0.1f1" },
+  ];
+  for (const override of overrides) {
+    await writeFile(descriptorPath, JSON.stringify({ ...local, ...override }));
+    await assert.rejects(previewMatchingProjectCopy({ ...options, maximumScanBytes: 1 }),
+      { code: "matching_copy_identity_mismatch" });
+  }
+});
+
+test("no fallback search, and the trusted signer is mandatory", async t => {
+  const { options, root } = await fixture(t);
+  const notAProject = path.join(root, "no-project");
+  await mkdir(path.join(notAProject, "ProjectSettings"), { recursive: true });
+  await assert.rejects(previewMatchingProjectCopy({ ...options, selectedProjectRoot: notAProject }),
+    { code: "matching_copy_descriptor_unavailable" });
+  await assert.rejects(previewMatchingProjectCopy({ ...options, selectedProjectRoot: notAProject,
+    trustedOwnerKeyId: generateIdentity("Unrelated signer").keyId }), { code: "untrusted_owner" });
+});
+
+test("actual Editor version must still agree after local descriptor identification", async t => {
+  const { options } = await fixture(t);
+  await writeFile(path.join(options.selectedProjectRoot, VERSION), "m_EditorVersion: 6000.0.1f1\n");
+  await assert.rejects(previewMatchingProjectCopy(options), { code: "matching_copy_version_mismatch" });
+});
+
+test("unrelated file bytes are not part of the signed path preview budget", async t => {
+  const { options } = await fixture(t);
+  const originalResult = await previewMatchingProjectCopy(options);
+  const added = path.join(options.selectedProjectRoot, "Assets", "Unrelated.bin");
+  await writeFile(added, Buffer.alloc(512 * 1024, 3));
+  // Ordinary discovery can inspect unrelated JSON; it is not hashed or counted.
+  await writeFile(path.join(options.selectedProjectRoot, "Assets", "Unrelated.json"),
+    JSON.stringify({ note: "x".repeat(512 * 1024) }));
+  assert.deepEqual(await previewMatchingProjectCopy(options), originalResult);
+  await assert.rejects(previewMatchingProjectCopy({ ...options, maximumScanBytes: 1 }),
+    { code: "matching_copy_scan_limit" });
+});
+
+test("published Manifest and signed descriptor must match the independent pin", async t => {
+  const { options } = await fixture(t);
+  const alteredManifest = { ...options.manifest, manifestHash: "a".repeat(64) };
+  await assert.rejects(previewMatchingProjectCopy({ ...options, manifest: alteredManifest }),
+    { code: "manifest_hash_mismatch" });
+  await assert.rejects(previewMatchingProjectCopy({ ...options, expectedBaseline: {
+    ...options.expectedBaseline, descriptorHash: "b".repeat(64),
+  } }), { code: "matching_copy_baseline_mismatch" });
+});
+
+test("cancelled preview never reports partial results and does not change the source", async t => {
+  const { options } = await fixture(t);
+  const before = await snapshot(options.selectedProjectRoot);
+  const preAborted = AbortSignal.abort();
+  await assert.rejects(previewMatchingProjectCopy({
+    ...options, selectedProjectRoot: path.join(options.selectedProjectRoot, "missing"), signal: preAborted,
+  }), { code: "download_cancelled" });
+
+  const stop = new AbortController();
+  const mesh = path.join(options.selectedProjectRoot, ASSET);
+  const open = filesystem.open;
+  let reads = 0;
+  filesystem.open = async function(filename, ...args) {
+    const handle = await open(filename, ...args);
+    if (filename !== mesh) return handle;
+    const read = handle.read.bind(handle);
+    handle.read = async (...parameters) => {
+      const output = await read(...parameters);
+      reads += 1;
+      stop.abort();
+      return output;
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(previewMatchingProjectCopy({ ...options, signal: stop.signal }), { code: "download_cancelled" });
+    assert.equal(reads, 1);
+  } finally {
+    filesystem.open = open;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});
+
+test("explicit matching-copy preparation writes only signed target chunks to a separate managed cache", async t => {
+  const { options, root } = await fixture(t);
+  const managedRoot = path.join(root, "Guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  await writeFile(path.join(options.selectedProjectRoot, ASSET), Buffer.alloc(CHUNK * 2, 4));
+  const before = await snapshot(options.selectedProjectRoot);
+  const args = { ...options, managedRoot, cache, maximumBufferedBytes: options.maximumScanBytes };
+  let checks = 0;
+  await assert.rejects(prepareMatchingCopyCache({
+    ...args, isSelectedBaselineCurrent: () => ++checks === 1,
+  }), { code: "matching_copy_baseline_stale" });
+  assert.deepEqual(await readdir(cache.root), []);
+  await assert.rejects(prepareMatchingCopyCache({
+    ...args, managedRoot: root, isSelectedBaselineCurrent: () => true,
+  }), { code: "matching_copy_path_unavailable" });
+  await assert.rejects(prepareMatchingCopyCache({
+    ...args, maximumScanBytes: Number.MAX_SAFE_INTEGER, maximumBufferedBytes: Number.MAX_SAFE_INTEGER,
+    isSelectedBaselineCurrent: () => true,
+  }), { code: "invalid_matching_copy_request" });
+  const report = await prepareMatchingCopyCache({ ...args, isSelectedBaselineCurrent: () => true });
+  const target = uniqueManifestChunks(options.manifest);
+  assert.equal(report.missingChunkCount, 1);
+  assert.equal(report.copiedChunkCount, target.length - 1);
+  const buckets = await readdir(cache.root);
+  const keys = (await Promise.all(buckets.map(bucket => readdir(path.join(cache.root, bucket))))).flat();
+  assert.equal(keys.length, report.copiedChunkCount);
+  assert(keys.every(hash => target.some(chunk => chunk.hash === hash)));
+  for (const hash of keys) assert.equal(await cache.has(hash, target.find(chunk => chunk.hash === hash).size, true), true);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});
+
+test("prepared signed chunks reduce actual Guest HTTP downloads without modifying the selected copy", async t => {
+  const { options, root, hostStore, original } = await fixture(t);
+  const { descriptor, manifest } = options;
+  const sessionId = "matching-copy-guest";
+  const transferToken = createTransferToken();
+  const server = new DirectTransferServer({
+    host: "127.0.0.1", port: 0, projectUuid: descriptor.projectUuid,
+    sessionId, descriptor, manifest, store: hostStore, transferToken,
+  });
+  const { endpoint } = await server.start();
+  t.after(() => server.stop());
+  const seeds = [{ id: "test-seed", endpoint, transferToken }];
+  const targetChunks = uniqueManifestChunks(manifest).length;
+  for (const mode of ["fresh", "identical", "edited"]) {
+    if (mode === "edited") {
+      await writeFile(path.join(options.selectedProjectRoot, ASSET), Buffer.concat([
+        original.subarray(0, CHUNK), Buffer.alloc(CHUNK, 5),
+      ]));
+    }
+    const before = await snapshot(options.selectedProjectRoot);
+    const managedRoot = path.join(root, "Guest-" + mode);
+    const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+    await mkdir(cache.root, { recursive: true });
+    const downloader = new SwarmDownloader({ store: cache });
+    const discovered = await downloader.discover({
+      seeds, projectId: descriptor.projectId, projectUuid: descriptor.projectUuid,
+      manifestHash: descriptor.manifestHash, trustedOwnerKeyId: options.trustedOwnerKeyId, sessionId,
+    });
+    assert.equal(discovered.descriptor.descriptorHash, descriptor.descriptorHash);
+    if (mode !== "fresh") {
+      await prepareMatchingCopyCache({
+        ...options, ...discovered, managedRoot, cache,
+        maximumBufferedBytes: options.maximumScanBytes,
+        isSelectedBaselineCurrent: () => discovered.descriptor.descriptorHash === descriptor.descriptorHash,
+      });
+    }
+    const received = await downloader.download({ seeds, manifest: discovered.manifest, sessionId });
+    const expectedRequests = mode === "fresh" ? targetChunks : mode === "edited" ? 1 : 0;
+    assert.equal(received.transferredChunks, expectedRequests);
+    assert.equal(received.peers[0].chunkAttempts, expectedRequests);
+    assert.equal(received.resumedChunks, targetChunks - expectedRequests);
+    if (mode === "edited") assert.equal(received.transferredBytes, CHUNK);
+    assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+  }
+});
+
+test("a changed signed revision stops copy reuse after the last verified write", async t => {
+  const { options, root } = await fixture(t);
+  const before = await snapshot(options.selectedProjectRoot);
+  const managedRoot = path.join(root, "Guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  await assert.rejects(prepareMatchingCopyCache({
+    ...options, managedRoot, cache,
+    maximumBufferedBytes: options.maximumScanBytes,
+    isSelectedBaselineCurrent: async () => (await readdir(cache.root)).length === 0,
+  }), { code: "matching_copy_baseline_stale" });
+  const buckets = await readdir(cache.root);
+  assert.equal(buckets.length, 1);
+  const keys = await readdir(path.join(cache.root, buckets[0]));
+  assert.equal(keys.length, 1);
+  const known = uniqueManifestChunks(options.manifest).find(chunk => chunk.hash === keys[0]);
+  assert(known);
+  assert.equal(await cache.has(known.hash, known.size, true), true);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});

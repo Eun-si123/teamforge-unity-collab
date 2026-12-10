@@ -16,7 +16,7 @@ import { sha256 } from "./hash.mjs";
 import {
   assertProjectContentUnchanged, discoverProjectContent, normalizeRelativePath, sameSourceIdentity,
 } from "./path-policy.mjs";
-import { fail } from "./errors.mjs";
+import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 
 // Keep newly published sources portable without invalidating historical
 // signed manifests. A known directory already has all its parents checked.
@@ -119,7 +119,8 @@ function checkPublicationManifestFloor(files, chunkSize) {
   }
 }
 
-async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
+async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, signal = undefined) {
+  throwIfDownloadCancelled(signal);
   const discovered = file.sourceIdentity;
   if (discovered.size < 0n || discovered.size > BigInt(Number.MAX_SAFE_INTEGER)) {
     fail("source_changed", "Source file exceeds the supported manifest size.");
@@ -155,6 +156,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
       const buffer = Buffer.allocUnsafe(length);
       let filled = 0;
       while (filled < length) {
+        throwIfDownloadCancelled(signal);
         const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled).catch(() => {
           fail("source_changed", "Source file could not be safely read while building the manifest.");
         });
@@ -163,6 +165,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
         }
         filled += bytesRead;
       }
+      throwIfDownloadCancelled(signal);
       fileHasher.update(buffer);
       const hash = sha256(buffer);
       await store.put(buffer, hash);
@@ -214,6 +217,35 @@ export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles) 
       );
     }
   }
+}
+
+// Preview only: hashes exact paths in the independently validated target.
+// Ordinary discovery still enumerates the tree and inspects JSON/package metadata.
+// The byte budget bounds hashing, not those discovery reads or wall time.
+export async function scanMatchingManifestFiles({ projectRoot, paths, chunkSize, maximumScanBytes, store, signal }) {
+  throwIfDownloadCancelled(signal);
+  validateChunkSize(chunkSize);
+  const discovery = await discoverProjectContent(projectRoot);
+  throwIfDownloadCancelled(signal);
+  assertPortableSourceTree(discovery.files);
+  const selected = discovery.files.filter(file => paths.has(file.path));
+  const budget = BigInt(maximumScanBytes);
+  let plannedBytes = 0n;
+  for (const file of selected) {
+    plannedBytes += file.sourceIdentity.size;
+    if (plannedBytes > budget) {
+      fail("matching_copy_scan_limit", "The signed-path files exceed the preview hashing byte budget.");
+    }
+  }
+  const root = path.resolve(projectRoot);
+  const files = [];
+  for (const file of selected) {
+    files.push(await hashFile(file, chunkSize, store, root, discovery.canonicalRoot, signal));
+  }
+  throwIfDownloadCancelled(signal);
+  await assertProjectContentUnchanged(projectRoot, discovery);
+  throwIfDownloadCancelled(signal);
+  return files;
 }
 
 export async function buildManifest({
