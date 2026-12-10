@@ -180,6 +180,8 @@ test("Guest fails over to a replacement Seed announced after a mid-transfer sour
 
 for (const [change, testName] of [
   ["replacement", "Guest retries a replacement already observed while the selected Seed was still failing (#668)"],
+  ["replacement-without-events",
+    "Guest retries an already registered replacement through a Coordinator view without events (#668)"],
   ["disconnect", "Guest preserves the transfer failure when the Coordinator closes before the selected Seed fails (#668)"],
   ["revision", "Guest rejects a new Baseline observed before the selected Seed fails (#668)"],
 ]) test(testName, {
@@ -220,14 +222,25 @@ for (const [change, testName] of [
     assert.deepEqual(selected.peers.map(peer => peer.connectionId), [initial.coordinator.connectionId]);
     const guest = new ProjectPeerEngine({ managedRoot: path.join(context.root, "guest") });
     const diagnostics = [];
+    // A caller may pass a view of the live registry without on/off. It has
+    // nothing to wait for, but must still retry a source already registered
+    // when the selected Seed fails, as before the bounded wait existed.
+    const coordinator = change === "replacement-without-events" ? {
+      get snapshot() { return observer.snapshot; },
+      get sessionId() { return observer.sessionId; },
+      get connectionId() { return observer.connectionId; },
+      connect: () => observer.connect(),
+      announce: update => observer.announce(update),
+      close: () => observer.close(),
+    } : observer;
     transfer = guest.syncFromSnapshot({
-      projectId: context.projectId, snapshot: selected, coordinator: observer,
+      projectId: context.projectId, snapshot: selected, coordinator,
       maxConcurrency: 1, retryRounds: 0, seedRegistryWaitMilliseconds: 250,
       trustApproval: async () => true, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
     });
     await Promise.race([failedChunkRequested, transfer.then(() => assert.fail("receive finished before the Seed request"))]);
 
-    if (change !== "replacement") {
+    if (!change.startsWith("replacement")) {
       if (change === "disconnect") {
         const closed = once(observer, "close", { signal: AbortSignal.timeout(5_000) });
         observer.close();

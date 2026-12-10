@@ -54,6 +54,7 @@ The existing Test Lab writes its step summary.json under test-results/test-lab. 
 - **PASS** means the enumerated source-level two-PC Direct HTTP assertions succeeded. It does **not** mean the [published r11 Windows test ZIP](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11) (or any later candidate), Launcher, Guest trust UI, Unity Editor realtime collaboration, SceneView locks, Host Stop/Start, firewall UAC prompts, or recovery GUI were tested.
 - For that broader gate, add a separate runtime-/artifact-pinned Unity Editor driver and WPF UI automation (interactive desktop or automation-accessible equivalent), and collect scenario-specific test evidence without suppressing trust decisions. Keep the existing field scenario **manual/incomplete** until this actually exists and is executed.
 - Changing the source commit requires synchronizing both checkouts before rerunning. No retry loop masks a transient failure.
+- The transfer SSH client has a 120-second completion deadline. A late receipt is not passing evidence; `ssh_guest_timeout` means the runner requested termination of its local client, not that it verified the remote process exited.
 - The default OS-selected listener port may require a temporary, manually approved Private/LocalSubnet rule. If the Guest cannot reach it, preserve that failure as real LAN evidence instead of making the port publicly reachable.
 
 For user-facing Host/Guest behavior and exact candidate requirements, see [TEST_LAB.md](TEST_LAB.md) and [STATUS.md](STATUS.md).
