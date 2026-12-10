@@ -1,6 +1,6 @@
 # TeamForge 当前状态
 
-> 2026-12-10 源码更新（不是新发行版）：M1–M5 集成候选 #620 和 #817 均未合并即关闭（2026-12-05、2026-12-08），因此 main 中没有运行中的 M4→M5 切换；正在运行持久化 M4 Session 的 Coordinator 仍会拒绝在该会话中直接更改 Baseline。自 #1124（2026-12-10 合并）起，main 中打包的 Unity Host 流程默认启用 M1–M4，并在发布已更改的 Baseline 时将之前的 Session 存储移入归档而不删除任何内容；r11 不含此更改，目前也还没有两台 Unity Editor 或实体电脑的验证。自 r11（2026-11-21）以来没有新包，自 r10（2026-11-04）以来也没有在两台实体 Windows 电脑上测试。本更新优先于下方较旧的内容。状态仍为 FIELD BLOCKED。[STATUS.md](STATUS.md)
+> 2026-12-10 源码更新（不是新发行版）：M1–M5 集成候选 #620 和 #817 均未合并即关闭（2026-12-05、2026-12-08），因此 main 中没有运行中的 M4→M5 切换；正在运行持久化 M4 Session 的 Coordinator 仍会拒绝在该会话中直接更改 Baseline。自 #1124（2026-12-10 合并）起，main 中打包的 Unity Host 流程默认启用 M1–M4，并在发布已更改的 Baseline 时将之前的 Session 存储移入归档而不删除任何内容；r11 不含此更改，目前也还没有两台 Unity Editor 或实体电脑的验证。自 r11（2026-11-21）以来没有新包，自 r10（2026-11-04）以来也没有在两台实体 Windows 电脑上测试。#1144 扩展了这一默认启用的流程：共享 Cube/Sphere 的创建现在也支持 URP 和 HDRP 项目；在共享父对象下创建的 Cube/Sphere 也会共享，并沿用父对象的层；Collider 数值上限提高到 ±100,000；打开已保存 Scene 的 Editor 连接后会自动加入 Collider 协作。修改过材质或 Collider 的副本在其他 Editor 中仍显示为空对象，其他基本形状、Prefab 和多 Scene 编辑尚不支持。依据仅为单个 Editor 加 Node Peer 的 Unity CI。本更新优先于下方较旧的内容。状态仍为 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
 > 2026-11-26 源码更新（不是新发行版）：Transform 锁重新获取修复 #643、实机证据验证强化 #617 和 #618 已合入 main。r11 包含 M1–M4（包括可选 SQLite 恢复），精确 ZIP 自动验证已通过；r10 保持不变。新功能的双物理 Windows Editor、已安装 ZIP 身份以及长时间负载验证仍未执行。M5 已部分实现 Host 保存变更预览 #586 和签名 Guest 更新审查 #578；集成 #620 仍为未合并草稿。运行中的 M4→M5 切换和任意 Prefab 实时同步尚未完成。以下旧文为带日期的翻译快照，以本更新为准。状态仍为 FIELD BLOCKED。 [STATUS.md](STATUS.md)
 

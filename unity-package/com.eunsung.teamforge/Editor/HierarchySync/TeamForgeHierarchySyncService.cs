@@ -527,7 +527,8 @@ namespace EunSung.TeamForge
                 {
                     // A locally created native primitive is already present
                     // when its server-side create is approved. Validate the
-                    // *complete* root membership/order plus its exact before
+                    // *complete* sibling group (Scene root or its shared
+                    // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
                     var canApply = IsPendingNativeCreationReceipt(message)
@@ -1762,6 +1763,7 @@ namespace EunSung.TeamForge
                 {
                     return false;
                 }
+                else target.layer = TeamForgePrimitiveTemplateRuntime.CreationLayer(parentTransform);
                 SceneManager.MoveGameObjectToScene(target, scene);
                 TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                 EditorSceneManager.MarkSceneDirty(scene);
