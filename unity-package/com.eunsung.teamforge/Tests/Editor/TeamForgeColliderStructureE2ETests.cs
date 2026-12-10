@@ -903,6 +903,21 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(nativeRecord.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(nativeRecord.siblingIndex, Is.EqualTo(childIndex));
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+
+                // A copy of a shared Cube whose Components were not edited (what
+                // Edit > Duplicate gives) is shared as its own Cube.
+                var copyIds = CatalogIds();
+                var copy = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                copy.name = nativeChild.name + " (1)";
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "A copy of a shared Cube receives its own signed M3 admission");
+                var copyRow = NewlyCreatedPrimitive(copyIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(copyRow), Is.SameAs(copy),
+                    "Approval must reuse the copied GameObject, not create another.");
+                Assert.That(copyRow.objectId, Is.Not.EqualTo(nativeRow.objectId));
+                Assert.That(copy.transform.parent, Is.SameAs(parent.transform));
+                Assert.That(copy.layer, Is.EqualTo(4));
+                yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
