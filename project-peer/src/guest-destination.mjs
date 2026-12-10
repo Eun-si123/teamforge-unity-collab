@@ -246,6 +246,16 @@ async function validateManagedEntries(destination, entries, expectedProject) {
     if (metadata?.schemaVersion !== 1 ||
         metadata?.projectUuid !== entry.name || typeof metadata?.projectId !== "string" ||
         metadata.projectId.trim().length === 0 || metadata.projectId.length > 128) {
+      // A known v1 sibling missing only its ID is unidentified, just like
+      // truncated JSON. It never authorizes registering a new Project.
+      if (expectedProject && !isTarget &&
+          hasExactOwnKeys(metadata, ["schemaVersion", "productVersion", "projectUuid", "createdAtUnixMs"]) &&
+          metadata.schemaVersion === 1 && metadata.productVersion === PRODUCT_VERSION &&
+          metadata.projectUuid === entry.name && Number.isSafeInteger(metadata.createdAtUnixMs) &&
+          metadata.createdAtUnixMs > 0) {
+        unreadableSibling = true;
+        continue;
+      }
       if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is incompatible.");
       fail("destination_contains_unmanaged_content", "A managed Project identity is incompatible.");
     }
