@@ -14,12 +14,16 @@ namespace EunSung.TeamForge
         internal static bool IsTemplate(string value) => value == Cube || value == Sphere;
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
+        // A Project property: every Editor of the same Project agrees on it, so a
+        // default-on Editor can omit the capability instead of failing to connect.
+        internal static bool SupportsRenderPipeline => GraphicsSettings.currentRenderPipeline == null;
+
         internal static bool IsSupportedEditor(out string error)
         {
             error = string.Empty;
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             { error = "Shared primitives are available in Edit Mode only."; return false; }
-            if (GraphicsSettings.currentRenderPipeline != null)
+            if (!SupportsRenderPipeline)
             { error = "Shared Cube/Sphere templates currently require the built-in render pipeline."; return false; }
             return true;
         }
