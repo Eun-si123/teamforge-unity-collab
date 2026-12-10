@@ -8,7 +8,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
-import { TeamForgeHostOrchestrator, ownedCoordinatorControlAddress, resolveCoordinatorEndpoint } from "../src/host-orchestrator.mjs";
+import { WebSocket } from "ws";
+import {
+  TeamForgeHostOrchestrator,
+  archiveHostDurableSessions,
+  hostCoordinatorEnvironment,
+  hostDurableSessionDatabase,
+  ownedCoordinatorControlAddress,
+  resolveCoordinatorEndpoint,
+} from "../src/host-orchestrator.mjs";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
 import { TeamForgeProcessLifecycleManager } from "../src/process-lifecycle.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
@@ -1250,6 +1258,173 @@ test("a Host budget refusal retires an older approval before a corrected publica
     fs.open = originalOpen;
     syncBuiltinESMExports();
     await runner.stop();
+    await cleanup(root);
+  }
+});
+
+test("packaged Host enables M1-M4 by default and follows the Host Editor's capabilities", async () => {
+  const root = await temporaryRoot("teamforge-host-defaults-");
+  try {
+    const managedRoot = path.join(root, "UnityHost", "TeamForgeProjects");
+    const database = await hostDurableSessionDatabase(managedRoot);
+    assert(database.startsWith(await fs.realpath(managedRoot) + path.sep));
+    assert.equal(path.basename(path.dirname(path.dirname(database))), ".teamforge-coordinator");
+
+    const defaults = await hostCoordinatorEnvironment({ managedRoot }, {});
+    assert.equal(defaults.hostOwnedDatabase, true);
+    assert.deepEqual(defaults.variables, {
+      TEAMFORGE_COMPONENT_PROJECT_ROOT: managedRoot,
+      TEAMFORGE_COMPONENT_PROPERTY_SYNC: "1",
+      TEAMFORGE_COMPONENT_STRUCTURE_SYNC: "1",
+      TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC: "1",
+      TEAMFORGE_DURABLE_SESSION_DB: database,
+    });
+
+    // A Project outside the built-in render pipeline offers no primitives, so
+    // its own Coordinator must not require them.
+    const noPrimitives = await hostCoordinatorEnvironment({ managedRoot, primitiveTemplateSync: false }, {});
+    assert.equal(noPrimitives.variables.TEAMFORGE_COMPONENT_STRUCTURE_SYNC, "1");
+    assert.equal(noPrimitives.variables.TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC, "0");
+    // Each capability requires the one before it, as the Coordinator enforces.
+    const off = await hostCoordinatorEnvironment({ managedRoot, componentPropertySync: false }, {});
+    for (const name of ["PROPERTY", "STRUCTURE"]) assert.equal(off.variables[`TEAMFORGE_COMPONENT_${name}_SYNC`], "0");
+    assert.equal(off.variables.TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC, "0");
+
+    // An explicit operator database (empty turns M4 off) wins and is never archived.
+    for (const value of ["", path.join(root, "operator.sqlite")]) {
+      const operator = await hostCoordinatorEnvironment({ managedRoot }, { TEAMFORGE_DURABLE_SESSION_DB: value });
+      assert.equal(operator.hostOwnedDatabase, false);
+      assert.equal(operator.variables.TEAMFORGE_DURABLE_SESSION_DB, value);
+    }
+    await assert.rejects(
+      hostCoordinatorEnvironment({ managedRoot, primitiveTemplateSync: "yes" }, {}),
+      (error) => error.code === "invalid_lifecycle_config",
+    );
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("Host archives its Session store as one directory without deleting anything", async () => {
+  const root = await temporaryRoot("teamforge-host-session-archive-");
+  try {
+    const managedRoot = path.join(root, "TeamForgeProjects");
+    assert.equal(await archiveHostDurableSessions(managedRoot), null);
+
+    const database = await hostDurableSessionDatabase(managedRoot);
+    await mkdir(path.dirname(database), { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) await writeFile(database + suffix, `bytes${suffix}`);
+    const archived = await archiveHostDurableSessions(managedRoot, new Date("2026-12-10T01:02:03.004Z"));
+    assert.match(path.basename(archived), /^2026-12-10T01-02-03-004Z-[0-9a-f]{8}$/u);
+    assert.equal(path.dirname(archived), path.join(path.dirname(path.dirname(database)), "archived-sessions"));
+    // The database and its WAL/SHM sidecars move together; nothing is left behind.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      assert.equal(await readFile(path.join(archived, path.basename(database) + suffix), "utf8"), `bytes${suffix}`);
+    }
+    await assert.rejects(fs.lstat(path.dirname(database)), { code: "ENOENT" });
+    assert.equal(await archiveHostDurableSessions(managedRoot), null);
+
+    if (process.platform !== "win32") {
+      const elsewhere = path.join(root, "elsewhere");
+      await mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.dirname(database));
+      await assert.rejects(archiveHostDurableSessions(managedRoot), (error) => error.code === "invalid_managed_root");
+      assert.deepEqual(await readdir(elsewhere), []);
+    }
+  } finally {
+    await cleanup(root);
+  }
+});
+
+async function durableEditor(fixture) {
+  const socket = new WebSocket(`ws://127.0.0.1:${fixture.serverPort}/ws`);
+  const frames = [];
+  const waiters = [];
+  socket.on("message", (data) => {
+    const value = JSON.parse(data.toString("utf8"));
+    const index = waiters.findIndex((waiter) => waiter.requestId === value.requestId);
+    if (index < 0) frames.push(value);
+    else waiters.splice(index, 1)[0].resolve(value);
+  });
+  await once(socket, "open");
+  let sequence = 0;
+  const request = (type, fields) => new Promise((resolve, reject) => {
+    const requestId = `host-default-${++sequence}`;
+    const timer = setTimeout(() => reject(new Error(`${type} timed out: ${JSON.stringify(frames)}`)), 10_000);
+    waiters.push({ requestId, resolve: (value) => { clearTimeout(timer); resolve(value); } });
+    socket.send(JSON.stringify({ type, protocolVersion: 1, requestId, ...fields }));
+  });
+  const ack = await request("hello", {
+    projectId: fixture.projectId, sessionId: fixture.sessionId, userId: "host-editor", userName: "Host Editor",
+    userColor: "#AABBCC", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsProjectTransfer: true, supportsDurableSessionRecovery: true, supportsComponentPropertySync: true,
+    supportsComponentStructureSync: true, supportsPrimitiveTemplateSync: true,
+  });
+  return { socket, ack, request };
+}
+
+test("default durable Host can publish a changed Baseline after a confirmed Session", { timeout: 120_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-durable-republish-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  const commit = async () => {
+    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(plan.state, "awaiting_publish_confirmation", JSON.stringify(plan.failure));
+    return orchestrator.commitHost({ planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH" });
+  };
+  let fixture;
+  let editor;
+  try {
+    fixture = await hostFixture(root);
+    const first = await commit();
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    assert.equal(first.previousSessionArchived, undefined);
+
+    editor = await durableEditor(fixture);
+    assert.equal(editor.ack.type, "hello_ack", JSON.stringify(editor.ack));
+    assert.equal(editor.ack.componentPropertySyncEnabled, true);
+    assert.equal(editor.ack.primitiveTemplateSyncEnabled, true);
+    assert.equal(typeof editor.ack.authorityEpoch, "string");
+    const seeded = await editor.request("hierarchy_seed", {
+      userId: "host-editor", sceneId: FIXTURE_SCENE_GUID, baseRevision: 0, authorityEpoch: editor.ack.authorityEpoch,
+      objects: [{
+        objectId: `GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`, name: "Confirmed", parentObjectId: "", siblingIndex: 0,
+        localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+      }],
+    });
+    assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
+    editor.socket.close();
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    // An unchanged Host restarts the confirmed Session instead of archiving it.
+    const reused = await commit();
+    assert.equal(reused.state, "host_ready", JSON.stringify(reused.failure));
+    assert.equal(reused.previousSessionArchived, undefined);
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "host baseline saved after collaboration\n");
+    // Control: the same retained store, owned by an operator, still blocks the
+    // changed Baseline. This is the refusal the Host-owned archive resolves.
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    process.env.TEAMFORGE_DURABLE_SESSION_DB = database;
+    const blocked = await commit();
+    assert.equal(blocked.state, "needs_action");
+    assert.match(JSON.stringify(blocked), /durable_checkpoint_required/u);
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    const republished = await commit();
+    assert.equal(republished.state, "host_ready", JSON.stringify(republished.failure));
+    assert.equal(republished.previousSessionArchived, true);
+    assert(republished.baseline.revision > first.baseline.revision);
+    const archive = path.join(path.dirname(path.dirname(database)), "archived-sessions");
+    const [archived] = await readdir(archive);
+    assert((await readdir(path.join(archive, archived))).includes(path.basename(database)));
+  } finally {
+    editor?.socket.close();
+    if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+    await orchestrator.stop().catch(() => {});
     await cleanup(root);
   }
 });

@@ -45,6 +45,9 @@ namespace EunSung.TeamForge
             public string realtimeJoinCode;
             public bool requireRealtimeBootstrap;
             public int preferredSeedPort;
+            public bool componentPropertySync;
+            public bool componentStructureSync;
+            public bool primitiveTemplateSync;
         }
 
         [Serializable]
@@ -111,6 +114,7 @@ namespace EunSung.TeamForge
             public string invite;
             public string invitePath;
             public string bootstrapInvite;
+            public bool previousSessionArchived;
         }
 
         // Match the local Node Host bridge input limit for response payloads.
@@ -348,6 +352,10 @@ namespace EunSung.TeamForge
                         "Host access configuration changed during review. Start collaboration again.");
                     return;
                 }
+                // The owned Coordinator enables exactly what this Editor offers,
+                // so it never refuses the Host's own connection.
+                TeamForgeConnectionService.ResolveComponentOffers(
+                    out var componentPropertySync, out var componentStructureSync, out var primitiveTemplateSync);
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -356,6 +364,9 @@ namespace EunSung.TeamForge
                     realtimeJoinCode = realtimeJoinCode,
                     requireRealtimeBootstrap = true,
                     preferredSeedPort = preferredSeedPort,
+                    componentPropertySync = componentPropertySync,
+                    componentStructureSync = componentStructureSync,
+                    primitiveTemplateSync = primitiveTemplateSync,
                 }, 120000);
                 if (!string.Equals(ready.state, "host_ready", StringComparison.Ordinal) ||
                     ready.server == null || !ready.server.ready || ready.seed == null || !ready.seed.ready ||
@@ -441,8 +452,16 @@ namespace EunSung.TeamForge
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
                 _runningLanSeedPort = ready.seed.port;
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
+                if (ready.previousSessionArchived)
+                {
+                    TeamForgeRecoveryUx.Record(
+                        "host_collaboration",
+                        "previous_session_archived",
+                        "The previous collaboration Session was archived, not deleted, before the new Baseline started.");
+                }
                 SetState(TeamForgeHostFlowState.Ready,
-                    $"Host Ready · Collaboration Invite copied · Baseline revision {_baselineRevision}");
+                    $"Host Ready · Collaboration Invite copied · Baseline revision {_baselineRevision}" +
+                    (ready.previousSessionArchived ? " · previous Session archived" : string.Empty));
                 EditorGUIUtility.systemCopyBuffer = _collaborationInvite;
                 TeamForgeConnectionService.Connect();
                 TeamForgeDiagnostics.Info(
@@ -1480,6 +1499,9 @@ namespace EunSung.TeamForge
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
+            if (!review.firstPublish)
+                text += "\n\nA previous collaboration Session kept by this Host is archived, not deleted, and the new " +
+                        "Session starts from this Baseline. Save shared Scene changes before publishing.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
 
