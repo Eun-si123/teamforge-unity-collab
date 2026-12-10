@@ -422,6 +422,9 @@ export class TeamForgeHostOrchestrator {
     const blocked = this.#transitionFailure(operationId, "planHost", true);
     if (blocked) return blocked;
     this.#transition = "planHost";
+    // A newly admitted review replaces the previous approval even if this
+    // attempt cannot produce a review. A busy/still-owned request is not admitted.
+    this.plans.clear();
     try {
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
@@ -430,7 +433,6 @@ export class TeamForgeHostOrchestrator {
       const launch = await loadLaunchSettings(launchSettingsPath, { requireSeedSource: true });
       const plan = await buildLocalPlan(launch, { forceNewRevision });
       const planId = randomUUID();
-      this.plans.clear();
       this.plans.set(planId, plan);
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,

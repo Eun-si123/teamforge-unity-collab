@@ -62,7 +62,7 @@ export function summarizeEvidence(mode,dir){
     "peer-release.json":["observedAt","serverRevision"],
     "peer-saw-unity-recovery-transform.json":["observedAt","operationId","serverRevision"],
   };
-  const revisions={}, authorityReceipts={};
+  const revisions={}, authorityReceipts={}, operationIds=[];
   for(const name of required[mode]){
     let data;
     try{data=JSON.parse(fs.readFileSync(path.join(dir,name),"utf8"));}
@@ -82,6 +82,7 @@ export function summarizeEvidence(mode,dir){
       throw fieldFailure("peer_evidence_invalid");
     }
     if(Object.hasOwn(data,"serverRevision"))revisions[name]=data.serverRevision;
+    if(expectedKeys[name].includes("operationId"))operationIds.push(data.operationId.trim());
     if(mode==="authority")authorityReceipts[name]=data;
   }
   if(mode==="authority"){
@@ -105,6 +106,10 @@ export function summarizeEvidence(mode,dir){
     : revisions["peer-authoritative-transform.json"] <= revisions["peer-release.json"]
       && revisions["peer-release.json"] < revisions["peer-saw-unity-recovery-transform.json"];
   if(!ordered)throw fieldFailure("peer_evidence_revision_order_invalid");
+  // A replay in one authority session does not produce another revision.
+  // Release is not a Transform and is deliberately excluded.
+  if(new Set(operationIds).size!==operationIds.length)
+    throw fieldFailure("peer_evidence_operation_reused");
   return {complete:true,mode,evidenceFiles:required[mode]};
 }
 // The SSH control frame is a single bounded JSON line. Keep watching the
