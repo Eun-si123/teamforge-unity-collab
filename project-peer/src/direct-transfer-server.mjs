@@ -10,6 +10,7 @@ import { uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { requireSha256, safeTokenEqual } from "./hash.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
+import { InventoryReadBudget } from "./inventory-read-budget.mjs";
 import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
 
 function normalizeBasePath(value) {
@@ -121,6 +122,10 @@ export function createTransferToken(byteLength = 32) {
 }
 
 export class DirectTransferServer {
+  // Retain the lease counter through stop/restart on this instance. A
+  // canceled HTTP handler does not itself settle an in-flight cache read.
+  #inventoryReadBudget = new InventoryReadBudget();
+
   constructor({
     host = LEGACY_TRANSFER_DEFAULTS.host,
     port = LEGACY_TRANSFER_DEFAULTS.port,
@@ -385,7 +390,11 @@ export class DirectTransferServer {
         return;
       }
       if (pathname === inventoryPath) {
-        const chunks = await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), { signal, expectedSizes: this.allowedChunks }), signal);
+        const chunks = await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), {
+          signal,
+          expectedSizes: this.allowedChunks,
+          readBudget: this.#inventoryReadBudget,
+        }), signal);
         this.#sendBoundedJson(response, {
           transferProtocolVersion: TRANSFER_PROTOCOL_VERSION,
           projectUuid: this.projectUuid,

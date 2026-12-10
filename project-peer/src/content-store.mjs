@@ -225,7 +225,10 @@ export class ChunkStore {
     await rm(this.pathForHash(hash), { force: true });
   }
 
-  async inventory(hashes, { signal, expectedSizes } = {}) {
+  async inventory(hashes, { signal, expectedSizes, readBudget } = {}) {
+    if (readBudget) {
+      return readBudget.collect(hashes, signal, (hash) => this.has(hash, expectedSizes?.get(hash), true));
+    }
     const available = [];
     for (const hash of hashes) {
       signal?.throwIfAborted();
