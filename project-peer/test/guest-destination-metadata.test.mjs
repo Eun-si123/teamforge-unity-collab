@@ -68,3 +68,26 @@ test("valid older metadata retains its incompatible-version diagnostic (#678)", 
     { code: "invalid_project_metadata", message: "The requested TeamForge Project identity is incompatible." },
   );
 });
+
+test("a sibling missing only its Project ID cannot block a pinned target or authorize new Projects (#678)", async (t) => {
+  const { destinationRoot, good, damaged } = await fixture(t, { createdAtUnixMs: Date.now() });
+  const record = JSON.parse(damaged.bytes);
+  delete record.projectId;
+  const bytes = JSON.stringify(record);
+  await writeFile(damaged.filename, bytes);
+  const inspect = (expectedProject) => inspectGuestDestination({ destinationRoot, expectedProject });
+  assert.deepEqual((await inspect(good.project)).projects, [good.project]);
+  await assert.rejects(inspect(damaged.project), { code: "invalid_project_metadata" });
+  await assert.rejects(inspect(), { code: "destination_contains_unmanaged_content" });
+  await assert.rejects(inspect({ projectId: "new", projectUuid: randomUUID() }), { code: "destination_contains_unmanaged_content" });
+  assert.equal(await readFile(damaged.filename, "utf8"), bytes);
+  assert.equal(await readFile(good.filename, "utf8"), good.bytes);
+
+  for (const overrides of [
+    { schemaVersion: 2 }, { productVersion: "unknown" }, { projectUuid: randomUUID() },
+    { createdAtUnixMs: 0 }, { projectId: "" }, { projectId: null }, { extra: 1 },
+  ]) {
+    await writeFile(damaged.filename, JSON.stringify({ ...record, ...overrides }));
+    await assert.rejects(inspect(good.project), { code: "destination_contains_unmanaged_content" });
+  }
+});

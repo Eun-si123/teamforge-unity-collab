@@ -124,7 +124,11 @@ function sshGuest(config,frame) {
       "StrictHostKeyChecking=yes","-o","ConnectTimeout=15",config.guest,
       "node",config.script,"guest"],{windowsHide:true,stdio:["pipe","pipe","pipe"]});
     let stdout="", settled=false, bytes=0, excessive=false;
-    const timer=setTimeout(()=>child.kill(),120000);
+    const timer=setTimeout(()=>{
+      // A buffered receipt and late clean exit cannot restore success after the deadline.
+      finish(Object.assign(new Error("ssh_guest_timeout"),{code:"ssh_guest_timeout"}));
+      child.kill("SIGKILL"); // retire only the owned local SSH client
+    },120000);
     child.stdin.on("error",()=>{});
     child.stdin.end(JSON.stringify(frame)+"\n"); // encrypted control channel
     child.stdout.setEncoding("utf8");

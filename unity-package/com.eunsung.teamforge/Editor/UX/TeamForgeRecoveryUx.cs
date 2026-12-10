@@ -77,6 +77,14 @@ namespace EunSung.TeamForge
                         "Check the Host's advertised address, Coordinator listener and firewall, then copy diagnostics to identify the failed step. " +
                         "A timeout alone does not prove which endpoint or operation failed.",
                         "Copy Diagnostics");
+                case "metadata_too_large":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Project sharing metadata is too large",
+                        "The sharing information, which includes the project file list, has a separate limit from total asset size. " +
+                        "Check Technical Details. If the file list is too large, review long asset paths or try a smaller project copy. " +
+                        "Keep your original project.",
+                        "Copy Diagnostics");
                 case "teamforge_version_mismatch":
                 case "incompatible_project_descriptor":
                     return new TeamForgeRecoveryPresentation(

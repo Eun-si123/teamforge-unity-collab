@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import path from "node:path";
-import { parseConfig, readNunitResult, validateGuestMachine, session } from "./field-realtime-two-pc.mjs";
+import { parseConfig, readNunitResult, validateGuestMachine, session, gatherRealtimeFieldEvidence } from "./field-realtime-two-pc.mjs";
 import { validateFieldFrame } from "./field-realtime-guest.mjs";
 
 const head="a".repeat(40);
@@ -18,6 +18,73 @@ const config={
 const ips={lan:[{family:"IPv4",address:"192.168.1.5",internal:false}]};
 const frame={version:1,mode:"authority",head,hostName:"host-pc",
   token:"A".repeat(48),endpoint:"ws://192.168.1.5:5080/ws"};
+
+test("Host lanes retain the starting commit and require unchanged tracked files", async t=>{
+  for(const variant of ["clean","dirty-before","untracked-before","tracked-during","unity-output","commit-between","missing-checkout"]){
+    await t.test(variant,async t=>{
+      const repo=mkdtempSync(path.join(tmpdir(),"teamforge-field-source-"));
+      t.after(()=>rmSync(repo,{recursive:true,force:true}));
+      const git=(...args)=>execFileSync("git",["-C",repo,...args],{encoding:"utf8"}).trim();
+      let original=null;
+      if(variant!=="missing-checkout"){
+        git("init","-q");
+        git("config","user.name","TeamForge fixture");
+        git("config","user.email","fixture@example.invalid");
+        writeFileSync(path.join(repo,"source.txt"),"baseline");
+        git("add","source.txt");
+        git("commit","-qm","baseline");
+        original=git("rev-parse","HEAD");
+      }
+      if(variant==="dirty-before")writeFileSync(path.join(repo,"source.txt"),"uncommitted");
+      if(variant==="untracked-before")writeFileSync(path.join(repo,"unexpected.txt"),"uncommitted");
+      const observed=[];
+      const summary=await gatherRealtimeFieldEvidence(null,repo,{
+        sourceRoot:repo,
+        async run(_config,mode,_directory,sourceHead){
+          observed.push({mode,sourceHead});
+          if(variant==="tracked-during"&&mode==="contention")
+            writeFileSync(path.join(repo,"source.txt"),"uncommitted");
+          if(variant==="unity-output"&&mode==="authority"){
+            const packages=path.join(repo,"unity-project","Packages");
+            mkdirSync(packages,{recursive:true});
+            writeFileSync(path.join(packages,"packages-lock.json"),"{}");
+          }
+          if(variant==="commit-between"&&mode==="authority"){
+            writeFileSync(path.join(repo,"source.txt"),"changed");
+            git("add","source.txt");
+            git("commit","-qm","advanced");
+            assert.notEqual(git("rev-parse","HEAD"),original);
+          }
+          return {mode,status:"passed"};
+        },
+      });
+      assert.equal(summary.fieldGateComplete,false);
+      assert.equal(summary.hostSourceCheck,"clean-at-start-tracked-at-lane-boundaries");
+      if(["missing-checkout","dirty-before","untracked-before"].includes(variant)){
+        assert.equal(summary.status,"failed");
+        assert.equal(summary.error,variant==="missing-checkout"?"source_head_unavailable":"host_source_dirty");
+        assert.equal(summary.sourceHead,null);
+        assert.deepEqual(observed,[]);
+        assert.deepEqual(summary.results,[]);
+        return;
+      }
+      assert.equal(summary.sourceHead,original);
+      const authority={mode:"authority",sourceHead:original};
+      const contention={mode:"contention",sourceHead:original};
+      if(variant==="clean"||variant==="unity-output"){
+        assert.equal(summary.status,"passed");
+        assert.equal(summary.error,null);
+        assert.deepEqual(observed,[authority,contention]);
+        assert.deepEqual(summary.results.map(r=>r.mode),["authority","contention"]);
+      }else{
+        assert.equal(summary.status,"failed");
+        assert.equal(summary.error,variant==="commit-between"?"host_source_changed":"host_source_dirty");
+        assert.deepEqual(observed,variant==="commit-between"?[authority]:[authority,contention]);
+        assert.deepEqual(summary.results.map(r=>r.mode),variant==="commit-between"?[]:["authority"]);
+      }
+    });
+  }
+});
 
 test("realtime harness rejects missing values, shell injection and invalid networks",()=>{
   assert.throws(()=>parseConfig({},ips),{code:"field_environment_missing"});
@@ -90,7 +157,7 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
   const sourceHead=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
   const moduleUrl=new URL("./field-realtime-guest.mjs",import.meta.url).href;
   const stamp="2026-12-09T03:00:00.000Z";
-  const event=serverRevision=>({observedAt:stamp,operationId:"dry-fixture",serverRevision});
+  const event=serverRevision=>({observedAt:stamp,operationId:`dry-fixture-${serverRevision}`,serverRevision});
   const unity=serverRevision=>({...event(serverRevision),userId:"unity",sceneId:"scene",objectId:"object"});
   const records={
    authority:{"peer-ready.json":{readyAt:stamp,userId:"peer",sessionId:"session"},
@@ -116,10 +183,12 @@ test("Host preserves Guest revision order outcomes through the local SSH adapter
    process.env.TF_GUEST_SCRIPT=guestFile;
    for(const mode of ["authority","contention"]){
     const finalName=Object.keys(records[mode]).at(-1);
-    for(const invalid of ["", "peer_evidence_revision_order_invalid",
+    for(const invalid of ["", "peer_evidence_revision_order_invalid", "peer_evidence_operation_reused",
       ...(mode==="authority"?["peer_evidence_target_mismatch"]:[])]){
      const fixture=structuredClone(records[mode]);
      if(invalid==="peer_evidence_revision_order_invalid")fixture[finalName].serverRevision=1;
+     if(invalid==="peer_evidence_operation_reused")
+       fixture[finalName].operationId=Object.values(fixture).find(value=>value.operationId).operationId;
      if(invalid==="peer_evidence_target_mismatch")fixture[finalName].objectId="other-object";
      writeFileSync(guestFile,
       'import fs from "node:fs";import path from "node:path";'

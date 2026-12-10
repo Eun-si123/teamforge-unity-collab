@@ -76,6 +76,14 @@ def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False
         raise ValueError(f"malformed Unity EditMode XML: {error}") from error
     if root.tag != "test-run":
         raise ValueError("expected NUnit test-run XML, not a clone/other result file")
+    # A fixture can fail in suite teardown after its individual cases passed.
+    # Ignore ordinary skipped suites, but never accept a run-level or suite-level failure.
+    for node in root.iter():
+        if node.tag in {"test-run", "test-suite"} and (
+            node.get("result", "").partition(":")[0] == "Failed"
+            or node.find("failure") is not None
+        ):
+            raise ValueError(f"Unity result {node.tag} reports a failure")
     counts = {}
     for label in ("total", "passed", "failed", "skipped", "inconclusive"):
         value = root.get(label, "")

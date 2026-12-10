@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -20,7 +21,9 @@ def read_bounded(file: Path, maximum: int) -> bytes:
     return data
 
 
-def verify(results: Path, evidence: Path, source_sha: str, *, require_automatic_reconnect: bool = False) -> None:
+def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str, *, require_automatic_reconnect: bool = False) -> None:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[abfp][0-9]+", expected_editor):
+        raise ValueError("An exact Unity Editor version is required")
     raw = read_bounded(results, 16 * 1024 * 1024)
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         raise ValueError("Disallowed NUnit XML declaration")
@@ -34,15 +37,16 @@ def verify(results: Path, evidence: Path, source_sha: str, *, require_automatic_
     editor = json.loads(read_bounded(evidence / "result.json", 16384))
     peer = json.loads(read_bounded(evidence / "fixture-result.json", 16384))
     remote = json.loads(read_bounded(evidence / "peer-result.json", 16384))
+    if editor.get("unityVersion") != expected_editor or peer.get("unityVersion") != expected_editor:
+        raise ValueError("Collider evidence does not match the expected Unity Editor " + expected_editor)
     if (editor.get("passed") is not True or editor.get("editorCount") != 1 or
-            editor.get("nodePeerCount") != 1 or not editor.get("unityVersion") or
+            editor.get("nodePeerCount") != 1 or
             any(editor.get(check) is not True for check in (
                 "continuousEdit", "conditionalUndoRedo", "remoteApply", "nativeUndoConflict",
                 "pendingAckLossRecovery", "reconnectRecovery")) or
             peer.get("passed") is not True or peer.get("remoteCommitted") is not True or
             peer.get("evidenceClass") != "one-unity-editor-plus-node-peer" or
             peer.get("sourceSha") != source_sha or not source_sha or
-            peer.get("unityVersion") != editor.get("unityVersion") or
             remote.get("remoteCommitted") is not True):
         raise ValueError("Collider Editor/peer evidence is incomplete or inconsistent")
     if require_automatic_reconnect:
@@ -62,10 +66,11 @@ def main() -> int:
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--editor", required=True, help="Exact Editor version selected for this run")
     parser.add_argument("--require-automatic-reconnect", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.results, args.evidence, args.source_sha, require_automatic_reconnect=args.require_automatic_reconnect)
+        verify(args.results, args.evidence, args.source_sha, args.editor, require_automatic_reconnect=args.require_automatic_reconnect)
     except (OSError, ValueError, ET.ParseError) as error:
         print("Collider E2E evidence refused: " + str(error), file=sys.stderr)
         return 1
