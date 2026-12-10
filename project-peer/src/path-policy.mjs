@@ -1,5 +1,6 @@
 import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
+import { isUtf8 } from "node:buffer";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -63,20 +64,40 @@ async function requireRegularFile(filePath, code, label) {
   return info;
 }
 
-async function requireJsonObject(filePath, code, label) {
+export function packageMetadataBomMessage(label) {
+  return label + " starts with a UTF-8 byte order mark (BOM). Save it as UTF-8 without BOM and retry.";
+}
+
+function parsePackageObject(bytes, code, label) {
+  const source = bytes.toString("utf8");
+  const bom = source.startsWith("\uFEFF");
   let value;
   try {
-    value = JSON.parse(await readFile(filePath, "utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      fail(code, `${label} is not valid JSON.`);
-    }
-    fail(code, `${label} is not valid JSON: ${error.message}`);
+    value = JSON.parse(bom ? source.slice(1) : source);
+  } catch {
+    fail(code, label + " is not valid JSON.");
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    fail(code, `${label} must contain a JSON object.`);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  // Diagnose the encoding only when removing a single BOM would suffice.
+  // Never repair, rewrite or admit the source on the user's behalf.
+  if (bom) {
+    if (!isObject || !isUtf8(bytes)) fail(code, label + " is not valid JSON.");
+    fail(code, packageMetadataBomMessage(label), { reason: "utf8_bom" });
+  }
+  if (!isObject) {
+    fail(code, label + " must contain a JSON object.");
   }
   return value;
+}
+
+async function requireJsonObject(filePath, code, label) {
+  let bytes;
+  try {
+    bytes = await readFile(filePath);
+  } catch (error) {
+    fail(code, label + " is not valid JSON: " + error.message);
+  }
+  return parsePackageObject(bytes, code, label);
 }
 
 async function assertContainedRealPath(absoluteRoot, canonicalRoot, candidate, label) {
@@ -304,7 +325,7 @@ function isScript(relativePath) {
 async function localPackageRoots(projectRoot, manifestPath) {
   let source;
   try {
-    source = await readFile(manifestPath, "utf8");
+    source = await readFile(manifestPath);
   } catch (error) {
     if (error.code === "ENOENT") {
       return [];
@@ -312,15 +333,7 @@ async function localPackageRoots(projectRoot, manifestPath) {
     throw error;
   }
 
-  let manifest;
-  try {
-    manifest = JSON.parse(source);
-  } catch {
-    fail("invalid_packages_manifest", "Packages/manifest.json is not valid JSON.");
-  }
-  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
-    fail("invalid_packages_manifest", "Packages/manifest.json must contain a JSON object.");
-  }
+  const manifest = parsePackageObject(source, "invalid_packages_manifest", "Packages/manifest.json");
 
   const roots = [];
   for (const [packageName, specification] of Object.entries(manifest.dependencies ?? {})) {
@@ -499,12 +512,7 @@ async function verifyBoundedPackageObject(filePath, label, code, maximumBytes) {
         !sameSourceIdentity(before, await lstat(filePath, { bigint: true }))) {
       fail("source_changed", "Unity package metadata changed during preflight.");
     }
-    let object;
-    try { object = JSON.parse(bytes.toString("utf8")); }
-    catch { fail(code, label + " is not valid JSON."); }
-    if (!object || typeof object !== "object" || Array.isArray(object)) {
-      fail(code, label + " must contain a JSON object.");
-    }
+    parsePackageObject(bytes, code, label);
     return true;
   } finally {
     await handle.close();
