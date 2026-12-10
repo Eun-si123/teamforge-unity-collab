@@ -59,3 +59,23 @@ for (const [name, source, exit, evidence] of exactCases) {
     assert.match(output, evidence);
   });
 }
+
+for (const [name, source, exit, evidence] of cases) {
+  test(`verified single-file Node runner: ${name}`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "teamforge-testlab-single-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const file = "selected tests.test.mjs";
+    if (source !== null) writeFileSync(join(cwd, file), `import test from "node:test";\n${source}\n`);
+    // If --file silently falls back to discovery this extra pass could mask an empty selection.
+    writeFileSync(join(cwd, "unrelated.test.mjs"), 'import test from "node:test"; test("unrelated sentinel", () => {});');
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, [runner, "--file", file],
+      { cwd, env, encoding: "utf8", timeout: 10_000 });
+    assert.ifError(result.error);
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, exit, output);
+    assert.doesNotMatch(output, /unrelated sentinel/);
+    if (source !== null) assert.match(output, evidence);
+  });
+}
