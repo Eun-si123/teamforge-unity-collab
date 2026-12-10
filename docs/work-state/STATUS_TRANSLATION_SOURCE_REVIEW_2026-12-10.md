@@ -18,3 +18,14 @@ The 14 other published long-form locales received a localized dated correction a
 The 20 homepage manifests contain no references to #620, #817, M4, M5, SQLite or r11. Their copy was preserved, and only the exact STATUS review pin advanced. The 15 STATUS reviewed-source pins in the locale registry advanced to the edited English blob.
 
 No Pages deployment, native-speaker review, packaged release, Unity or physical Windows testing is claimed.
+
+## Follow-up after #1124 merged (2026-12-10)
+
+[#1124](https://github.com/Eun-si123/teamforge-unity-collab/pull/1124) merged into `main` on 2026-12-10. Its required CI and Unity Tests passed on the merged head; the EditMode results were 914 total, 910 passed, 0 failed and 4 environment skips.
+
+- The English and Korean checkpoint paragraphs now say that the packaged Host flow on `main` turns M1–M4 on by default. When it publishes a changed Baseline, it moves the previous Session store into an archive instead of hitting `durable_checkpoint_required`. r11 still lacks this.
+- The English and Korean capability rows for M1–M3 and M4 no longer call them source opt-ins.
+- The 14 other locales had their single "Draft #1124 proposes" clause replaced with the merged behavior, again as an AI-assisted factual delta.
+- The homepage copy is unchanged; only the STATUS review pins advanced again.
+
+M1–M4 default-on still has no Unity Editor pair, packaged-ZIP or physical two-PC evidence.
