@@ -85,8 +85,8 @@
           "kind": "command",
           "command": "node",
           "args": [
-            "--test",
-            "--test-reporter=spec",
+            "scripts/test-lab-verified-node-tests.mjs",
+            "--file",
             "launcher/test/runtime-loader.test.mjs"
           ]
         },
@@ -152,8 +152,8 @@
           "kind": "command",
           "command": "node",
           "args": [
-            "--test",
-            "--test-reporter=spec",
+            "scripts/test-lab-verified-node-tests.mjs",
+            "--file",
             "server/test/realtime-transport-recovery.test.mjs"
           ]
         }
