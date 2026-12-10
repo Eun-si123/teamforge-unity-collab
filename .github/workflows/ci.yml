@@ -349,7 +349,7 @@ jobs:
         run: npm --prefix project-peer run check
 
       - name: Verify Unity package metadata preflight on Windows
-        run: node --test --test-reporter=spec --test-name-pattern="preflight CLI catches missing or malformed Unity package metadata before Host publication" project-peer/test/unified-preflight.test.mjs
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "preflight CLI catches missing or malformed Unity package metadata before Host publication" project-peer/test/unified-preflight.test.mjs
 
       - name: Verify Publish discovery closes on Windows
         run: node --test --test-reporter=spec project-peer/test/publish-discovery-cleanup.test.mjs
