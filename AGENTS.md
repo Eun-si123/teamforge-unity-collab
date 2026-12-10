@@ -23,7 +23,7 @@
 
 1. Inspect the live branch, worktree, code, tests, PRs, and CI relevant to the task. Old notes are not current authority.
 2. Find the canonical owner below and load only the needed specialist guide/source.
-3. Bound scope, protected invariants, failure modes, and test/evidence class.
+3. Bound scope, protected invariants, failure modes, and test/evidence class. Disclose material instruction conflicts before acting; never silently narrow required scope (see governance).
 4. Implement the smallest coherent change; validate, read back, and report limitations.
 
 Default mutation loop: **read → decide → write → verify → report**. For substantial changes, perform the bounded blindspot pass described in the relevant specialist guide.
