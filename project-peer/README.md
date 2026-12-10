@@ -66,6 +66,36 @@ already completed local key restore. This is not a restore-only command. Stop if
 match; do not generate a replacement key for an existing share. This does not
 rotate the Owner, replace Publisher keys, or recover a lost managed store.
 
+## Recover saved changes into a detached draft (advanced source CLI)
+
+After receiving a newer signed revision, the older managed Project folder remains
+available. Save local edits in that folder before recovery. Choose its exact
+revision, manifest hash and descriptor hash from its ProjectSettings/TeamForgeProject.json
+and an existing private directory outside the managed Projects root:
+
+~~~text
+node project-peer/src/cli.mjs recover-saved-work --managed-root MANAGED_ROOT --project-uuid PROJECT_UUID --previous-revision NUMBER --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent EXISTING_DIRECTORY
+~~~
+
+The command creates a unique TeamForge-Recovery-* folder. It compares saved
+file bytes with the retained signed baseline and the current signed revision.
+It builds `candidate/` from the latter and non-overlapping local changes;
+`unmerged-local/` preserves changed local files and their available asset/meta
+companions for detected conflicts. `recovery-review.json` records applied paths,
+equal changes, conflicts and deletions. Exact matching .meta bytes are used to
+recognize related moved paths; this is not complete GUID or dependency analysis.
+
+Both original Project folders and the managed Active pointer remain unchanged.
+The candidate has no signed TeamForge Project identity and is **not** an Active
+revision, a publication or a verified semantic Unity merge. Edits saved in the
+newer mutable Active folder, unsaved Editor state and excluded local files are
+not included. Review conflicts, references, import/compile and script/package
+trust before opening or using the draft. It is not launched or published.
+The operation requires space for the candidate and temporary captured chunks;
+an interrupted folder without a complete recovery-review.json is not a
+completed result. A Launcher/Editor workflow and semantic merge remain open
+under #645.
+
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
 
 After Project Peer completes a signed Active revision, this local-only

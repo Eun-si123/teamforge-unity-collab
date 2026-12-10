@@ -20,7 +20,7 @@ import { fail } from "./errors.mjs";
 
 // Keep newly published sources portable without invalidating historical
 // signed manifests. A known directory already has all its parents checked.
-function assertPortableSourceTree(files) {
+export function assertPortableSourceTree(files) {
   const entries = new Map();
   for (const file of files) {
     let entry = file.path;

@@ -27,6 +27,8 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 
+import { recoverDetachedSavedWork } from "./detached-saved-work-recovery.mjs";
+
 const LIFECYCLE_CHANNEL = "teamforge-lifecycle-v1";
 const lifecycleInstanceId = String(process.env.TEAMFORGE_LIFECYCLE_INSTANCE_ID ?? "");
 const lifecycleToken = String(process.env.TEAMFORGE_LIFECYCLE_TOKEN ?? "");
@@ -312,6 +314,8 @@ Commands:
   invite import --file FILE
   owner-key backup --project-id NAME --output FILE
   init-owner --output FILE                         (advanced)
+  recover-saved-work --project-uuid UUID --previous-revision NUMBER
+    --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent PATH (advanced local draft)
 
 Connection and transfer options:
   --managed-root PATH  --realtime-path PATH  --auth-token TOKEN
@@ -341,7 +345,7 @@ async function main() {
   // Only nested command families take a second positional word. Refuse
   // trailing words before even loading settings or constructing the engine.
   const positionalLimit = command === "owner-key" || command === "invite" ? 2 :
-    ["init-owner", "status", "wp6-scene-source", "repair-source-descriptor", "publish", "seed", "sync"]
+    ["init-owner", "status", "recover-saved-work", "wp6-scene-source", "repair-source-descriptor", "publish", "seed", "sync"]
       .includes(command) ? 1 : Infinity;
   if (positional.length > positionalLimit) {
     fail("invalid_cli_argument", "Unexpected positional argument. Use --help for supported command syntax.");
@@ -406,6 +410,20 @@ async function main() {
       projectId: required(options, "project-id"),
       projectUuid: options["project-uuid"],
       verbose: options.verbose === true,
+    }));
+    return;
+  }
+
+  if (command === "recover-saved-work") {
+    const previousRevision = required(options, "previous-revision");
+    if (!/^[1-9][0-9]*$/u.test(previousRevision))
+      fail("invalid_recovery_selection", "The previous revision must be a positive integer.");
+    print(await recoverDetachedSavedWork({
+      managedRoot, projectUuid: required(options, "project-uuid"),
+      previousRevision: Number(previousRevision),
+      previousManifestHash: required(options, "previous-manifest-hash"),
+      previousDescriptorHash: required(options, "previous-descriptor-hash"),
+      outputParent: required(options, "output-parent"),
     }));
     return;
   }
