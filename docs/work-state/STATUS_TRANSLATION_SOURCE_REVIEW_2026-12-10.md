@@ -29,3 +29,7 @@ No Pages deployment, native-speaker review, packaged release, Unity or physical 
 - The homepage copy is unchanged; only the STATUS review pins advanced again.
 
 M1–M4 default-on still has no Unity Editor pair, packaged-ZIP or physical two-PC evidence.
+
+## Live Coordinator versus a fresh Host start (2026-12-10 UTC)
+
+The dated source checkpoint now separates the server guard in a running durable M4 Session from the bundled Host's pre-start archive when publishing a new Baseline. The unchanged-Baseline reuse path leaves the Session store in place, and the capability rows scope default-on to current `main`, not the r11 ZIP. The old #620 Draft note remains a dated snapshot. Reviewed the English delta against the server publish guard and Host Orchestrator's publication mode and wrote the equivalent live-session clarification in all 15 localized STATUS pages. The unchanged homepage copy was checked for affected claims before advancing its source pin. This is an AI-assisted factual delta, not native-speaker review, new runtime validation, or release/field evidence.
