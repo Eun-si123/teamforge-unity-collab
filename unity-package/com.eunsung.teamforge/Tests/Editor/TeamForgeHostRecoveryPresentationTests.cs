@@ -31,6 +31,19 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void FailedSessionArchiveGivesRecoveryWithoutClaimingTheArchiveExists()
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("durable_session_archive_failed");
+            Assert.That(result.Code, Is.EqualTo("durable_session_archive_failed"));
+            Assert.That(result.Title, Is.EqualTo("Previous Session could not be archived"));
+            Assert.That(result.Message, Does.Contain("before publishing a new Baseline"));
+            Assert.That(result.Message, Does.Contain("writable"));
+            Assert.That(result.Message, Does.Contain("Keep the existing Session files"));
+            Assert.That(result.Message, Does.Not.Contain("was archived"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
+        [Test]
         public void ConfirmedPortConflictRetainsItsSpecificRecovery()
         {
             var conflict = TeamForgeRecoveryUx.FromStableCode("port_conflict");

@@ -77,6 +77,13 @@ namespace EunSung.TeamForge
                         "Check the Host's advertised address, Coordinator listener and firewall, then copy diagnostics to identify the failed step. " +
                         "A timeout alone does not prove which endpoint or operation failed.",
                         "Copy Diagnostics");
+                case "durable_session_archive_failed":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Previous Session could not be archived",
+                        "TeamForge stopped before publishing a new Baseline. Keep the existing Session files. " +
+                        "Verify that the TeamForge Projects folder is writable and that the previous Coordinator has stopped, then start collaboration again.",
+                        "Copy Diagnostics");
                 case "metadata_too_large":
                     return new TeamForgeRecoveryPresentation(
                         code,
