@@ -1,9 +1,13 @@
 import path from "node:path";
+import { lstat } from "node:fs/promises";
 import { MAXIMUM_CHUNK_SIZE, SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
-import { assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax, isPathInsideOrEqual } from "./filesystem-safety.mjs";
+import {
+  assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax,
+  canonicalizeThroughExistingDirectory, isPathInsideOrEqual,
+} from "./filesystem-safety.mjs";
 import { scanMatchingManifestFiles, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
@@ -146,6 +150,24 @@ async function inspectMatchingProjectCopy({
     matchingChunkCount, matchingChunkBytes, missingChunkCount, missingChunkBytes,
   });
   return { preview, buffered };
+}
+
+// Check before any receive writes, including creation of a future managed root.
+export async function validateMatchingCopySource(selectedProjectRoot, ...writableRoots) {
+  const safety = { code: "matching_copy_path_unavailable", message: "The selected Project must be separate from receive storage." };
+  const [source, ...roots] = await Promise.all([selectedProjectRoot, ...writableRoots].map(async value => {
+    assertOrdinaryLocalPathSyntax(value, safety);
+    const verified = await assertNoRedirectedDirectorySegments(value, safety);
+    return await canonicalizeThroughExistingDirectory(verified, safety);
+  }));
+  const sourceEntry = await lstat(source).catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!sourceEntry?.isDirectory() || sourceEntry.isSymbolicLink() || roots.some(root => isPathInsideOrEqual(root, source) || isPathInsideOrEqual(source, root))) {
+    fail(safety.code, safety.message);
+  }
+  return source;
 }
 
 // Internal receive helper: the caller must have explicit donor consent and an

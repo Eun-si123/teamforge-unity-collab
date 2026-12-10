@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import filesystem from "node:fs/promises";
@@ -8,11 +12,13 @@ import test from "node:test";
 import { generateIdentity } from "../src/identity.mjs";
 import { ChunkStore } from "../src/content-store.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
+import { createInvite, saveInvite } from "../src/invite.mjs";
+import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
 import { prepareMatchingCopyCache, previewMatchingProjectCopy } from "../src/matching-copy-preview.mjs";
 import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
-import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
+import { cleanup, createUnityProject, publicationFixture, temporaryRoot } from "./helpers.mjs";
 
 const CHUNK = 65_536;
 const ASSET = "Assets/Mesh.bin";
@@ -271,4 +277,83 @@ test("a changed signed revision stops copy reuse after the last verified write",
   assert(known);
   assert.equal(await cache.has(known.hash, known.size, true), true);
   assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});
+
+test("matching-copy receive refuses a static Baseline before creating managed storage", async t => {
+  const { options, root } = await fixture(t);
+  const managedRoot = path.join(root, "no-live-destination");
+  const peer = new ProjectPeerEngine({ managedRoot });
+  await assert.rejects(peer.syncFromSnapshot({
+    projectId: options.descriptor.projectId,
+    snapshot: { baseline: options.descriptor, peers: [] },
+    selectedMatchingCopy: options.selectedProjectRoot,
+  }), { code: "matching_copy_live_required" });
+  await assert.rejects(stat(managedRoot), { code: "ENOENT" });
+});
+
+test("the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust", { timeout: 25_000 }, async t => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const run = (args) => promisify(execFile)(process.execPath, [cli, ...args], { timeout: 8000 });
+  const source = path.join(root, "host-source");
+  const donor = path.join(root, "chosen copy");
+  const original = Buffer.concat([Buffer.alloc(CHUNK, 4), Buffer.alloc(CHUNK, 5)]);
+  await createUnityProject(source, { assetFiles: { [ASSET]: original } });
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0,
+    logger: { info() {}, warn() {}, error() {} } });
+  const listening = await server.start();
+  t.after(() => server.stop());
+  const serverAddress = "http://127.0.0.1:" + listening.port;
+  const projectId = "matching-copy-cli";
+  const sessionId = "matching-copy-guest";
+  const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host-state") });
+  const publication = await host.preparePublication({
+    projectRoot: source, projectId, chunkSize: CHUNK, baselineRevision: 1,
+  });
+  const seed = await host.startSeed({ publication, port: 0, sessionId, publish: true,
+    coordinatorOptions: { serverAddress, realtimePath: listening.wsPath, projectId, sessionId,
+      userId: "matching-copy-host", userName: "Matching Copy Host" } });
+  t.after(() => seed.stop());
+  await cp(source, donor, { recursive: true });
+  await writeFile(path.join(donor, UNITY_DESCRIPTOR_RELATIVE_PATH),
+    JSON.stringify(unityProjectDescriptorFromBaseline(publication.descriptor)));
+  const changed = Buffer.from(original);
+  changed[CHUNK] = 23;
+  await writeFile(path.join(donor, ASSET), changed);
+  const donorBefore = await snapshot(donor);
+  const invitePath = path.join(root, "invite.json");
+  await saveInvite(invitePath, createInvite({
+    serverAddress, realtimePath: listening.wsPath, projectId, sessionId,
+    projectUuid: publication.descriptor.projectUuid, ownerIdentity: publication.ownerIdentity,
+  }));
+  const prefix = ["sync", "--invite", invitePath, "--port", "0", "--reuse-matching-copy", donor];
+  const unsafeRoot = path.join(donor, "future-managed");
+  await assert.rejects(run([...prefix, "--managed-root", unsafeRoot]), error =>
+    error.stderr.includes("matching_copy_path_unavailable"));
+  await assert.rejects(stat(unsafeRoot), { code: "ENOENT" });
+  const asJson = stdout => JSON.parse(stdout.slice(stdout.indexOf("{")));
+  await assert.rejects(run([...prefix, "--managed-root", path.join(root, "awaiting-trust")]), error => {
+    const result = asJson(error.stdout);
+    return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
+      result.transferredBytes === CHUNK && result.matchingCopy.missingChunkCount === 1 &&
+      result.matchingCopy.copiedChunkCount > 0 && !error.stdout.includes(donor);
+  });
+  const retryRoot = path.join(root, "awaiting-trust");
+  await assert.rejects(run([...prefix, "--managed-root", retryRoot]), error =>
+    error.stderr.includes("matching_copy_destination_exists"));
+  const { stdout } = await run(["sync", "--invite", invitePath, "--port", "0",
+    "--managed-root", retryRoot, "--approve-publisher", publication.descriptor.publisherKeyId]);
+  const received = asJson(stdout);
+  assert.equal(received.state, "Complete");
+  assert.equal(received.transferredBytes, 0);
+  assert.ok(received.resumedBytes >= original.length);
+  assert.equal("matchingCopy" in received, false);
+  const absentRoot = path.join(root, "no-signed-invite");
+  await assert.rejects(run(["sync", "--invite", path.join(root, "absent.json"),
+    "--managed-root", absentRoot, "--reuse-matching-copy", donor]));
+  await assert.rejects(stat(absentRoot), { code: "ENOENT" });
+  assert.equal(stdout.includes(donor), false);
+  assert.deepEqual(await readFile(path.join(received.activePath, ASSET)), original);
+  assert.deepEqual(await snapshot(donor), donorBefore);
 });
