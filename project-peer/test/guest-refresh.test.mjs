@@ -1267,7 +1267,15 @@ for (const [scenario, name] of Object.entries({
       details: { status: 413, serverErrorCode: "metadata_too_large", retryable: false, retryAfterMilliseconds: 0 },
     });
 
-    const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: limited.coordinatorFactory, syncOptions: { retryRounds: 0 } });
+    // Use the production live-registry contract in the scenarios that
+    // introduce a replacement Seed. The signed HTTP Seeds remain real.
+    const coordinator = replacement
+      ? Object.assign(new EventEmitter(), limited.coordinatorFactory())
+      : limited.coordinatorFactory();
+    const orchestrator = new TeamForgeGuestOrchestrator({
+      coordinatorFactory: () => coordinator,
+      syncOptions: { retryRounds: 0, seedRegistryWaitMilliseconds: 250 },
+    });
     const input = new PassThrough();
     const output = new PassThrough();
     const send = frame => input.write(JSON.stringify(frame) + "\n");
@@ -1279,16 +1287,17 @@ for (const [scenario, name] of Object.entries({
       const frame = JSON.parse(line);
       if (frame.event === "diagnostic") {
         diagnostics.push(frame);
-        // The downloader already captured its initial Seed list. Update the
-        // registry before the next bounded round, only after the transient
-        // source has actually failed in the mixed case.
-        const replacementBoundary = scenario === "mixed" ? 2 : 1;
-        if (replacement && diagnostics.length === replacementBoundary) {
+        // The downloader now waits on the existing Coordinator connection.
+        // Advertise the replacement after that subscription is installed;
+        // don't pretend a changed plain snapshot is a live registry event.
+        if (replacement && frame.operation === "seed_registry_wait") {
           if (scenario === "mixed") {
             const index = limited.snapshot.peers.findIndex(peer => peer.connectionId === "second-known-seed");
             limited.snapshot.peers.splice(index, 1);
           }
-          limited.snapshot.peers.push({ ...replacement.snapshot.peers[0], connectionId: "replacement-ready", seedRank: 3 });
+          const ready = { ...replacement.snapshot.peers[0], connectionId: "replacement-ready", seedRank: 3 };
+          limited.snapshot.peers.push(ready);
+          coordinator.emit("project_peer_joined", ready);
         }
       }
       if (frame.event === "project_update_review") {
@@ -1305,6 +1314,7 @@ for (const [scenario, name] of Object.entries({
       managedRoot: fixture.managedRoot, stateRoot: fixture.stateRoot, reviewProjectUpdate: true });
     await bridge;
     assert.deepEqual(await readFile(asset), before);
+    assert.equal(diagnostics.filter(frame => frame.operation === "seed_registry_wait").length, replacement ? 1 : 0);
     if (scenario === "healthy") {
       assert.equal(terminal?.event, "complete");
       assert.equal(terminal.result.baselineRevision, 2);
