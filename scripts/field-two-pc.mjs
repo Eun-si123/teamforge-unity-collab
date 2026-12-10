@@ -10,6 +10,7 @@ import { hostname, networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { cleanFieldGuestHead } from "./field-guest-source.mjs";
 import { ChunkStore } from "../project-peer/src/content-store.mjs";
 import { createDescriptor } from "../project-peer/src/descriptor.mjs";
 import { DirectTransferClient } from "../project-peer/src/direct-transfer-client.mjs";
@@ -75,9 +76,10 @@ async function readFrame() {
   }
   try { return JSON.parse(input); } catch { reject("invalid_field_frame"); }
 }
-async function guestRun(frame) {
-  if (process.platform !== "win32") reject("windows_guest_required");
-  if (!frame || frame.version !== 1 || frame.head !== gitHead() ||
+export async function guestRun(frame, { platform = process.platform, sourceRoot = root } = {}) {
+  if (platform !== "win32") reject("windows_guest_required");
+  const head = cleanFieldGuestHead(sourceRoot);
+  if (!frame || frame.version !== 1 || frame.head !== head ||
       !frame.hostName || frame.hostName.toLowerCase() === hostname().toLowerCase() ||
       typeof frame.token !== "string" || frame.token.length < 32) reject("field_peer_identity_mismatch");
   const dir = await mkdtemp(path.join(tmpdir(),"tf-guest-"));
@@ -109,7 +111,8 @@ async function guestRun(frame) {
     });
     assert.equal(replay.transferredBytes,0);
     assert.equal(replay.resumedBytes,initial.totalBytes);
-    return {ok:true,head:gitHead(),hostName:frame.hostName,guestName:hostname(),
+    if (cleanFieldGuestHead(sourceRoot) !== head) reject("guest_source_changed");
+    return {ok:true,head,hostName:frame.hostName,guestName:hostname(),
       transferredBytes:initial.transferredBytes,verifiedChunks:chunks.length,
       resumedBytes:replay.resumedBytes,elapsedMs};
   } finally {await rm(dir,{recursive:true,force:true});}
@@ -121,7 +124,11 @@ function sshGuest(config,frame) {
       "StrictHostKeyChecking=yes","-o","ConnectTimeout=15",config.guest,
       "node",config.script,"guest"],{windowsHide:true,stdio:["pipe","pipe","pipe"]});
     let stdout="", settled=false, bytes=0, excessive=false;
-    const timer=setTimeout(()=>child.kill(),120000);
+    const timer=setTimeout(()=>{
+      // A buffered receipt and late clean exit cannot restore success after the deadline.
+      finish(Object.assign(new Error("ssh_guest_timeout"),{code:"ssh_guest_timeout"}));
+      child.kill("SIGKILL"); // retire only the owned local SSH client
+    },120000);
     child.stdin.on("error",()=>{});
     child.stdin.end(JSON.stringify(frame)+"\n"); // encrypted control channel
     child.stdout.setEncoding("utf8");
@@ -134,8 +141,10 @@ function sshGuest(config,frame) {
     child.on("close",code=>{
       if(settled)return;
       if(excessive)return finish(Object.assign(new Error("remote_output_too_large"),{code:"remote_output_too_large"}));
-      const line=stdout.split(/\r?\n/u).find(s=>s.startsWith("TF_FIELD_RESULT "));
-      if(!line)return finish(Object.assign(new Error("ssh_guest_no_result"),{code:"ssh_guest_no_result"}));
+      const lines=stdout.split(/\r?\n/u).filter(s=>s.startsWith("TF_FIELD_RESULT "));
+      if(lines.length===0)return finish(Object.assign(new Error("ssh_guest_no_result"),{code:"ssh_guest_no_result"}));
+      if(lines.length>1)return finish(Object.assign(new Error("duplicate_guest_result"),{code:"duplicate_guest_result"}));
+      const [line]=lines;
       let result;
       try {result=JSON.parse(line.slice("TF_FIELD_RESULT ".length));}
       catch {return finish(Object.assign(new Error("invalid_guest_result"),{code:"invalid_guest_result"}));}
@@ -149,6 +158,21 @@ function sshGuest(config,frame) {
     }
   });
 }
+function verifyGuestReceipt(result, {head, hostName, manifest}) {
+  if (result?.ok !== true || typeof result.guestName !== "string" ||
+      !result.guestName.trim() || result.guestName.length > 255 ||
+      /[\u0000-\u001f\u007f]/u.test(result.guestName)) reject("invalid_guest_result");
+  if (result.head !== head || result.hostName !== hostName ||
+      result.guestName.trim().toLowerCase() === hostName.trim().toLowerCase()) {
+    reject("field_peer_identity_mismatch");
+  }
+  const chunks = uniqueManifestChunks(manifest);
+  const expectedBytes = chunks.reduce((bytes, chunk) => bytes + chunk.size, 0);
+  if (expectedBytes <= 0 || result.verifiedChunks !== chunks.length ||
+      result.transferredBytes !== expectedBytes || result.resumedBytes !== expectedBytes ||
+      !Number.isSafeInteger(result.elapsedMs) || result.elapsedMs < 0) reject("invalid_guest_result");
+}
+
 async function runField(config) {
   if(process.platform!=="win32") reject("windows_host_required");
   const head=gitHead(), data=await fixture(config.size);
@@ -166,12 +190,11 @@ async function runField(config) {
       projectUuid:data.projectUuid,manifestHash:data.manifest.manifestHash,ownerKeyId:data.owner.keyId,
     };
     const result=await sshGuest(config,frame);
-    assert.equal(result.head,head);
-    assert.notEqual(result.guestName.toLowerCase(),hostname().toLowerCase());
+    verifyGuestReceipt(result, {head, hostName:frame.hostName, manifest:data.manifest});
     return {
       schemaVersion:1,scenario:"field-two-pc",status:"passed",sourceHead:head,
       fieldGateComplete:false,scope:"real two-PC source-level direct Peer transfer, integrity, auth and cache resume",
-      host:{name:hostname(),ipv4:config.address,port:bound.port},
+      host:{name:frame.hostName,ipv4:config.address,port:bound.port},
       guest:{name:result.guestName,sshTarget:config.guest},
       transferredBytes:result.transferredBytes,resumedBytes:result.resumedBytes,
       verifiedChunks:result.verifiedChunks,elapsedMs:result.elapsedMs,
@@ -205,4 +228,4 @@ async function main(){
   console.log("Packaged Launcher / actual Unity collaboration field gate: NOT RUN");
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();
-export {configFromEnv,fixture};
+export {configFromEnv,fixture,sshGuest,verifyGuestReceipt};

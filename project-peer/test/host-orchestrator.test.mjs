@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
-import { TeamForgeHostOrchestrator, ownedCoordinatorControlAddress, resolveCoordinatorEndpoint } from "../src/host-orchestrator.mjs";
+import { WebSocket } from "ws";
+import {
+  TeamForgeHostOrchestrator,
+  archiveHostDurableSessions,
+  hostCoordinatorEnvironment,
+  hostDurableSessionDatabase,
+  ownedCoordinatorControlAddress,
+  resolveCoordinatorEndpoint,
+} from "../src/host-orchestrator.mjs";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
 import { TeamForgeProcessLifecycleManager } from "../src/process-lifecycle.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
@@ -641,6 +651,46 @@ test("Host requests a fresh review when the saved source changes during capture 
   }
 });
 
+test("a failed replacement Host review retires the previous approval", async () => {
+  const root = await temporaryRoot("teamforge-host-replacement-review-");
+  let starts = 0;
+  const orchestrator = new TeamForgeHostOrchestrator({
+    workspaceRoot,
+    lifecycleManager: { async ensureCoordinator() { starts++; throw new Error("unexpected Coordinator start"); } },
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const original = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(original.state, "awaiting_publish_confirmation");
+    const replacement = await orchestrator.planHost({
+      launchSettingsPath: path.join(fixture.projectRoot, "missing-replacement.launch.json"),
+    });
+    assert.equal(replacement.state, "needs_action");
+
+    const retired = await orchestrator.commitHost({
+      planId: original.planId,
+      reviewFingerprint: original.reviewFingerprint,
+      confirmation: "PUBLISH",
+      // Stop before Coordinator even on the old implementation; this fixture
+      // tests only whether the previous review gets past the approval check.
+      preferredSeedPort: 0,
+    });
+    assert.equal(retired.state, "needs_action");
+    assert.equal(retired.failure.rawCode, "publish_cancelled");
+    assert.equal(starts, 0);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    assert.equal(await engine.publishedBaseline(fixture.projectUuid), null);
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, original.planId);
+    assert.equal(retry.reviewFingerprint, original.reviewFingerprint);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {
   const root = await temporaryRoot("teamforge-wp3-rereview-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -923,6 +973,77 @@ test("Host commit reports current non-secret stage without changing underlying s
   }
 });
 
+test("#223 Host reports the real port conflict and retries without stale failure or ownership", { timeout: 30_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-port-retry-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const foreign = createHttpServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.end("Unrelated fixture listener");
+  });
+  try {
+    const fixture = await hostFixture(root);
+    const initial = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(initial.state, "awaiting_publish_confirmation");
+    const missingRealtime = await orchestrator.commitHost({
+      planId: initial.planId,
+      reviewFingerprint: initial.reviewFingerprint,
+      confirmation: "PUBLISH",
+      requireRealtimeBootstrap: true,
+    });
+    assert.equal(missingRealtime.failure.rawCode, "realtime_session_missing");
+    assert.equal(missingRealtime.failure.stage, "validate_approved_review");
+    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(plan.state, "awaiting_publish_confirmation");
+    // The port becomes occupied after review; a plan is not a reservation.
+    await new Promise((resolve, reject) => {
+      foreign.once("error", reject);
+      foreign.listen(fixture.serverPort, "127.0.0.1", resolve);
+    });
+    const preferredSeedPort = await unusedPort();
+    const commit = (candidate) => orchestrator.commitHost({
+      planId: candidate.planId,
+      reviewFingerprint: candidate.reviewFingerprint,
+      confirmation: "PUBLISH",
+      preferredSeedPort,
+    });
+    const result = await commit(plan);
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.rawCode, "port_conflict");
+    assert.equal(result.failure.stage, "start_coordinator");
+    assert.notEqual(result.operationId, missingRealtime.operationId);
+    assert.notEqual(result.failure.message, missingRealtime.failure.message);
+    assert.equal(orchestrator.coordinatorHandle, null);
+    assert.equal(orchestrator.seedHandle, null);
+    assert.equal(orchestrator.ready, null);
+    assert.equal(orchestrator.lifecycle.records.size, 0);
+    const descriptor = path.join(fixture.projectRoot, "ProjectSettings", "TeamForgeProject.json");
+    assert.equal(JSON.parse(await readFile(descriptor, "utf8")).baselineRevision, 0);
+    assert.equal((await commit(plan)).failure.rawCode, "publish_cancelled");
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const response = await fetch(`http://127.0.0.1:${fixture.serverPort}/health`);
+    assert.equal(await response.text(), "Unrelated fixture listener");
+    await new Promise((resolve, reject) =>
+      foreign.close((error) => error ? reject(error) : resolve()));
+
+    const retry = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(retry.state, "awaiting_publish_confirmation");
+    assert.notEqual(retry.planId, plan.planId);
+    const ready = await commit(retry);
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    assert.notEqual(ready.operationId, result.operationId);
+    assert.equal(ready.failure, undefined);
+    assert.equal(ready.baseline.revision, 1);
+    assert.equal((await orchestrator.health()).state, "host_ready");
+    const stopped = await orchestrator.stop();
+    assert.equal(stopped.state, "idle");
+    assert.equal(stopped.stopped.filter((item) => item.stopped).length, 2);
+  } finally {
+    if (foreign.listening) await new Promise((resolve) => foreign.close(resolve));
+    await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
 test("Host preflight stage failure is distinct from Coordinator launch and never starts it", async () => {
   const root = await temporaryRoot("teamforge-host-preflight-stage-");
   try {
@@ -940,6 +1061,7 @@ test("Host preflight stage failure is distinct from Coordinator launch and never
     });
     assert.equal(denied.failure.stage, "validate_approved_review");
     assert.equal(denied.failure.rawCode, "realtime_session_missing");
+    assert.equal(denied.failure.previousSessionArchived, undefined);
     assert.equal(starts, 0);
     assert.equal(orchestrator.coordinatorHandle, null);
   } finally { await cleanup(root); }
@@ -1075,4 +1197,288 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
     await orchestrator.stop().catch(() => {});
     await cleanup(root);
   }
+});
+
+test("a Host budget refusal retires an older approval before a corrected publication", async () => {
+  const root = await temporaryRoot("teamforge-meta-host-");
+  const originalLstat = fs.lstat, originalOpen = fs.open;
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const prior = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(prior.state, "awaiting_publish_confirmation");
+    const big = path.join(f.projectRoot, "Assets", "큰 파일.bin");
+    await writeFile(big, "normal content");
+    let opens = 0, vstat = 0;
+    // Model a large source using metadata only, to keep this fixture small.
+    fs.lstat = async (candidate, ...args) => {
+      const info = await originalLstat(candidate, ...args);
+      if (candidate === big && typeof info.size === "bigint") {
+        info.size = 64n * 1024n * 1024n * 1024n;
+        vstat++;
+      }
+      return info;
+    };
+    fs.open = async (candidate, ...args) => {
+      if (candidate === big) {
+        opens++;
+        throw new Error("Host should not open content that cannot fit in a Manifest.");
+      }
+      return originalOpen(candidate, ...args);
+    };
+    syncBuiltinESMExports();
+    const refusal = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(refusal.failure?.rawCode, "metadata_too_large", JSON.stringify(refusal));
+    assert.ok(vstat >= 1, "the budget saw the modeled source size");
+    assert.equal(opens, 0);
+    const stale = await runner.commitHost({ planId: prior.planId,
+      reviewFingerprint: prior.reviewFingerprint, confirmation: "PUBLISH", preferredSeedPort: 0 });
+    assert.equal(stale.failure?.rawCode, "publish_cancelled");
+    assert.equal(runner.plans.size, 0);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+    const corrected = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(corrected.state, "awaiting_publish_confirmation", JSON.stringify(corrected));
+    assert.match(corrected.reviewFingerprint, /^[0-9a-f]{64}$/u);
+    assert.equal(runner.plans.size, 1);
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    const descriptor = JSON.parse(await readFile(path.join(f.projectRoot, "ProjectSettings", "TeamForgeProject.json"), "utf8"));
+    assert.equal(descriptor.baselineRevision, 0);
+    assert.notEqual(corrected.planId, prior.planId);
+    const ready = await runner.commitHost({ planId: corrected.planId,
+      reviewFingerprint: corrected.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready));
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(f.projectRoot, "TeamForgeProjects") });
+    assert.equal((await engine.publishedBaseline(f.projectUuid)).baselineRevision, 1);
+  } finally {
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+    await runner.stop();
+    await cleanup(root);
+  }
+});
+
+test("packaged Host enables M1-M4 by default and follows the Host Editor's capabilities", async () => {
+  const root = await temporaryRoot("teamforge-host-defaults-");
+  try {
+    const managedRoot = path.join(root, "UnityHost", "TeamForgeProjects");
+    const database = await hostDurableSessionDatabase(managedRoot);
+    assert(database.startsWith(await fs.realpath(managedRoot) + path.sep));
+    assert.equal(path.basename(path.dirname(path.dirname(database))), ".teamforge-coordinator");
+
+    const defaults = await hostCoordinatorEnvironment({ managedRoot }, {});
+    assert.equal(defaults.hostOwnedDatabase, true);
+    assert.deepEqual(defaults.variables, {
+      TEAMFORGE_COMPONENT_PROJECT_ROOT: managedRoot,
+      TEAMFORGE_COMPONENT_PROPERTY_SYNC: "1",
+      TEAMFORGE_COMPONENT_STRUCTURE_SYNC: "1",
+      TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC: "1",
+      TEAMFORGE_DURABLE_SESSION_DB: database,
+    });
+
+    // A Project outside the built-in render pipeline offers no primitives, so
+    // its own Coordinator must not require them.
+    const noPrimitives = await hostCoordinatorEnvironment({ managedRoot, primitiveTemplateSync: false }, {});
+    assert.equal(noPrimitives.variables.TEAMFORGE_COMPONENT_STRUCTURE_SYNC, "1");
+    assert.equal(noPrimitives.variables.TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC, "0");
+    // Each capability requires the one before it, as the Coordinator enforces.
+    const off = await hostCoordinatorEnvironment({ managedRoot, componentPropertySync: false }, {});
+    for (const name of ["PROPERTY", "STRUCTURE"]) assert.equal(off.variables[`TEAMFORGE_COMPONENT_${name}_SYNC`], "0");
+    assert.equal(off.variables.TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC, "0");
+
+    // An explicit operator database (empty turns M4 off) wins and is never archived.
+    for (const value of ["", path.join(root, "operator.sqlite")]) {
+      const operator = await hostCoordinatorEnvironment({ managedRoot }, { TEAMFORGE_DURABLE_SESSION_DB: value });
+      assert.equal(operator.hostOwnedDatabase, false);
+      assert.equal(operator.variables.TEAMFORGE_DURABLE_SESSION_DB, value);
+    }
+    await assert.rejects(
+      hostCoordinatorEnvironment({ managedRoot, primitiveTemplateSync: "yes" }, {}),
+      (error) => error.code === "invalid_lifecycle_config",
+    );
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("Host archives its Session store as one directory without deleting anything", async () => {
+  const root = await temporaryRoot("teamforge-host-session-archive-");
+  try {
+    const managedRoot = path.join(root, "TeamForgeProjects");
+    assert.equal(await archiveHostDurableSessions(managedRoot), null);
+
+    const database = await hostDurableSessionDatabase(managedRoot);
+    await mkdir(path.dirname(database), { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) await writeFile(database + suffix, `bytes${suffix}`);
+    const archived = await archiveHostDurableSessions(managedRoot, new Date("2026-12-10T01:02:03.004Z"));
+    assert.match(path.basename(archived), /^2026-12-10T01-02-03-004Z-[0-9a-f]{8}$/u);
+    assert.equal(path.dirname(archived), path.join(path.dirname(path.dirname(database)), "archived-sessions"));
+    // The database and its WAL/SHM sidecars move together; nothing is left behind.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      assert.equal(await readFile(path.join(archived, path.basename(database) + suffix), "utf8"), `bytes${suffix}`);
+    }
+    await assert.rejects(fs.lstat(path.dirname(database)), { code: "ENOENT" });
+    assert.equal(await archiveHostDurableSessions(managedRoot), null);
+
+    if (process.platform !== "win32") {
+      const elsewhere = path.join(root, "elsewhere");
+      await mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.dirname(database));
+      await assert.rejects(archiveHostDurableSessions(managedRoot), (error) => error.code === "invalid_managed_root");
+      assert.deepEqual(await readdir(elsewhere), []);
+    }
+  } finally {
+    await cleanup(root);
+  }
+});
+
+async function durableEditor(fixture) {
+  const socket = new WebSocket(`ws://127.0.0.1:${fixture.serverPort}/ws`);
+  const frames = [];
+  const waiters = [];
+  socket.on("message", (data) => {
+    const value = JSON.parse(data.toString("utf8"));
+    const index = waiters.findIndex((waiter) => waiter.requestId === value.requestId);
+    if (index < 0) frames.push(value);
+    else waiters.splice(index, 1)[0].resolve(value);
+  });
+  await once(socket, "open");
+  let sequence = 0;
+  const request = (type, fields) => new Promise((resolve, reject) => {
+    const requestId = `host-default-${++sequence}`;
+    const timer = setTimeout(() => reject(new Error(`${type} timed out: ${JSON.stringify(frames)}`)), 10_000);
+    waiters.push({ requestId, resolve: (value) => { clearTimeout(timer); resolve(value); } });
+    socket.send(JSON.stringify({ type, protocolVersion: 1, requestId, ...fields }));
+  });
+  const ack = await request("hello", {
+    projectId: fixture.projectId, sessionId: fixture.sessionId, userId: "host-editor", userName: "Host Editor",
+    userColor: "#AABBCC", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsProjectTransfer: true, supportsDurableSessionRecovery: true, supportsComponentPropertySync: true,
+    supportsComponentStructureSync: true, supportsPrimitiveTemplateSync: true,
+  });
+  return { socket, ack, request };
+}
+
+test("default durable Host can publish a changed Baseline after a confirmed Session", { timeout: 120_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-durable-republish-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  const commit = async () => {
+    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    assert.equal(plan.state, "awaiting_publish_confirmation", JSON.stringify(plan.failure));
+    return orchestrator.commitHost({ planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH" });
+  };
+  let fixture;
+  let editor;
+  try {
+    fixture = await hostFixture(root);
+    const first = await commit();
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    assert.equal(first.previousSessionArchived, undefined);
+
+    editor = await durableEditor(fixture);
+    assert.equal(editor.ack.type, "hello_ack", JSON.stringify(editor.ack));
+    assert.equal(editor.ack.componentPropertySyncEnabled, true);
+    assert.equal(editor.ack.primitiveTemplateSyncEnabled, true);
+    assert.equal(typeof editor.ack.authorityEpoch, "string");
+    const seeded = await editor.request("hierarchy_seed", {
+      userId: "host-editor", sceneId: FIXTURE_SCENE_GUID, baseRevision: 0, authorityEpoch: editor.ack.authorityEpoch,
+      objects: [{
+        objectId: `GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`, name: "Confirmed", parentObjectId: "", siblingIndex: 0,
+        localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+      }],
+    });
+    assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
+    editor.socket.close();
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    // An unchanged Host restarts the confirmed Session instead of archiving it.
+    const reused = await commit();
+    assert.equal(reused.state, "host_ready", JSON.stringify(reused.failure));
+    assert.equal(reused.previousSessionArchived, undefined);
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "host baseline saved after collaboration\n");
+    // Control: the same retained store, owned by an operator, still blocks the
+    // changed Baseline. This is the refusal the Host-owned archive resolves.
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    process.env.TEAMFORGE_DURABLE_SESSION_DB = database;
+    const blocked = await commit();
+    assert.equal(blocked.state, "needs_action");
+    assert.match(JSON.stringify(blocked), /durable_checkpoint_required/u);
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    const republished = await commit();
+    assert.equal(republished.state, "host_ready", JSON.stringify(republished.failure));
+    assert.equal(republished.previousSessionArchived, true);
+    assert(republished.baseline.revision > first.baseline.revision);
+    const archive = path.join(path.dirname(path.dirname(database)), "archived-sessions");
+    const [archived] = await readdir(archive);
+    assert((await readdir(path.join(archive, archived))).includes(path.basename(database)));
+  } finally {
+    editor?.socket.close();
+    if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+    await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+test("Host reports the preserved Session archive when Coordinator startup fails", {timeout:120000}, async () => {
+  const root=await temporaryRoot("teamforge-june-host-start-");
+  const orchestrator=new TeamForgeHostOrchestrator({workspaceRoot});
+  let editor;
+  try {
+    const f=await hostFixture(root);
+    const start=async()=>{
+      const p=await orchestrator.planHost({launchSettingsPath:f.launchPath});
+      assert.equal(p.state,"awaiting_publish_confirmation",JSON.stringify(p.failure));
+      return orchestrator.commitHost({planId:p.planId,reviewFingerprint:p.reviewFingerprint,confirmation:"PUBLISH"});
+    };
+    const first=await start(); assert.equal(first.state,"host_ready");
+    editor=await durableEditor(f);
+    const seed=await editor.request("hierarchy_seed",{
+      userId:"host-editor",sceneId:FIXTURE_SCENE_GUID,baseRevision:0,authorityEpoch:editor.ack.authorityEpoch,
+      objects:[{objectId:`GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`,name:"Confirmed",
+        parentObjectId:"",siblingIndex:0,localPosition:{x:0,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},
+        localScale:{x:1,y:1,z:1}}]
+    });
+    assert.equal(seed.type,"hierarchy_seed_accepted");
+    editor.socket.close();
+    assert.equal((await orchestrator.stop()).state,"idle");
+    const asset=path.join(f.projectRoot,"Assets","Host.txt");
+    const original=await readFile(asset);
+    const db=await hostDurableSessionDatabase(path.join(f.projectRoot,"TeamForgeProjects"));
+    const before=await readFile(db);
+    await writeFile(asset,"candidate not yet published\n");
+    const originalEnsure=orchestrator.lifecycle.ensureCoordinator;
+    let calls=0;
+    orchestrator.lifecycle.ensureCoordinator=async()=>{ calls++; throw new Error("isolated startup failure"); };
+    let failed;
+    try{ failed=await start(); }finally{ orchestrator.lifecycle.ensureCoordinator=originalEnsure; }
+    assert.equal(calls,1);
+    assert.equal(failed.state,"needs_action");
+    assert.match(JSON.stringify(failed), /start_coordinator/);
+    assert.equal(failed.failure.previousSessionArchived,true);
+    assert(!JSON.stringify(failed.failure).includes(db));
+    await assert.rejects(readFile(db), {code:"ENOENT"});
+    const parent=path.join(path.dirname(path.dirname(db)),"archived-sessions");
+    const archives=await readdir(parent);
+    assert.equal(archives.length,1);
+    assert.deepEqual(await readFile(path.join(parent,archives[0],path.basename(db))),before);
+    assert.equal((await orchestrator.stop()).state,"idle");
+    await assert.rejects(readFile(db),{code:"ENOENT"});
+    await writeFile(asset,original);
+    const retry=await start();
+    assert.equal(retry.state,"host_ready",JSON.stringify(retry.failure));
+    assert.equal(retry.baseline.revision,first.baseline.revision);
+    assert.equal(retry.previousSessionArchived,undefined);
+    assert.notDeepEqual(await readFile(db),before);
+    assert.deepEqual(await readFile(path.join(parent,archives[0],path.basename(db))),before);
+  }finally{editor?.socket.close();await orchestrator.stop().catch(()=>{});await cleanup(root);}
 });

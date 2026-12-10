@@ -29,14 +29,6 @@ const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 const FRIENDLY_ERRORS = Object.freeze({
-  active_teamforge_package_missing: [
-    "The received revision is missing the TeamForge package.",
-    "Ask the Host to include TeamForge and publish a new revision. Keep any previously verified Project.",
-  ],
-  active_teamforge_package_incompatible: [
-    "The received revision uses an incompatible TeamForge package.",
-    "Ask the Host to publish a revision with the TeamForge package matching this Launcher.",
-  ],
   active_teamforge_package_invalid: [
     "The received revision has damaged TeamForge package metadata.",
     "Ask the Host to repair the TeamForge package and publish a new revision.",
@@ -100,6 +92,10 @@ const FRIENDLY_ERRORS = Object.freeze({
   project_destination_name_too_long: [
     "A Project path is too long for the destination filesystem.",
     "Try a shorter Projects folder path. If a file or folder name is too long for the drive, ask the Host to shorten it in Unity and publish again.",
+  ],
+  metadata_too_large: [
+    "Project sharing metadata is too large.",
+    "Ask the Host to check the published revision. If the file list is too large, review which files need to be shared.",
   ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
@@ -242,10 +238,25 @@ function scrub(value, secrets) {
   return result.replace(/[\r\n\u0000]/gu, " ").slice(0, 2_048);
 }
 
+function isMetadataLimitFailure(failure) {
+  return failure?.operation === "baseline_metadata" && failure.errorKind === "peer_http_error" &&
+    failure.httpStatus === 413 && failure.serverErrorCode === "metadata_too_large" &&
+    failure.retryable === false;
+}
+
+// A live registry retry can replace the initial round's failure list. Keep a
+// Guest-only veto on the final error without changing its transfer semantics.
+const mixedMetadataDiscoveryErrors = new WeakSet();
+
 export function guestErrorInfo(error, { secrets = [], diagnostics = {} } = {}) {
-  const rawCode = typeof error?.code === "string" && /^[a-z0-9_]{1,80}$/u.test(error.code)
-    ? error.code
-    : "guest_bootstrap_failed";
+  const failures = error?.details?.failures;
+  const metadataLimit = error?.code === "direct_transfer_unavailable" &&
+    !mixedMetadataDiscoveryErrors.has(error) && Array.isArray(failures) &&
+    failures.length > 0 && failures.every(isMetadataLimitFailure);
+  const rawCode = metadataLimit ? "metadata_too_large" :
+    typeof error?.code === "string" && /^[a-z0-9_]{1,80}$/u.test(error.code)
+      ? error.code
+      : "guest_bootstrap_failed";
   const friendly = FRIENDLY_ERRORS[rawCode] ?? [
     "TeamForge could not finish receiving this Project.",
     "Try again, or open Advanced details when asking for help.",
@@ -569,6 +580,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       trustPending: null,
       projectUpdatePending: null,
       reviewProjectUpdate,
+      initialDiagnosticsPublished: false,
       state: "starting",
     };
     this.active = active;
@@ -635,6 +647,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         unityVersion: priorCurrent?.unityVersion ?? "",
         previousVerifiedActiveAvailable: Boolean(priorCurrent),
       });
+      active.initialDiagnosticsPublished = true;
       this.#event(active, { event: "state", state: "ImportingInvite" });
       // Event listeners run synchronously and may accept pause/cancel here.
       // Do not begin a persistent import after that interruption.
@@ -694,6 +707,19 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           await this.#awaitResume(active);
         }
       }
+    } catch (error) {
+      // The control acknowledgement is not terminal. Early cancellation
+      // must leave unpublished local metadata alone; after the initial
+      // snapshot, only the active receive's terminal result updates it.
+      if (this.active === active && active.initialDiagnosticsPublished && active.cancelled &&
+          error?.code === "guest_cancelled") {
+        this.lastDiagnosticState = Object.freeze({
+          ...this.lastDiagnosticState,
+          operation: "guest_receive",
+          transferState: "Cancelled",
+        });
+      }
+      throw error;
     } finally {
       active.coordinator?.close?.();
       if (this.active === active) this.active = null;
@@ -787,6 +813,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     });
     active.coordinator = coordinator;
     let partialServer = null;
+    let observedOtherMetadataFailure = false;
     try {
       const snapshot = await coordinator.connect();
       this.#assertContinuing(active);
@@ -854,6 +881,9 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         },
         onDiagnostic: (diagnostic) => {
           if (transferSignal.aborted) return;
+          if (diagnostic.operation === "baseline_metadata" && !isMetadataLimitFailure(diagnostic)) {
+            observedOtherMetadataFailure = true;
+          }
           this.#event(active, {
             event: "diagnostic",
             code: diagnostic.errorKind ?? "transfer_diagnostic",
@@ -939,6 +969,11 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         handoffPath: handoff.handoffPath,
         handoffSha256: handoff.handoffSha256,
       };
+    } catch (error) {
+      if (observedOtherMetadataFailure && error?.code === "direct_transfer_unavailable") {
+        mixedMetadataDiscoveryErrors.add(error);
+      }
+      throw error;
     } finally {
       active.coordinator = null;
       coordinator.close?.();
@@ -1014,11 +1049,25 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
 
   #requestProjectUpdate(active, current, descriptor, diff) {
     const challengeId = randomUUID();
-    const changes = [
+    const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
-    ].flatMap(([kind, paths]) => paths.filter((filePath) => filePath.length <= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH)
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS).map((filePath) => ({ kind, path: filePath })))
-      .slice(0, MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS);
+    ].flatMap(([kind, paths]) => {
+      const eligible = [];
+      for (const filePath of paths) {
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        eligible.push(filePath);
+        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
+      }
+      return eligible.length ? [[kind, eligible]] : [];
+    });
+    // Keep at least one example of each available kind so a large import
+    // cannot crowd modified or removed paths out of the bounded preview.
+    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.length;
+    const changes = groups.flatMap(([kind, paths]) => {
+      const examples = paths.slice(0, 1 + remaining);
+      remaining -= examples.length - 1;
+      return examples.map((filePath) => ({ kind, path: filePath }));
+    });
     const promise = new Promise((resolve, reject) => {
       active.projectUpdatePending = { challengeId, resolve, reject, settled: false };
     });

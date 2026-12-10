@@ -12,6 +12,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import {
   isPathInsideOrEqual as isInside,
   assertNoRedirectedDirectorySegments,
@@ -44,11 +45,6 @@ function isMarkerStagingFile(entry) {
   return UUID_PATTERN.test(id) && id === id.toLowerCase();
 }
 const MAXIMUM_PROJECT_IDENTITY_FENCE_BYTES = 4_096;
-
-function exactKeys(value, expected) {
-  return value && typeof value === "object" && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort());
-}
 
 function validateDestinationText(destinationRoot) {
   if (typeof destinationRoot !== "string" || destinationRoot.trim().length === 0 ||
@@ -150,7 +146,7 @@ async function readPinnedJson(destination, information, maximumBytes) {
 }
 
 function validateMarker(marker) {
-  if (!exactKeys(marker, MARKER_KEYS) || marker.schemaVersion !== 1 ||
+  if (!hasExactOwnKeys(marker, MARKER_KEYS) || marker.schemaVersion !== 1 ||
       marker.format !== GUEST_MANAGED_ROOT_FORMAT || marker.productVersion !== PRODUCT_VERSION ||
       !UUID_PATTERN.test(marker.rootId ?? "") || marker.rootId !== marker.rootId.toLowerCase() ||
       !Number.isSafeInteger(marker.createdAtUnixMs) || marker.createdAtUnixMs < 1) {
@@ -250,6 +246,16 @@ async function validateManagedEntries(destination, entries, expectedProject) {
     if (metadata?.schemaVersion !== 1 ||
         metadata?.projectUuid !== entry.name || typeof metadata?.projectId !== "string" ||
         metadata.projectId.trim().length === 0 || metadata.projectId.length > 128) {
+      // A known v1 sibling missing only its ID is unidentified, just like
+      // truncated JSON. It never authorizes registering a new Project.
+      if (expectedProject && !isTarget &&
+          hasExactOwnKeys(metadata, ["schemaVersion", "productVersion", "projectUuid", "createdAtUnixMs"]) &&
+          metadata.schemaVersion === 1 && metadata.productVersion === PRODUCT_VERSION &&
+          metadata.projectUuid === entry.name && Number.isSafeInteger(metadata.createdAtUnixMs) &&
+          metadata.createdAtUnixMs > 0) {
+        unreadableSibling = true;
+        continue;
+      }
       if (isTarget) fail("invalid_project_metadata", "The requested TeamForge Project identity is incompatible.");
       fail("destination_contains_unmanaged_content", "A managed Project identity is incompatible.");
     }

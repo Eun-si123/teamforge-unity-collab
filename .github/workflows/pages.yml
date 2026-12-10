@@ -267,6 +267,7 @@ jobs:
           python3 scripts/build-agent-web.py .pages-site
           python3 scripts/build-update-feeds.py . .pages-site
           python3 scripts/add-update-feed-discovery.py .pages-site
+          python3 scripts/add-site-favicon.py .pages-site
           python3 scripts/build-sitemap.py . .pages-site
 
       - name: Verify agent-readable outputs and discovery coverage
@@ -292,7 +293,7 @@ jobs:
           python3 -m unittest discover -s scripts -p test_doc_markdown.py
           python3 -m unittest discover -s scripts -p test_select_indexnow_urls.py
           python3 -m unittest discover -s scripts -p test_repo_traffic_snapshot.py
-          node --test site/site-navigation.test.mjs site/locale-picker.test.mjs site/editor-demo.test.mjs site/i18n.test.mjs site/homepage-design.test.mjs site/homepage-capture.test.mjs
+          node --test site/theme-toggle.test.mjs site/site-navigation.test.mjs site/locale-picker.test.mjs site/editor-demo.test.mjs site/i18n.test.mjs site/homepage-design.test.mjs site/homepage-capture.test.mjs
           python3 scripts/verify-update-feeds.py . .pages-site
           grep -Fq 'Retrieval and evidence contract' .pages-site/llms.txt
           grep -Fq 'source checkout, build, and validation guide' .pages-site/source.txt

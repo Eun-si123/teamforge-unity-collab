@@ -45,6 +45,9 @@ namespace EunSung.TeamForge
             public string realtimeJoinCode;
             public bool requireRealtimeBootstrap;
             public int preferredSeedPort;
+            public bool componentPropertySync;
+            public bool componentStructureSync;
+            public bool primitiveTemplateSync;
         }
 
         [Serializable]
@@ -56,6 +59,7 @@ namespace EunSung.TeamForge
             public bool recoverable;
             public string action;
             public string stage;
+            public bool previousSessionArchived;
         }
 
         [Serializable]
@@ -111,18 +115,30 @@ namespace EunSung.TeamForge
             public string invite;
             public string invitePath;
             public string bootstrapInvite;
+            public bool previousSessionArchived;
         }
 
         // Match the local Node Host bridge input limit for response payloads.
         private const int MaximumHostBridgeFrameBytes = 1_048_576;
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
+        private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
+        // Editor shutdown asks once for a cooperative Stop, then releases the
+        // owned handles only when that child is proven exited. The bound keeps
+        // quit/reload responsive without ever disposing a live owner.
+        private const int HostShutdownExitWaitMilliseconds = 2000;
         private const double HostHealthIntervalSeconds = 3.0;
         private const int HostHealthFailuresBeforeRevoke = 2;
         private static readonly ConcurrentDictionary<string, TaskCompletionSource<string>> Pending =
             new ConcurrentDictionary<string, TaskCompletionSource<string>>();
         private static readonly object BridgeGate = new object();
         private static Process _bridge;
+        // The exact effective authentication token captured when the current
+        // bridge started. Editable Settings and ProcessStartInfo can both change
+        // while a Host is Ready, so bridge reuse is decided against this
+        // immutable copy and never against a live re-read of either one. Cleared
+        // with the Process so a retired bridge leaves no credential behind.
+        private static string _bridgeAuthenticationToken;
         private static StreamReader _bridgeOutput;
         private static StreamReader _bridgeError;
         private static TeamForgeRuntimeException _bridgeResponseFailure;
@@ -202,7 +218,7 @@ namespace EunSung.TeamForge
         // Never persist this value or include it in normal signed invites.
         private static string RunningBridgeAccessCode =>
             State == TeamForgeHostFlowState.Ready
-                ? _bridge?.StartInfo.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] ?? string.Empty
+                ? _bridgeAuthenticationToken ?? string.Empty
                 : string.Empty;
 
         public static bool CanCopySensitiveGuestShare =>
@@ -211,6 +227,14 @@ namespace EunSung.TeamForge
                                      State == TeamForgeHostFlowState.AwaitingPublishConfirmation ||
                                      State == TeamForgeHostFlowState.Starting ||
                                      State == TeamForgeHostFlowState.Stopping;
+
+        // A Host is not always owned only in the Ready state. After a transport failure,
+        // an unconfirmed stop, or a revoked health proof, State becomes NeedsAction while
+        // the owned Seed/Coordinator may still be serving Guests. CanStopCollaboration
+        // accepts the same ownership to let the original owner retry the stop, so
+        // connection settings must stay locked until a new bridge or a confirmed stop
+        // releases it.
+        internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;
 
         public static async void StartCollaboration()
         {
@@ -329,6 +353,10 @@ namespace EunSung.TeamForge
                         "Host access configuration changed during review. Start collaboration again.");
                     return;
                 }
+                // The owned Coordinator enables exactly what this Editor offers,
+                // so it never refuses the Host's own connection.
+                TeamForgeConnectionService.ResolveComponentOffers(
+                    out var componentPropertySync, out var componentStructureSync, out var primitiveTemplateSync);
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -337,6 +365,9 @@ namespace EunSung.TeamForge
                     realtimeJoinCode = realtimeJoinCode,
                     requireRealtimeBootstrap = true,
                     preferredSeedPort = preferredSeedPort,
+                    componentPropertySync = componentPropertySync,
+                    componentStructureSync = componentStructureSync,
+                    primitiveTemplateSync = primitiveTemplateSync,
                 }, 120000);
                 if (!string.Equals(ready.state, "host_ready", StringComparison.Ordinal) ||
                     ready.server == null || !ready.server.ready || ready.seed == null || !ready.seed.ready ||
@@ -422,8 +453,16 @@ namespace EunSung.TeamForge
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
                 _runningLanSeedPort = ready.seed.port;
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
+                if (ready.previousSessionArchived)
+                {
+                    TeamForgeRecoveryUx.Record(
+                        "host_collaboration",
+                        "previous_session_archived",
+                        "The previous collaboration Session was archived, not deleted, before the new Baseline started.");
+                }
                 SetState(TeamForgeHostFlowState.Ready,
-                    $"Host Ready · Collaboration Invite copied · Baseline revision {_baselineRevision}");
+                    $"Host Ready · Collaboration Invite copied · Baseline revision {_baselineRevision}" +
+                    (ready.previousSessionArchived ? " · previous Session archived" : string.Empty));
                 EditorGUIUtility.systemCopyBuffer = _collaborationInvite;
                 TeamForgeConnectionService.Connect();
                 TeamForgeDiagnostics.Info(
@@ -1069,19 +1108,30 @@ namespace EunSung.TeamForge
         }
 
         private static bool BridgeTokenMatches(Process bridge, string token) =>
-            string.Equals(bridge.StartInfo.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] ?? string.Empty,
+            string.Equals(bridge.StartInfo.EnvironmentVariables[HostAuthenticationVariable] ?? string.Empty,
                 token ?? string.Empty, StringComparison.Ordinal);
 
         private static void SetBridgeAuthentication(ProcessStartInfo start, string token)
         {
             // Empty settings must not accidentally inherit a stale parent token.
-            if (string.IsNullOrEmpty(token)) start.EnvironmentVariables.Remove("TEAMFORGE_AUTH_TOKEN");
-            else start.EnvironmentVariables["TEAMFORGE_AUTH_TOKEN"] = token;
+            if (string.IsNullOrEmpty(token)) start.EnvironmentVariables.Remove(HostAuthenticationVariable);
+            else start.EnvironmentVariables[HostAuthenticationVariable] = token;
         }
+
+        private static string CurrentEffectiveAuthenticationToken =>
+            TeamForgeConnectionService.Settings.EffectiveAuthenticationToken ?? string.Empty;
+
+        // A live bridge may only be reused while the effective token is exactly
+        // the one it inherited at start. This is the single binding point used by
+        // both the idle-rotation path and EnsureBridge itself.
+        private static bool BridgeAuthenticationIsCurrent =>
+            _bridge != null &&
+            string.Equals(_bridgeAuthenticationToken ?? string.Empty, CurrentEffectiveAuthenticationToken,
+                StringComparison.Ordinal);
 
         private static bool MatchesHostStartConfiguration(Process bridge) =>
             bridge != null && ReferenceEquals(_bridge, bridge) && !bridge.HasExited &&
-            !_bridgeRetiring && BridgeTokenMatches(bridge, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken);
+            !_bridgeRetiring && BridgeAuthenticationIsCurrent;
 
         private static async Task EnsureBridgeForHostStartAsync()
         {
@@ -1089,7 +1139,8 @@ namespace EunSung.TeamForge
             if (previous != null && !previous.HasExited && _bridgeResponseFailure != null)
                 throw _bridgeResponseFailure;
             if (previous != null && !previous.HasExited &&
-                (_bridgeRetiring || !BridgeTokenMatches(previous, TeamForgeConnectionService.Settings.EffectiveAuthenticationToken)))
+                (_bridgeRetiring || !BridgeAuthenticationIsCurrent ||
+                 !BridgeTokenMatches(previous, CurrentEffectiveAuthenticationToken)))
             {
                 if (_bridgeMayOwnChildren)
                     throw new InvalidOperationException("Host access configuration changed. Confirm Stop before restarting collaboration.");
@@ -1126,6 +1177,9 @@ namespace EunSung.TeamForge
                     throw new InvalidOperationException("Host bridge pipe setup failed; waiting for the owned process to exit.");
                 if (_bridgeRetiring)
                     throw new InvalidOperationException("Host bridge is retiring; retry after it exits.");
+                if (!BridgeAuthenticationIsCurrent)
+                    throw new InvalidOperationException(
+                        "Host access configuration changed. Confirm Stop before restarting collaboration.");
                 return;
             }
             if (_bridge != null) RetireBridge(_bridge);
@@ -1146,13 +1200,14 @@ namespace EunSung.TeamForge
                 StandardOutputEncoding = new UTF8Encoding(false),
                 StandardErrorEncoding = new UTF8Encoding(false),
             };
-            var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
+            var token = CurrentEffectiveAuthenticationToken;
             SetBridgeAuthentication(start, token);
             start.EnvironmentVariables["TEAMFORGE_RUNTIME_KIND"] = runtime.RuntimeKind;
             var bridge = new Process { StartInfo = start, EnableRaisingEvents = true };
             lock (BridgeGate)
             {
                 _bridge = bridge;
+                _bridgeAuthenticationToken = token;
                 _bridgePipeSetupFailed = false;
                 _bridgeMayOwnChildren = false;
                 _bridgeRetiring = false;
@@ -1311,6 +1366,7 @@ namespace EunSung.TeamForge
             {
                 if (!ReferenceEquals(_bridge, bridge)) return;
                 _bridge = null;
+                _bridgeAuthenticationToken = null;
                 _bridgeRuntime = null;
                 output = _bridgeOutput;
                 error = _bridgeError;
@@ -1444,6 +1500,9 @@ namespace EunSung.TeamForge
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
+            if (!review.firstPublish)
+                text += "\n\nA previous collaboration Session kept by this Host is archived, not deleted, and the new " +
+                        "Session starts from this Baseline. Save shared Scene changes before publishing.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
 
@@ -1507,6 +1566,11 @@ namespace EunSung.TeamForge
             {
                 _processOwnershipState = "unknown_listener_not_terminated";
                 _healthIdentity = "unverified_or_incompatible_listener";
+            }
+            if (failure?.previousSessionArchived == true)
+            {
+                message += "\n\nThe previous collaboration Session was archived, not deleted. " +
+                    "Starting again will not automatically reopen that archived Session.";
             }
             var backendDetail = FormatHostFailureDetail(failure);
             SetState(
@@ -1644,23 +1708,65 @@ namespace EunSung.TeamForge
         {
             _editorShuttingDown = true;
             ClearCheckpointPreview();
+            var bridge = _bridge;
+            if (bridge == null) return;
+            if (!HasBridgeExited(bridge))
+            {
+                try
+                {
+                    var request = new Request
+                    {
+                        requestId = Guid.NewGuid().ToString("N"),
+                        operation = "stop",
+                        arguments = new Arguments(),
+                    };
+                    WriteAndCloseEditorShutdownInput(bridge.StandardInput, JsonUtility.ToJson(request));
+                }
+                catch
+                {
+                    // Teardown is best effort; neither Stop nor EOF confirms child exit here.
+                }
+            }
             try
             {
-                var bridge = _bridge;
-                if (bridge == null) return;
-                if (bridge.HasExited) { RetireBridge(bridge); return; }
-                var request = new Request
-                {
-                    requestId = Guid.NewGuid().ToString("N"),
-                    operation = "stop",
-                    arguments = new Arguments(),
-                };
-                WriteAndCloseEditorShutdownInput(bridge.StandardInput, JsonUtility.ToJson(request));
+                // Release the owned Process and both redirected pipe handles once the
+                // child is proven exited. A live owner keeps its handles: disposing it
+                // here would drop the only evidence that its Seed may still run.
+                TryRetireBridgeAfterExit(bridge, HostShutdownExitWaitMilliseconds);
             }
             catch
             {
-                // Teardown is best effort; neither Stop nor EOF confirms child exit here.
+                // Editor teardown must not fail the reload or quit it is serving.
             }
+        }
+
+        private static bool HasBridgeExited(Process bridge)
+        {
+            try { return bridge.HasExited; }
+            catch (InvalidOperationException)
+            {
+                // No OS process was associated (a start that failed before Start()).
+                return true;
+            }
+        }
+
+        // Bounded retirement used by Editor teardown: wait at most the given
+        // budget for a confirmed exit, then dispose the Process and its readers.
+        // Returns false and leaves ownership untouched while the child is live.
+        private static bool TryRetireBridgeAfterExit(Process bridge, int timeoutMilliseconds)
+        {
+            bool exited;
+            try
+            {
+                exited = bridge.HasExited || bridge.WaitForExit(timeoutMilliseconds);
+            }
+            catch (InvalidOperationException)
+            {
+                exited = true;
+            }
+            if (!exited) return false;
+            RetireBridge(bridge);
+            return true;
         }
 
         private static void WriteAndCloseEditorShutdownInput(TextWriter input, string message)

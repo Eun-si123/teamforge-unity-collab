@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
@@ -20,6 +20,106 @@ import { hasMalformedNumericIpv4Host } from "./url-policy.mjs";
 import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
 export const DEFAULT_LAN_SEED_PORT = 5091;
+
+// Stop may only report Idle from verified child exit. A child that never
+// answers an authenticated stop would otherwise leave no reachable cleanup
+// path, because every retry waits on the same silent child while it still
+// holds its listener. The lifecycle manager proves ownership by fork, so this
+// is the same owned-only force fallback that already covers a failed startup;
+// an external or unproven listener is still never adopted, signalled or killed.
+const OWNED_STOP_OPTIONS = Object.freeze({ forceOwnedAfterTimeout: true });
+
+// The Host-owned Coordinator keeps its durable Session store beside the Host's
+// managed Project store, outside every Project UUID directory and source root.
+const HOST_SESSION_DIRECTORY = ".teamforge-coordinator";
+
+// Durable checks refuse any aliased ancestor, so place the store under the
+// managed root's canonical path (a Windows junction or symlink in the Unity
+// Project path must not disable Host start).
+async function hostSessionLocation(managedRoot) {
+  await mkdir(managedRoot, { recursive: true });
+  const root = path.join(await realpath(managedRoot), HOST_SESSION_DIRECTORY);
+  return { root, sessions: path.join(root, "sessions") };
+}
+
+export async function hostDurableSessionDatabase(managedRoot) {
+  return path.join((await hostSessionLocation(managedRoot)).sessions, "durable-sessions.sqlite");
+}
+
+async function assertRealDirectory(directory) {
+  const entry = await lstat(directory).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (entry && (entry.isSymbolicLink() || !entry.isDirectory())) {
+    throw new TeamForgePeerError(
+      "invalid_managed_root",
+      "The Host Session store must be a real directory inside the managed Project store.",
+    );
+  }
+  return entry !== null;
+}
+
+// A Coordinator refuses to publish a new signed Baseline over Session state it
+// confirmed against the previous one (durable_checkpoint_required), and a live
+// M4 to M5 rotation does not exist yet. Before the Host-owned Coordinator starts
+// for a new Baseline, move its whole Session directory aside: the database and
+// its WAL/SHM sidecars travel in one rename, and nothing is deleted. A store
+// that is still open (Windows) or aliased fails closed instead.
+export async function archiveHostDurableSessions(managedRoot, now = new Date()) {
+  const { root, sessions } = await hostSessionLocation(managedRoot);
+  if (!await assertRealDirectory(root) || !await assertRealDirectory(sessions)) return null;
+  const archive = path.join(root, "archived-sessions");
+  await mkdir(archive, { recursive: true });
+  await assertRealDirectory(archive);
+  const destination = path.join(archive, `${now.toISOString().replace(/[:.]/gu, "-")}-${randomUUID().slice(0, 8)}`);
+  try {
+    await rename(sessions, destination);
+  } catch (error) {
+    throw new TeamForgePeerError(
+      "durable_session_archive_failed",
+      "The previous collaboration Session store could not be archived before publishing a new Baseline. " +
+        "Close any other TeamForge Coordinator for this Project and start collaboration again.",
+      { causeCode: typeof error?.code === "string" ? error.code : "" },
+    );
+  }
+  return destination;
+}
+
+// Packaged Hosts enable M1-M4 by default. M1-M3 follow the Host Editor's own
+// negotiated capabilities: a Coordinator that requires a capability this Editor
+// cannot offer (for example shared primitives outside the built-in render
+// pipeline) would refuse the Host's own connection. An explicit
+// TEAMFORGE_DURABLE_SESSION_DB in the Editor's environment (empty turns M4 off)
+// stays an operator decision and is never archived by the Host.
+export async function hostCoordinatorEnvironment({
+  managedRoot,
+  componentPropertySync = true,
+  componentStructureSync = true,
+  primitiveTemplateSync = true,
+}, environment = process.env) {
+  for (const [name, value] of Object.entries({ componentPropertySync, componentStructureSync, primitiveTemplateSync })) {
+    if (typeof value !== "boolean") {
+      throw new TeamForgePeerError("invalid_lifecycle_config", `${name} must be a boolean.`);
+    }
+  }
+  const property = componentPropertySync;
+  const structure = property && componentStructureSync;
+  const primitive = structure && primitiveTemplateSync;
+  const operatorDatabase = Object.hasOwn(environment, "TEAMFORGE_DURABLE_SESSION_DB");
+  return {
+    hostOwnedDatabase: !operatorDatabase,
+    variables: {
+      TEAMFORGE_COMPONENT_PROJECT_ROOT: managedRoot,
+      TEAMFORGE_COMPONENT_PROPERTY_SYNC: property ? "1" : "0",
+      TEAMFORGE_COMPONENT_STRUCTURE_SYNC: structure ? "1" : "0",
+      TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC: primitive ? "1" : "0",
+      TEAMFORGE_DURABLE_SESSION_DB: operatorDatabase
+        ? String(environment.TEAMFORGE_DURABLE_SESSION_DB)
+        : await hostDurableSessionDatabase(managedRoot),
+    },
+  };
+}
 
 function normalizePreferredSeedPort(value) {
   if (value === undefined || value === null) return DEFAULT_LAN_SEED_PORT;
@@ -414,6 +514,9 @@ export class TeamForgeHostOrchestrator {
     const blocked = this.#transitionFailure(operationId, "planHost", true);
     if (blocked) return blocked;
     this.#transition = "planHost";
+    // A newly admitted review replaces the previous approval even if this
+    // attempt cannot produce a review. A busy/still-owned request is not admitted.
+    this.plans.clear();
     try {
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
@@ -422,7 +525,6 @@ export class TeamForgeHostOrchestrator {
       const launch = await loadLaunchSettings(launchSettingsPath, { requireSeedSource: true });
       const plan = await buildLocalPlan(launch, { forceNewRevision });
       const planId = randomUUID();
-      this.plans.clear();
       this.plans.set(planId, plan);
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
@@ -447,6 +549,9 @@ export class TeamForgeHostOrchestrator {
     realtimeJoinCode = undefined,
     requireRealtimeBootstrap = false,
     preferredSeedPort = DEFAULT_LAN_SEED_PORT,
+    componentPropertySync = true,
+    componentStructureSync = true,
+    primitiveTemplateSync = true,
   } = {}) {
     const operationId = randomUUID();
     const blocked = this.#transitionFailure(operationId, "commitHost", true);
@@ -464,6 +569,7 @@ export class TeamForgeHostOrchestrator {
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
+    let archivedSessions = null;
     try {
       const currentLaunch = await loadLaunchSettings(plan.launch.filePath, { requireSeedSource: true });
       if (currentLaunch.digest !== plan.launch.digest) {
@@ -485,10 +591,21 @@ export class TeamForgeHostOrchestrator {
       const authToken = String(process.env[settings.authenticationTokenEnvironmentVariable] ?? "");
       const endpoint = resolveCoordinatorEndpoint(settings, authToken);
       const controlAddress = ownedCoordinatorControlAddress(endpoint);
+      stage = "prepare_session_store";
+      const coordinatorEnvironment = await hostCoordinatorEnvironment({
+        managedRoot: plan.launch.managedRoot,
+        componentPropertySync,
+        componentStructureSync,
+        primitiveTemplateSync,
+      });
+      archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
+        ? await archiveHostDurableSessions(plan.launch.managedRoot)
+        : null;
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
         authToken,
+        environment: coordinatorEnvironment.variables,
       });
       stage = "read_coordinator_baseline";
       let coordinatorBaseline = await inspectCoordinatorBaseline(
@@ -686,6 +803,7 @@ export class TeamForgeHostOrchestrator {
         }),
         invite: inviteJson.trim(),
         invitePath: created.outputPath,
+        ...(archivedSessions ? { previousSessionArchived: true } : {}),
         ...(bootstrapInvite
           ? { bootstrapInvite: JSON.stringify(bootstrapInvite) }
           : {}),
@@ -698,7 +816,10 @@ export class TeamForgeHostOrchestrator {
       // retry instead of reporting Idle over a live owned child (#667).
       const { complete } = await this.#stopOwnedChildren();
       this.#requiresStop = !complete;
-      return failureResult(operationId, "commitHost", error, stage);
+      const result = failureResult(operationId, "commitHost", error, stage);
+      return archivedSessions
+        ? Object.freeze({ ...result, failure: Object.freeze({ ...result.failure, previousSessionArchived: true }) })
+        : result;
     } finally {
       this.#transition = null;
     }
@@ -707,15 +828,26 @@ export class TeamForgeHostOrchestrator {
   // Stops every owned child, including failed-startup records the lifecycle
   // manager retained without a handle here. A handle is dropped only after its
   // stop is confirmed; one failure never prevents the remaining attempts.
-  async #stopOwnedChildren() {
+  //
+  // forceOwnedAfterTimeout is reserved for an explicit Stop: nothing is in a
+  // publication transition then, so a child that ignores the authenticated
+  // stop can be force stopped without abandoning a partial publish. The
+  // failure cleanup after commitHost stays graceful so its retry keeps the
+  // same evidence and deadline the caller already sees.
+  async #stopOwnedChildren({ forceOwnedAfterTimeout = false } = {}) {
+    const options = forceOwnedAfterTimeout ? OWNED_STOP_OPTIONS : undefined;
     const stopped = [];
     let incomplete = false;
+    const record = (result) => {
+      stopped.push(result);
+      // owned:false means the manager no longer holds this record at all.
+      if (!(result?.stopped === true || result?.owned === false)) incomplete = true;
+    };
     const attempt = async (stop) => {
       try {
         const result = await stop();
-        stopped.push(result);
-        // owned:false means the manager no longer holds this record at all.
-        if (result?.stopped === true || result?.owned === false) return true;
+        record(result);
+        return result?.stopped === true || result?.owned === false;
       } catch {
         // Aggregated below; never let one child's failure skip the others.
       }
@@ -723,31 +855,61 @@ export class TeamForgeHostOrchestrator {
       return false;
     };
     const rearm = this.rearmSeedHandle;
-    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle))) {
+    if (this.seedHandle && await attempt(() => this.lifecycle.stopSeed(this.seedHandle, options))) {
       if (this.rearmSeedHandle?.handleId === this.seedHandle.handleId) this.rearmSeedHandle = null;
       this.seedHandle = null;
     }
-    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm))) {
+    if (rearm && this.rearmSeedHandle === rearm && await attempt(() => this.lifecycle.stopSeed(rearm, options))) {
       this.rearmSeedHandle = null;
     }
     if (this.coordinatorHandle && !this.coordinatorHandle.owned) {
       this.coordinatorHandle = null;
-    } else if (this.coordinatorHandle && await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle))) {
+    } else if (this.coordinatorHandle &&
+        await attempt(() => this.lifecycle.stopCoordinator(this.coordinatorHandle, options))) {
       this.coordinatorHandle = null;
     }
     if (typeof this.lifecycle.stopAll === "function") {
       try {
-        for (const result of await this.lifecycle.stopAll()) {
-          stopped.push(result);
-          if (result?.stopped !== true) incomplete = true;
-        }
+        // A record the handle pass already released is gone from the manager;
+        // only a child that stayed owned after its own attempt is retried here.
+        for (const result of await this.lifecycle.stopAll(options)) record(result);
       } catch {
         incomplete = true;
       }
     }
     const records = this.lifecycle.records instanceof Map ? [...this.lifecycle.records.values()] : [];
-    if (records.some((record) => record.owned)) incomplete = true;
+    if (records.some((entry) => entry.owned)) incomplete = true;
     return { stopped, complete: !incomplete };
+  }
+
+  // Bridge shutdown only: this process is leaving, so no later Stop can reach
+  // these records. Releasing our own IPC channel lets a still-owned child run
+  // its parent-disconnect cleanup instead of staying alive attached to a dead
+  // parent. This sends no signal, adopts no listener and drops no ownership;
+  // only the children this manager forked are released.
+  releaseUnconfirmedChildren() {
+    const records = this.lifecycle.records instanceof Map
+      ? [...this.lifecycle.records.values()]
+      : [];
+    let released = 0;
+    for (const entry of records) {
+      if (!entry?.owned || !entry.child) continue;
+      try {
+        if (entry.child.connected) {
+          entry.child.disconnect();
+          released += 1;
+        }
+        // The drained child pipes also hold the event loop open; releasing
+        // them is what lets this process finish exiting.
+        for (const stream of [entry.child.stdout, entry.child.stderr]) {
+          try { stream?.destroy(); } catch { /* already closed */ }
+        }
+        entry.child.unref?.();
+      } catch {
+        // A child that already lost IPC has nothing left to release.
+      }
+    }
+    return Object.freeze({ released });
   }
 
   async health() {
@@ -822,7 +984,7 @@ export class TeamForgeHostOrchestrator {
     try {
       this.ready = null;
       this.healthContext = null;
-      const { stopped, complete } = await this.#stopOwnedChildren();
+      const { stopped, complete } = await this.#stopOwnedChildren({ forceOwnedAfterTimeout: true });
       if (!complete) {
         throw new TeamForgePeerError(
           "host_stop_incomplete",
@@ -836,6 +998,10 @@ export class TeamForgeHostOrchestrator {
         operation: "stop",
         state: "idle",
         stopped: Object.freeze(stopped),
+        // Idle always means a verified exit. This only says how it was reached:
+        // an owned child ignored the authenticated stop and the manager's
+        // owned-only fallback ended it, which is worth showing and diagnosing.
+        ...(stopped.some((entry) => entry?.forced === true) ? { forcedCleanup: true } : {}),
       });
     } catch (error) {
       return failureResult(operationId, "stop", error);

@@ -37,6 +37,21 @@ test('the requested locales are published with unique routes and preview boundar
   assert.equal(browserMatches(published.find(l=>l.code==='pt-BR'),'pt-PT'),false);
   assert.equal(recommendLocaleFromPreferences(published,published[0],'de',['ja-JP']).code,'de');
 });
+test('browser recommendations respect an explicit Chinese script with a region', () => {
+  const active = published[0];
+  const pick = (tag, remembered = null) =>
+    recommendLocaleFromPreferences(published, active, remembered, [tag, 'ja']).code;
+  for (const tag of ['zh-Hant-TW', 'zh-Hant-HK', 'zh-Hant-CN', 'zh-TW-u-nu-hanidec']) {
+    assert.equal(pick(tag), 'zh-Hant', tag);
+  }
+  for (const tag of ['zh-Hans-CN', 'zh-Hans-TW']) {
+    assert.equal(pick(tag), 'zh-Hans', tag);
+  }
+  for (const tag of ['zh', 'zh-Latn-TW', 'zh-Hantx', 'pt-PT']) {
+    assert.equal(pick(tag), 'ja', tag);
+  }
+  assert.equal(pick('zh-Hant-TW', 'de'), 'de');
+});
 for (const locale of published.filter(l=>l.runtimeTranslation)) {
   const bundle=JSON.parse(readFileSync(new URL(locale.runtimeTranslation,import.meta.url)));
   const translator=buildTranslator(bundle);

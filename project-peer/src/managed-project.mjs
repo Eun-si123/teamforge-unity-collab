@@ -1,3 +1,4 @@
+import { parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
@@ -19,10 +20,11 @@ import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
+import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
-import { assetFolderCandidates, isUnityFolderMetadata } from "./unity-asset-folders.mjs";
+import { assetFolderCandidates, unityFolderMetadataLayout, UNITY_FOLDER_LAYOUT_WITH_LEGACY } from "./unity-asset-folders.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -215,7 +217,8 @@ async function verifyOrphanIntent(intentPath, activePath, stagingRoot, descripto
   if (intent?.schemaVersion !== 1 || intent.descriptorHash !== descriptor.descriptorHash ||
       intent.manifestHash !== descriptor.manifestHash || intent.baselineRevision !== descriptor.baselineRevision ||
       typeof intent.downloadId !== "string" || !UUID_PATTERN.test(intent.downloadId) ||
-      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true) ||
+      (intent.restoredAssetFolders !== undefined && intent.restoredAssetFolders !== true &&
+        intent.restoredAssetFolders !== UNITY_FOLDER_LAYOUT_WITH_LEGACY) ||
       (intent.previous !== null && (typeof intent.previous !== "object" ||
         Object.keys(intent.previous).length !== CURRENT_POINTER_KEYS.length ||
         CURRENT_POINTER_KEYS.some((key) => !Object.hasOwn(intent.previous, key)))) ||
@@ -332,8 +335,7 @@ export class ManagedProjectStore {
       }
       throw error;
     }
-    if (!pointer || typeof pointer !== "object" || Array.isArray(pointer) ||
-        JSON.stringify(Object.keys(pointer).sort()) !== JSON.stringify([...CURRENT_POINTER_KEYS].sort()) ||
+    if (!hasExactOwnKeys(pointer, CURRENT_POINTER_KEYS) ||
         pointer.schemaVersion !== 1 || pointer.projectUuid !== this.projectUuid ||
         !Number.isSafeInteger(pointer.baselineRevision) || pointer.baselineRevision < 1 ||
         !SHA256_PATTERN.test(pointer.manifestHash ?? "") ||
@@ -434,6 +436,7 @@ export class ManagedProjectStore {
     await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
     const folderCandidates = assetFolderCandidates(manifest);
     const assetFolders = [];
+    let folderLayout = 0;
     for (const file of manifest.files) {
       throwIfDownloadCancelled(signal);
       const destination = safeProjectDirectory(projectPath, file.path);
@@ -465,7 +468,13 @@ export class ManagedProjectStore {
       if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
         fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
       }
-      if (metaParts && isUnityFolderMetadata(Buffer.concat(metaParts, position))) assetFolders.push(folder);
+      if (metaParts) {
+        const layout = unityFolderMetadataLayout(Buffer.concat(metaParts, position));
+        if (layout) {
+          assetFolders.push(folder);
+          folderLayout = Math.max(folderLayout, layout);
+        }
+      }
       if (file.executable) {
         await chmod(destination, 0o755).catch(() => {});
       }
@@ -484,7 +493,9 @@ export class ManagedProjectStore {
       await assertNoRedirectedDirectorySegments(path.dirname(destination));
       await mkdir(destination).catch(rethrowStagedPathError);
     }
-    return assetFolders.length > 0;
+    // Keep the old boolean record for a canonical-only layout. A layout
+    // with legacy folders must be recognized explicitly by the retry path.
+    return folderLayout === UNITY_FOLDER_LAYOUT_WITH_LEGACY ? folderLayout : folderLayout > 0;
   }
 
   async #verifyUnityProject(projectPath, descriptor, manifest,
@@ -516,7 +527,7 @@ export class ManagedProjectStore {
       fail("invalid_unity_packages", "Unity Packages metadata must contain JSON objects.");
     }
     const projectVersion = await readMetadata("ProjectSettings/ProjectVersion.txt");
-    const editorVersion = projectVersion.match(/^m_EditorVersion:\s*([^\s]+)$/m)?.[1];
+    const editorVersion = parseUnityProjectVersionMarker(projectVersion);
     if (!editorVersion || editorVersion !== descriptor.unityVersion) {
       fail(
         "unity_version_mismatch",
@@ -674,7 +685,7 @@ export class ManagedProjectStore {
               descriptorHash: descriptor.descriptorHash,
               manifestHash: descriptor.manifestHash,
               baselineRevision: descriptor.baselineRevision,
-              ...(restoredAssetFolders ? { restoredAssetFolders: true } : {}),
+              ...(restoredAssetFolders ? { restoredAssetFolders } : {}),
             }, { flush: true });
           }
           if (await exists(activePath)) refuseOrphanActive();

@@ -12,6 +12,8 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeGuestLauncherActivation.cs"
+             Link="TeamForgeGuestLauncherActivation.cs" />
     <ProjectReference Include="..\..\src\TeamForge.Launcher\TeamForge.Launcher.csproj" />
   </ItemGroup>
 </Project>

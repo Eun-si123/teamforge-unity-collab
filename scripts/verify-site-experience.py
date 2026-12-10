@@ -9,18 +9,27 @@ import json
 BASE = 'https://eun-si123.github.io/teamforge-unity-collab/'
 class Page(HTMLParser):
     def __init__(self, text):
+        self.duplicate_ids = set()
         super().__init__()
         self.links, self.assets, self.ids, self.videos, self.h1 = [], [], set(), [], 0
+        self.icons = []
         self.feed(text)
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if attrs.get('id'): self.ids.add(attrs['id'])
+        if identifier := attrs.get('id'):
+            if identifier in self.ids:
+                self.duplicate_ids.add(identifier)
+            self.ids.add(identifier)
         if tag == 'h1': self.h1 += 1
         if tag == 'a' and 'href' in attrs: self.links.append(attrs['href'])
         if tag in ('script', 'img', 'source') and attrs.get('src'): self.assets.append(attrs['src'])
         if tag == 'video':
             self.videos.append(attrs)
             if attrs.get('poster'): self.assets.append(attrs['poster'])
+        if tag == 'link' and 'icon' in attrs.get('rel', '').split():
+            self.icons.append((attrs.get('type'), attrs.get('href')))
+            if attrs.get('href'):
+                self.assets.append(attrs['href'])
         if tag == 'link' and attrs.get('rel') == 'stylesheet': self.assets.append(attrs['href'])
 
 def verify(root):
@@ -31,6 +40,8 @@ def verify(root):
     for path, page in routes.items():
         label = str(path.relative_to(root))
         if page.h1 != 1: errors.append(f'{label}: expected one h1, got {page.h1}')
+        if page.icons != [('image/svg+xml', BASE + 'assets/teamforge-cube.svg')]:
+            errors.append(f'{label}: expected one project-scoped TeamForge SVG favicon')
         for href in page.links + page.assets:
             url = urlsplit(href)
             if url.scheme and not href.startswith(BASE): continue
@@ -48,6 +59,8 @@ def verify(root):
         for video in page.videos:
             if 'autoplay' in video or video.get('preload') != 'none' or 'controls' not in video:
                 errors.append(f'{label}: evidence video must be user-controlled and not eagerly loaded')
+        for identifier in sorted(page.duplicate_ids):
+            errors.append(f'{label}: duplicate id {identifier!r}')
     registry = json.loads((root / 'i18n/locales.json').read_text(encoding='utf-8'))
     for locale in [item['path'] for item in registry['locales'] if item.get('publish', True)]:
         page = routes[root / locale / 'index.html']

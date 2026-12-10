@@ -91,6 +91,25 @@ test("WP5 failed revision diagnostics explicitly preserve a previous verified Ac
   assert.match(info.diagnostics.stagingPath, /staging/u);
 });
 
+test("Guest only specializes exhausted baseline failures when all report the exact metadata refusal", () => {
+  const exact = {
+    operation: "baseline_metadata", errorKind: "peer_http_error", httpStatus: 413,
+    serverErrorCode: "metadata_too_large", retryable: false,
+  };
+  const received = failures => guestErrorInfo(new TeamForgePeerError(
+    "direct_transfer_unavailable", "No direct peer returned a valid signed baseline.", { failures },
+  ));
+  assert.equal(received([exact, exact]).code, "metadata_too_large");
+  for (const variant of [undefined, null, { operation: "inventory" }, { errorKind: "peer_timeout" },
+    { httpStatus: 503 }, { serverErrorCode: "" }, { retryable: true }]) {
+    const other = variant && { ...exact, ...variant };
+    const info = received([exact, other]);
+    assert.equal(info.code, "direct_transfer_unavailable");
+    assert.match(info.recoveryAction, /try again/u);
+  }
+  assert.equal(received([]).code, "direct_transfer_unavailable");
+});
+
 test("WP5 damaged Invite remains a fail-closed state with no destructive recovery", () => {
   const info = guestErrorInfo(new TeamForgePeerError(
     "invalid_bootstrap_invite",
@@ -173,7 +192,11 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /!connectionDesired && !hostBusy/u);
   assert.match(home, /connectionState == TeamForgeConnectionState\.Disconnected \|\| connectionState == TeamForgeConnectionState\.Faulted/u);
   assert.match(home, /hostState == TeamForgeHostFlowState\.Idle \|\| hostState == TeamForgeHostFlowState\.NeedsAction/u);
-  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy\)/u);
+  assert.match(home, /CanEditConnectionConfiguration\(TeamForgeConnectionService\.State, TeamForgeConnectionService\.ConnectionDesired,\s*TeamForgeHostFlow\.State, TeamForgeHostFlow\.IsBusy, TeamForgeHostFlow\.MayOwnLiveHostChildren\)/u);
+  // A NeedsAction Host can still own a live Seed, so the shared guard must keep the
+  // connection settings locked while that ownership is unconfirmed.
+  assert.match(home, /bool hostMayOwnLiveChildren = false\) =>\s*!connectionDesired && !hostBusy && !hostMayOwnLiveChildren/u);
+  assert.match(flow, /internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;/u);
 });
 
 test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted copy action", async () => {

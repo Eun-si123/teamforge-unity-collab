@@ -258,15 +258,25 @@ export class DirectTransferClient {
           },
         );
       }
-      const tracksProgress = chunkBytes !== undefined && hasMediaType(response, "application/octet-stream");
-      if (tracksProgress) renewProgress();
-      return {
-        response,
-        bytes: await Promise.race([readBounded(response, maximumBytes, {
-          signal: controller.signal,
-          onProgress: tracksProgress ? renewProgress : undefined,
-        }), interrupted]),
-      };
+      const isChunk = chunkBytes !== undefined;
+      const mediaType = isChunk ? "application/octet-stream" : "application/json";
+      if (!hasMediaType(response, mediaType)) {
+        // A stale route may return a successful HTML fallback. Its body
+        // cannot satisfy this request; do not read it or wait for it to end.
+        void response.body?.cancel().catch(() => {});
+        controller.abort();
+        fail("peer_content_type", isChunk
+          ? "Peer chunk response is not application/octet-stream."
+          : "Peer metadata response is not JSON.");
+      }
+      if (isChunk) renewProgress();
+      // Successful chunk responses have a manifest-bound size, not merely
+      // the configured global ceiling. Keep the separate HTTP error-body
+      // budget above so even a tiny chunk can retain retry diagnostics.
+      return await Promise.race([readBounded(response, chunkBytes ?? maximumBytes, {
+        signal: controller.signal,
+        onProgress: isChunk ? renewProgress : undefined,
+      }), interrupted]);
     } catch (error) {
       if (error?.code === "peer_response_too_large") controller.abort();
       if (error?.name === "AbortError") {
@@ -306,10 +316,7 @@ export class DirectTransferClient {
   }
 
   async #json(suffix, signal = undefined) {
-    const { response, bytes } = await this.#request(suffix, this.maxJsonBytes, signal);
-    if (!hasMediaType(response, "application/json")) {
-      fail("peer_content_type", "Peer metadata response is not JSON.");
-    }
+    const bytes = await this.#request(suffix, this.maxJsonBytes, signal);
     try {
       return JSON.parse(bytes.toString("utf8"));
     } catch {
@@ -335,10 +342,7 @@ export class DirectTransferClient {
         expectedSize < 1 || expectedSize > this.maxChunkBytes) {
       fail("invalid_chunk_request", "Chunk request hash or size is invalid.");
     }
-    const { response, bytes } = await this.#request(`/chunks/${hash}`, this.maxChunkBytes, signal, expectedSize);
-    if (!hasMediaType(response, "application/octet-stream")) {
-      fail("peer_content_type", "Peer chunk response is not application/octet-stream.");
-    }
+    const bytes = await this.#request(`/chunks/${hash}`, this.maxChunkBytes, signal, expectedSize);
     if (bytes.length !== expectedSize || sha256(bytes) !== hash) {
       fail("peer_chunk_invalid", `Peer returned an invalid chunk for ${hash}.`);
     }

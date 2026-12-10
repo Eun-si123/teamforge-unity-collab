@@ -28,6 +28,8 @@ internal static class ShutdownTests
         var retryInspectionCount = 0;
         var retryStartCount = 0;
         var retryMode = args[4] is "retry-keep" or "retry-retire";
+        var normalCancel = args[4] is "normal-cancel-ack-first" or "normal-cancel-unconfirmed-first";
+        string? normalCancelReceiveId = null;
         string? invalidTrustReceiveId = null;
         var invalidTrustMode = args[4].StartsWith("invalid-trust-", StringComparison.Ordinal);
         ready.Set();
@@ -101,6 +103,34 @@ internal static class ShutdownTests
                     id, @event = "error", code = "unexpected_retry_fixture_frame",
                     message = "The synthetic retry did not preserve the expected invite and credential policy.",
                 }));
+                continue;
+            }
+            if (normalCancel && type is ("inspect" or "start" or "cancel"))
+            {
+                var id = document.RootElement.GetProperty("id").GetString();
+                if (type == "inspect")
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete", result = new { includesRealtimeSession = true },
+                    }));
+                else if (type == "start") normalCancelReceiveId = id;
+                else
+                {
+                    if (normalCancelReceiveId is null) return 4;
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id, @event = "complete",
+                        result = args[4] == "normal-cancel-ack-first"
+                            ? (object)new { accepted = true, state = "Cancelling" }
+                            : new { state = "Cancelling" },
+                    }));
+                    if (!release.WaitOne(TimeSpan.FromSeconds(15))) return 3;
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id = normalCancelReceiveId, @event = "error",
+                        error = new { code = "guest_cancelled", userMessage = "Public terminal body must not reach the UI" },
+                    }));
+                }
                 continue;
             }
             if (invalidTrustMode && type == "inspect")
@@ -257,29 +287,120 @@ internal static class ShutdownTests
     public static void PauseAcknowledgement(Action pump)
     {
         foreach (var initiallyPaused in new[] { false, true })
+        foreach (var phaseFirst in new[] { false, true })
         {
             using var fixture = new Fixture(pump);
-            SetField(fixture.Window, "_receiving", true);
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
             SetField(fixture.Window, "_paused", initiallyPaused);
-            Invoke(fixture.Window, "Pause_Click", fixture.Window, new RoutedEventArgs());
-            fixture.WaitForShutdown(); // The synthetic child holds the control ACK.
-            using var message = JsonDocument.Parse("{}");
-            var applied = (Task)Invoke(fixture.Window, "HandleBridgeEventAsync",
-                new BridgeEventArgs("public-fixture", initiallyPaused ? "resumed" : "paused",
-                    message.RootElement.Clone()))!;
-            applied.GetAwaiter().GetResult();
-            Require((bool)GetField(fixture.Window, "_paused")! == !initiallyPaused,
-                "The real runtime event must apply before the held acknowledgement.");
+            var button = (Button)fixture.Window.FindName("PauseButton");
+            button.Content = initiallyPaused ? "Resume" : "Pause";
+            var cancel = (Button)fixture.Window.FindName("CancelButton");
             var status = (TextBlock)fixture.Window.FindName("StatusText");
-            const string waitingForAck = "Waiting for synthetic control acknowledgement.";
-            status.Text = waitingForAck;
+            var control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            fixture.WaitForShutdown(); // The real BridgeClient has sent a request, but the child holds its ACK.
+            using var message = JsonDocument.Parse("{}");
+            var phase = new BridgeEventArgs("public-fixture", initiallyPaused ? "resumed" : "paused",
+                message.RootElement.Clone());
+
+            if (phaseFirst)
+            {
+                Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge, phase);
+                WaitUntil(() => (bool)GetField(fixture.Window, "_paused")! == !initiallyPaused, pump,
+                    "The runtime phase must apply before the held acknowledgement.");
+                Require(!button.IsEnabled && cancel.IsEnabled, "An in-flight ACK must suppress a duplicate, not Cancel.");
+            }
+
+            var beforeAck = status.Text;
             fixture.Release();
-            WaitUntil(() => status.Text != waitingForAck, pump, "Control ACK did not reach the UI continuation.");
-            Require(PendingCount(fixture.Bridge) == 0, "Completed control left a pending request behind.");
-            Require((bool)GetField(fixture.Window, "_paused")! == !initiallyPaused,
-                "A late ACK must not toggle the already-confirmed pause/resume event back.");
-            Require(((Button)fixture.Window.FindName("PauseButton")).Content.ToString() ==
-                (initiallyPaused ? "Pause" : "Resume"), "The next action must match the confirmed state.");
+            WaitUntil(() => control.IsCompleted, pump, "Control ACK did not reach the UI continuation.");
+            control.GetAwaiter().GetResult();
+            Require(PendingCount(fixture.Bridge) == 0, "Completed control left a pending bridge request behind.");
+            Require(status.Text == beforeAck, "An ACK alone must not confirm or replace a runtime phase.");
+
+            if (!phaseFirst)
+            {
+                Require((bool)GetField(fixture.Window, "_paused")! == initiallyPaused &&
+                    button.Content.ToString() == (initiallyPaused ? "Resume" : "Pause"),
+                    "ACK-first must not change confirmed pause state or show the next action yet.");
+                Require(status.Text.StartsWith(initiallyPaused ? "Resuming" : "Pausing", StringComparison.Ordinal),
+                    "ACK-first must preserve visible transitional feedback.");
+                Require(!button.IsEnabled && cancel.IsEnabled,
+                    "Waiting for the runtime phase must suppress a duplicate, not Cancel.");
+                var duplicate = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+                Require(duplicate.IsCompletedSuccessfully && PendingCount(fixture.Bridge) == 0,
+                    "A duplicate command must not reach the bridge after ACK but before phase.");
+                using var state = JsonDocument.Parse("""{"state":"downloading","message":"Stale download progress."}""");
+                Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge,
+                    new BridgeEventArgs("public-fixture", "state", state.RootElement.Clone()));
+                pump();
+                Require(status.Text == beforeAck, "Queued progress must not hide pending control feedback.");
+                Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge, phase);
+                WaitUntil(() => (bool)GetField(fixture.Window, "_paused")! == !initiallyPaused, pump,
+                    "Runtime phase did not confirm the accepted control request.");
+            }
+
+            Require((bool)GetField(fixture.Window, "_paused")! == !initiallyPaused && button.IsEnabled,
+                "Only the confirmed runtime event and retired ACK allow the next control.");
+            Require(button.Content.ToString() == (initiallyPaused ? "Pause" : "Resume"),
+                "The next action must match the confirmed state.");
+        }
+
+        using (var fixture = new Fixture(pump))
+        {
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
+            var control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            fixture.WaitForShutdown();
+            fixture.Release();
+            WaitUntil(() => control.IsCompleted, pump, "ACK did not settle before terminal receive.");
+            control.GetAwaiter().GetResult();
+            using var message = JsonDocument.Parse("{}");
+            Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge,
+                new BridgeEventArgs("public-fixture", "paused", message.RootElement.Clone()));
+            Invoke(fixture.Window, "SetReceiving", false);
+            var status = (TextBlock)fixture.Window.FindName("StatusText");
+            status.Text = "Terminal receive outcome.";
+            pump();
+            Require(status.Text == "Terminal receive outcome." && GetField(fixture.Window, "_paused") is false &&
+                !((Button)fixture.Window.FindName("PauseButton")).IsEnabled,
+                "A phase queued for a retired receive must not replace its terminal outcome.");
+        }
+
+        using (var fixture = new Fixture(pump))
+        {
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
+            var pause = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            fixture.WaitForShutdown();
+            fixture.Release();
+            WaitUntil(() => pause.IsCompleted, pump, "Pause ACK did not settle before cancellation.");
+            pause.GetAwaiter().GetResult();
+            var cancel = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
+            using var message = JsonDocument.Parse("{}");
+            Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge,
+                new BridgeEventArgs("public-fixture", "paused", message.RootElement.Clone()));
+            WaitUntil(() => cancel.IsCompleted, pump, "Cancellation must reach the child while a phase is pending.");
+            cancel.GetAwaiter().GetResult();
+            Require(GetField(fixture.Window, "_paused") is false &&
+                ((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("Cancellation acknowledged",
+                    StringComparison.Ordinal),
+                "Cancellation after the pause ACK must suppress the pending pause phase.");
+        }
+
+        using (var fixture = new Fixture(pump, rejectControl: true))
+        {
+            SetField(fixture.Window, "_runtimeReady", true);
+            Invoke(fixture.Window, "SetReceiving", true);
+            var control = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            fixture.WaitForShutdown();
+            fixture.Release();
+            WaitUntil(() => control.IsCompleted, pump, "Pause rejection did not settle.");
+            control.GetAwaiter().GetResult();
+            Require(((Button)fixture.Window.FindName("PauseButton")).IsEnabled &&
+                GetField(fixture.Window, "_paused") is false &&
+                ((Border)fixture.Window.FindName("FailureBorder")).Visibility == Visibility.Visible,
+                "An explicit rejection must show a failure and allow retry without confirming pause.");
         }
     }
 
@@ -616,18 +737,47 @@ internal static class ShutdownTests
                 proposedRevision = 2,
                 currentManifestHash = new string('a', 64),
                 proposedManifestHash = new string('b', 64),
-                addedCount = 1,
-                modifiedCount = 0,
-                removedCount = 0,
-                changes = new[] { new { kind = "added", path = "Assets/PreviewOnly.asset" } },
+                // Path rows emitted by the signed Peer preview-cap fixture
+                // in guest-refresh.test.mjs. Correlation IDs/hashes are synthetic.
+                addedCount = 17,
+                modifiedCount = 1,
+                removedCount = 1,
+                changes = new[]
+                {
+                    new { kind = "added", path = "Assets/Added.txt" },
+                    new { kind = "added", path = "Assets/Added.txt.meta" },
+                    new { kind = "added", path = "Assets/NewAsset-0.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-1.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-10.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-11.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-12.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-13.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-14.txt" },
+                    new { kind = "added", path = "Assets/NewAsset-2.txt" },
+                    new { kind = "modified", path = "Assets/Guest.txt" },
+                    new { kind = "removed", path = "Assets/Removed.txt" },
+                },
             }));
         var bridgeEvent = ReviewEvent(ProjectReviewChallenge);
         var prompts = 0;
         SetField(fixture.Window, "_confirmProjectUpdateForTests", (Func<ProjectUpdateReviewPresentation, bool>)(review =>
         {
             prompts++;
-            Require(review.ProposedRevision == 2 && review.Changes.Single().Path == "Assets/PreviewOnly.asset",
-                "The dialog must receive the signed proposed revision and file preview.");
+            var dialog = new ProjectUpdateReviewDialog(review);
+            try
+            {
+                var counts = (TextBlock)dialog.FindName("ChangeCountText");
+                var preview = (TextBlock)dialog.FindName("PreviewCountText");
+                var rows = ((ItemsControl)dialog.FindName("ChangeRows")).ItemsSource.Cast<ProjectUpdateDisplayChange>().ToArray();
+                Require(review.ProposedRevision == 2 && counts.Text == "17 added · 1 modified · 1 removed" &&
+                        preview.Visibility == Visibility.Visible && preview.Text == "Showing 12 of 19 changed paths.",
+                    "The proposed revision and totals must stay accurate when the preview is capped.");
+                Require(rows.Length == 12 && rows.Count(change => change.Label == "Added") == 10 &&
+                        rows.Count(change => change == new ProjectUpdateDisplayChange("Modified", "Assets/Guest.txt")) == 1 &&
+                        rows.Count(change => change == new ProjectUpdateDisplayChange("Removed", "Assets/Removed.txt")) == 1,
+                    "The dialog must retain examples of modified and removed files among many additions.");
+            }
+            finally { dialog.Close(); }
             return false;
         }));
         Invoke(fixture.Window, "SetReceiving", true);
@@ -642,7 +792,9 @@ internal static class ShutdownTests
         ((Task)Invoke(fixture.Window, "HandleBridgeEventAsync", bridgeEvent)!).GetAwaiter().GetResult();
         var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
         Require(prompts == 1 && diagnostics.Text.Contains("project_update_declined", StringComparison.Ordinal) &&
-                !diagnostics.Text.Contains("PreviewOnly.asset", StringComparison.Ordinal),
+                !diagnostics.Text.Contains("Assets/Added.txt", StringComparison.Ordinal) &&
+                !diagnostics.Text.Contains("Assets/Guest.txt", StringComparison.Ordinal) &&
+                !diagnostics.Text.Contains("Assets/Removed.txt", StringComparison.Ordinal),
             "The review remains closed after the ACK and the file preview stays out of diagnostics.");
 
         var empty = JsonSerializer.SerializeToElement(new { });
@@ -922,8 +1074,57 @@ internal static class ShutdownTests
         Require(GetField(fixture.Window, "_paused") is false, "Late pause ACK must not restore pause during cancellation.");
         Require(!((Button)fixture.Window.FindName("PauseButton")).IsEnabled,
             "An acknowledged cancellation cannot offer Resume while receiving retires.");
-        Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("cancelled", StringComparison.Ordinal),
-            "Cancellation feedback was lost to the old pause.");
+        Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("Cancellation acknowledged", StringComparison.Ordinal),
+            "Pending cancellation feedback was lost to the old pause.");
+    }
+
+    public static void OrdinaryCancelWaitsForTerminalResult(Action pump, bool acknowledged = true)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-normal-cancel-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: acknowledged ? "normal-cancel-ack-first" : "normal-cancel-unconfirmed-first");
+            var window = fixture.Window;
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(window, "_userPaths", paths);
+            SetField(window, "_stateStore", new LauncherStateStore(paths));
+            SetField(window, "_runtimeReady", true);
+            ((TextBox)window.FindName("InviteTextBox")).Text = "public synthetic ordinary cancellation";
+            ((TextBox)window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            var receive = (Task)Invoke(window, "ReceiveAsync")!;
+            var status = (TextBlock)window.FindName("StatusText");
+            WaitUntil(() => status.Text == "Receiving the approved project…", pump, "Receive did not start.");
+            var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
+            WaitUntil(() => cancel.IsCompleted, pump, "Cancel acknowledgement did not arrive.");
+            cancel.GetAwaiter().GetResult();
+            Require(!receive.IsCompleted, "An acknowledgement cannot terminate the receive.");
+            if (acknowledged)
+                Require(status.Text == "Cancellation acknowledged. Waiting for receive to stop…",
+                    "An acknowledgement was shown as the terminal cancellation.");
+            else
+            {
+                var pending = (DiagnosticContext)GetField(window, "_diagnosticContext")!;
+                Require(pending.StableErrorCode == "receive_control_failed" &&
+                    !string.IsNullOrEmpty(pending.DetailedErrorMessage),
+                    "An unconfirmed acknowledgement should still be recorded while cancellation is pending.");
+            }
+            Require(!((Button)window.FindName("ReceiveButton")).IsEnabled, "The previous receive still owns this operation.");
+
+            fixture.Release();
+            WaitUntil(() => receive.IsCompleted, pump, "Terminal cancellation did not settle.");
+            receive.GetAwaiter().GetResult();
+            Require(status.Text == "Receive cancelled. Verified progress is preserved for next time.",
+                "Confirmed cancellation was misreported as a generic receive failure.");
+            Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Collapsed,
+                "Expected cancellation should not show a failure panel.");
+            Require(((Button)window.FindName("ReceiveButton")).IsEnabled && PendingCount(fixture.Bridge) == 0,
+                "Terminal cancellation must release ownership and permit another receive.");
+            var terminal = (DiagnosticContext)GetField(window, "_diagnosticContext")!;
+            Require(terminal.TransferState == "cancelled" && terminal.StableErrorCode == "none" &&
+                string.IsNullOrEmpty(terminal.DetailedErrorMessage),
+                "A confirmed cancellation must not carry a stale acknowledgement failure into support diagnostics.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
     public static void QueuedReceiveProgress(Action pump)

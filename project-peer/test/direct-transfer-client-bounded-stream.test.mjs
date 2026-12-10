@@ -150,3 +150,118 @@ test("live loopback peer stops streaming promptly after response limit is exceed
     });
   }
 });
+test("a successful response with the wrong content type is discarded before reading its body", async () => {
+  for (const { request, wrongType } of [
+    { request: (client) => client.descriptor(), wrongType: "text/html" },
+    { request: (client) => client.chunk("b".repeat(64), 1), wrongType: "application/json" },
+  ]) {
+    let reads = 0;
+    let cancellations = 0;
+    let requestSignal;
+    const stream = new ReadableStream({
+      pull(controller) {
+        reads += 1;
+        controller.enqueue(Buffer.from("x"));
+        controller.close();
+      },
+      cancel() {
+        cancellations += 1;
+      },
+    }, { highWaterMark: 0 });
+    const client = new DirectTransferClient({
+      ...configuration,
+      fetchImplementation: async (_url, { signal }) => {
+        requestSignal = signal;
+        return new Response(stream, { headers: { "content-type": wrongType } });
+      },
+    });
+    await assert.rejects(request(client), { code: "peer_content_type" });
+    assert.equal(reads, 0);
+    assert.equal(cancellations, 1);
+    assert.equal(stream.locked, false);
+    assert.equal(requestSignal.aborted, true);
+  }
+});
+
+test("a local HTML fallback retains the content-type error regardless of its size", async () => {
+  const server = createServer((_request, response) => {
+    const html = "<html><body>TeamForge route not installed</body></html>";
+    response.writeHead(200, { "content-type": "text/html", "content-length": Buffer.byteLength(html) });
+    response.end(html);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const client = new DirectTransferClient({
+      ...configuration,
+      timeoutMilliseconds: 1_000,
+      endpoint: `http://127.0.0.1:${server.address().port}/transfer`,
+    });
+    await assert.rejects(client.descriptor(), {
+      code: "peer_content_type",
+      message: "Peer metadata response is not JSON.",
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
+test("signed chunk size bounds declared response length before reading", async () => {
+  let cancellations = 0;
+  let requestSignal;
+  const stream = unresponsiveCancellationStream({ byteCount: 1, onCancel: () => { cancellations += 1; } });
+  const client = new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async (_url, { signal }) => {
+      requestSignal = signal;
+      return new Response(stream, {
+        headers: { "content-type": "application/octet-stream", "content-length": "5" },
+      });
+    },
+  });
+  await assert.rejects(within(client.chunk("a".repeat(64), 4)), { code: "peer_response_too_large" });
+  assert.equal(cancellations, 1);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(stream.locked, false);
+});
+
+test("signed chunk size bounds streamed bytes even without Content-Length", async () => {
+  let cancellations = 0;
+  let requestSignal;
+  const stream = unresponsiveCancellationStream({ byteCount: 5, onCancel: () => { cancellations += 1; } });
+  const client = new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async (_url, { signal }) => {
+      requestSignal = signal;
+      return new Response(stream, { headers: { "content-type": "application/octet-stream" } });
+    },
+  });
+  await assert.rejects(within(client.chunk("a".repeat(64), 4)), { code: "peer_response_too_large" });
+  assert.equal(cancellations, 1);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(stream.locked, false);
+});
+
+test("small chunk bounds preserve exact content verification and HTTP error diagnostics", async () => {
+  const { createHash } = await import("node:crypto");
+  const payload = Buffer.from("abcd");
+  const hash = createHash("sha256").update(payload).digest("hex");
+  const makeClient = (body, status = 200) => new DirectTransferClient({
+    ...configuration,
+    fetchImplementation: async () => new Response(body, {
+      status,
+      headers: { "content-type": status === 200 ? "application/octet-stream" : "application/json" },
+    }),
+  });
+  assert.deepEqual(await makeClient(payload).chunk(hash, 4), payload);
+  await assert.rejects(makeClient(Buffer.from("abc")).chunk(hash, 4), { code: "peer_chunk_invalid" });
+  await assert.rejects(makeClient(Buffer.from("abce")).chunk(hash, 4), { code: "peer_chunk_invalid" });
+  await assert.rejects(makeClient(JSON.stringify({ error: "seed_busy" }), 503).chunk(hash, 4),
+    (error) => error?.code === "peer_http_error" && error?.details?.retryable === true &&
+      error?.details?.serverErrorCode === "seed_busy");
+});

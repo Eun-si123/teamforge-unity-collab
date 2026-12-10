@@ -18,6 +18,7 @@ internal static class DiagnosticsSaveTests
     {
         var dialog = DiagnosticsBundleSaveDialog.Create(new DateTime(2026, 12, 7, 8, 25, 0));
         Require(!dialog.OverwritePrompt, "The Save dialog must not prompt for an overwrite.");
+        Require(!dialog.AddToRecent, "The Save dialog must not add a support bundle to Windows Recent.");
         Require(!dialog.CreatePrompt, "The Save dialog must not prompt to create a missing file.");
         Require(!dialog.CheckFileExists, "A new bundle name must be accepted without an existing file.");
         Require(dialog.AddExtension, "A typed name must receive the bundle extension.");

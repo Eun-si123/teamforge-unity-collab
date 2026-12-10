@@ -12,11 +12,12 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { loadLaunchSettings } from "./launch-settings.mjs";
-import { classifyUnityProjectVersion } from "./unity-version-policy.mjs";
+import { classifyUnityProjectVersion, parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 import {
   ORCHESTRATOR_API_VERSION,
   normalizeOrchestratorFailure,
 } from "./orchestrator-contract.mjs";
+import { packageMetadataBomMessage, validateUnityPackageMetadataShape } from "./path-policy.mjs";
 
 export const PREFLIGHT_MINIMUM_NODE_MAJOR = 22;
 export const PREFLIGHT_SUPPORTED_NODE_MAJORS = Object.freeze([22, 24]);
@@ -31,6 +32,8 @@ export const PREFLIGHT_CHECK_STATUS = Object.freeze({
 });
 
 const NPM_VERSION_PROBE_TIMEOUT_MS = 5_000;
+// Optional quick inspection budget, not a Project publication size limit.
+const PREFLIGHT_PACKAGE_SHAPE_BYTES = 256 * 1024;
 const DEPENDENCY_TARGETS = Object.freeze(["server", "project-peer"]);
 const REPAIR_ARGUMENTS = Object.freeze([
   "ci",
@@ -190,12 +193,15 @@ async function inspectWorkspaceLock(workspaceRoot) {
 }
 
 function nodeRuntimeCheck(nodeVersion = process.versions.node, nodePath = process.execPath) {
-  const parsed = String(nodeVersion).match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u);
-  const version = parsed ? parsed.slice(1, 4).map((item) => Number.parseInt(item, 10)) : [];
+  const label = String(nodeVersion);
+  // Match the workspace's stable release range. Build metadata does not
+  // change SemVer precedence, but a prerelease is not a supported Node LTS.
+  const parsed = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(label);
+  const version = parsed?.[0] === label ? parsed.slice(1, 4).map(Number) : [];
   const major = version[0];
   const minimum = PREFLIGHT_MINIMUM_NODE_VERSIONS[major];
-  let meetsFloor = Boolean(minimum);
-  for (let index = 0; minimum && index < minimum.length; index += 1) {
+  let meetsFloor = Boolean(minimum) && version.every(Number.isSafeInteger);
+  for (let index = 0; meetsFloor && index < minimum.length; index += 1) {
     if (version[index] === minimum[index]) continue;
     meetsFloor = version[index] > minimum[index];
     break;
@@ -204,7 +210,7 @@ function nodeRuntimeCheck(nodeVersion = process.versions.node, nodePath = proces
     return failureCheck(
       "runtime.node",
       "unsupported_node_version",
-      "TeamForge requires a security-patched Node.js LTS " +
+      "TeamForge requires a stable, security-patched Node.js LTS " +
         "(>=22.23.2 <23 or >=24.18.1 <25).",
       { version: nodeVersion, executable: path.resolve(nodePath) },
     );
@@ -381,7 +387,7 @@ async function inspectUnityProject(projectRoot) {
       { projectRoot: root, path: versionPath },
     );
   }
-  const version = source.match(/^m_EditorVersion:\s*([^\s]+)$/mu)?.[1];
+  const version = parseUnityProjectVersionMarker(source);
   const compatibility = classifyUnityProjectVersion(version);
   if (!compatibility) {
     return failureCheck(
@@ -402,6 +408,27 @@ async function inspectUnityProject(projectRoot) {
   });
 }
 
+async function inspectUnityPackageMetadata(projectRoot) {
+  try {
+    const verified = await validateUnityPackageMetadataShape(projectRoot, PREFLIGHT_PACKAGE_SHAPE_BYTES);
+    return verified
+      ? check("project.packages", PREFLIGHT_CHECK_STATUS.pass,
+        "Required Unity package metadata files contain valid JSON objects.")
+      : check("project.packages", PREFLIGHT_CHECK_STATUS.notRequested,
+        "Required Unity package metadata files are present; shape inspection of larger files is deferred to Host publication.",
+        { state: "shape_deferred" });
+  } catch (error) {
+    const code = error.code;
+    const missing = code === "required_packages_manifest_missing" || code === "required_packages_lock_missing";
+    const invalid = code === "invalid_packages_manifest" ? "Packages/manifest.json"
+      : code === "invalid_packages_lock" ? "Packages/packages-lock.json" : null;
+    return failureCheck("project.packages", missing || invalid ? code : "project_package_metadata_unavailable",
+      missing ? error.message : invalid && error.details?.reason === "utf8_bom" ? packageMetadataBomMessage(invalid)
+        : invalid ? invalid + " must be a readable JSON object."
+        : "Required Unity package metadata could not be inspected.");
+  }
+}
+
 async function nearestExistingDirectory(candidate) {
   let current = path.resolve(candidate);
   while (true) {
@@ -418,6 +445,9 @@ async function nearestExistingDirectory(candidate) {
 }
 
 async function inspectManagedRoot(managedRoot) {
+  // A POSIX directory needs search permission as well as write permission
+  // to create an entry. Windows access() does not check an execute bit.
+  const directoryAccess = fsConstants.W_OK | (process.platform === "win32" ? 0 : fsConstants.X_OK);
   if (!managedRoot) {
     return check("managed_root", PREFLIGHT_CHECK_STATUS.notRequested, "No managed root was requested.");
   }
@@ -432,7 +462,7 @@ async function inspectManagedRoot(managedRoot) {
         { path: root },
       );
     }
-    await access(root, fsConstants.W_OK);
+    await access(root, directoryAccess);
     return check("managed_root", PREFLIGHT_CHECK_STATUS.pass, "Managed root is writable by the current process.", {
       path: root,
       state: "existing_writable",
@@ -457,7 +487,7 @@ async function inspectManagedRoot(managedRoot) {
     );
   }
   try {
-    await access(ancestor, fsConstants.W_OK);
+    await access(ancestor, directoryAccess);
     return check(
       "managed_root",
       PREFLIGHT_CHECK_STATUS.pass,
@@ -526,7 +556,11 @@ async function inspectPaths({ launchSettingsPath, projectRoot, managedRoot }) {
 
   const resolvedProjectRoot = launch?.sourceProjectRoot || (projectRoot ? path.resolve(projectRoot) : "");
   const resolvedManagedRoot = launch?.managedRoot || (managedRoot ? path.resolve(managedRoot) : "");
-  checks.push(await inspectUnityProject(resolvedProjectRoot));
+  const projectVersion = await inspectUnityProject(resolvedProjectRoot);
+  checks.push(projectVersion);
+  if (projectVersion.status === PREFLIGHT_CHECK_STATUS.pass) {
+    checks.push(await inspectUnityPackageMetadata(resolvedProjectRoot));
+  }
   checks.push(await inspectManagedRoot(resolvedManagedRoot));
   return {
     checks,

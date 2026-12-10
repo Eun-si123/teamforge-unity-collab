@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
+import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { createServer } from "node:http";
 import test from "node:test";
 import {
   access,
@@ -14,16 +17,19 @@ import {
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createTeamForgeServer } from "../../server/src/teamforge-server.mjs";
 import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { CoordinatorClient, descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
 import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
+import { sha256 } from "../src/hash.mjs";
 import { readGuestTrustPin } from "../src/guest-trust.mjs";
 import { createInvite } from "../src/invite.mjs";
 import { generateIdentity, saveIdentity } from "../src/identity.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
+import { unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 function sessionCode({ projectId, projectUuid, sessionId, serverAddress, realtimePath }) {
@@ -110,7 +116,7 @@ function signedSessionInvite(publication, sessionId, serverAddress, realtimePath
   return { projectInvite, bootstrapInvite };
 }
 
-async function sessionFixture(publication, sessionId, { failChunks = false, onChunkRead, onConnect } = {}) {
+async function sessionFixture(publication, sessionId, { failChunks = false, onChunkRead, onConnect, maxJsonBytes } = {}) {
   const { projectInvite, bootstrapInvite } = signedSessionInvite(publication, sessionId, "http://127.0.0.1:5080", "ws");
   const transferToken = createTransferToken();
   const store = failChunks || onChunkRead
@@ -129,7 +135,7 @@ async function sessionFixture(publication, sessionId, { failChunks = false, onCh
     manifest: publication.manifest,
     descriptor: publication.descriptor,
     store,
-    transferToken,
+    transferToken, maxJsonBytes,
   });
   const bound = await seed.start();
   const snapshot = {
@@ -197,7 +203,58 @@ async function receive({ session, managedRoot, stateRoot, approved = true, revie
   return { result, events };
 }
 
-async function updateFixture(t, { publisher = null, onConnect } = {}) {
+async function previewHostChanges(root, host, approved) {
+  const sourceDescriptorPath = path.join(host.sourceRoot, "ProjectSettings", "TeamForgeProject.json");
+  const approvedPath = host.engine.publishedPointerPath(host.projectUuid);
+  const { descriptor } = approved;
+  const sourceBytes = JSON.stringify(unityProjectDescriptorFromBaseline(descriptor));
+  const approvedBytes = JSON.stringify({
+    schemaVersion: 1,
+    projectUuid: host.projectUuid,
+    baselineRevision: descriptor.baselineRevision,
+    manifestHash: descriptor.manifestHash,
+    descriptorHash: descriptor.descriptorHash,
+    ownerKeyId: descriptor.ownerKeyId,
+    approvedAtUnixMs: 1000,
+  });
+  await writeFile(sourceDescriptorPath, sourceBytes);
+  await writeFile(approvedPath, approvedBytes);
+  const launchPath = path.join(root, "host-preview-launch.json");
+  const portableRelativeToRoot = filename => path.relative(root, filename).split(path.sep).join("/");
+  const launchBytes = JSON.stringify({
+    schemaVersion: 1,
+    serverAddress: "http://127.0.0.1:1",
+    realtimePath: "ws",
+    projectId: host.projectId,
+    projectUuid: host.projectUuid,
+    sessionId: "host-preview",
+    sourceProjectRelativePath: portableRelativeToRoot(host.sourceRoot),
+    projectDescriptorRelativePath: portableRelativeToRoot(sourceDescriptorPath),
+    managedProjectsRelativePath: portableRelativeToRoot(host.engine.managedRoot),
+    realtimeProtocolVersion: 1,
+    transferProtocolVersion: 1,
+    manifestSchemaVersion: 1,
+    authenticationTokenEnvironmentVariable: "TF_TEST_HOST_CODE",
+    ownerKeyEnvironmentVariable: "TF_TEST_HOST_KEY",
+    allowCurrentProjectAsSeedSource: true,
+  });
+  await writeFile(launchPath, launchBytes);
+
+  const cli = fileURLToPath(new URL("../src/host-checkpoint-preview-cli.mjs", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    cli, "--launch-settings", launchPath, "--launch-digest", sha256(launchBytes),
+    "--project-uuid", host.projectUuid, "--baseline-revision", String(descriptor.baselineRevision),
+    "--manifest-hash", descriptor.manifestHash, "--descriptor-hash", descriptor.descriptorHash,
+  ], { timeout: 10_000, maxBuffer: 131_072 });
+  const preview = JSON.parse(stdout);
+  assert.equal(preview.state, "preview_ready", stdout);
+  assert.equal(preview.review.previewTruncated, false);
+  assert.equal(await readFile(approvedPath, "utf8"), approvedBytes);
+  assert.equal(await readFile(sourceDescriptorPath, "utf8"), sourceBytes);
+  return preview;
+}
+
+async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false } = {}) {
   const root = await temporaryRoot();
   const seeds = [];
   t.after(async () => {
@@ -220,6 +277,14 @@ async function updateFixture(t, { publisher = null, onConnect } = {}) {
   await rm(path.join(assets, "Removed.txt"));
   await writeFile(path.join(assets, "Added.txt"), "new approved Asset\n");
   await writeFile(path.join(assets, "Added.txt.meta"), "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
+  for (let index = 0; index < additionalFiles; index += 1) {
+    await writeFile(path.join(assets, `NewAsset-${index}.txt`), "new imported asset\n");
+  }
+  let hostPreview;
+  if (includeHostPreview) {
+    await writeFile(path.join(assets, "Guest.txt"), "revision 2\n");
+    hostPreview = await previewHostChanges(root, host, revision1);
+  }
   const revision2 = await publish(host, 2, "revision 2\n", publisher);
   const chunkReads = new Set();
   const secondSession = await sessionFixture(revision2, "session-two", {
@@ -232,7 +297,7 @@ async function updateFixture(t, { publisher = null, onConnect } = {}) {
   const currentBefore = await readFile(currentPath);
   const publishedBefore = await readFile(publishedPath);
   return {
-    seeds, host, revision1, revision2, first, secondSession, chunkReads, managedRoot, stateRoot,
+    seeds, host, revision1, revision2, first, secondSession, chunkReads, managedRoot, stateRoot, hostPreview,
     metadataRoot, currentPath, publishedPath, currentBefore, publishedBefore,
   };
 }
@@ -489,14 +554,45 @@ test("rev2 signed refresh activates a new immutable Active and preserves rev1", 
   }
 });
 
-test("reviewed refresh shows signed changes, reuses verified chunks and keeps local edits in the old Active", { timeout: 10_000 }, async (t) => {
-  const fixture = await updateFixture(t);
+test("Guest update preview includes modified and removed paths even after many additions", { timeout: 10_000 }, async (t) => {
+  const fixture = await updateFixture(t, { additionalFiles: 15 });
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  try {
+    assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [17, 1, 1]);
+    assert.equal(review.changes.length, 12);
+    assert.deepEqual(review.changes.filter(({ kind }) => kind !== "added"), [
+      { kind: "modified", path: "Assets/Guest.txt" },
+      { kind: "removed", path: "Assets/Removed.txt" },
+    ]);
+    await assertNoUpdateWrites(fixture);
+  } finally {
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+    await assert.rejects(completion, { code: "project_update_declined" });
+  }
+});
+
+test("Host checkpoint and signed Guest review agree; refresh reuses chunks and keeps local edits", { timeout: 15_000 }, async (t) => {
+  const fixture = await updateFixture(t, { includeHostPreview: true });
   const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
   assert.equal(review.currentRevision, 1);
   assert.equal(review.proposedRevision, 2);
   assert.equal(review.currentManifestHash, fixture.revision1.manifest.manifestHash);
   assert.equal(review.proposedManifestHash, fixture.revision2.manifest.manifestHash);
   assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [2, 1, 1]);
+  const { baseline: hostBaseline, review: hostReview } = fixture.hostPreview;
+  assert.equal(hostBaseline.revision, review.currentRevision);
+  assert.equal(hostBaseline.manifestHash, review.currentManifestHash);
+  assert.deepEqual(
+    [hostReview.added, hostReview.changed, hostReview.deleted],
+    [review.addedCount, review.modifiedCount, review.removedCount],
+  );
+  assert.deepEqual(
+    [...hostReview.addedPreview.map(path => ({ kind: "added", path })),
+      ...hostReview.changedPreview.map(path => ({ kind: "modified", path })),
+      ...hostReview.deletedPreview.map(path => ({ kind: "removed", path }))],
+    review.changes,
+  );
+
   assert.deepEqual(review.changes, [
     { kind: "added", path: "Assets/Added.txt" },
     { kind: "added", path: "Assets/Added.txt.meta" },
@@ -597,6 +693,10 @@ test("cancelling during revision review invalidates the challenge before any Pro
     code: "invalid_project_update_decision",
   });
   await assert.rejects(completion, { code: "guest_cancelled" });
+  const diagnostic = orchestrator.diagnostics();
+  assert.equal(diagnostic.transferState, "Cancelled");
+  assert.equal(diagnostic.activeRevision, 1);
+  assert.equal(diagnostic.previousVerifiedActiveAvailable, true);
   await assertNoUpdateWrites(fixture);
 });
 
@@ -1157,10 +1257,12 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
   send({ id: "cancel", type: "cancel" });
   const cancelled = await terminal("cancel");
   assert.equal(cancelled.event, "complete");
-  assert.equal(cancelled.result.accepted, true);
+  assert.deepEqual(cancelled.result, { accepted: true, state: "Cancelling" });
   const stopped = await terminal("start-cancel");
   assert.equal(stopped.event, "error");
   assert.equal(stopped.error.code, "guest_cancelled");
+  assert.equal(stopped.error.diagnostics.transferState, "Cancelled");
+  assert.equal(stopped.error.diagnostics.previousVerifiedActiveAvailable, false);
   await access(metadataRoot);
   await assert.rejects(access(pointer), { code: "ENOENT" });
   const cached = await readdir(chunkRoot, { recursive: true }).catch((error) => {
@@ -1189,3 +1291,122 @@ test("cancelling the Guest bridge before its first chunk allows an explicit rece
     assert.equal(frames.filter((frame) => frame.id === id && (frame.event === "complete" || frame.event === "error")).length, 1);
   }
 });
+
+for (const [scenario, name] of Object.entries({
+  unchanged: "actual Guest metadata rejection preserves prior verified Active",
+  healthy: "actual Guest can use a healthy exact-baseline Seed advertised during metadata failure",
+  limited: "actual Guest recognizes metadata limits in both registry rounds",
+  mixed: "actual Guest keeps generic recovery when only the final registry round is metadata-limited",
+})) {
+  test(name, { timeout: 15_000 }, async t => {
+    const fixture = await updateFixture(t);
+    const { first, host, revision2, seeds } = fixture;
+    const asset = path.join(first.result.activePath, "Assets", "Guest.txt");
+    const before = await readFile(asset);
+    const maxJsonBytes = Math.max(1_024, Buffer.byteLength(JSON.stringify(revision2.descriptor)));
+    assert.ok(Buffer.byteLength(JSON.stringify(revision2.manifest)) > maxJsonBytes);
+    const sessionId = "metadata-stage";
+    const limited = await sessionFixture(revision2, sessionId, { maxJsonBytes });
+    seeds.push(limited.seed);
+    const other = await sessionFixture(revision2, sessionId, { maxJsonBytes });
+    seeds.push(other.seed);
+    limited.snapshot.peers.push({ ...other.snapshot.peers[0], connectionId: "second-known-seed", seedRank: 1 });
+    limited.snapshot.peers.push({ ...fixture.secondSession.snapshot.peers[0],
+      connectionId: "stale-view", baselineRevision: 1, seedRank: 2 });
+    const replacement = scenario === "unchanged" ? null
+      : await sessionFixture(revision2, sessionId, scenario === "healthy" ? {} : { maxJsonBytes });
+    if (replacement) seeds.push(replacement.seed);
+    let transientRequests = 0;
+    if (scenario === "mixed") {
+      const transient = createServer((_request, response) => {
+        transientRequests += 1;
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "temporarily_unavailable" }));
+      });
+      transient.listen(0, "127.0.0.1");
+      await once(transient, "listening");
+      t.after(() => new Promise(resolve => transient.close(resolve)));
+      const index = limited.snapshot.peers.findIndex(peer => peer.connectionId === "second-known-seed");
+      limited.snapshot.peers[index] = { ...limited.snapshot.peers[index],
+        endpoint: `http://127.0.0.1:${transient.address().port}` };
+    }
+
+    const { endpoint, transferToken } = limited.snapshot.peers[0];
+    const probe = new DirectTransferClient({ endpoint, transferToken, sessionId, projectUuid: host.projectUuid,
+      manifestHash: revision2.manifest.manifestHash });
+    assert.equal((await probe.descriptor()).baselineRevision, 2);
+    await assert.rejects(probe.manifest(), {
+      code: "peer_http_error",
+      details: { status: 413, serverErrorCode: "metadata_too_large", retryable: false, retryAfterMilliseconds: 0 },
+    });
+
+    // Use the production live-registry contract in the scenarios that
+    // introduce a replacement Seed. The signed HTTP Seeds remain real.
+    const coordinator = replacement
+      ? Object.assign(new EventEmitter(), limited.coordinatorFactory())
+      : limited.coordinatorFactory();
+    const orchestrator = new TeamForgeGuestOrchestrator({
+      coordinatorFactory: () => coordinator,
+      syncOptions: { retryRounds: 0, seedRegistryWaitMilliseconds: 250 },
+    });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const send = frame => input.write(JSON.stringify(frame) + "\n");
+    let terminal;
+    const diagnostics = [];
+    const reader = createInterface({ input: output });
+    t.after(() => { reader.close(); input.destroy(); output.destroy(); });
+    reader.on("line", line => {
+      const frame = JSON.parse(line);
+      if (frame.event === "diagnostic") {
+        diagnostics.push(frame);
+        // The downloader now waits on the existing Coordinator connection.
+        // Advertise the replacement after that subscription is installed;
+        // don't pretend a changed plain snapshot is a live registry event.
+        if (replacement && frame.operation === "seed_registry_wait") {
+          if (scenario === "mixed") {
+            const index = limited.snapshot.peers.findIndex(peer => peer.connectionId === "second-known-seed");
+            limited.snapshot.peers.splice(index, 1);
+          }
+          const ready = { ...replacement.snapshot.peers[0], connectionId: "replacement-ready", seedRank: 3 };
+          limited.snapshot.peers.push(ready);
+          coordinator.emit("project_peer_joined", ready);
+        }
+      }
+      if (frame.event === "project_update_review") {
+        send({ id: "review", type: "review_project_update", challengeId: frame.challengeId, approved: true });
+      }
+      if (frame.event === "trust") send({ id: "trust", type: "trust", challengeId: frame.challengeId, approved: true });
+      if (frame.id === "refresh" && ["error", "complete"].includes(frame.event)) {
+        terminal = frame;
+        input.end();
+      }
+    });
+    const bridge = runGuestBridge({ input, output, orchestrator });
+    send({ id: "refresh", type: "start", invite: JSON.stringify(limited.bootstrapInvite),
+      managedRoot: fixture.managedRoot, stateRoot: fixture.stateRoot, reviewProjectUpdate: true });
+    await bridge;
+    assert.deepEqual(await readFile(asset), before);
+    assert.equal(diagnostics.filter(frame => frame.operation === "seed_registry_wait").length, replacement ? 1 : 0);
+    if (scenario === "healthy") {
+      assert.equal(terminal?.event, "complete");
+      assert.equal(terminal.result.baselineRevision, 2);
+      assert.equal(await readFile(path.join(terminal.result.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
+      return;
+    }
+    assert.equal(terminal?.event, "error");
+    if (scenario === "mixed") {
+      assert.equal(transientRequests, 1);
+      assert.equal(terminal.error.code, "direct_transfer_unavailable");
+      assert.match(terminal.error.recoveryAction, /retry|try again/iu);
+    } else {
+      assert.equal(terminal.error.code, "metadata_too_large");
+      assert.doesNotMatch(terminal.error.recoveryAction, /retry|try again|new invite/iu);
+    }
+    assert.equal(terminal.error.diagnostics.previousVerifiedActiveAvailable, true);
+    assert.equal(terminal.error.diagnostics.activeRevision, 1);
+    assert.equal(terminal.error.diagnostics.baselineRevision, 2);
+    assert.equal(diagnostics.filter(frame => frame.code === "peer_http_error" && frame.operation === "baseline_metadata").length, replacement ? (scenario === "mixed" ? 4 : 5) : 2);
+    await assertNoUpdateWrites(fixture);
+  });
+}

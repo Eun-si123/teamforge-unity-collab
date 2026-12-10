@@ -64,10 +64,13 @@ internal static class LauncherStartupTests
             using (var duplicate = new LauncherInstanceGate(scope))
             {
                 Require(!duplicate.TryAcquire(), "A duplicate process acquired the running App's mutex.");
-                duplicate.RequestActivation();
+                // Send with the exact helper linked from the Unity package.
+                Require(EunSung.TeamForge.TeamForgeGuestLauncherActivation.TrySetExistingLauncherEvent(
+                    @"Local\TeamForge.Launcher." + scope + ".Activate"),
+                    "The Unity helper did not signal the running Launcher.");
                 if (mode == "promote")
                     Require(signals.Restored.WaitOne(TimeSpan.FromSeconds(8)),
-                        "The actual App did not restore its minimized window after a duplicate signal.");
+                        "The actual App did not restore its minimized window after the Unity activation signal.");
                 signals.Proceed.Set();
                 Require(signals.Released.WaitOne(TimeSpan.FromSeconds(10)), "App exit did not reach owned-gate cleanup.");
                 Require(!process.HasExited, "The fixture must remain alive while normal mutex disposal is checked.");

@@ -17,6 +17,8 @@ internal static class DiagnosticsBundleSaveDialog
             Filter = DiagnosticsBundleSavePolicy.Filter,
             DefaultExt = DiagnosticsBundleSavePolicy.DefaultExtension,
             AddExtension = true,
+            // Do not put the support bundle in the Windows recent documents list.
+            AddToRecent = false,
             OverwritePrompt = false,
             CreatePrompt = false,
             CheckFileExists = false,

@@ -114,6 +114,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "publisher_not_trusted":
+                title = "Publisher approval declined";
+                message = "Retry to view the Publisher fingerprint again. Confirm it with the Host before approving. If this is not the invite you expected, ask for a new signed Collaboration Invite.";
+                actions.Add(RecoveryActionKind.Retry);
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
@@ -138,8 +145,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
                 break;
-            case "unity_editor_missing":
             case "unity_executable_unavailable":
+                title = "Unity Editor could not be checked";
+                message = $"Choose an accessible Unity.exe for Unity {state.UnityVersion} and try again.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
+            case "unity_editor_missing":
             case "unity_version_mismatch":
                 title = "Unity version is not installed or cannot be found";
                 message = $"Install Unity {state.UnityVersion}, or choose its exact Unity.exe.";
@@ -199,6 +211,11 @@ public static class RecoveryUx
             case "active_teamforge_package_incompatible":
                 title = "The received revision cannot open with TeamForge";
                 message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
+                AddExistingAction(actions, state);
+                break;
+            case "metadata_too_large":
+                title = "Project sharing metadata is too large";
+                message = "This limit applies to sharing metadata, not the total project size. Ask the Host to check the revision. If the file list is too large, review which files need to be shared before publishing a new revision.";
                 AddExistingAction(actions, state);
                 break;
             case "invalid_project_metadata":
@@ -363,8 +380,13 @@ public sealed class DiagnosticHistory
         return Bound(result, maximumCharacters);
     }
 
-    private static string Bound(string value, int maximumCharacters) =>
-        value.Length <= maximumCharacters ? value : value[..maximumCharacters] + "…";
+    private static string Bound(string value, int maximumCharacters)
+    {
+        if (value.Length <= maximumCharacters) return value;
+        var end = maximumCharacters;
+        if (end > 0 && char.IsSurrogatePair(value[end - 1], value[end])) end--;
+        return value[..end] + "…";
+    }
 
     private static void Field(StringBuilder builder, string label, string value, string?[] secrets)
     {

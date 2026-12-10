@@ -43,6 +43,7 @@ namespace EunSung.TeamForge
         private Button _generateHostAccessCodeButton;
         private bool _editingHostAccessCode;
         private Label _hostFlowStatus;
+        private HelpBox _ownershipLockNotice;
         private Button _leaveButton;
         private Button _fixButton;
         private Label _recoveryCodeValue;
@@ -236,6 +237,9 @@ namespace EunSung.TeamForge
                     "Copies the current system clipboard into the invite field. This does not connect yet.",
                     "현재 시스템 클립보드 내용을 초대 코드 입력칸에 넣습니다. 이 단계에서는 아직 연결하지 않습니다."),
             };
+            // The invite field is already locked while collaboration owns the connection;
+            // pasting into it must not stage an invite that the current session cannot use.
+            _configurationRefresh.Add(enabled => pasteInviteButton.SetEnabled(enabled));
             _joinButton = new Button(JoinInvite)
             {
                 text = T("Join Invite", "초대로 참가"),
@@ -276,15 +280,19 @@ namespace EunSung.TeamForge
                 value = settings.UserName,
                 isDelayed = true,
                 tooltip = T(
-                    "Display name shown to other collaborators in this session.",
-                    "이 세션의 다른 협업자에게 표시되는 이름입니다."),
+                    "Display name shown to other collaborators in this session. It is sent when this Editor connects.",
+                    "이 세션의 다른 협업자에게 표시되는 이름입니다. 이 에디터가 연결할 때 전송됩니다."),
             };
             userName.style.marginTop = 8;
-            userName.RegisterValueChangedCallback(evt =>
+            // The name travels in the connection hello, so a live edit would only desync the
+            // field from the name this session already announced. Match the Advanced window,
+            // which locks its User Name field for the same reason, and restore late edits.
+            RegisterDelayedConfigurationEdit(userName, () => settings.UserName, value =>
             {
-                settings.UserName = evt.newValue ?? string.Empty;
+                settings.UserName = value;
                 settings.SaveSettings();
             });
+            TrackConfigurationField(userName, () => settings.UserName);
             scroll.Add(userName);
 
             Section(
@@ -389,6 +397,14 @@ namespace EunSung.TeamForge
             };
             advanced.style.marginTop = 10;
             scroll.Add(advanced);
+            // A NeedsAction Host can still own a live Seed: explain the lock instead of
+            // leaving every field greyed out without a reason.
+            _ownershipLockNotice = new HelpBox(T(
+                "This Editor may still own a running Host (Seed/Coordinator) whose stop is not confirmed. Confirm Stop Collaboration, or start a new Host after the old one exits, before changing connection settings.",
+                "이 에디터가 아직 실행 중인 호스트(Seed/Coordinator)를 소유하고 있고 중지가 확인되지 않았을 수 있습니다. 연결 설정을 바꾸기 전에 협업 중지를 확인하거나, 기존 호스트가 종료된 뒤 새 호스트를 시작하세요."),
+                HelpBoxMessageType.Warning);
+            _ownershipLockNotice.style.display = DisplayStyle.None;
+            advanced.Add(_ownershipLockNotice);
             // This is the Host's advertised endpoint, NOT the Guest computer's IP.
             // Keep the entered value in settings so Host preflight cannot silently use a
             // previously saved endpoint after the user submits a malformed new address.
@@ -857,6 +873,11 @@ namespace EunSung.TeamForge
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
                                     TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
             var configurationEnabled = CanEditConnectionConfiguration();
+            if (_ownershipLockNotice != null)
+            {
+                _ownershipLockNotice.style.display =
+                    TeamForgeHostFlow.MayOwnLiveHostChildren ? DisplayStyle.Flex : DisplayStyle.None;
+            }
             _joinButton.SetEnabled(configurationEnabled);
             if (_inviteCodeField != null)
             {
@@ -951,6 +972,10 @@ namespace EunSung.TeamForge
                     TeamForgeCheckpointPreviewState.Unavailable => T("This Host runtime could not start the preview.", "현재 호스트 런타임에서 미리보기를 시작하지 못했습니다."),
                     TeamForgeCheckpointPreviewState.TimedOut => T("Preview timed out. Try again after the project finishes saving.",
                         "미리보기 시간이 초과되었습니다. 프로젝트 저장이 끝나면 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.SourceChanged => T("Files changed during the check. Wait for saving to finish, then try again.",
+                        "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
+                        "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
                         "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
                     _ => string.Empty,
@@ -1031,7 +1056,7 @@ namespace EunSung.TeamForge
 
         private void PasteInviteFromClipboard()
         {
-            if (_inviteCodeField == null) return;
+            if (_inviteCodeField == null || !CanEditConnectionConfiguration()) return;
             _inviteCodeField.value = EditorGUIUtility.systemCopyBuffer ?? string.Empty;
             _inviteCodeField.Focus();
             ShowNotification(new GUIContent(T("Invite pasted · review and join", "초대 코드 붙여넣음 · 확인 후 참가하세요")));
@@ -1435,15 +1460,41 @@ namespace EunSung.TeamForge
             _lastRecoveryDetail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
             var presentation = TeamForgeRecoveryUx.FromStableCode(_lastRecoveryCode);
             TeamForgeRecoveryUx.Record("guest_join", _lastRecoveryCode, _lastRecoveryDetail);
+            var sceneMismatch = string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal);
+            var windowsEditor = Application.platform == RuntimePlatform.WindowsEditor;
+            var primaryAction = sceneMismatch
+                ? windowsEditor
+                    ? T("Switch to Guest Launcher", "Guest Launcher로 전환")
+                    : T("Open Project Tools", "프로젝트 도구 열기")
+                : presentation.PrimaryAction;
             var action = EditorUtility.DisplayDialogComplex(
                 presentation.Title,
                 presentation.Message + "\n\nCode: " + presentation.Code,
-                presentation.PrimaryAction,
+                primaryAction,
                 T("Close", "닫기"),
                 T("Copy diagnostics", "진단 복사"));
-            if (action == 0 &&
-                (string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal) ||
-                 string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal)))
+            if (action == 0 && sceneMismatch)
+            {
+                if (!windowsEditor)
+                {
+                    TeamForgeWindow.Open();
+                }
+                else if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
+                {
+                    ShowNotification(new GUIContent(T(
+                        "Guest Launcher activation requested. If it does not appear, switch to it manually.",
+                        "Guest Launcher 창 열기를 요청했습니다. 창이 나타나지 않으면 직접 전환하세요.")));
+                }
+                else
+                {
+                    EditorUtility.DisplayDialog(
+                        T("Review the Project update", "프로젝트 업데이트 검토"),
+                        T("Save or back up your local work. On Windows, open the standalone Guest Launcher, paste a signed Collaboration Invite from the Host, preview it, and choose Receive and open in Unity. Review any update before accepting it. This does not close the current Scene.",
+                            "로컬 작업을 저장하거나 백업하세요. Windows에서 독립 실행형 Guest Launcher를 열고 Host가 보낸 서명된 협업 초대를 붙여넣으세요. 미리보기 후 Unity에서 받기 및 열기를 선택하고 업데이트를 검토한 뒤 승인하세요. 이 안내는 현재 씬을 닫지 않습니다."),
+                        T("Close", "닫기"));
+                }
+            }
+            else if (action == 0 && string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal))
             {
                 TeamForgeWindow.Open();
             }
@@ -1557,14 +1608,14 @@ namespace EunSung.TeamForge
 
         internal static bool CanEditConnectionConfiguration(
             TeamForgeConnectionState connectionState, bool connectionDesired,
-            TeamForgeHostFlowState hostState, bool hostBusy) =>
-            !connectionDesired && !hostBusy &&
+            TeamForgeHostFlowState hostState, bool hostBusy, bool hostMayOwnLiveChildren = false) =>
+            !connectionDesired && !hostBusy && !hostMayOwnLiveChildren &&
             (connectionState == TeamForgeConnectionState.Disconnected || connectionState == TeamForgeConnectionState.Faulted) &&
             (hostState == TeamForgeHostFlowState.Idle || hostState == TeamForgeHostFlowState.NeedsAction);
 
         internal static bool CanEditConnectionConfiguration() =>
             CanEditConnectionConfiguration(TeamForgeConnectionService.State, TeamForgeConnectionService.ConnectionDesired,
-                TeamForgeHostFlow.State, TeamForgeHostFlow.IsBusy);
+                TeamForgeHostFlow.State, TeamForgeHostFlow.IsBusy, TeamForgeHostFlow.MayOwnLiveHostChildren);
 
         internal static bool TryBeginHomeSessionAction(Func<bool> confirm, Action apply)
         {

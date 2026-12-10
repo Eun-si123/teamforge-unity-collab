@@ -8,6 +8,7 @@ The workflow can also require an exact NUnit method outside WP6.
 Do not consume stale artifacts, a clone-only filtered XML, or Unity logs.
 """
 import argparse
+from collections import Counter
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -75,6 +76,14 @@ def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False
         raise ValueError(f"malformed Unity EditMode XML: {error}") from error
     if root.tag != "test-run":
         raise ValueError("expected NUnit test-run XML, not a clone/other result file")
+    # A fixture can fail in suite teardown after its individual cases passed.
+    # Ignore ordinary skipped suites, but never accept a run-level or suite-level failure.
+    for node in root.iter():
+        if node.tag in {"test-run", "test-suite"} and (
+            node.get("result", "").partition(":")[0] == "Failed"
+            or node.find("failure") is not None
+        ):
+            raise ValueError(f"Unity result {node.tag} reports a failure")
     counts = {}
     for label in ("total", "passed", "failed", "skipped", "inconclusive"):
         value = root.get(label, "")
@@ -89,6 +98,14 @@ def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False
     all_cases = list(root.iter("test-case"))
     if len(all_cases) != counts["total"]:
         raise ValueError("Unity result summary differs from actual NUnit test-case count")
+    # A correct total is not sufficient: each summary bucket must agree
+    # with the actual cases, including cases outside the named WP6 cohort.
+    observed = Counter(case.get("result", "") for case in all_cases)
+    expected_counts = {label.capitalize(): counts[label] for label in (
+        "passed", "failed", "skipped", "inconclusive"
+    ) if counts[label]}
+    if observed != expected_counts:
+        raise ValueError("Unity result summary differs from actual NUnit case outcomes")
     actual = {}
     for case in all_cases:
         name = case.get("fullname", "")

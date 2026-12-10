@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,9 @@ import {
   probePort,
   repairDependencies,
 } from "../src/unified-preflight.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { discoverProjectContent } from "../src/path-policy.mjs";
 
 async function temporaryRoot() {
   return mkdtemp(path.join(os.tmpdir(), "teamforge-wp1-"));
@@ -102,6 +105,8 @@ async function createLaunchFixture(root, serverAddress = "http://127.0.0.1:5080"
     path.join(projectRoot, "ProjectSettings", "ProjectVersion.txt"),
     "m_EditorVersion: 6000.3.21f1\n",
   );
+  await writeJson(path.join(projectRoot, "Packages", "manifest.json"), { dependencies: {} });
+  await writeJson(path.join(projectRoot, "Packages", "packages-lock.json"), { dependencies: {} });
   const launchPath = path.join(root, "teamforge-project-peer.launch.json");
   await writeJson(launchPath, {
     schemaVersion: 1,
@@ -140,6 +145,35 @@ test("unified inspect validates runtime, locked dependencies, launch paths, Unit
     assert.equal(result.checks.find((item) => item.id === "managed_root").state, "creatable_parent_writable");
     await assert.rejects(() => readFile(fixture.managedRoot), { code: "ENOENT" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a writable but unsearchable managed directory is not ready", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("requires unprivileged POSIX directory permission checks");
+  }
+  const root = await createWorkspace();
+  const parent = path.join(root, "restricted");
+  const missing = path.join(parent, "not-created");
+  await mkdir(parent, { mode: 0o700 });
+  try {
+    await chmod(parent, 0o600);
+    await assert.rejects(mkdir(missing), { code: "EACCES" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      const check = inspected.checks.find((item) => item.id === "managed_root");
+      assert.equal(check.status, "fail");
+      assert.equal(check.failure?.rawCode, "managed_root_not_writable");
+    }
+    await chmod(parent, 0o700);
+    await assert.rejects(readFile(missing), { code: "ENOENT" });
+    for (const managedRoot of [parent, missing]) {
+      const inspected = await inspectPreflight({ ...runtimeOptions(root), managedRoot });
+      assert.equal(inspected.checks.find((item) => item.id === "managed_root").status, "pass");
+    }
+  } finally {
+    await chmod(parent, 0o700);
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -196,21 +230,24 @@ test("preflight keeps explicit-port precedence and defaults when no launch port 
   }
 });
 
-test("unified inspect enforces the security-patched Node 22 and 24 floors", async () => {
+test("unified inspect requires stable Node 22 and 24 releases at the supported floors", async () => {
   const root = await createWorkspace();
   try {
     const fixture = await createLaunchFixture(root);
-    for (const nodeVersion of ["22.23.1", "24.18.0"]) {
+    for (const nodeVersion of [
+      "22.23.1", "24.18.0", "22.23.2-rc.1", "24.19.0-nightly.1", "24.18.1+", "24.18.1\n",
+    ]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
         launchSettingsPath: fixture.launchPath,
       });
       const runtimeCheck = result.checks.find((item) => item.id === "runtime.node");
-      assert.equal(runtimeCheck.status, "fail");
+      assert.equal(result.state, "needs_action", JSON.stringify(nodeVersion));
+      assert.equal(runtimeCheck.status, "fail", JSON.stringify(nodeVersion));
       assert.equal(runtimeCheck.failure.rawCode, "unsupported_node_version");
     }
-    for (const nodeVersion of ["22.23.2", "24.18.1"]) {
+    for (const nodeVersion of ["22.23.2", "24.18.1", "24.18.1+local.1"]) {
       const result = await inspectPreflight({
         ...runtimeOptions(root),
         nodeVersion,
@@ -396,6 +433,45 @@ test("explicit dependency repair runs locked npm ci only for the missing workspa
   }
 });
 
+test("confirmed dependency repair refuses prerelease Node before touching the workspace", async () => {
+  const root = await createWorkspace({ peerInstalled: false });
+  const packagePath = path.join(root, "project-peer", "node_modules", "ws", "package.json");
+  const lockPath = path.join(root, "package-lock.json");
+  try {
+    const before = await readFile(lockPath);
+    const calls = [];
+    const options = {
+      ...runtimeOptions(root),
+      confirmRepair: true,
+      commandRunner: async (executable, args, processOptions = {}) => {
+        calls.push(args.slice(1));
+        if (args.at(-1) === "--version") return runtimeRunner(executable, args);
+        assert.equal(processOptions.cwd, path.join(root, "project-peer"));
+        await writeJson(packagePath, { name: "ws", version: "8.21.3" });
+        return { code: 0, stdout: "" };
+      },
+    };
+    const refused = await repairDependencies({ ...options, nodeVersion: "24.18.1-rc.1" });
+    assert.equal(refused.state, "needs_action");
+    assert.equal(refused.changed, false);
+    assert.equal(refused.mutatesLocalState, false);
+    assert.equal(refused.failures[0].rawCode, "unsupported_node_version");
+    assert.deepEqual(refused.repairs, []);
+    assert.deepEqual(calls, [["--version"]]);
+    await assert.rejects(readFile(packagePath), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(root, ".teamforge-dependency-repair.lock")), { code: "ENOENT" });
+    assert.deepEqual(await readFile(lockPath), before);
+
+    const allowed = await repairDependencies({ ...options, nodeVersion: "24.18.1+local.1" });
+    assert.equal(allowed.state, "idle");
+    assert.equal(allowed.changed, true);
+    assert.equal(calls.filter(args => args[0] === "ci").length, 1);
+    assert.deepEqual(await readFile(lockPath), before);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("dependency repair refuses to mutate while a configured TeamForge port is occupied", async () => {
   const root = await createWorkspace({ peerInstalled: false });
   let installCalled = false;
@@ -545,4 +621,119 @@ test("a stalled npm version probe reports an actionable check and continues pref
   assert.equal(npm.failure.rawCode, "npm_unavailable");
   assert.match(npm.message, /within five seconds/);
   assert.ok(result.checks.some(({ id }) => id === "port.127.0.0.1:5080"));
+});
+
+test("preflight CLI catches missing or malformed Unity package metadata before Host publication", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "Incomplete Unity Project");
+  await mkdir(path.join(project, "Assets"), { recursive: true });
+  await mkdir(path.join(project, "ProjectSettings"), { recursive: true });
+  await writeFile(path.join(project, "ProjectSettings", "ProjectVersion.txt"),
+    "m_EditorVersion: 6000.3.21f1\n");
+  const listener = net.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  const script = fileURLToPath(new URL("../src/preflight-cli.mjs", import.meta.url));
+  const invoke = () => {
+    const execution = spawnSync(process.execPath, [
+      script, "inspect", "--workspace-root", root, "--project-root", project,
+      "--server-port", String(port), "--timeout-ms", "100",
+    ], {
+      encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, TEAMFORGE_RUNTIME_KIND: "bundled_package" },
+    });
+    assert.ifError(execution.error);
+    return { status: execution.status, result: JSON.parse(execution.stdout) };
+  };
+  async function expectPackageFailure(code, bom = false) {
+    await assert.rejects(discoverProjectContent(project), { code });
+    const { status, result } = invoke();
+    assert.equal(status, 2, JSON.stringify(result.failures));
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.mutatesLocalState, false);
+    assert.equal(result.checks.find(({ id }) => id === "project.version").status, "pass");
+    const check = result.checks.find(({ id }) => id === "project.packages");
+    assert.equal(check.failure.rawCode, code);
+    assert.equal(check.message.includes("Save it as UTF-8 without BOM"), bom);
+  }
+  await expectPackageFailure("required_packages_manifest_missing");
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
+  await expectPackageFailure("required_packages_lock_missing");
+  await writeFile(path.join(project, "Packages", "packages-lock.json"), "[");
+  await expectPackageFailure("invalid_packages_lock");
+  await writeFile(path.join(project, "Packages", "packages-lock.json"), '\uFEFF{"dependencies":{}}');
+  await expectPackageFailure("invalid_packages_lock", true);
+  await writeJson(path.join(project, "Packages", "packages-lock.json"), { dependencies: {} });
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
+  await writeFile(path.join(project, "Packages", "manifest.json"), '\uFEFF{"dependencies":{}}');
+  await expectPackageFailure("invalid_packages_manifest", true);
+  await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
+  const { status, result } = invoke();
+  assert.equal(status, 0, JSON.stringify(result.failures));
+  assert.equal(result.checks.find(({ id }) => id === "project.packages").status, "pass");
+
+  // The quick-inspection boundary is inclusive and is not a publication limit.
+  const lockPath = path.join(project, "Packages", "packages-lock.json");
+  const makeLock = (size) => {
+    const empty = JSON.stringify({ dependencies: {}, padding: "" });
+    return JSON.stringify({ dependencies: {}, padding: "x".repeat(size - Buffer.byteLength(empty)) });
+  };
+  const limit = 256 * 1024;
+  await writeFile(lockPath, makeLock(limit));
+  assert.equal(invoke().result.checks.find(({ id }) => id === "project.packages").status, "pass");
+  await writeFile(lockPath, makeLock(limit + 1));
+  const large = invoke();
+  assert.equal(large.status, 0, JSON.stringify(large.result.failures));
+  const check = large.result.checks.find(({ id }) => id === "project.packages");
+  assert.equal(check.status, "not_requested");
+  assert.equal(check.state, "shape_deferred");
+  await discoverProjectContent(project);
+  await writeJson(path.join(project, "Packages", "manifest.json"), []);
+  await expectPackageFailure("invalid_packages_manifest");
+});
+
+test("Host and preflight diagnose only a repairable leading package JSON BOM without changing bytes", async (t) => {
+  const root = await createWorkspace();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { projectRoot, launchPath } = await createLaunchFixture(root);
+  await mkdir(path.join(projectRoot, "Assets"));
+  const bom = Buffer.from("\uFEFF");
+  const object = Buffer.from('{"dependencies":{},"note":"한글\uFEFF"}\r\n');
+  for (const [name, code] of [["manifest.json", "invalid_packages_manifest"], ["packages-lock.json", "invalid_packages_lock"]]) {
+    const file = path.join(projectRoot, "Packages", name);
+    for (const [bytes, expected] of [
+      [Buffer.concat([bom, object]), "bom"],
+      [Buffer.concat([bom, bom, object]), "invalid"],
+      [Buffer.from('\uFEFF{"private-fixture":'), "invalid"],
+      [Buffer.from("\uFEFF[]"), "invalid"],
+      [Buffer.from("\uFEFFnull"), "invalid"],
+      [Buffer.concat([bom, Buffer.from('{"x":"'), Buffer.from([0xff]), Buffer.from('"}')]), "invalid"],
+      [object, "pass"],
+    ]) {
+      await writeFile(file, bytes);
+      const result = await inspectPreflight({ ...runtimeOptions(root), launchSettingsPath: launchPath });
+      const check = result.checks.find(({ id }) => id === "project.packages");
+      if (expected === "pass") {
+        assert.equal(check.status, "pass");
+        await discoverProjectContent(projectRoot);
+      } else {
+        assert.equal(check.failure.rawCode, code);
+        const advice = "Save it as UTF-8 without BOM";
+        assert.equal(check.message.includes(advice), expected === "bom");
+        assert.ok(check.message.includes("Packages/" + name));
+        assert.ok(!check.message.includes("private-fixture"));
+        await assert.rejects(discoverProjectContent(projectRoot), (error) =>
+          error.code === code && error.message.includes(advice) === (expected === "bom") &&
+          !error.message.includes("private-fixture") &&
+          (expected === "bom" || error.message === "Packages/" + name + " is not valid JSON."));
+      }
+      assert.deepEqual(await readFile(file), bytes);
+    }
+  }
 });

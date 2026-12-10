@@ -210,8 +210,17 @@ try {
     expectedRevision: target.serverRevision, expectedValue: target.value, compensatesOperationId: "",
   }));
   assert.equal(committed.type, "component_property_applied");
-  await peer.request(envelope("lock_release", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
-  await output("peer-result.json", { remoteCommitted: true, serverRevision: committed.serverRevision });
+  const released = await peer.request(envelope("lock_release", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
+  assert.equal(released.type, "lock_released");
+  assert.equal(released.reason, "client_release");
+  assert.equal(released.sceneId, request.sceneId);
+  assert.equal(released.objectId, phase.objectId);
+  assert.equal(released.previousOwnerUserId, userId);
+  assert.equal(released.previousOwnerConnectionId, lock.lockState.ownerConnectionId);
+  await output("peer-result.json", {
+    remoteCommitted: true, serverRevision: committed.serverRevision,
+    releaseRequestId: released.requestId, releasedOwnerConnectionId: released.previousOwnerConnectionId,
+  });
   await waitJson("phase.json", value => value.phase === "hold_next_ack");
   holdNextAck = true;
   await output("fault-ready.json", { ready: true, fault: "origin-commit-ack-loss" });

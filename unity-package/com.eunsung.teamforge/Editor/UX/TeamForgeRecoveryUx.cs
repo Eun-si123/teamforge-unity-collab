@@ -36,8 +36,8 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Saved Scene does not match the current Host baseline",
-                        "Update or open the latest verified project. TeamForge will not bypass Scene baseline validation.",
-                        "Update Project");
+                        "Save or back up your local work, then use the matching verified Project. On Windows, use a signed Collaboration Invite in the standalone Guest Launcher to review an update. TeamForge will not bypass Scene baseline validation.",
+                        "Switch to Guest Launcher");
                 case "project_identity_mismatch":
                     return new TeamForgeRecoveryPresentation(
                         code,
@@ -57,6 +57,12 @@ namespace EunSung.TeamForge
                         "This does not confirm a port conflict. Check Technical Details to see which service or Project baseline could not be verified. " +
                         "Verify that the previous Host service has stopped before retrying.",
                         "Copy Diagnostics");
+                case "project_registry_limit":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Coordinator Project registry is full",
+                        "The Coordinator did not register this Project. Copy diagnostics and ask its administrator to review capacity before retrying.",
+                        "Copy Diagnostics");
                 case "access_code_incorrect":
                 case "invalid_authentication_token":
                     return new TeamForgeRecoveryPresentation(
@@ -70,6 +76,21 @@ namespace EunSung.TeamForge
                         "Coordinator did not respond in time",
                         "Check the Host's advertised address, Coordinator listener and firewall, then copy diagnostics to identify the failed step. " +
                         "A timeout alone does not prove which endpoint or operation failed.",
+                        "Copy Diagnostics");
+                case "durable_session_archive_failed":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Previous Session could not be archived",
+                        "TeamForge stopped before publishing a new Baseline. Keep the existing Session files. " +
+                        "Verify that the TeamForge Projects folder is writable and that the previous Coordinator has stopped, then start collaboration again.",
+                        "Copy Diagnostics");
+                case "metadata_too_large":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Project sharing metadata is too large",
+                        "The sharing information, which includes the project file list, has a separate limit from total asset size. " +
+                        "Check Technical Details. If the file list is too large, review long asset paths or try a smaller project copy. " +
+                        "Keep your original project.",
                         "Copy Diagnostics");
                 case "teamforge_version_mismatch":
                 case "incompatible_project_descriptor":

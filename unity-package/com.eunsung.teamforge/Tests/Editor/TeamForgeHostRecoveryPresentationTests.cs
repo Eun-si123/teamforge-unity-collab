@@ -16,6 +16,33 @@ namespace EunSung.TeamForge
             Assert.That(mismatch.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OversizedSharingMetadataExplainsTheLimitWithoutAssumingTheFileList(bool previouslyVerified)
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("metadata_too_large", previouslyVerified);
+            Assert.That(result.Code, Is.EqualTo("metadata_too_large"));
+            Assert.That(result.Title, Is.EqualTo("Project sharing metadata is too large"));
+            Assert.That(result.Message, Does.Contain("separate limit from total asset size"));
+            Assert.That(result.Message, Does.Contain("If the file list is too large"));
+            Assert.That(result.Message, Does.Contain("Technical Details"));
+            Assert.That(result.Message, Does.Contain("Keep your original project"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
+        [Test]
+        public void FailedSessionArchiveGivesRecoveryWithoutClaimingTheArchiveExists()
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("durable_session_archive_failed");
+            Assert.That(result.Code, Is.EqualTo("durable_session_archive_failed"));
+            Assert.That(result.Title, Is.EqualTo("Previous Session could not be archived"));
+            Assert.That(result.Message, Does.Contain("before publishing a new Baseline"));
+            Assert.That(result.Message, Does.Contain("writable"));
+            Assert.That(result.Message, Does.Contain("Keep the existing Session files"));
+            Assert.That(result.Message, Does.Not.Contain("was archived"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
         [Test]
         public void ConfirmedPortConflictRetainsItsSpecificRecovery()
         {

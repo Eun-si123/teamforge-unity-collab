@@ -5,7 +5,7 @@
 // dispatches operations; trust, transfer, and activation rules live downstream.
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { isCliEntry } from "./cli-entry.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 
 const workspaceIndex = process.argv.indexOf("--workspace-root");
@@ -210,6 +210,17 @@ function shutdown() {
       if (result?.state !== "idle") {
         process.exitCode = 1;
         process.stderr.write("TeamForge Host bridge stopped: host_stop_incomplete\n");
+        // Nothing is left here that could retry this Stop. Release our IPC to
+        // the children the stop could not confirm so they run their own
+        // parent-disconnect cleanup instead of staying attached to a bridge
+        // that is exiting; their drained pipes would otherwise keep this
+        // process alive with no Unity Host to report to.
+        try {
+          orchestrator.releaseUnconfirmedChildren?.();
+        } catch {
+          // Teardown stays best effort; the exit status already says it is
+          // unconfirmed.
+        }
       }
     })();
   }
@@ -275,8 +286,7 @@ function signalShutdown() {
   if (shutdownBufferedBytes === 0) process.stdin.destroy();
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isCliEntry(import.meta.url)) {
   void serve();
   process.once("SIGINT", signalShutdown);
   process.once("SIGTERM", signalShutdown);
