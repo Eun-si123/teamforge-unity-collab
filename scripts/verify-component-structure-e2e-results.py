@@ -101,7 +101,7 @@ def verify_durable_sibling(evidence, editor, peer, source_sha, restart, renamed,
     print("PASS: a concurrent deletion kept the surviving native sibling order canonical and preserved the rejected local draft")
 
 
-def verify(results: Path, evidence: Path, source_sha: str, require_primitive: bool = False,
+def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str, require_primitive: bool = False,
            require_durable: bool = False, require_durable_transform: bool = False,
            require_durable_hierarchy: bool = False, require_durable_reparent: bool = False,
            require_durable_sibling: bool = False) -> None:
@@ -111,6 +111,8 @@ def verify(results: Path, evidence: Path, source_sha: str, require_primitive: bo
     require_durable = require_durable or require_durable_transform
     if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
         raise ValueError("An exact tested source SHA is required")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[abfp][0-9]+", expected_editor):
+        raise ValueError("An exact Unity Editor version is required")
     raw = read_bounded(results, 16 * 1024 * 1024)
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         raise ValueError("Disallowed NUnit XML declaration")
@@ -125,14 +127,13 @@ def verify(results: Path, evidence: Path, source_sha: str, require_primitive: bo
     editor = read_object(evidence / "result.json")
     peer = read_object(evidence / "fixture-result.json")
     remote = read_object(evidence / "peer-result.json")
+    if editor.get("unityVersion") != expected_editor or peer.get("unityVersion") != expected_editor:
+        raise ValueError("Collider evidence does not match the expected Unity Editor " + expected_editor)
     if (editor.get("passed") is not True or peer.get("passed") is not True or
             type(editor.get("editorCount")) is not int or editor["editorCount"] != 1 or
             type(editor.get("nodePeerCount")) is not int or editor["nodePeerCount"] != 1 or
             any(editor.get(check) is not True for check in CHECKS) or
             editor.get("sourceSha") != source_sha or peer.get("sourceSha") != source_sha or
-            not isinstance(editor.get("unityVersion"), str) or
-            not editor["unityVersion"] or len(editor["unityVersion"]) > 64 or
-            editor["unityVersion"] != peer.get("unityVersion") or
             peer.get("evidenceClass") != "one-unity-editor-plus-node-peer" or
             peer.get("remoteCommitted") is not True or remote.get("remoteCommitted") is not True):
         raise ValueError("Collider lifecycle Editor/peer evidence is incomplete or inconsistent")
@@ -204,6 +205,7 @@ def main() -> int:
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--editor", required=True, help="Exact Editor version selected for this run")
     parser.add_argument("--require-primitive", action="store_true")
     parser.add_argument("--require-durable", action="store_true")
     parser.add_argument("--require-durable-transform", action="store_true")
@@ -212,7 +214,7 @@ def main() -> int:
     parser.add_argument("--require-durable-sibling", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.results, args.evidence, args.source_sha, args.require_primitive, args.require_durable,
+        verify(args.results, args.evidence, args.source_sha, args.editor, args.require_primitive, args.require_durable,
                args.require_durable_transform, args.require_durable_hierarchy, args.require_durable_reparent,
                args.require_durable_sibling)
     except (OSError, ValueError, ET.ParseError) as error:
