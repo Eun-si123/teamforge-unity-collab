@@ -569,6 +569,7 @@ export class TeamForgeHostOrchestrator {
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
+    let archivedSessions = null;
     try {
       const currentLaunch = await loadLaunchSettings(plan.launch.filePath, { requireSeedSource: true });
       if (currentLaunch.digest !== plan.launch.digest) {
@@ -597,7 +598,7 @@ export class TeamForgeHostOrchestrator {
         componentStructureSync,
         primitiveTemplateSync,
       });
-      const archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
+      archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
         ? await archiveHostDurableSessions(plan.launch.managedRoot)
         : null;
       stage = "start_coordinator";
@@ -815,7 +816,10 @@ export class TeamForgeHostOrchestrator {
       // retry instead of reporting Idle over a live owned child (#667).
       const { complete } = await this.#stopOwnedChildren();
       this.#requiresStop = !complete;
-      return failureResult(operationId, "commitHost", error, stage);
+      const result = failureResult(operationId, "commitHost", error, stage);
+      return archivedSessions
+        ? Object.freeze({ ...result, failure: Object.freeze({ ...result.failure, previousSessionArchived: true }) })
+        : result;
     } finally {
       this.#transition = null;
     }
