@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
@@ -28,6 +28,98 @@ export const DEFAULT_LAN_SEED_PORT = 5091;
 // is the same owned-only force fallback that already covers a failed startup;
 // an external or unproven listener is still never adopted, signalled or killed.
 const OWNED_STOP_OPTIONS = Object.freeze({ forceOwnedAfterTimeout: true });
+
+// The Host-owned Coordinator keeps its durable Session store beside the Host's
+// managed Project store, outside every Project UUID directory and source root.
+const HOST_SESSION_DIRECTORY = ".teamforge-coordinator";
+
+// Durable checks refuse any aliased ancestor, so place the store under the
+// managed root's canonical path (a Windows junction or symlink in the Unity
+// Project path must not disable Host start).
+async function hostSessionLocation(managedRoot) {
+  await mkdir(managedRoot, { recursive: true });
+  const root = path.join(await realpath(managedRoot), HOST_SESSION_DIRECTORY);
+  return { root, sessions: path.join(root, "sessions") };
+}
+
+export async function hostDurableSessionDatabase(managedRoot) {
+  return path.join((await hostSessionLocation(managedRoot)).sessions, "durable-sessions.sqlite");
+}
+
+async function assertRealDirectory(directory) {
+  const entry = await lstat(directory).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (entry && (entry.isSymbolicLink() || !entry.isDirectory())) {
+    throw new TeamForgePeerError(
+      "invalid_managed_root",
+      "The Host Session store must be a real directory inside the managed Project store.",
+    );
+  }
+  return entry !== null;
+}
+
+// A Coordinator refuses to publish a new signed Baseline over Session state it
+// confirmed against the previous one (durable_checkpoint_required), and a live
+// M4 to M5 rotation does not exist yet. Before the Host-owned Coordinator starts
+// for a new Baseline, move its whole Session directory aside: the database and
+// its WAL/SHM sidecars travel in one rename, and nothing is deleted. A store
+// that is still open (Windows) or aliased fails closed instead.
+export async function archiveHostDurableSessions(managedRoot, now = new Date()) {
+  const { root, sessions } = await hostSessionLocation(managedRoot);
+  if (!await assertRealDirectory(root) || !await assertRealDirectory(sessions)) return null;
+  const archive = path.join(root, "archived-sessions");
+  await mkdir(archive, { recursive: true });
+  await assertRealDirectory(archive);
+  const destination = path.join(archive, `${now.toISOString().replace(/[:.]/gu, "-")}-${randomUUID().slice(0, 8)}`);
+  try {
+    await rename(sessions, destination);
+  } catch (error) {
+    throw new TeamForgePeerError(
+      "durable_session_archive_failed",
+      "The previous collaboration Session store could not be archived before publishing a new Baseline. " +
+        "Close any other TeamForge Coordinator for this Project and start collaboration again.",
+      { causeCode: typeof error?.code === "string" ? error.code : "" },
+    );
+  }
+  return destination;
+}
+
+// Packaged Hosts enable M1-M4 by default. M1-M3 follow the Host Editor's own
+// negotiated capabilities: a Coordinator that requires a capability this Editor
+// cannot offer (for example shared primitives outside the built-in render
+// pipeline) would refuse the Host's own connection. An explicit
+// TEAMFORGE_DURABLE_SESSION_DB in the Editor's environment (empty turns M4 off)
+// stays an operator decision and is never archived by the Host.
+export async function hostCoordinatorEnvironment({
+  managedRoot,
+  componentPropertySync = true,
+  componentStructureSync = true,
+  primitiveTemplateSync = true,
+}, environment = process.env) {
+  for (const [name, value] of Object.entries({ componentPropertySync, componentStructureSync, primitiveTemplateSync })) {
+    if (typeof value !== "boolean") {
+      throw new TeamForgePeerError("invalid_lifecycle_config", `${name} must be a boolean.`);
+    }
+  }
+  const property = componentPropertySync;
+  const structure = property && componentStructureSync;
+  const primitive = structure && primitiveTemplateSync;
+  const operatorDatabase = Object.hasOwn(environment, "TEAMFORGE_DURABLE_SESSION_DB");
+  return {
+    hostOwnedDatabase: !operatorDatabase,
+    variables: {
+      TEAMFORGE_COMPONENT_PROJECT_ROOT: managedRoot,
+      TEAMFORGE_COMPONENT_PROPERTY_SYNC: property ? "1" : "0",
+      TEAMFORGE_COMPONENT_STRUCTURE_SYNC: structure ? "1" : "0",
+      TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC: primitive ? "1" : "0",
+      TEAMFORGE_DURABLE_SESSION_DB: operatorDatabase
+        ? String(environment.TEAMFORGE_DURABLE_SESSION_DB)
+        : await hostDurableSessionDatabase(managedRoot),
+    },
+  };
+}
 
 function normalizePreferredSeedPort(value) {
   if (value === undefined || value === null) return DEFAULT_LAN_SEED_PORT;
@@ -457,6 +549,9 @@ export class TeamForgeHostOrchestrator {
     realtimeJoinCode = undefined,
     requireRealtimeBootstrap = false,
     preferredSeedPort = DEFAULT_LAN_SEED_PORT,
+    componentPropertySync = true,
+    componentStructureSync = true,
+    primitiveTemplateSync = true,
   } = {}) {
     const operationId = randomUUID();
     const blocked = this.#transitionFailure(operationId, "commitHost", true);
@@ -495,10 +590,21 @@ export class TeamForgeHostOrchestrator {
       const authToken = String(process.env[settings.authenticationTokenEnvironmentVariable] ?? "");
       const endpoint = resolveCoordinatorEndpoint(settings, authToken);
       const controlAddress = ownedCoordinatorControlAddress(endpoint);
+      stage = "prepare_session_store";
+      const coordinatorEnvironment = await hostCoordinatorEnvironment({
+        managedRoot: plan.launch.managedRoot,
+        componentPropertySync,
+        componentStructureSync,
+        primitiveTemplateSync,
+      });
+      const archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
+        ? await archiveHostDurableSessions(plan.launch.managedRoot)
+        : null;
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
         authToken,
+        environment: coordinatorEnvironment.variables,
       });
       stage = "read_coordinator_baseline";
       let coordinatorBaseline = await inspectCoordinatorBaseline(
@@ -696,6 +802,7 @@ export class TeamForgeHostOrchestrator {
         }),
         invite: inviteJson.trim(),
         invitePath: created.outputPath,
+        ...(archivedSessions ? { previousSessionArchived: true } : {}),
         ...(bootstrapInvite
           ? { bootstrapInvite: JSON.stringify(bootstrapInvite) }
           : {}),
