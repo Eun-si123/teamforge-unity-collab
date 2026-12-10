@@ -1096,6 +1096,11 @@ export class ProjectPeerEngine {
       signal?.addEventListener("abort", cancelled, { once: true });
       timer = setTimeout(() => finish({ changed: false }), timeoutMilliseconds);
       timer.unref?.();
+      // A replacement may already be in the live snapshot by the time the
+      // previous source fails. Register first, then check the current view
+      // so we miss neither the earlier event nor any subsequent change.
+      inspect();
+      if (settled) return;
       if (!registryWaitDiagnosed) {
         registryWaitDiagnosed = true;
         try {
