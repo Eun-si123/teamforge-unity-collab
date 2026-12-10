@@ -145,8 +145,13 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.ChooseUnityExecutable);
                 AddExistingAction(actions, state);
                 break;
-            case "unity_editor_missing":
             case "unity_executable_unavailable":
+                title = "Unity Editor could not be checked";
+                message = $"Choose an accessible Unity.exe for Unity {state.UnityVersion} and try again.";
+                actions.Add(RecoveryActionKind.ChooseUnityExecutable);
+                AddExistingAction(actions, state);
+                break;
+            case "unity_editor_missing":
             case "unity_version_mismatch":
                 title = "Unity version is not installed or cannot be found";
                 message = $"Install Unity {state.UnityVersion}, or choose its exact Unity.exe.";

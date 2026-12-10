@@ -71,6 +71,12 @@ namespace EunSung.TeamForge.Tests
             var messages = new List<string>();
             Action<string, string> capture = (type, json) => { if (type == "component_property_applied") messages.Add(json); };
             TeamForgeConnectionService.ComponentMessageReceived += capture;
+            var releases = new List<LockReleasedMessage>();
+            Action<string, string> captureRelease = (type, json) =>
+            {
+                if (type == "lock_released") releases.Add(TeamForgeProtocol.Deserialize<LockReleasedMessage>(json));
+            };
+            TeamForgeConnectionService.TransformMessageReceived += captureRelease;
             var passed = false;
             try
             {
@@ -185,6 +191,18 @@ namespace EunSung.TeamForge.Tests
                     File.Exists(Path.Combine(fixtureRoot, "peer-result.json")), 30, "Node peer Collider commit and real Unity remote apply");
                 var peerResult = JsonUtility.FromJson<PeerResult>(File.ReadAllText(Path.Combine(fixtureRoot, "peer-result.json")));
                 Assert.That(peerResult.remoteCommitted, Is.True);
+                Assert.That(peerResult.releaseRequestId, Is.Not.Null.And.Not.Empty);
+                Assert.That(peerResult.releasedOwnerConnectionId, Is.Not.Null.And.Not.Empty);
+                // The sidecar can observe the server acknowledgement before this
+                // Editor processes its own release broadcast. The selection
+                // acquires once and refuses while a known foreign owner remains.
+                yield return Wait(() => releases.Exists(release => release != null &&
+                    release.requestId == peerResult.releaseRequestId &&
+                    release.previousOwnerConnectionId == peerResult.releasedOwnerConnectionId &&
+                    release.sceneId == inventory.SceneId && release.objectId == boxId.ObjectId &&
+                    release.reason == "client_release") &&
+                    !TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, boxId.ObjectId, out _),
+                    15, "Unity observed Node Collider lock release");
                 Assert.That(box.contactOffset, Is.EqualTo(0.02f), "Remote apply must preserve unrelated local Inspector work.");
                 Assert.That(sphere.radius, Is.EqualTo(2.5f));
                 Assert.That(box.isTrigger, Is.True);
@@ -318,6 +336,7 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 TeamForgeConnectionService.ComponentMessageReceived -= capture;
+                TeamForgeConnectionService.TransformMessageReceived -= captureRelease;
                 BeginCleanupDisconnect();
                 if (!passed && Directory.Exists(fixtureRoot))
                     WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
@@ -446,7 +465,7 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class RelayReceipt
         { public bool closed; public bool released; public int blockedAttempts; }
         [Serializable] private sealed class PeerResult
-        { public bool remoteCommitted; }
+        { public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId; }
         [Serializable] private sealed class FixtureResult
         {
             public bool passed; public string unityVersion; public int editorCount; public int nodePeerCount;

@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private bool _paused;
     private long _receiveEpoch;
     private bool _pauseCommandPending;
+    private string? _awaitingReceiveControlPhase;
     private bool _cancelCommandPending;
     private bool _cancellingReceive;
     private bool _closing;
@@ -245,12 +246,33 @@ public partial class MainWindow : Window
             return;
         }
 
+        OpenInviteFile(dialog.FileName);
+    }
+
+    internal void OpenInviteFile(string fileName)
+    {
+        if (!CanMutateRecovery) return;
+
         try
         {
-            var fullPath = Path.GetFullPath(dialog.FileName);
+            var fullPath = Path.GetFullPath(fileName);
             PathSafety.RequireRegularFile(fullPath, 64 * 1024);
-            InviteTextBox.Text = File.ReadAllText(fullPath, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
+            var text = File.ReadAllText(fullPath, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
+            // Keep the previous invite and preview. Putting a sensitive share
+            // in the textbox would fire Invite_Changed and discard both.
+            if (text.Contains(GuestShareEnvelope.Format, StringComparison.Ordinal))
+            {
+                StatusText.Text = "Sensitive share detected. For a trusted share, use 'Paste invite + code…' instead.";
+                return;
+            }
+
+            InviteTextBox.Text = text;
             StatusText.Text = "Invite loaded. Preview it before receiving the project.";
+        }
+        catch (DecoderFallbackException)
+        {
+            ShowFailure("That invite file could not be read as text. Save it as UTF-8 or ask the Host for a new invite.",
+                "invite_file_invalid", "Invite file text encoding was not readable.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -630,16 +652,29 @@ public partial class MainWindow : Window
 
     private bool IsCurrentReceive(long epoch) => !_closing && _receiving && _receiveEpoch == epoch;
 
+    private bool PauseControlPending => _pauseCommandPending || _awaitingReceiveControlPhase is not null;
+
+    // Retire only a transition the runtime has not already confirmed by event.
+    private bool RetireUnconfirmedControlPhase(string phase)
+    {
+        if (_awaitingReceiveControlPhase != phase) return false;
+        _awaitingReceiveControlPhase = null;
+        _diagnosticContext = _diagnosticContext with { TransferState = _paused ? "paused" : "receiving" };
+        return true;
+    }
+
     private async Task SendReceiveControlAsync(bool cancel)
     {
         if (_closing || _bridge is null || !_receiving ||
-            (cancel ? _cancelCommandPending : _pauseCommandPending || _cancellingReceive)) return;
+            (cancel ? _cancelCommandPending : PauseControlPending || _cancellingReceive)) return;
         var epoch = _receiveEpoch;
         var command = cancel ? "cancel" : _paused ? "resume" : "pause";
+        var expectedPhase = command == "pause" ? "paused" : "resumed";
         if (cancel)
         {
             _cancelCommandPending = true;
             _cancellingReceive = true;
+            _awaitingReceiveControlPhase = null;
             RetireTrustDialog();
             SetProjectUpdateReview(null);
             ClearPendingAccessCode();
@@ -648,7 +683,14 @@ public partial class MainWindow : Window
                 ? "Invalid publisher trust. Requesting cancellation; receive has not stopped yet."
                 : "Cancelling receive. Verified progress will be preserved…";
         }
-        else _pauseCommandPending = true;
+        else
+        {
+            _pauseCommandPending = true;
+            _awaitingReceiveControlPhase = expectedPhase;
+            var pausing = command == "pause";
+            _diagnosticContext = _diagnosticContext with { TransferState = pausing ? "pausing" : "resuming" };
+            StatusText.Text = pausing ? "Pausing receive. Waiting for verified progress to settle…" : "Resuming receive…";
+        }
         UpdateButtons();
         try
         {
@@ -686,17 +728,18 @@ public partial class MainWindow : Window
                 else ShowFailure("TeamForge could not confirm cancellation safely.",
                     "receive_control_failed", "The runtime did not confirm the cancellation request.");
             }
-            else
-            {
-                // A runtime event may precede its ACK; apply the requested state.
-                _paused = command == "pause";
-                PauseButton.Content = _paused ? "Resume" : "Pause";
-                StatusText.Text = _paused ? "Receiving paused. Verified progress is preserved." : "Receiving resumed.";
-            }
+            // An ACK only accepts the request. Keep waiting until the runtime
+            // emits the actual phase, unless it has already done so.
+            else if ((acknowledgement.ValueKind != JsonValueKind.Object ||
+                !acknowledgement.TryGetProperty("accepted", out var controlAccepted) ||
+                controlAccepted.ValueKind != JsonValueKind.True) &&
+                RetireUnconfirmedControlPhase(expectedPhase))
+                ShowFailure("TeamForge did not accept the pause/resume request.",
+                    "receive_control_failed", "The runtime did not accept the receive control request.");
         }
         catch (BridgeException exception)
         {
-            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
+            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive && RetireUnconfirmedControlPhase(expectedPhase)))
             {
                 // Cancel retired the working code before the child ACK. Never
                 // echo an untrusted ACK code/message/detail after retirement.
@@ -709,7 +752,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
+            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive && RetireUnconfirmedControlPhase(expectedPhase)))
             {
                 if (cancel && _invalidTrustChallenge)
                     ReportInvalidTrustControl("trust_cancel_timeout", "Invalid publisher trust. Cancellation timed out; verify project state.");
@@ -719,7 +762,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException)
         {
-            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive))
+            if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive && RetireUnconfirmedControlPhase(expectedPhase)))
             {
                 if (cancel && _invalidTrustChallenge)
                     ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation channel failed; verify project state.");
@@ -887,9 +930,12 @@ public partial class MainWindow : Window
             case "state":
                 var stateName = DiagnosticHistory.Redact(
                     ReadString(e.Message, "state") ?? "receiving", _pendingAccessCode, AccessCodeBox.Password);
-                StatusText.Text = DiagnosticHistory.Redact(
-                    ReadString(e.Message, "message") ?? stateName, _pendingAccessCode, AccessCodeBox.Password);
-                _diagnosticContext = _diagnosticContext with { Operation = stateName, TransferState = stateName };
+                if (_awaitingReceiveControlPhase is null)
+                {
+                    StatusText.Text = DiagnosticHistory.Redact(
+                        ReadString(e.Message, "message") ?? stateName, _pendingAccessCode, AccessCodeBox.Password);
+                    _diagnosticContext = _diagnosticContext with { Operation = stateName, TransferState = stateName };
+                }
                 AppendDiagnostic($"guest_state: {stateName}");
                 break;
             case "trust":
@@ -899,17 +945,15 @@ public partial class MainWindow : Window
                 await HandleProjectUpdateReviewAsync(e.Message);
                 break;
             case "paused":
-                _paused = true;
-                SetProjectUpdateReview(null);
-                _diagnosticContext = _diagnosticContext with { TransferState = "paused" };
-                PauseButton.Content = "Resume";
-                StatusText.Text = "Receiving paused. Verified progress is preserved.";
-                break;
             case "resumed":
-                _paused = false;
-                _diagnosticContext = _diagnosticContext with { TransferState = "receiving" };
-                PauseButton.Content = "Pause";
-                StatusText.Text = "Receiving resumed.";
+                if (_awaitingReceiveControlPhase is not null && _awaitingReceiveControlPhase != name) break;
+                _awaitingReceiveControlPhase = null;
+                _paused = name == "paused";
+                if (_paused) SetProjectUpdateReview(null);
+                _diagnosticContext = _diagnosticContext with { TransferState = _paused ? "paused" : "receiving" };
+                PauseButton.Content = _paused ? "Resume" : "Pause";
+                StatusText.Text = _paused ? "Receiving paused. Verified progress is preserved." : "Receiving resumed.";
+                UpdateButtons();
                 break;
             case "diagnostic":
                 var diagnosticCode = ReadString(e.Message, "code") ?? "guest_diagnostic";
@@ -1011,8 +1055,11 @@ public partial class MainWindow : Window
         var progress = ReceiveProgressPresentation.FromMessage(message);
         ReceiveProgress.IsIndeterminate = progress.IsIndeterminate;
         if (progress.Percent is not null) ReceiveProgress.Value = progress.Percent.Value;
-        StatusText.Text = DiagnosticHistory.Redact(progress.StatusText, _pendingAccessCode, AccessCodeBox.Password);
-        _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = progress.TransferState };
+        if (_awaitingReceiveControlPhase is null)
+        {
+            StatusText.Text = DiagnosticHistory.Redact(progress.StatusText, _pendingAccessCode, AccessCodeBox.Password);
+            _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = progress.TransferState };
+        }
     }
 
     private string RequireInviteText()
@@ -1043,6 +1090,7 @@ public partial class MainWindow : Window
         SetProjectUpdateReview(null);
         _paused = false;
         _pauseCommandPending = false;
+        _awaitingReceiveControlPhase = null;
         _cancelCommandPending = false;
         _cancellingReceive = false;
         _invalidTrustChallenge = false;
@@ -1065,7 +1113,7 @@ public partial class MainWindow : Window
         var hasInput = !string.IsNullOrWhiteSpace(InviteTextBox.Text) && !string.IsNullOrWhiteSpace(DestinationTextBox.Text);
         PreviewButton.IsEnabled = interactive && _runtimeReady && !_receiving && _previewOperation is null && hasInput;
         ReceiveButton.IsEnabled = interactive && _runtimeReady && !_receiving && hasInput;
-        PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !_pauseCommandPending && !_cancellingReceive;
+        PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !PauseControlPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;
         OpenInviteButton.IsEnabled = interactive && !_receiving;
