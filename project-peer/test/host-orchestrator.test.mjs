@@ -691,6 +691,45 @@ test("a failed replacement Host review retires the previous approval", async () 
   }
 });
 
+test("Host only advances an unchanged Baseline after reviewing an explicit forced revision", { timeout: 120_000 }, async () => {
+  const root = await temporaryRoot("teamforge-wp3-force-revision-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const plan = (options = {}) => orchestrator.planHost({ launchSettingsPath: fixture.launchPath, ...options });
+    const commit = (review, fingerprint = review.reviewFingerprint) => orchestrator.commitHost({
+      planId: review.planId, reviewFingerprint: fingerprint, confirmation: "PUBLISH",
+    });
+
+    const first = await commit(await plan());
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    assert.equal(first.baseline.revision, 1);
+    assert.equal((await orchestrator.stop()).state, "idle");
+
+    const invalid = await plan({ forceNewRevision: "true" });
+    assert.equal(invalid.failure.rawCode, "invalid_cli_option");
+    const ordinary = await plan();
+    assert.equal(ordinary.review.reuseExistingBaseline, true);
+    const forced = await plan({ forceNewRevision: true });
+    assert.equal(forced.review.reuseExistingBaseline, false);
+    assert.deepEqual([forced.review.added, forced.review.changed, forced.review.deleted], [0, 0, 0]);
+    assert.notEqual(forced.reviewFingerprint, ordinary.reviewFingerprint);
+    assert.equal((await commit(forced, ordinary.reviewFingerprint)).failure.rawCode, "publish_cancelled");
+
+    const advanced = await commit(forced);
+    assert.equal(advanced.state, "host_ready", JSON.stringify(advanced.failure));
+    assert.equal(advanced.baseline.revision, 2);
+    assert.equal((await orchestrator.stop()).state, "idle");
+    const unchanged = await commit(await plan());
+    assert.equal(unchanged.state, "host_ready", JSON.stringify(unchanged.failure));
+    assert.deepEqual(unchanged.baseline, advanced.baseline);
+    assert.equal(unchanged.previousSessionArchived, undefined);
+  } finally {
+    await orchestrator.stop();
+    await cleanup(root);
+  }
+});
+
 test("WP3 rejects a source change after review and never reports Host Ready", async () => {
   const root = await temporaryRoot("teamforge-wp3-rereview-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -1337,7 +1376,7 @@ test("Host archives its Session store as one directory without deleting anything
   }
 });
 
-async function durableEditor(fixture) {
+async function durableEditor(fixture, userId = "host-editor") {
   const socket = new WebSocket(`ws://127.0.0.1:${fixture.serverPort}/ws`);
   const frames = [];
   const waiters = [];
@@ -1356,12 +1395,20 @@ async function durableEditor(fixture) {
     socket.send(JSON.stringify({ type, protocolVersion: 1, requestId, ...fields }));
   });
   const ack = await request("hello", {
-    projectId: fixture.projectId, sessionId: fixture.sessionId, userId: "host-editor", userName: "Host Editor",
+    projectId: fixture.projectId, sessionId: fixture.sessionId, userId, userName: userId,
     userColor: "#AABBCC", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
     supportsProjectTransfer: true, supportsDurableSessionRecovery: true, supportsComponentPropertySync: true,
     supportsComponentStructureSync: true, supportsPrimitiveTemplateSync: true,
   });
-  return { socket, ack, request };
+  const snapshot = async (type) => {
+    const signal = AbortSignal.timeout(10_000);
+    while (true) {
+      const found = frames.find((frame) => frame.type === type);
+      if (found) return found;
+      await once(socket, "message", { signal });
+    }
+  };
+  return { socket, ack, request, snapshot };
 }
 
 test("default durable Host can publish a changed Baseline after a confirmed Session", { timeout: 120_000 }, async () => {
@@ -1375,6 +1422,7 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
   };
   let fixture;
   let editor;
+  let guest;
   try {
     fixture = await hostFixture(root);
     const first = await commit();
@@ -1385,22 +1433,54 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     assert.equal(editor.ack.type, "hello_ack", JSON.stringify(editor.ack));
     assert.equal(editor.ack.componentPropertySyncEnabled, true);
     assert.equal(editor.ack.primitiveTemplateSyncEnabled, true);
-    assert.equal(typeof editor.ack.authorityEpoch, "string");
+    assert.equal(editor.ack.durableSessionRecoveryEnabled, true);
+    assert.match(editor.ack.authorityEpoch, /^[a-f0-9-]{36}$/u);
+    assert.match(editor.ack.durableSessionId, /^[a-f0-9-]{36}$/u);
+    const objectId = `GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`;
+    const authority = { userId: "host-editor", sceneId: FIXTURE_SCENE_GUID, authorityEpoch: editor.ack.authorityEpoch };
     const seeded = await editor.request("hierarchy_seed", {
-      userId: "host-editor", sceneId: FIXTURE_SCENE_GUID, baseRevision: 0, authorityEpoch: editor.ack.authorityEpoch,
+      ...authority, baseRevision: 0,
       objects: [{
-        objectId: `GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`, name: "Confirmed", parentObjectId: "", siblingIndex: 0,
+        objectId, name: "Confirmed", parentObjectId: "", siblingIndex: 0,
         localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
       }],
     });
     assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
-    editor.socket.close();
+    const lock = await editor.request("lock_request", { ...authority, objectId });
+    assert.equal(lock.type, "lock_granted", JSON.stringify(lock));
+    const localPosition = { x: 3, y: 2, z: 1 };
+    const edit = await editor.request("transform_update", {
+      ...authority, objectId, operationId: "durable-host-edit", baseRevision: seeded.serverRevision,
+      localPosition, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+    });
+    assert.equal(edit.type, "transform_applied", JSON.stringify(edit));
+    assert.equal(edit.serverRevision, seeded.serverRevision + 1);
+    // Stop owns the Coordinator shutdown while the old Editor still holds the lease.
     assert.equal((await orchestrator.stop()).state, "idle");
 
     // An unchanged Host restarts the confirmed Session instead of archiving it.
     const reused = await commit();
     assert.equal(reused.state, "host_ready", JSON.stringify(reused.failure));
     assert.equal(reused.previousSessionArchived, undefined);
+    assert.deepEqual(reused.baseline, first.baseline);
+
+    guest = await durableEditor(fixture, "guest-editor");
+    assert.equal(guest.ack.type, "hello_ack", JSON.stringify(guest.ack));
+    assert.equal(guest.ack.durableSessionRecoveryEnabled, true);
+    assert.equal(guest.ack.durableSessionId, editor.ack.durableSessionId);
+    assert.match(guest.ack.authorityEpoch, /^[a-f0-9-]{36}$/u);
+    assert.notEqual(guest.ack.authorityEpoch, editor.ack.authorityEpoch);
+    const registry = await guest.snapshot("project_registry_snapshot");
+    assert.equal(registry.baseline.descriptorHash, first.baseline.descriptorHash);
+    assert.equal(registry.baseline.manifestHash, first.baseline.manifestHash);
+    const hierarchy = await guest.snapshot("hierarchy_snapshot");
+    assert.equal(hierarchy.serverRevision, edit.serverRevision);
+    const confirmed = hierarchy.objects.find((object) => object.objectId === objectId);
+    assert.equal(confirmed?.name, "Confirmed");
+    assert.deepEqual(confirmed.localPosition, localPosition);
+    const transforms = await guest.snapshot("transform_snapshot");
+    assert.equal(transforms.serverRevision, edit.serverRevision);
+    assert.deepEqual(transforms.locks, []);
     assert.equal((await orchestrator.stop()).state, "idle");
 
     await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "host baseline saved after collaboration\n");
@@ -1423,6 +1503,7 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     assert((await readdir(path.join(archive, archived))).includes(path.basename(database)));
   } finally {
     editor?.socket.close();
+    guest?.socket.close();
     if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
     else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
     await orchestrator.stop().catch(() => {});
