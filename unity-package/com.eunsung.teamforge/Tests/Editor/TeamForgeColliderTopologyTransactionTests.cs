@@ -104,10 +104,10 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(capsule, out var template),
-                    Is.True, DescribePrimitive(capsule));
+                    Is.True, "Unity's own Capsule");
                 Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Capsule));
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cylinder, out template),
-                    Is.True, DescribePrimitive(cylinder));
+                    Is.True, "Unity's own Cylinder");
                 Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cylinder),
                     "Unity gives Cylinder a CapsuleCollider; its own mesh, not its Collider, names it.");
                 Assert.That(TeamForgePrimitiveTemplateRuntime.ColliderTypeName(template),

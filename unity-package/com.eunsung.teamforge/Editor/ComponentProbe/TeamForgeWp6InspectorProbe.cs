@@ -157,7 +157,7 @@ namespace EunSung.TeamForge
             List<PropertyObservation> result)
         {
             var property = serialized.FindProperty(spec.Path);
-            if (property == null || property.propertyType != SerializedPropertyType.Integer ||
+            if (property == null || !TeamForgeColliderProperty.IsIntegerProperty(property) ||
                 property.intValue < spec.Minimum || property.intValue > spec.Maximum)
                 return false;
             result.Add(new PropertyObservation(spec.Path, "int32", false, property.intValue, Vector3.zero));

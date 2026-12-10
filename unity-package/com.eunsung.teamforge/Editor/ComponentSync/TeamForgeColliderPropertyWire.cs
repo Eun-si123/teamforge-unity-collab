@@ -12,7 +12,10 @@ namespace EunSung.TeamForge
     internal static class TeamForgeColliderPropertyWire
     {
         private const int MaximumBytes = 512 * 1024;
-        private const int MaximumProperties = TeamForgeColliderContract.MaximumProperties;
+        // Independent of the catalog limit: the 512 KiB snapshot cap and the
+        // server's ledger byte budget bind first, so 1536 rows is never the
+        // limit a real Scene reaches, Capsule rows included.
+        private const int MaximumProperties = 1536;
         [Serializable] private sealed class StringValue { public string value; }
 
         internal static string Serialize(TeamForgeColliderProperty row, bool includeSceneId)

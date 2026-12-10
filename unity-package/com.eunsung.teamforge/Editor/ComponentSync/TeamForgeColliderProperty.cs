@@ -206,10 +206,15 @@ namespace EunSung.TeamForge
 
         internal static bool InRange(float value, bool nonNegative) => !float.IsNaN(value) && !float.IsInfinity(value) &&
             value <= MaximumMagnitude && value >= (nonNegative ? 0f : -MaximumMagnitude);
+        // CapsuleCollider.m_Direction is an integer axis that the Editor may
+        // present as an enum; intValue reads and writes the stored integer.
+        internal static bool IsIntegerProperty(SerializedProperty property) =>
+            property.propertyType == SerializedPropertyType.Integer ||
+            property.propertyType == SerializedPropertyType.Enum;
         private static bool MatchesPropertyType(SerializedProperty property, string kind) =>
             (kind == "boolean" && property.propertyType == SerializedPropertyType.Boolean) ||
             (kind == "float" && property.propertyType == SerializedPropertyType.Float) ||
-            (kind == "int32" && property.propertyType == SerializedPropertyType.Integer) ||
+            (kind == "int32" && IsIntegerProperty(property)) ||
             (kind == "vector3" && property.propertyType == SerializedPropertyType.Vector3);
         private static void Write(SerializedProperty property, TeamForgeColliderProperty value)
         {
