@@ -41,6 +41,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("trust contract shows publisher mismatch", TestTrustContractAsync),
     ("project update review bounds signed revision metadata and safely presents changed files", TestProjectUpdateReviewAsync),
     ("declining Publisher approval gives a safe recovery distinct from declining an update", TestDeclinedPublisherRecoveryAsync),
+    ("missing published baseline offers a normal retry without replacing a verified project", TestBaselineUnavailableRecoveryAsync),
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
@@ -934,6 +935,29 @@ static Task TestReceiveProgressAsync()
     Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
     Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
     Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
+    return Task.CompletedTask;
+}
+
+static Task TestBaselineUnavailableRecoveryAsync()
+{
+    var first = RecoveryUx.Resolve("baseline_unavailable", new DiagnosticContext());
+    Equal("The Host Project is not ready to receive", first.Title);
+    True(first.Message.Contains("publish", StringComparison.Ordinal));
+    True(first.Message.Contains("then retry", StringComparison.Ordinal));
+    True(first.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+
+    var incomplete = RecoveryUx.Resolve("baseline_unavailable",
+        new DiagnosticContext { PreviousVerifiedActiveAvailable = true });
+    False(incomplete.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    const string prior = "fixture-already-verified-active";
+    var existing = RecoveryUx.Resolve("baseline_unavailable",
+        new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = prior });
+    True(existing.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.Retry, RecoveryActionKind.OpenExistingVerifiedProject, RecoveryActionKind.CopyDiagnostics,
+    }));
+    False(existing.Message.Contains(prior, StringComparison.Ordinal));
     return Task.CompletedTask;
 }
 
