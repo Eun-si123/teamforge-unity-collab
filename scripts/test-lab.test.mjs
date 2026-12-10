@@ -1028,6 +1028,37 @@ test("Test Lab batch fail-fast receipt attributes failure only to scenarios shar
   assert.deepEqual(result.logs.map((log) => log.trim()), ["expected failure"]);
 });
 
+test("Test Lab preserves outstanding manual and external evidence after a command failure", () => {
+  const manual = { id: "clean-windows", kind: "manual", reference: "field-evidence.md", reason: "Use the exact Release ZIP." };
+  const external = { id: "physical-editors", kind: "external", reference: "field-evidence.md", reason: "Run on two physical Editors." };
+  const scenarios = {
+    release: batchScenario("release", [
+      batchCommand("verify", "process.exit(7)"),
+      manual,
+      batchCommand("later", "require('node:fs').writeFileSync('started', '')"),
+    ]),
+    field: batchScenario("field", [external]),
+  };
+  for (const flags of [[], ["--keep-going"]]) {
+    const result = executeFixture(scenarios, "run", ["release", "field", ...flags], {
+      onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.summary.scenarios, [
+      { id: "release", status: "failed" }, { id: "field", status: "incomplete" },
+    ]);
+    for (const step of [manual, external]) {
+      const saved = result.summary.steps.find(({ id }) => id === step.id);
+      assert.deepEqual(
+        { status: saved.status, reference: saved.reference, reason: saved.reason },
+        { status: "not-run", reference: step.reference, reason: step.reason },
+      );
+      assert.ok(result.stdout.includes(step.reason), result.stdout);
+    }
+    assert.equal(result.summary.steps.find(({ id }) => id === "later").status, "not-run");
+  }
+});
+
 test("Test Lab keep-going runs independent steps but propagates failed prerequisites across shared steps", () => {
   const mark = file => `require('node:fs').writeFileSync('${file}', '')`;
   const scenarios = {
