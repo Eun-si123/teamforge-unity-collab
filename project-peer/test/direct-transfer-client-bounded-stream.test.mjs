@@ -150,3 +150,63 @@ test("live loopback peer stops streaming promptly after response limit is exceed
     });
   }
 });
+test("a successful response with the wrong content type is discarded before reading its body", async () => {
+  for (const { request, wrongType } of [
+    { request: (client) => client.descriptor(), wrongType: "text/html" },
+    { request: (client) => client.chunk("b".repeat(64), 1), wrongType: "application/json" },
+  ]) {
+    let reads = 0;
+    let cancellations = 0;
+    let requestSignal;
+    const stream = new ReadableStream({
+      pull(controller) {
+        reads += 1;
+        controller.enqueue(Buffer.from("x"));
+        controller.close();
+      },
+      cancel() {
+        cancellations += 1;
+      },
+    }, { highWaterMark: 0 });
+    const client = new DirectTransferClient({
+      ...configuration,
+      fetchImplementation: async (_url, { signal }) => {
+        requestSignal = signal;
+        return new Response(stream, { headers: { "content-type": wrongType } });
+      },
+    });
+    await assert.rejects(request(client), { code: "peer_content_type" });
+    assert.equal(reads, 0);
+    assert.equal(cancellations, 1);
+    assert.equal(stream.locked, false);
+    assert.equal(requestSignal.aborted, true);
+  }
+});
+
+test("a local HTML fallback retains the content-type error regardless of its size", async () => {
+  const server = createServer((_request, response) => {
+    const html = "<html><body>TeamForge route not installed</body></html>";
+    response.writeHead(200, { "content-type": "text/html", "content-length": Buffer.byteLength(html) });
+    response.end(html);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const client = new DirectTransferClient({
+      ...configuration,
+      timeoutMilliseconds: 1_000,
+      endpoint: `http://127.0.0.1:${server.address().port}/transfer`,
+    });
+    await assert.rejects(client.descriptor(), {
+      code: "peer_content_type",
+      message: "Peer metadata response is not JSON.",
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});

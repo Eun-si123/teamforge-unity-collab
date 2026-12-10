@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCliEntry } from "./cli-entry.mjs";
+import { integerOption } from "./cli-numeric.mjs";
+import { TeamForgePeerError } from "./errors.mjs";
 import { normalizeOrchestratorFailure } from "./orchestrator-contract.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 
@@ -23,12 +26,12 @@ function fail(code, message) {
 }
 
 function integer(value, name, minimum, maximum) {
-  // Number(whitespace) is 0, but an omitted port must not request an ephemeral listener.
-  const parsed = Number(value);
-  if (value.trim() === "" || !Number.isInteger(parsed) || parsed < minimum || parsed > maximum) {
-    fail("invalid_preflight_option", `${name} must be an integer between ${minimum} and ${maximum}.`);
+  try {
+    return integerOption({ [name]: value }, name, undefined, minimum, maximum);
+  } catch (error) {
+    if (!(error instanceof TeamForgePeerError) || error.code !== "invalid_cli_option") throw error;
+    fail("invalid_preflight_option", `--${name} must be an integer between ${minimum} and ${maximum}.`);
   }
-  return parsed;
 }
 
 export function parsePreflightArguments(argv) {
@@ -37,14 +40,21 @@ export function parsePreflightArguments(argv) {
     fail("invalid_preflight_command", "Use inspect or repair-dependencies.");
   }
   const raw = {};
+  const seen = new Set();
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
+    if (token !== "--confirm-repair" && (!token.startsWith("--") || !VALUE_OPTIONS.has(token.slice(2)))) {
+      // Unrecognized tokens may be values or paths accidentally pasted into
+      // the command. Keep them out of the structured diagnostics.
+      fail("invalid_preflight_option", "Unknown preflight option. Use supported option names followed by their values.");
+    }
+    if (seen.has(token)) {
+      fail("invalid_preflight_option", `${token} may only be specified once.`);
+    }
+    seen.add(token);
     if (token === "--confirm-repair") {
       raw.confirmRepair = true;
       continue;
-    }
-    if (!token.startsWith("--") || !VALUE_OPTIONS.has(token.slice(2))) {
-      fail("invalid_preflight_option", `Unknown preflight option: ${token}`);
     }
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) {
@@ -67,14 +77,14 @@ export function parsePreflightArguments(argv) {
       serverHost: raw["server-host"],
       serverPort: raw["server-port"] === undefined
         ? undefined
-        : integer(raw["server-port"], "--server-port", 1, 65_535),
+        : integer(raw["server-port"], "server-port", 1, 65_535),
       seedHost: raw["seed-host"],
       seedPort: raw["seed-port"] === undefined
         ? undefined
-        : integer(raw["seed-port"], "--seed-port", 0, 65_535),
+        : integer(raw["seed-port"], "seed-port", 0, 65_535),
       timeoutMilliseconds: raw["timeout-ms"] === undefined
         ? undefined
-        : integer(raw["timeout-ms"], "--timeout-ms", 50, 10_000),
+        : integer(raw["timeout-ms"], "timeout-ms", 50, 10_000),
       confirmRepair: raw.confirmRepair === true,
     },
   };
@@ -99,6 +109,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? isCliEntry(import.meta.url)) {
   await main();
 }

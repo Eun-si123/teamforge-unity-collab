@@ -57,6 +57,12 @@ namespace EunSung.TeamForge
                         "This does not confirm a port conflict. Check Technical Details to see which service or Project baseline could not be verified. " +
                         "Verify that the previous Host service has stopped before retrying.",
                         "Copy Diagnostics");
+                case "project_registry_limit":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Coordinator Project registry is full",
+                        "The Coordinator did not register this Project. Copy diagnostics and ask its administrator to review capacity before retrying.",
+                        "Copy Diagnostics");
                 case "access_code_incorrect":
                 case "invalid_authentication_token":
                     return new TeamForgeRecoveryPresentation(

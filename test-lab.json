@@ -59,7 +59,8 @@
           "args": [
             "--prefix",
             "server",
-            "test"
+            "run",
+            "test:verified"
           ]
         },
         {
@@ -69,7 +70,8 @@
           "args": [
             "--prefix",
             "project-peer",
-            "test"
+            "run",
+            "test:verified"
           ]
         }
       ]
