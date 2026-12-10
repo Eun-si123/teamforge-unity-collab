@@ -11,10 +11,16 @@ namespace EunSung.TeamForge
     // changed the value, and never erase a preexisting hidden preference.
     internal sealed class TeamForgeNativeHandleVisibilityLease
     {
+        private bool _scopeEnded;
+
         internal bool OwnsHiddenState { get; private set; }
 
         internal void Refresh(bool showForeignLock, bool interactionIdle)
         {
+            if (_scopeEnded)
+            {
+                return;
+            }
             if (!showForeignLock)
             {
                 Restore();
@@ -26,6 +32,12 @@ namespace EunSung.TeamForge
             }
             Tools.hidden = true;
             OwnsHiddenState = true;
+        }
+
+        internal void EndScope()
+        {
+            _scopeEnded = true;
+            Restore();
         }
 
         internal void Restore()
@@ -126,10 +138,11 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
-            // Restore the Editor-wide UI lease before preserving recovery.
-            AssemblyReloadEvents.beforeAssemblyReload += NativeHandleVisibility.Restore;
+            // End the Editor-wide UI lease first. Recovery can publish a
+            // synchronous state change while a foreign lock is still visible.
+            AssemblyReloadEvents.beforeAssemblyReload += NativeHandleVisibility.EndScope;
             AssemblyReloadEvents.beforeAssemblyReload += BeforeTransformAssemblyReload;
-            EditorApplication.quitting += NativeHandleVisibility.Restore;
+            EditorApplication.quitting += NativeHandleVisibility.EndScope;
             EditorApplication.quitting += PreserveRecoveryBeforeEndingScope;
             SceneView.duringSceneGui += OnSceneGUI;
             EditorApplication.update += Update;

@@ -191,6 +191,33 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void EndingNativeHandleLeaseDoesNotReacquireDuringRecoveryCallbacks()
+        {
+            var originalHidden = Tools.hidden;
+            var lease = new TeamForgeNativeHandleVisibilityLease();
+            try
+            {
+                Tools.hidden = false;
+                lease.Refresh(showForeignLock: true, interactionIdle: true);
+                Assert.That(Tools.hidden, Is.True);
+
+                lease.EndScope();
+                Assert.That(Tools.hidden, Is.False);
+                // Preserving recovery can synchronously notify the still-live Scene.
+                lease.Refresh(showForeignLock: true, interactionIdle: true);
+                Assert.That(Tools.hidden, Is.False);
+                Assert.That(lease.OwnsHiddenState, Is.False);
+                lease.EndScope();
+                Assert.That(Tools.hidden, Is.False);
+            }
+            finally
+            {
+                lease.Restore();
+                Tools.hidden = originalHidden;
+            }
+        }
+
         // Bookkeeping uses real loaded Scene values without changing Scene state.
         // Native multi-Scene creation/event injection remains separate coverage;
         // TeamForgeTransformModelTests exercises native remote-apply dirty state.
