@@ -72,7 +72,7 @@ internal static class Program
             ("MainWindow shutdown forgets pending and input copies", MainWindowShutdown),
             ("receive verification remains visibly busy after all bytes arrive", MainWindowProgress),
             ("late progress preserves paused feedback until resume", MainWindowPausedProgress),
-            ("late pause and resume acknowledgements preserve confirmed runtime events", () => ShutdownTests.PauseAcknowledgement(Pump)),
+            ("pause and resume wait for confirmed runtime events in either ACK order", () => ShutdownTests.PauseAcknowledgement(Pump)),
             ("duplicate receive controls send one pending command", () => ShutdownTests.DuplicateReceiveControls(Pump)),
             ("old receive controls cannot change a replacement workflow", () => ShutdownTests.ReplacedReceiveControls(Pump)),
             ("cancel remains available and dominates late pause events and ACKs", () => ShutdownTests.CancelDuringPause(Pump)),
