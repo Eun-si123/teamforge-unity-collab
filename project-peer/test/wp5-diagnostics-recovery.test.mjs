@@ -91,6 +91,25 @@ test("WP5 failed revision diagnostics explicitly preserve a previous verified Ac
   assert.match(info.diagnostics.stagingPath, /staging/u);
 });
 
+test("Guest only specializes exhausted baseline failures when all report the exact metadata refusal", () => {
+  const exact = {
+    operation: "baseline_metadata", errorKind: "peer_http_error", httpStatus: 413,
+    serverErrorCode: "metadata_too_large", retryable: false,
+  };
+  const received = failures => guestErrorInfo(new TeamForgePeerError(
+    "direct_transfer_unavailable", "No direct peer returned a valid signed baseline.", { failures },
+  ));
+  assert.equal(received([exact, exact]).code, "metadata_too_large");
+  for (const variant of [undefined, null, { operation: "inventory" }, { errorKind: "peer_timeout" },
+    { httpStatus: 503 }, { serverErrorCode: "" }, { retryable: true }]) {
+    const other = variant && { ...exact, ...variant };
+    const info = received([exact, other]);
+    assert.equal(info.code, "direct_transfer_unavailable");
+    assert.match(info.recoveryAction, /try again/u);
+  }
+  assert.equal(received([]).code, "direct_transfer_unavailable");
+});
+
 test("WP5 damaged Invite remains a fail-closed state with no destructive recovery", () => {
   const info = guestErrorInfo(new TeamForgePeerError(
     "invalid_bootstrap_invite",
