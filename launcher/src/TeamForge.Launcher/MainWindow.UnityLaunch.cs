@@ -65,9 +65,13 @@ public partial class MainWindow
             if (!IsCurrentUnityOperation(operation)) return;
             _explicitlyVerifiedEditor = null;
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
-            var status = exception is TimeoutException
-                ? (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout")
-                : (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch");
+            var status = exception switch
+            {
+                TimeoutException => (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout"),
+                UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 } =>
+                    (Message: "Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe.", Code: "unity_executable_unavailable"),
+                _ => (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch"),
+            };
             ShowFailure(status.Message, status.Code, exception.Message);
         }
         finally { FinishUnityOperation(operation); }
