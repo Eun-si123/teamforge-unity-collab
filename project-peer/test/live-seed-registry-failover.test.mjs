@@ -178,7 +178,11 @@ test("Guest fails over to a replacement Seed announced after a mid-transfer sour
   }
 });
 
-test("Guest retries a replacement already observed while the selected Seed was still failing (#668)", {
+for (const [change, testName] of [
+  ["replacement", "Guest retries a replacement already observed while the selected Seed was still failing (#668)"],
+  ["disconnect", "Guest preserves the transfer failure when the Coordinator closes before the selected Seed fails (#668)"],
+  ["revision", "Guest rejects a new Baseline observed before the selected Seed fails (#668)"],
+]) test(testName, {
   timeout: 20_000,
 }, async () => {
   const context = await fixture({ assetFiles: { "Assets/Replacement.txt": "replacement bytes\n" } });
@@ -222,6 +226,31 @@ test("Guest retries a replacement already observed while the selected Seed was s
       trustApproval: async () => true, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
     });
     await Promise.race([failedChunkRequested, transfer.then(() => assert.fail("receive finished before the Seed request"))]);
+
+    if (change !== "replacement") {
+      if (change === "disconnect") {
+        const closed = once(observer, "close", { signal: AbortSignal.timeout(5_000) });
+        observer.close();
+        await closed;
+        assert.equal(observer.snapshot, null);
+      } else {
+        const changed = once(observer, "project_baseline_changed", { signal: AbortSignal.timeout(5_000) });
+        void changed.catch(() => {}); // startSeed can fail before the event.
+        const next = await context.host.preparePublication({
+          projectRoot: path.join(context.root, "source"), projectId: context.projectId, baselineRevision: 2,
+        });
+        seeds.push(await context.host.startSeed({
+          publication: next, sessionId: "editors", coordinatorOptions: context.options("revision-2"), publish: true,
+        }));
+        await changed;
+        assert.equal(observer.snapshot.baseline.baselineRevision, 2);
+      }
+      assert.equal(diagnostics.some(row => row.operation === "chunk"), false);
+      release();
+      await assert.rejects(transfer, { code: change === "disconnect" ? "direct_transfer_unavailable" : "project_update_stale" });
+      assert.equal(diagnostics.some(row => row.operation === "seed_registry_wait"), false);
+      return;
+    }
 
     const joined = once(observer, "project_peer_joined", { signal: AbortSignal.timeout(5_000) });
     void joined.catch(() => {}); // startSeed can fail before the event.
