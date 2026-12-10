@@ -858,6 +858,7 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyRenameRecovery: false,
       supportsHierarchyReparentRecovery: false,
       supportsHierarchySiblingRecovery: false,
+      supportsHierarchyActiveState: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsComponentStructureSync: false,
@@ -949,6 +950,7 @@ export function createTeamForgeServer(options = {}) {
         const wantsHierarchyRenameRecovery = message.supportsHierarchyRenameRecovery === true;
         const wantsHierarchyReparentRecovery = message.supportsHierarchyReparentRecovery === true;
         const wantsHierarchySiblingRecovery = message.supportsHierarchySiblingRecovery === true;
+        const wantsHierarchyActiveState = message.supportsHierarchyActiveState === true;
         const validationError =
           validateText(message.requestId, "requestId", 128) ??
           validateText(message.userName, "userName", 64) ??
@@ -984,6 +986,8 @@ export function createTeamForgeServer(options = {}) {
             ? null : "supportsHierarchyReparentRecovery must be a boolean.") ??
           (message.supportsHierarchySiblingRecovery === undefined || typeof message.supportsHierarchySiblingRecovery === "boolean"
             ? null : "supportsHierarchySiblingRecovery must be a boolean.") ??
+          (message.supportsHierarchyActiveState === undefined || typeof message.supportsHierarchyActiveState === "boolean"
+            ? null : "supportsHierarchyActiveState must be a boolean.") ??
           (durable && (wantsHierarchySync || wantsTransformSync) && (!wantsDurableSessionRecovery || !wantsProjectTransfer)
             ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
           (wantsPrimitiveTemplateSync && (!wantsComponentStructureSync || !wantsComponentPropertySync || !wantsHierarchySync || !wantsProjectTransfer)
@@ -1040,6 +1044,7 @@ export function createTeamForgeServer(options = {}) {
         state.supportsHierarchyRenameRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyRenameRecovery;
         state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyReparentRecovery;
         state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchySiblingRecovery;
+        state.supportsHierarchyActiveState = wantsHierarchySync && wantsHierarchyActiveState;
         const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
           state.supportsHierarchySiblingRecovery;
         state.userId = wantsPresence || wantsProjectTransfer ? message.userId.trim() : state.connectionId;
@@ -1104,6 +1109,7 @@ export function createTeamForgeServer(options = {}) {
           ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
           ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
           ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
+          ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
           projectTransferEnabled: state.supportsProjectTransfer,
           userId: state.userId,
           userColor: state.userColor,

@@ -992,6 +992,96 @@ test("Phase 2-only clients cannot transform a Scene once authoritative Phase 4 H
   }
 });
 
+test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "hierarchy-active-state-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const rootId = "GlobalObjectId_V1-2-scene-guid-100-0";
+  try {
+    const a = await join("editor-a", { supportsHierarchyActiveState: true });
+    assert.equal(a.ack.hierarchyActiveStateEnabled, true);
+    const b = await join("editor-b", { supportsHierarchyActiveState: true });
+    assert.equal(b.ack.hierarchyActiveStateEnabled, true);
+
+    a.socket.send(JSON.stringify(hierarchySeed({
+      requestId: "active-seed",
+      objects: [
+        hierarchyRecord({ activeState: "active" }),
+        hierarchyRecord({ objectId: "GlobalObjectId_V1-2-scene-guid-200-0", name: "Other Root", siblingIndex: 1 }),
+      ],
+    })));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_seed_accepted")).idempotent, false);
+    const seeded = await nextOfType(b.inbox, "hierarchy_snapshot");
+    assert.equal(seeded.objects.find((item) => item.objectId === rootId).activeState, "active");
+    assert.equal(Object.hasOwn(seeded.objects.find((item) => item.name === "Other Root"), "activeState"), false);
+
+    a.socket.send(JSON.stringify(hierarchyOperation("set_active_state", {
+      requestId: "deactivate-root",
+      operationId: "deactivate-root",
+      objectId: rootId,
+      activeState: "inactive",
+    })));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    assert.equal(applied.kind, "set_active_state");
+    assert.equal(applied.serverRevision, 1);
+    const relayed = await nextOfType(b.inbox, "hierarchy_applied");
+    assert.equal(relayed.changedObjects.find((item) => item.objectId === rootId).activeState, "inactive");
+
+    const legacy = await join("editor-c", {});
+    assert.equal(Object.hasOwn(legacy.ack, "hierarchyActiveStateEnabled"), false);
+    legacy.socket.send(JSON.stringify(hierarchyOperation("set_active_state", {
+      requestId: "legacy-toggle",
+      operationId: "legacy-toggle",
+      userId: "editor-c",
+      objectId: rootId,
+      baseRevision: 1,
+      activeState: "active",
+    })));
+    const notNegotiated = await nextOfType(legacy.inbox, "error");
+    assert.equal(notNegotiated.code, "hierarchy_active_state_not_negotiated");
+
+    a.socket.send(JSON.stringify(hierarchyOperation("set_active_state", {
+      requestId: "toggle-with-legacy-peer",
+      operationId: "toggle-with-legacy-peer",
+      objectId: rootId,
+      baseRevision: 1,
+      activeState: "active",
+    })));
+    const refused = await nextOfType(a.inbox, "hierarchy_conflict");
+    assert.equal(refused.reason, "hierarchy_active_state_peer_unsupported");
+    assert.equal(refused.authoritativeObject.activeState, "inactive");
+
+    legacy.socket.send(JSON.stringify(hierarchyOperation("rename_object", {
+      requestId: "legacy-rename",
+      operationId: "legacy-rename",
+      userId: "editor-c",
+      objectId: rootId,
+      baseRevision: 1,
+      name: "Renamed by legacy",
+    })));
+    const renamed = await nextOfType(legacy.inbox, "hierarchy_applied");
+    assert.equal(renamed.changedObjects.find((item) => item.objectId === rootId).activeState, "inactive",
+      "an Editor without the capability keeps the shared active state on its other edits");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("hierarchy operations are revisioned, lock-aware, canonical, cycle-safe, tombstoned, and idempotent", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const socket = await openWebSocket(url);

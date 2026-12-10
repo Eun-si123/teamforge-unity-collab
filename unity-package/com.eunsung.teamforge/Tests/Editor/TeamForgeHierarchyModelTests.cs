@@ -185,6 +185,28 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HierarchyActiveStateRoundTripsAndRejectsUnknownValues()
+        {
+            var source = State("scene-a", "tf:0123456789abcdef0123456789abcdef", "Hidden", string.Empty, 0);
+            source.ActiveState = TeamForgeHierarchyState.Inactive;
+
+            Assert.That(TeamForgeHierarchyState.TryFromRecord(source.ToRecord(), out var restored, out var error), Is.True, error);
+            Assert.That(restored.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+            Assert.That(TeamForgeHierarchyState.TryGetActiveSelf(restored.ActiveState, out var activeSelf), Is.True);
+            Assert.That(activeSelf, Is.False);
+
+            var untracked = source.ToRecord();
+            untracked.activeState = null;
+            Assert.That(TeamForgeHierarchyState.TryFromRecord(untracked, out restored, out error), Is.True, error);
+            Assert.That(TeamForgeHierarchyState.TryGetActiveSelf(restored.ActiveState, out _), Is.False,
+                "an untracked record must never be applied as active");
+
+            var invalid = source.ToRecord();
+            invalid.activeState = "hidden";
+            Assert.That(TeamForgeHierarchyState.TryFromRecord(invalid, out _, out _), Is.False);
+        }
+
+        [Test]
         public void HierarchyStatePreservesPrintableLeadingAndTrailingNameSpaces()
         {
             var source = State("scene-a", "tf:0123456789abcdef0123456789abcdef", "  Spaced Name  ", string.Empty, 0);
