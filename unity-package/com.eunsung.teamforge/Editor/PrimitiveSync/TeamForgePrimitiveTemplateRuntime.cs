@@ -16,7 +16,19 @@ namespace EunSung.TeamForge
 
         // A Project property: every Editor of the same Project agrees on it, so a
         // default-on Editor can omit the capability instead of failing to connect.
-        internal static bool SupportsRenderPipeline => GraphicsSettings.currentRenderPipeline == null;
+        // The template carries no material. Each Editor uses the default 3D
+        // material of the active pipeline, exactly as Unity's own GameObject >
+        // 3D Object menu does. Built-in, URP and HDRP all define one. A custom
+        // scriptable pipeline that defines none cannot reproduce a native
+        // primitive, so it omits the capability.
+        internal static bool SupportsRenderPipeline
+        {
+            get
+            {
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                return pipeline == null || pipeline.defaultMaterial != null;
+            }
+        }
 
         internal static bool IsSupportedEditor(out string error)
         {
@@ -24,8 +36,22 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             { error = "Shared primitives are available in Edit Mode only."; return false; }
             if (!SupportsRenderPipeline)
-            { error = "Shared Cube/Sphere templates currently require the built-in render pipeline."; return false; }
+            { error = "Shared Cube/Sphere needs a render pipeline with a default 3D material. The active custom pipeline defines none."; return false; }
             return true;
+        }
+
+        // The material Unity itself gives a new 3D object in this Project. The
+        // Built-in default is an internal asset whose public lookup returns null
+        // on 6000.3.21f1, so it is matched by its internal location instead.
+        internal static bool IsPipelineDefaultMaterial(Material material)
+        {
+            if (material == null) return false;
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            if (pipeline == null)
+                return material.name == "Default-Material" &&
+                    AssetDatabase.GetAssetPath(material) == "Resources/unity_builtin_extra";
+            var expected = pipeline.defaultMaterial;
+            return expected != null && material == expected;
         }
 
         internal static bool TryCreate(string template, out GameObject target, out string error)
@@ -44,6 +70,17 @@ namespace EunSung.TeamForge
                 // M2's subsequent authoritative catalog owns the Collider. The
                 // engine-generated instance has no approved logical identity.
                 UnityEngine.Object.DestroyImmediate(generated[0]);
+                // Match the local native menu result in a scriptable pipeline
+                // even if CreatePrimitive itself left another material.
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                if (pipeline != null)
+                {
+                    var renderer = created.GetComponent<MeshRenderer>();
+                    var expectedMaterial = pipeline.defaultMaterial;
+                    if (renderer == null || expectedMaterial == null)
+                        throw new InvalidOperationException("The active pipeline has no default 3D material.");
+                    if (renderer.sharedMaterial != expectedMaterial) renderer.sharedMaterial = expectedMaterial;
+                }
                 if (!ValidateExisting(template, created, out error))
                     throw new InvalidOperationException(error);
                 target = created; error = string.Empty; return true;
@@ -83,16 +120,12 @@ namespace EunSung.TeamForge
                 !ValidateExisting(candidate, target, out _) ||
                 !DefaultNativeCollider(colliders[0], candidate))
                 return false;
-            // The Unity 6000 default material is an internal built-in asset at
-            // Resources/unity_builtin_extra; GetBuiltinResource("Default-Material.mat")
-            // returns null on 6000.3.21f1. Reject imported/renamed materials
-            // rather than comparing against that unavailable API result.
+            // Only the material Unity's own menu gives a new 3D object in this
+            // pipeline. An imported, renamed or edited material stays local.
             var renderer = renderers[0];
             var materials = renderer.sharedMaterials;
             var material = renderer.sharedMaterial;
-            if (materials.Length != 1 || material == null || !renderer.enabled ||
-                material.name != "Default-Material" ||
-                AssetDatabase.GetAssetPath(material) != "Resources/unity_builtin_extra")
+            if (materials.Length != 1 || !renderer.enabled || !IsPipelineDefaultMaterial(material))
                 return false;
             template = candidate;
             return true;

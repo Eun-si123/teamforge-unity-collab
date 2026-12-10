@@ -2,7 +2,8 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
-- The Unity Host flow now starts its Coordinator with M1–M4 on by default, matched to the Host Editor's own capabilities. A Project outside the built-in render pipeline runs without shared Cube/Sphere instead of failing to connect. Publishing a changed Baseline archives the previous durable Session (nothing is deleted) because a running M4→M5 transition does not exist yet. Unity CI only; two physical Windows Editors remain **NOT RUN**.
+- Shared Cube/Sphere now works in URP and HDRP Projects, not only in the Built-in Render Pipeline. A native Cube/Sphere is recognized by the active pipeline's own default 3D material, and remote copies receive that same local default. Only a custom scriptable pipeline that defines no default 3D material omits the capability. Unity CI covers this with a minimal scriptable pipeline; URP/HDRP Editors themselves were not run.
+- The Unity Host flow now starts its Coordinator with M1–M4 on by default, matched to the Host Editor's own capabilities. A Project that cannot offer shared Cube/Sphere runs without it instead of failing to connect. Publishing a changed Baseline archives the previous durable Session (nothing is deleted) because a running M4→M5 transition does not exist yet. Unity CI only; two physical Windows Editors remain **NOT RUN**.
 - M3 (PR #569) adds opt-in built-in Cube/Sphere create/delete and exact Hierarchy/Collider identity. Actual three-version Unity Editor+Node CI passed; two physical Windows Editors and a new exact package remain **NOT RUN**. Published r10 is unchanged.
 
 ### M1/M2 Collider collaboration

@@ -88,8 +88,9 @@ See [architecture.md](../docs/architecture.md) for the complete topology and aut
 
 The Unity Host flow starts its own Coordinator with M1–M4 enabled. It passes
 the Host Editor's own capabilities, so the Coordinator never requires one the
-Host cannot offer. A Project outside the built-in render pipeline runs without
-shared Cube/Sphere (M3). Turning a capability off in **Window → TeamForge →
+Host cannot offer. Shared Cube/Sphere (M3) works in Built-in, URP and HDRP
+Projects. Only a custom scriptable pipeline that defines no default 3D
+material runs without it. Turning a capability off in **Window → TeamForge →
 Collider Collaboration** before **Start collaboration** also turns it off for
 that Host's Coordinator; the toggles reset to on when the Editor restarts.
 
@@ -208,8 +209,10 @@ The Editor reports the conflict and preserves local state for reconciliation.
 Set `TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC=1` alongside both Collider settings and
 the managed signed Project store. In each participating Editor, enable
 **Enable shared Cube and Sphere** in **Collider Collaboration** before
-connecting. This path uses the Built-in Render Pipeline and a saved Scene
-outside Prefab Mode. Editors that participate in Hierarchy or Transform
+connecting. This path needs a saved Scene outside Prefab Mode. It works with the
+Built-in Render Pipeline, URP and HDRP: each Editor gives the primitive the
+active pipeline's own default 3D material, as Unity's GameObject → 3D Object
+menu does. No material is sent over the wire. Editors that participate in Hierarchy or Transform
 collaboration must negotiate the shared primitive capability on this server.
 
 Join Collider collaboration in the active Scene and choose **GameObject →

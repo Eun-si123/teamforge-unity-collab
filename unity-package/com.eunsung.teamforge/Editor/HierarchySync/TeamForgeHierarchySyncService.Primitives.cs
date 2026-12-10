@@ -105,7 +105,7 @@ namespace EunSung.TeamForge
             if (IsUnsafePrefabContext(target))
             { error = "Prefab instances and Prefab Mode are outside the shared Cube/Sphere scope."; return false; }
             if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _))
-            { error = "Only an unmodified built-in Unity Cube or Sphere with its default Mesh, material and Collider can be shared."; return false; }
+            { error = "Only an unmodified Unity Cube or Sphere with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
             if (target.transform.parent != null)
             { error = "Shared built-in primitives are created at the Scene root. Move the selected object to the Scene root first."; return false; }
             if (!TryGetSceneId(target.scene, out var sceneId))
