@@ -825,8 +825,18 @@ namespace EunSung.TeamForge.Tests
             // Exercise the actual Unity GameObject > 3D Object > Cube creation
             // path, without invoking the TeamForge-specific M3 menu. The
             // existing local Cube/Collider must survive the signed M3 ack.
+            var trackedBeforeSibling = TeamForgeHierarchySyncService.TrackedObjectCount;
+            var existingSibling = new GameObject("Existing shared child");
+            existingSibling.transform.SetParent(originalOwner.transform, false);
+            EditorSceneManager.MarkSceneDirty(scene);
+            yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == trackedBeforeSibling + 1 &&
+                !TeamForgeHierarchySyncService.HasPendingOperation, 20, "The parent already has an authoritative child");
             var nativeIds = CatalogIds();
             var nativeCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var localPosition = new Vector3(1.25f, -2f, 3.5f);
+            nativeCube.transform.SetParent(originalOwner.transform, false);
+            nativeCube.transform.localPosition = localPosition;
+            nativeCube.transform.SetSiblingIndex(0);
             var nativeBox = nativeCube.GetComponent<BoxCollider>();
             Assert.That(nativeBox, Is.Not.Null);
             Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
@@ -834,12 +844,17 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
             EditorSceneManager.MarkSceneDirty(scene);
             yield return Wait(() => CatalogReady(2), 20,
-                "Normal Unity Cube creation receives signed M3 Component admission");
+                "Normal Unity Cube creation under an existing shared parent receives signed M3 Component admission");
             var nativeRow = NewlyCreatedPrimitive(nativeIds, BoxType);
             Assert.That(ResolvePrimitiveOwner(nativeRow), Is.SameAs(nativeCube),
                 "Approval must reuse the exact GameObject the user made through Unity.");
             Assert.That(Resolve<BoxCollider>(nativeRow), Is.SameAs(nativeBox),
                 "Approved Collider identity must reuse the original native component, not create a duplicate.");
+            Assert.That(nativeCube.transform.parent, Is.SameAs(originalOwner.transform));
+            Assert.That(nativeCube.transform.localPosition, Is.EqualTo(localPosition));
+            Assert.That(nativeCube.transform.GetSiblingIndex(), Is.Zero);
+            Assert.That(existingSibling.transform.parent, Is.SameAs(originalOwner.transform));
+            Assert.That(existingSibling.transform.GetSiblingIndex(), Is.GreaterThan(nativeCube.transform.GetSiblingIndex()));
             Assert.That(nativeCube.GetComponents<BoxCollider>(), Has.Length.EqualTo(1));
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
