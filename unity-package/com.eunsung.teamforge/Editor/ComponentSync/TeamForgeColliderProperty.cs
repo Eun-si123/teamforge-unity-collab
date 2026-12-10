@@ -38,17 +38,25 @@ namespace EunSung.TeamForge
                 if (Revision < 0 || !TeamForgeWp6ComponentIdentity.IsSceneGuid(SceneId) ||
                     !TeamForgeColliderComponentCatalogRow.IsOwnerId(ObjectId, SceneId) ||
                     !TeamForgeColliderComponentCatalogRow.IsComponentId(ComponentId, SceneId) ||
-                    ObjectId == ComponentId ||
-                    (TypeName != "UnityEngine.BoxCollider" && TypeName != "UnityEngine.SphereCollider"))
+                    ObjectId == ComponentId)
                     return false;
-                if (Path == "m_IsTrigger") return Kind == "boolean";
-                if (Path == "m_Radius")
-                    return TypeName == "UnityEngine.SphereCollider" && Kind == "float" && InRange(Number, true);
-                if (Path != "m_Center" && !(Path == "m_Size" && TypeName == "UnityEngine.BoxCollider"))
-                    return false;
-                return Kind == "vector3" && InRange(Vector.x, Path == "m_Size") &&
-                       InRange(Vector.y, Path == "m_Size") && InRange(Vector.z, Path == "m_Size");
+                var spec = TeamForgeColliderContract.Find(TypeName, Path);
+                return spec != null && Kind == spec.Kind && ValueInRange(spec, Boolean, Number, Vector);
             }
+        }
+
+        // An int32 value is carried in Number: every int in a declared range is
+        // exactly representable as a float, and a fractional value is rejected.
+        internal static bool ValueInRange(TeamForgeColliderContract.Property spec, bool boolean, float number, Vector3 vector)
+        {
+            if (spec == null) return false;
+            if (spec.Kind == "boolean") return true;
+            if (spec.Kind == "float") return InRange(number, spec.NonNegative);
+            if (spec.Kind == "int32")
+                return !float.IsNaN(number) && number >= spec.Minimum && number <= spec.Maximum &&
+                    number == (float)Math.Floor(number);
+            return spec.Kind == "vector3" &&
+                InRange(vector.x, spec.NonNegative) && InRange(vector.y, spec.NonNegative) && InRange(vector.z, spec.NonNegative);
         }
 
         internal bool SameTarget(TeamForgeColliderProperty other) => other != null && Key == other.Key;
@@ -56,7 +64,7 @@ namespace EunSung.TeamForge
         {
             if (other == null || Kind != other.Kind) return false;
             if (Kind == "boolean") return Boolean == other.Boolean;
-            if (Kind == "float") return Number.Equals(other.Number);
+            if (Kind == "float" || Kind == "int32") return Number.Equals(other.Number);
             return Vector.x.Equals(other.Vector.x) && Vector.y.Equals(other.Vector.y) && Vector.z.Equals(other.Vector.z);
         }
         internal TeamForgeColliderProperty WithValue(bool value) =>
@@ -92,7 +100,7 @@ namespace EunSung.TeamForge
                 current = new TeamForgeColliderProperty(target.SceneId, target.ObjectId, target.ComponentId,
                     target.TypeName, target.Path, target.Kind,
                     target.Kind == "boolean" && property.boolValue,
-                    target.Kind == "float" ? property.floatValue : 0f,
+                    target.Kind == "float" ? property.floatValue : target.Kind == "int32" ? property.intValue : 0f,
                     target.Kind == "vector3" ? property.vector3Value : Vector3.zero, target.Revision);
                 if (!current.IsValid)
                 { current = null; error = "The local Collider value is outside the shared property bounds."; return false; }
@@ -201,11 +209,13 @@ namespace EunSung.TeamForge
         private static bool MatchesPropertyType(SerializedProperty property, string kind) =>
             (kind == "boolean" && property.propertyType == SerializedPropertyType.Boolean) ||
             (kind == "float" && property.propertyType == SerializedPropertyType.Float) ||
+            (kind == "int32" && property.propertyType == SerializedPropertyType.Integer) ||
             (kind == "vector3" && property.propertyType == SerializedPropertyType.Vector3);
         private static void Write(SerializedProperty property, TeamForgeColliderProperty value)
         {
             if (value.Kind == "boolean") property.boolValue = value.Boolean;
             else if (value.Kind == "float") property.floatValue = value.Number;
+            else if (value.Kind == "int32") property.intValue = (int)value.Number;
             else property.vector3Value = value.Vector;
         }
     }

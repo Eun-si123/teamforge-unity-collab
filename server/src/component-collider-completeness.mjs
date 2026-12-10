@@ -4,9 +4,8 @@
 import { isPreparedComponentIdentityBaseline, isSavedComponentId } from "./component-foundation.mjs";
 import { isPreparedComponentPropertySnapshot } from "./component-property-foundation.mjs";
 import { seedComponentPropertyTransaction } from "./component-property-transaction.mjs";
-import { COLLIDER_TYPES, colliderProperty, colliderValueInRange } from "./component-collider-contract.mjs";
+import { COLLIDER_TYPES, MAX_COLLIDERS, colliderProperty, colliderValueInRange } from "./component-collider-contract.mjs";
 
-const MAX_COLLIDERS = 512;
 const SAVED_SCENE_ID = /^GlobalObjectId_V1-2-([0-9a-f]{32})-[1-9][0-9]{0,19}-0$/u;
 const SCENE_GUID = /^[0-9a-f]{32}$/u;
 const ZERO_GUID = "00000000000000000000000000000000";

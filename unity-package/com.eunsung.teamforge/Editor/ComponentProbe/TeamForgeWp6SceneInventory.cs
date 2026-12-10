@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
     internal static class TeamForgeWp6SceneInventory
     {
         internal const int MaximumSceneObjects = 4096;
-        internal const int MaximumAllowlistedColliders = 512;
+        internal const int MaximumAllowlistedColliders = TeamForgeColliderContract.MaximumColliders;
 
         internal sealed class Snapshot
         {
@@ -96,13 +96,15 @@ namespace EunSung.TeamForge
                         return false;
                     }
 
-                    // Enumerate only the explicitly allowed built-in types.
-                    // Other Component classes (including MonoBehaviour and
-                    // MeshCollider) are not asserted to be synchronized.
+                    // Enumerate only the explicitly allowed built-in types, in
+                    // a fixed order. Other Component classes (including
+                    // MonoBehaviour and MeshCollider) are not asserted to be
+                    // synchronized.
                     var boxes = transform.GetComponents<BoxCollider>();
                     var spheres = transform.GetComponents<SphereCollider>();
-                    if (boxes.Length > MaximumAllowlistedColliders - observations.Count ||
-                        spheres.Length > MaximumAllowlistedColliders - observations.Count - boxes.Length)
+                    var capsules = transform.GetComponents<CapsuleCollider>();
+                    if ((long)boxes.Length + spheres.Length + capsules.Length >
+                        MaximumAllowlistedColliders - observations.Count)
                     {
                         error = "WP6 Scene inventory exceeds its bounded Collider limit.";
                         return false;
@@ -116,6 +118,11 @@ namespace EunSung.TeamForge
                     foreach (var sphere in spheres)
                     {
                         if (!Append(sphere, sceneId, seen, observations, out error))
+                            return false;
+                    }
+                    foreach (var capsule in capsules)
+                    {
+                        if (!Append(capsule, sceneId, seen, observations, out error))
                             return false;
                     }
                     if (transform.childCount > MaximumSceneObjects - visited - pending.Count)

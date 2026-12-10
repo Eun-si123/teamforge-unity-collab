@@ -384,7 +384,7 @@ export function inspectPublisherApprovedColliderReceiverObservationForLocalTest(
   }
   const ledgerRows = context.view.properties;
   const observed = propertySnapshot.properties;
-  // Already bounded by the strict 512-Component/three-field constraint.
+  // Already bounded by the strict Component count and per-type field contract.
   // Compare canonical exact identity AND value, not fingerprints alone
   // (the fingerprint includes observation metadata and revision).
   const key = row => JSON.stringify([

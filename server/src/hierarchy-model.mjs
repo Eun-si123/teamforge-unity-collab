@@ -17,6 +17,8 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
 export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
   "cube-v1": "UnityEngine.BoxCollider", "sphere-v1": "UnityEngine.SphereCollider",
+  // Unity has no cylinder Collider: its Cylinder primitive gets a capsule.
+  "capsule-v1": "UnityEngine.CapsuleCollider", "cylinder-v1": "UnityEngine.CapsuleCollider",
 });
 export function isPrimitiveTemplate(value) {
   return typeof value === "string" && Object.hasOwn(PRIMITIVE_TEMPLATE_TYPES,value);
@@ -262,7 +264,7 @@ export function validateHierarchyOperation(message, config) {
 
   if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
       (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
-    return "primitiveTemplate must be cube-v1 or sphere-v1 on a create_object only.";
+    return "primitiveTemplate must be cube-v1, sphere-v1, capsule-v1 or cylinder-v1 on a create_object only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
       (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
        validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))

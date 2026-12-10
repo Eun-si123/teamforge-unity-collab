@@ -12,7 +12,7 @@ import {
   validateComponentPropertyCandidate,
 } from "./component-property-foundation.mjs";
 import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
-import { COLLIDER_TYPE_NAMES, COLLIDER_TYPES, colliderValueInRange } from "./component-collider-contract.mjs";
+import { COLLIDER_TYPE_NAMES, COLLIDER_TYPES, MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderValueInRange } from "./component-collider-contract.mjs";
 import { validateText } from "./protocol.mjs";
 import { classifyComponentPropertyReplay } from "./component-operation-preflight.mjs";
 
@@ -247,7 +247,7 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
 
   if (structure) {
     if (!Number.isSafeInteger(stored.structureRevision) || stored.structureRevision < 0 || stored.structureRevision > revision ||
-        !Array.isArray(stored.components) || stored.components.length > 512 ||
+        !Array.isArray(stored.components) || stored.components.length > MAX_COLLIDERS ||
         !Array.isArray(stored.tombstones) || stored.tombstones.length > 4096 ||
         stored.components.length + stored.tombstones.length > 4096 ||
         !Array.isArray(stored.savedOwnerIds) || stored.savedOwnerIds.length > 10000 ||
@@ -285,12 +285,12 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
           componentId: row.componentId, typeName: row.typeName, serverRevision: row.serverRevision}));
       }
     }
-    Object.assign(tx, {structure: true, structureRevision: stored.structureRevision, maxComponents: 512,
+    Object.assign(tx, {structure: true, structureRevision: stored.structureRevision, maxComponents: MAX_COLLIDERS,
       catalog, tombstones, seenIds, savedOwnerIds, primitiveOwners, structureReceipts: new Map(), identities: []});
   } else {
     const baseline = prepareComponentIdentityBaseline(session, {
       sceneId, baseRevision: revision, components: stored.identities,
-    }, {maxComponents: 512, supportedTypes: RUNTIME_TYPES});
+    }, {maxComponents: MAX_COLLIDERS, supportedTypes: RUNTIME_TYPES});
     if (baseline.error) throw new Error("The stored Collider checkpoint has invalid baseline identities: " + baseline.reason);
     for (const row of baseline.records) catalog.set(row.componentId, row);
     tx.identities = baseline.records.map(({objectId, componentId, typeName}) => ({objectId, componentId, typeName}));
@@ -307,15 +307,14 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
         validateComponentPropertyCandidate({...property, baseRevision: revision}, {allowLogicalComponentId: structure}) ||
         tx.ledger.has(keyFor(property)))
       throw new Error("The stored Collider checkpoint has an invalid or duplicate property record.");
-    const value = property.value;
-    if ((property.valueKind === "float" && (value < descriptor.minimum || value > descriptor.maximum)) ||
-        (property.valueKind === "vector3" && (Object.values(value).some(axis => Math.abs(axis) > descriptor.maximumAbsolute) ||
-          (property.propertyPath === "m_Size" && Object.values(value).some(axis => axis < 0)))))
+    if (!colliderValueInRange(property.typeName, property.propertyPath, property.valueKind, property.value))
       throw new Error("The stored Collider checkpoint contains an out-of-range property value.");
     tx.ledger.set(keyFor(property), ledgerRecord(property, serverRevision));
     pinSeededPropertyPolicy(policy, property, tx.policy);
   }
-  if (tx.ledger.size !== catalog.size * 3 || snapshotSize(snapshotRows(tx.ledger)) > MAX_LEDGER_BYTES)
+  let expectedRows = 0;
+  for (const {typeName} of catalog.values()) expectedRows += COLLIDER_TYPES[typeName].length;
+  if (tx.ledger.size !== expectedRows || snapshotSize(snapshotRows(tx.ledger)) > MAX_LEDGER_BYTES)
     throw new Error("The stored Collider checkpoint has incomplete or oversized property coverage.");
   transactions.set(session, tx);
 }
@@ -435,7 +434,7 @@ export function activateComponentStructureRuntime(session, savedOwnerIds) {
   if (!tx?.continuous || tx.structure || !Array.isArray(savedOwnerIds) || savedOwnerIds.length > 10000 ||
       savedOwnerIds.some(id=>!isSavedComponentId(id) || !id.startsWith(`GlobalObjectId_V1-2-${tx.sceneId}-`))) return false;
   tx.structure = true;
-  tx.maxComponents = 512;
+  tx.maxComponents = MAX_COLLIDERS;
   tx.savedOwnerIds = new Set(savedOwnerIds);
   tx.catalog = new Map(tx.identities.map(row=>[row.componentId,Object.freeze({...row,sceneId:tx.sceneId,serverRevision:session.revision})]));
   tx.seenIds = new Set(tx.catalog.keys());
@@ -540,7 +539,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
     if (!tx.savedOwnerIds.has(intent.objectId) && !(isLogicalHierarchyObjectId(intent.objectId) &&
         Number.isSafeInteger(hierarchy.createdRevision) && hierarchy.createdRevision>0 && hierarchy.createdRevision<=session.revision))
       return rejected("component_structure_owner_unverified","Addition requires a signed saved owner or an authoritative newly-created logical GameObject.",session);
-    if (existing || catalog.size>=512) return rejected("component_structure_limit_or_collision","Component count or identity collision.",session);
+    if (existing || catalog.size>=MAX_COLLIDERS) return rejected("component_structure_limit_or_collision","Component count or identity collision.",session);
     if (prior) {
       if (!tombstone || tombstone.serverRevision!==prior.applied.serverRevision || intent.expectedComponentRevision!==tombstone.serverRevision)
         return rejected("component_compensation_conflict","The removed Component tombstone changed or is no longer available.",session);
@@ -564,7 +563,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
     for (const [key,row] of ledger) if (row.componentId===intent.componentId) ledger.delete(key);
   }
   const properties = snapshotRows(ledger);
-  if (properties.length>1536 || snapshotSize(properties)>MAX_LEDGER_BYTES)
+  if (properties.length>MAX_COLLIDER_PROPERTIES || snapshotSize(properties)>MAX_LEDGER_BYTES)
     return rejected("component_snapshot_size_limit","Structural commit would exceed the runtime property budget.",session);
   const projected = Object.freeze({sceneId:tx.sceneId,serverRevision:revision,properties:Object.freeze(properties),
     structureVersion:1,structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});
@@ -611,7 +610,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
         nextOwner.primitiveTemplate !== message.primitiveTemplate || nextOwner.createdRevision !== revision ||
         !isLogicalComponentId(componentId) || seenIds.has(componentId))
       return rejected("primitive_identity_reused","Primitive owner and Collider IDs must be new authoritative identities.",session);
-    if (catalog.size >= 512 || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
+    if (catalog.size >= MAX_COLLIDERS || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
       return rejected("primitive_identity_limit","The bounded primitive/Collider identity budget is full.",session);
     const typeName = PRIMITIVE_TEMPLATE_TYPES[message.primitiveTemplate];
     const target = {sceneId,objectId,componentId,typeName};
@@ -636,7 +635,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
     for (const [key,row] of ledger) if (deleted.has(row.objectId)) ledger.delete(key);
   }
   const properties = snapshotRows(ledger);
-  if (catalog.size > 512 || tombstones.size > 4096 || properties.length > 1536 || snapshotSize(properties) > MAX_LEDGER_BYTES)
+  if (catalog.size > MAX_COLLIDERS || tombstones.size > 4096 || properties.length > MAX_COLLIDER_PROPERTIES || snapshotSize(properties) > MAX_LEDGER_BYTES)
     return rejected("component_snapshot_size_limit","Primitive topology exceeds the bounded recovery state budget.",session);
   const view = Object.freeze({sceneId,serverRevision:revision,properties:Object.freeze(properties),structureVersion:1,
     structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});

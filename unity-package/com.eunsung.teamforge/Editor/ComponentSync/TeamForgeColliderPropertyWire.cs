@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
     internal static class TeamForgeColliderPropertyWire
     {
         private const int MaximumBytes = 512 * 1024;
-        private const int MaximumProperties = 1536;
+        private const int MaximumProperties = TeamForgeColliderContract.MaximumProperties;
         [Serializable] private sealed class StringValue { public string value; }
 
         internal static string Serialize(TeamForgeColliderProperty row, bool includeSceneId)
@@ -25,6 +25,7 @@ namespace EunSung.TeamForge
                 ",\"valueKind\":" + Quote(row.Kind) + ",\"value\":";
             if (row.Kind == "boolean") result += row.Boolean ? "true" : "false";
             else if (row.Kind == "float") result += Number(row.Number);
+            else if (row.Kind == "int32") result += ((int)row.Number).ToString(CultureInfo.InvariantCulture);
             else result += "{\"x\":" + Number(row.Vector.x) + ",\"y\":" + Number(row.Vector.y) +
                     ",\"z\":" + Number(row.Vector.z) + "}";
             return result + "}";
@@ -105,6 +106,13 @@ namespace EunSung.TeamForge
             else if (kind == "float")
             {
                 if (!Float(value, out number)) return false;
+            }
+            else if (kind == "int32")
+            {
+                // A plain JSON integer only: no sign other than '-', fraction or exponent.
+                if (!int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer) ||
+                    integer.ToString(CultureInfo.InvariantCulture) != value) return false;
+                number = integer;
             }
             else if (kind == "vector3")
             {

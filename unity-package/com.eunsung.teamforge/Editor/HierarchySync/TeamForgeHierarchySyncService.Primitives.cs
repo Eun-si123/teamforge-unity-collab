@@ -42,6 +42,14 @@ namespace EunSung.TeamForge
         private static void CreateSharedSphereMenu(MenuCommand command) =>
             CreateSharedPrimitiveFromMenu(TeamForgePrimitiveTemplateRuntime.Sphere, command, "Shared Sphere");
 
+        [MenuItem("GameObject/TeamForge/Create Shared Capsule", false, 10)]
+        private static void CreateSharedCapsuleMenu(MenuCommand command) =>
+            CreateSharedPrimitiveFromMenu(TeamForgePrimitiveTemplateRuntime.Capsule, command, "Shared Capsule");
+
+        [MenuItem("GameObject/TeamForge/Create Shared Cylinder", false, 10)]
+        private static void CreateSharedCylinderMenu(MenuCommand command) =>
+            CreateSharedPrimitiveFromMenu(TeamForgePrimitiveTemplateRuntime.Cylinder, command, "Shared Cylinder");
+
         // Priority 10 groups these with Unity's own creation items, so they also
         // appear in the Hierarchy Create dropdown and right-click menu. Like
         // Unity's GameObject > 3D Object menu, a right-click creates under the
@@ -64,7 +72,7 @@ namespace EunSung.TeamForge
         private static void ShareSelectedLocalPrimitiveMenu()
         {
             if (!ShareSelectedLocalPrimitive(out var error))
-                EditorUtility.DisplayDialog("Share local Cube or Sphere", error, "OK");
+                EditorUtility.DisplayDialog("Share local primitive", error, "OK");
         }
 
         [MenuItem("GameObject/TeamForge/Delete Selected Shared Primitive")]
@@ -84,7 +92,7 @@ namespace EunSung.TeamForge
         internal static bool CreateSharedPrimitive(string template, out string error, GameObject parent = null)
         {
             if (!TeamForgePrimitiveTemplateRuntime.IsTemplate(template))
-            { error = "Choose a supported Cube or Sphere template."; return false; }
+            { error = "Choose a supported Cube, Sphere, Capsule or Cylinder template."; return false; }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error)) return false;
             if (!TryResolveSharedPrimitiveParent(sceneId, parent, out var parentObjectId, out error)) return false;
             var siblingCount = 0;
@@ -93,7 +101,7 @@ namespace EunSung.TeamForge
             var created = new TeamForgeHierarchyState
             {
                 SceneId = sceneId, ObjectId = "tf:" + Guid.NewGuid().ToString("N"),
-                Name = template == TeamForgePrimitiveTemplateRuntime.Cube ? "Cube" : "Sphere",
+                Name = TeamForgePrimitiveTemplateRuntime.DisplayName(template),
                 ParentObjectId = parentObjectId, SiblingIndex = siblingCount, Transform = new TeamForgeTransformState(),
             };
             var operation = CreateOperation("create_object", created, null);
@@ -110,11 +118,11 @@ namespace EunSung.TeamForge
             error = string.Empty;
             var target = Selection.activeGameObject;
             if (target == null || Selection.gameObjects.Length != 1)
-            { error = "Select one local Cube or Sphere that TeamForge has not shared yet."; return false; }
+            { error = "Select one local Cube, Sphere, Capsule or Cylinder that TeamForge has not shared yet."; return false; }
             if (IsUnsafePrefabContext(target))
-            { error = "Prefab instances and Prefab Mode are outside the shared Cube/Sphere scope."; return false; }
+            { error = "Prefab instances and Prefab Mode are outside the shared primitive scope."; return false; }
             if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _))
-            { error = "Only an unmodified Unity Cube or Sphere with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
+            { error = "Only an unmodified Unity Cube, Sphere, Capsule or Cylinder with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
             if (!TryGetSceneId(target.scene, out var sceneId))
             { error = "The selected object must be in a saved Scene."; return false; }
             if (!TryResolveSharedPrimitiveParent(sceneId, ParentObject(target), out var parentObjectId, out error))
@@ -170,7 +178,7 @@ namespace EunSung.TeamForge
             if (parent == null) return true;
             if (IsUnsafePrefabContext(parent))
             {
-                error = "A Cube or Sphere under a Prefab instance is a Prefab override, which TeamForge does not share yet. Create it at the Scene root or under a non-Prefab object.";
+                error = "A primitive under a Prefab instance is a Prefab override, which TeamForge does not share yet. Create it at the Scene root or under a non-Prefab object.";
                 return false;
             }
             if (!TryGetSceneId(parent.scene, out var parentSceneId) || parentSceneId != sceneId ||
@@ -231,7 +239,7 @@ namespace EunSung.TeamForge
             if (!TryResolveSharedPrimitiveParent(sceneId, ParentObject(target), out var parentObjectId, out error))
                 return false;
             if (!SameParent(parentObjectId, state.ParentObjectId))
-            { error = "The new Cube or Sphere moved while TeamForge was reading it. It is preserved locally; share it again."; return false; }
+            { error = "The new primitive moved while TeamForge was reading it. It is preserved locally; share it again."; return false; }
             if (_nativePrimitiveOrigin != null)
             { error = "A native primitive is already awaiting its authoritative Component identity."; return false; }
             var collider = target.GetComponent<Collider>();
@@ -288,7 +296,7 @@ namespace EunSung.TeamForge
             if (origin.Accepted || message.kind != "create_object" ||
                 !message.componentTopologyChanged || message.sceneId != origin.SceneId ||
                 message.objectId != origin.ObjectId || !NativeOriginUnchanged(origin))
-            { error = "The native Cube/Sphere changed while its server approval was pending. Preserve local work and reconcile before retrying."; return false; }
+            { error = "The native primitive changed while its server approval was pending. Preserve local work and reconcile before retrying."; return false; }
             foreach (var row in changed)
                 if (row.SceneId == origin.SceneId && row.ObjectId == origin.ObjectId &&
                     row.PrimitiveTemplate == origin.Template && row.Name == origin.Before.Name &&
@@ -393,8 +401,7 @@ namespace EunSung.TeamForge
             if (origin == null || !origin.Accepted || row == null ||
                 owner == null || owner != origin.Owner || row.sceneId != origin.SceneId ||
                 row.objectId != origin.ObjectId || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
-                row.typeName != (origin.Template == TeamForgePrimitiveTemplateRuntime.Cube
-                    ? "UnityEngine.BoxCollider" : "UnityEngine.SphereCollider") ||
+                row.typeName != TeamForgePrimitiveTemplateRuntime.ColliderTypeName(origin.Template) ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
                 state.PrimitiveTemplate != origin.Template || !NativeOriginUnchanged(origin) ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
@@ -409,8 +416,8 @@ namespace EunSung.TeamForge
             if (row == null || owner == null ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplate(state.PrimitiveTemplate)) return false;
-            var expected = state.PrimitiveTemplate == TeamForgePrimitiveTemplateRuntime.Cube
-                ? typeof(BoxCollider) : typeof(SphereCollider);
+            var expected = TeamForgeColliderContract.ComponentType(
+                TeamForgePrimitiveTemplateRuntime.ColliderTypeName(state.PrimitiveTemplate));
             foreach (var native in owner.GetComponents<Collider>())
                 if (native != null && native.GetType() == expected) return true;
             return false;
@@ -437,7 +444,7 @@ namespace EunSung.TeamForge
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var objectId) ||
                 !Authoritative.TryGet(sceneId, objectId, out var primitive) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplate(primitive.PrimitiveTemplate))
-            { error = "Select one shared Cube or Sphere in the joined Scene."; return false; }
+            { error = "Select one shared primitive in the joined Scene."; return false; }
             if (!Authority.Locks.TryGet(sceneId, objectId, out var lease) || lease.ownerConnectionId != Authority.ConnectionId)
             { error = "Acquire the selected GameObject's TeamForge lock before deleting it."; return false; }
             var subtree = Authoritative.SceneSnapshot(sceneId);
@@ -469,7 +476,7 @@ namespace EunSung.TeamForge
             sceneId = string.Empty;
             epoch = string.Empty;
             if (!TeamForgeConnectionService.PrimitiveTemplateSyncAvailable || !SnapshotReady)
-            { error = "Connect with shared Cube and Sphere enabled and wait for the Hierarchy snapshot."; return false; }
+            { error = "Connect with shared primitives enabled and wait for the Hierarchy snapshot."; return false; }
             if (!TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
             if (_pendingOperation != null || PendingSeeds.Count > 0 || TeamForgeColliderSyncService.Pending)
             { error = "Wait for the pending shared Scene edit before changing its primitives."; return false; }

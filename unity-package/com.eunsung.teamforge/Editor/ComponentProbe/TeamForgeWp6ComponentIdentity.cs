@@ -39,7 +39,7 @@ namespace EunSung.TeamForge
             var typeName = GetAllowlistedTypeName(source);
             if (typeName == null)
             {
-                error = "Only exact BoxCollider and SphereCollider types are supported.";
+                error = "Only exact Box, Sphere and Capsule Collider types are supported.";
                 return false;
             }
 
@@ -130,18 +130,10 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private static string GetAllowlistedTypeName(Component component)
-        {
-            var type = component.GetType();
-            if (type == typeof(BoxCollider)) return "UnityEngine.BoxCollider";
-            if (type == typeof(SphereCollider)) return "UnityEngine.SphereCollider";
-            return null;
-        }
+        private static string GetAllowlistedTypeName(Component component) =>
+            TeamForgeColliderContract.TypeNameOf(component);
 
-        private static bool IsAllowlistedTypeName(string value)
-        {
-            return value == "UnityEngine.BoxCollider" || value == "UnityEngine.SphereCollider";
-        }
+        private static bool IsAllowlistedTypeName(string value) => TeamForgeColliderContract.IsTypeName(value);
 
         internal static bool IsSceneGuid(string value)
         {

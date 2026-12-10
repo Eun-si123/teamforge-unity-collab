@@ -852,7 +852,7 @@ namespace EunSung.TeamForge
                             "Transform only, not Mesh, Renderer, Collider or child Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects, or use the explicitly enabled shared " +
-                            "Cube/Sphere flow. Never treat the remote empty object as success.";
+                            "Cube, Sphere, Capsule or Cylinder flow. Never treat the remote empty object as success.";
                         if (!_componentOnlyCreationWarningIssued)
                         {
                             _componentOnlyCreationWarningIssued = true;

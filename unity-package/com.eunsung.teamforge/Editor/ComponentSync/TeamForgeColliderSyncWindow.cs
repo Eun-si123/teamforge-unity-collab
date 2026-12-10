@@ -26,15 +26,15 @@ namespace EunSung.TeamForge
         {
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
             EditorGUILayout.LabelField("Collider collaboration", EditorStyles.boldLabel);
-            EditorGUILayout.LabelField("Saved, non-Prefab Scenes · BoxCollider and SphereCollider", EditorStyles.wordWrappedLabel);
-            EditorGUILayout.LabelField("Shared: Is Trigger, Center, Size / Radius. Other Inspector fields remain local.", EditorStyles.wordWrappedLabel);
+            EditorGUILayout.LabelField("Saved, non-Prefab Scenes · Box, Sphere and Capsule Colliders", EditorStyles.wordWrappedLabel);
+            EditorGUILayout.LabelField("Shared: Is Trigger, Center, Size / Radius / Height / Direction. Other Inspector fields remain local.", EditorStyles.wordWrappedLabel);
             var enabled = EditorGUILayout.Toggle("Enable when connecting", TeamForgeConnectionService.ComponentPropertySyncOptIn);
             if (enabled != TeamForgeConnectionService.ComponentPropertySyncOptIn &&
                 !TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(enabled, out _message)) Repaint();
             var structureEnabled = EditorGUILayout.Toggle("Enable shared add/remove", TeamForgeConnectionService.ComponentStructureSyncOptIn);
             if (structureEnabled != TeamForgeConnectionService.ComponentStructureSyncOptIn &&
                 !TeamForgeConnectionService.TrySetComponentStructureSyncOptIn(structureEnabled, out _message)) Repaint();
-            var primitiveEnabled = EditorGUILayout.Toggle("Enable shared Cube and Sphere", TeamForgeConnectionService.PrimitiveTemplateSyncOptIn);
+            var primitiveEnabled = EditorGUILayout.Toggle("Enable shared Cube, Sphere, Capsule and Cylinder", TeamForgeConnectionService.PrimitiveTemplateSyncOptIn);
             if (primitiveEnabled != TeamForgeConnectionService.PrimitiveTemplateSyncOptIn &&
                 !TeamForgeConnectionService.TrySetPrimitiveTemplateSyncOptIn(primitiveEnabled, out _message)) Repaint();
             EditorGUILayout.Space();
@@ -43,7 +43,7 @@ namespace EunSung.TeamForge
                 EditorGUILayout.LabelField("Coordinator storage", "Durable Session");
             EditorGUILayout.LabelField("Collider compatibility", TeamForgeConnectionService.ComponentPropertySyncAvailable ? "Negotiated" : "Unavailable");
             EditorGUILayout.LabelField("Component add/remove", TeamForgeConnectionService.ComponentStructureSyncAvailable ? "Negotiated" : "Unavailable");
-            EditorGUILayout.LabelField("Shared Cube / Sphere", TeamForgeConnectionService.PrimitiveTemplateSyncAvailable ? "Negotiated" : "Unavailable");
+            EditorGUILayout.LabelField("Shared primitives", TeamForgeConnectionService.PrimitiveTemplateSyncAvailable ? "Negotiated" : "Unavailable");
             EditorGUILayout.HelpBox(TeamForgeColliderSyncService.Status, MessageType.Info);
             using (new EditorGUI.DisabledScope(!TeamForgeConnectionService.ComponentPropertySyncAvailable || TeamForgeColliderSyncService.Pending))
                 if (GUILayout.Button(TeamForgeColliderSyncService.Ready ? "Refresh shared Scene" : "Join active Scene / reconnect"))
@@ -71,6 +71,8 @@ namespace EunSung.TeamForge
                     TeamForgeColliderSyncService.AddColliderToSelection("UnityEngine.BoxCollider", out _message);
                 if (GUILayout.Button("Add shared SphereCollider"))
                     TeamForgeColliderSyncService.AddColliderToSelection("UnityEngine.SphereCollider", out _message);
+                if (GUILayout.Button("Add shared CapsuleCollider"))
+                    TeamForgeColliderSyncService.AddColliderToSelection(TeamForgeColliderContract.Capsule, out _message);
                 EditorGUILayout.EndHorizontal();
             }
             EditorGUILayout.LabelField("Select a GameObject and acquire its lock. Native Inspector additions remain local; shared controls wait for server approval.", EditorStyles.wordWrappedMiniLabel);

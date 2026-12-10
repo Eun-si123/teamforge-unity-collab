@@ -162,18 +162,22 @@ namespace EunSung.TeamForge
                 !ValidSavedId(value.ObjectId, sceneId, out var objectId) ||
                 !ValidSavedId(value.ComponentId, sceneId, out var componentId) ||
                 objectId.targetObjectId == componentId.targetObjectId ||
-                value.Properties == null || value.Properties.Count != 3)
+                !TeamForgeColliderContract.IsTypeName(value.TypeName) || value.Properties == null ||
+                value.Properties.Count != TeamForgeColliderContract.PropertyCount(value.TypeName))
                 return false;
 
-            var box = string.Equals(value.TypeName, "UnityEngine.BoxCollider", StringComparison.Ordinal);
-            var sphere = string.Equals(value.TypeName, "UnityEngine.SphereCollider", StringComparison.Ordinal);
-            if (!box && !sphere)
-                return false;
-
-            return ValidBoolean(value.Properties[0], "m_IsTrigger") &&
-                   ValidVector(value.Properties[1], "m_Center", false) &&
-                   (box ? ValidVector(value.Properties[2], "m_Size", true)
-                        : ValidFloat(value.Properties[2], "m_Radius"));
+            var specs = TeamForgeColliderContract.Properties(value.TypeName);
+            for (var index = 0; index < specs.Count; index++)
+            {
+                var spec = specs[index];
+                var p = value.Properties[index];
+                var valid = spec.Kind == "boolean" ? ValidBoolean(p, spec.Path) :
+                    spec.Kind == "vector3" ? ValidVector(p, spec.Path, spec.NonNegative) :
+                    spec.Kind == "float" ? ValidFloat(p, spec.Path, spec.NonNegative) :
+                    spec.Kind == "int32" && ValidInteger(p, spec);
+                if (!valid) return false;
+            }
+            return true;
         }
 
         private static bool ValidSavedId(string text, string sceneId, out GlobalObjectId parsed)
@@ -203,10 +207,19 @@ namespace EunSung.TeamForge
                    InRange(p.Vector.z, nonNegative);
         }
 
-        private static bool ValidFloat(TeamForgeWp6InspectorProbe.PropertyObservation p, string path)
+        private static bool ValidFloat(TeamForgeWp6InspectorProbe.PropertyObservation p, string path,
+            bool nonNegative)
         {
             return p != null && p.Path == path && p.Kind == "float" &&
-                   !p.Boolean && IsZero(p.Vector) && InRange(p.Number, true);
+                   !p.Boolean && IsZero(p.Vector) && InRange(p.Number, nonNegative);
+        }
+
+        private static bool ValidInteger(TeamForgeWp6InspectorProbe.PropertyObservation p,
+            TeamForgeColliderContract.Property spec)
+        {
+            return p != null && p.Path == spec.Path && p.Kind == "int32" &&
+                   !p.Boolean && IsZero(p.Vector) && p.Number >= spec.Minimum && p.Number <= spec.Maximum &&
+                   p.Number == (float)Math.Floor(p.Number);
         }
 
         private static bool InRange(float n, bool nonNegative) =>
@@ -223,7 +236,7 @@ namespace EunSung.TeamForge
             // Exact serializable values, not Unity's approximate Vector3 ==
             // tolerance: even a small finite Inspector change must be visible.
             if (a.Kind == "boolean") return a.Boolean == b.Boolean;
-            if (a.Kind == "float") return a.Number == b.Number;
+            if (a.Kind == "float" || a.Kind == "int32") return a.Number == b.Number;
             return a.Vector.x == b.Vector.x &&
                    a.Vector.y == b.Vector.y &&
                    a.Vector.z == b.Vector.z;

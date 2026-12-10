@@ -96,6 +96,54 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativeUnityCapsuleAndCylinderShareTheCapsuleColliderButStayDistinctByMesh()
+        {
+            var capsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            var cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            GameObject remote = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(capsule, out var template),
+                    Is.True, DescribePrimitive(capsule));
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Capsule));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cylinder, out template),
+                    Is.True, DescribePrimitive(cylinder));
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cylinder),
+                    "Unity gives Cylinder a CapsuleCollider; its own mesh, not its Collider, names it.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ColliderTypeName(template),
+                    Is.EqualTo(TeamForgeColliderContract.Capsule));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                    TeamForgePrimitiveTemplateRuntime.Capsule, cylinder, out _), Is.False);
+
+                // The values the server's template seeds are the ones Unity fits.
+                var fitted = capsule.GetComponent<CapsuleCollider>();
+                Assert.That(fitted.center, Is.EqualTo(Vector3.zero));
+                Assert.That(fitted.radius, Is.EqualTo(0.5f).Within(1e-5f));
+                Assert.That(fitted.height, Is.EqualTo(2f).Within(1e-5f));
+                Assert.That(fitted.direction, Is.EqualTo(1));
+                fitted.direction = 2;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(capsule, out _), Is.False,
+                    "An edited capsule axis needs its own shared property edit.");
+                fitted.direction = 1;
+                fitted.height = 3f;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(capsule, out _), Is.False);
+
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(
+                    TeamForgePrimitiveTemplateRuntime.Cylinder, out remote, out var error), Is.True, error);
+                Assert.That(remote.GetComponents<Collider>(), Is.Empty,
+                    "The authoritative Collider catalog, not the engine, owns the remote Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                    TeamForgePrimitiveTemplateRuntime.Cylinder, remote, out error), Is.True, error);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(capsule);
+                UnityEngine.Object.DestroyImmediate(cylinder);
+                if (remote != null) UnityEngine.Object.DestroyImmediate(remote);
+            }
+        }
+
+        [Test]
         public void NativePrimitiveAutoDetectRejectsCustomVisualsAndExtraComponents()
         {
             var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);

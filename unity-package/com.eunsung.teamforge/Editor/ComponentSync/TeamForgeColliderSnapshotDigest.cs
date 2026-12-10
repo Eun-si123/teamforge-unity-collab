@@ -28,7 +28,7 @@ namespace EunSung.TeamForge
                 fields.Add(row.TypeName); fields.Add(row.Path); fields.Add(row.Kind);
                 fields.Add(row.Revision.ToString(CultureInfo.InvariantCulture));
                 fields.Add(row.Kind == "boolean" ? row.Boolean ? "1" : "0" :
-                    row.Kind == "float" ? FloatHex(row.Number) :
+                    row.Kind == "float" || row.Kind == "int32" ? FloatHex(row.Number) :
                     FloatHex(row.Vector.x) + FloatHex(row.Vector.y) + FloatHex(row.Vector.z));
             }
             using (var sha = SHA256.Create())
@@ -45,7 +45,8 @@ namespace EunSung.TeamForge
             if (source == null || components == null || tombstones == null || rows == null ||
                 !TeamForgeWp6ComponentIdentity.IsSceneGuid(sceneId) || revision < 0 ||
                 revision > 9007199254740991L || structureRevision < 0 || structureRevision > revision ||
-                components.Count > 512 || tombstones.Count > 4096 || rows.Count != components.Count * 3)
+                components.Count > TeamForgeColliderContract.MaximumColliders || tombstones.Count > 4096 ||
+                rows.Count != TeamForgeColliderContract.PropertyCount(components))
                 throw new ArgumentException("A complete bounded runtime Collider catalog is required.");
             var fields = new List<string>
             {
@@ -67,7 +68,7 @@ namespace EunSung.TeamForge
                 fields.Add(row.TypeName); fields.Add(row.Path); fields.Add(row.Kind);
                 fields.Add(row.Revision.ToString(CultureInfo.InvariantCulture));
                 fields.Add(row.Kind == "boolean" ? row.Boolean ? "1" : "0" :
-                    row.Kind == "float" ? FloatHex(row.Number) :
+                    row.Kind == "float" || row.Kind == "int32" ? FloatHex(row.Number) :
                     FloatHex(row.Vector.x) + FloatHex(row.Vector.y) + FloatHex(row.Vector.z));
             }
             using (var sha = SHA256.Create())
