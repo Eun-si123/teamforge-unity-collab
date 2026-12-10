@@ -232,8 +232,14 @@
       ]
     },
     "field": {
-      "description": "Physical multi-PC Windows validation. It can be planned here but cannot be satisfied by a local script or CI substitute.",
+      "description": "Clean-Windows portable Launcher and physical multi-PC acceptance. Neither manual gate is satisfied by source tests or CI.",
       "steps": [
+        {
+          "id": "clean-windows-portable-launcher",
+          "kind": "manual",
+          "reference": "docs/STATUS.md",
+          "reason": "Use the exact candidate ZIP and record its SHA-256. With a standard user on clean Windows x64 without separately installed Node/npm/.NET, extract to a Unicode path with spaces, launch, move the folder and relaunch. Record actual app startup, runtime use and any Windows prompts; this does not prove a two-Editor session."
+        },
         {
           "id": "physical-field-run",
           "kind": "manual",
