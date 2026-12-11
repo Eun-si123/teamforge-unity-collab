@@ -624,16 +624,36 @@ namespace EunSung.TeamForge
         private static bool ValidateNativeDeletion(GameObject owner, HashSet<string> ids, out string error)
         {
             error = string.Empty;
+            // An object inside a saved Prefab instance is deleted only with an
+            // ancestor that is itself in the deletion and can be removed on its
+            // own, normally the instance root. That ancestor's subtree is
+            // checked when its own ID is validated.
+            if (HasPrefabDefinedPlacement(owner) && !HasDeletedRemovableAncestor(owner, ids))
+            {
+                error = InnerPrefabDeletionRefusal;
+                return false;
+            }
             foreach (var transform in owner.GetComponentsInChildren<Transform>(true))
             {
                 var target = transform.gameObject;
-                if (!IsUnsafePrefabContext(target) &&
+                if (!IsPrefabModeObject(target) &&
                     (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) && ids.Contains(id) ||
                      IsPreservedNativeDeletion(target, ids))) continue;
                 error = "A shared deletion would also remove a local or Prefab object outside the committed subtree. Preserve that object before reconnecting.";
                 return false;
             }
             return true;
+        }
+
+        private static bool HasDeletedRemovableAncestor(GameObject target, HashSet<string> ids)
+        {
+            for (var ancestor = target.transform.parent; ancestor != null; ancestor = ancestor.parent)
+            {
+                if (!HasPrefabDefinedPlacement(ancestor.gameObject) &&
+                    TeamForgeObjectIdentity.TryGetCollaborativeObjectId(ancestor.gameObject, out var id) && ids.Contains(id))
+                    return true;
+            }
+            return false;
         }
 
         private static bool ValidatePrimitiveDeletionFrame(HierarchyAppliedMessage message, out string error)

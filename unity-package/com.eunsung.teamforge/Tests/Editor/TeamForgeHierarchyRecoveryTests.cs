@@ -335,6 +335,111 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CatchUpDeletionOfAWholeSavedPrefabInstanceWorksInEitherOrder(bool innerFirst)
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var rows = new[] { Tombstone(scenario, instance), Tombstone(scenario, inner) };
+                if (innerFirst) Array.Reverse(rows);
+                Assert.That(ApplyTombstones(rows, out var error), Is.True, error);
+                Assert.That(instance == null, Is.True, "The whole instance is removed once, from its root.");
+                Assert.That(inner == null, Is.True);
+            });
+        }
+
+        [Test]
+        public void CatchUpDeletionOfOnlyAnObjectInsideAPrefabInstanceIsRefusedBeforeAnythingIsRemoved()
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var plain = new GameObject("Plain deletion");
+                SceneManager.MoveGameObjectToScene(plain, scenario.Target.scene);
+                Assert.That(ApplyTombstones(new[] { Tombstone(scenario, plain), Tombstone(scenario, inner) }, out var error), Is.False);
+                Assert.That(error, Does.Contain("Prefab instance"));
+                Assert.That(plain != null && inner != null && instance != null, Is.True,
+                    "A refused deletion must not leave the Scene half applied.");
+            });
+        }
+
+        [Test]
+        public void NativeDeletionCheckAcceptsOnlyAWholeCoveredPrefabInstance()
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var ids = new HashSet<string>(StringComparer.Ordinal) { CollaborativeId(instance), CollaborativeId(inner) };
+                Assert.That(ValidateNativeDeletion(instance, ids, out var wholeError), Is.True, wholeError);
+                Assert.That(ValidateNativeDeletion(inner, ids, out var coveredError), Is.True, coveredError);
+                Assert.That(ValidateNativeDeletion(inner, new HashSet<string>(StringComparer.Ordinal) { CollaborativeId(inner) },
+                    out var innerOnlyError), Is.False);
+                Assert.That(innerOnlyError, Does.Contain("Prefab instance"));
+
+                var localAddition = new GameObject("Local addition");
+                localAddition.transform.SetParent(instance.transform, false);
+                Assert.That(ValidateNativeDeletion(instance, ids, out var localError), Is.False,
+                    "An object added only locally under the instance is not part of the shared deletion.");
+                Assert.That(localError, Does.Contain("outside the committed subtree"));
+            });
+        }
+
+        private static void WithSavedPrefabInstance(Action<RecoveryScene, GameObject, GameObject> body)
+        {
+            var prefabPath = $"Assets/__TeamForgeHierarchyRecoveryTests/{Guid.NewGuid():N}.prefab";
+            try
+            {
+                using (var scenario = new RecoveryScene())
+                {
+                    var child = new GameObject("Prefab Child");
+                    child.transform.SetParent(scenario.Parent.transform, false);
+                    var asset = PrefabUtility.SaveAsPrefabAsset(scenario.Parent, prefabPath);
+                    Assert.That(asset, Is.Not.Null);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.Target.scene);
+                    var inner = instance.transform.GetChild(0).gameObject;
+                    Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
+                    body(scenario, instance, inner);
+                }
+            }
+            finally
+            {
+                DeletePrefabFixture(prefabPath);
+            }
+        }
+
+        private static string CollaborativeId(GameObject target)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id), Is.True);
+            return id;
+        }
+
+        private static TeamForgeHierarchyTombstoneRecord Tombstone(RecoveryScene scenario, GameObject target) =>
+            new TeamForgeHierarchyTombstoneRecord
+            {
+                sceneId = scenario.SceneId, objectId = CollaborativeId(target), deletedRevision = 2,
+                deletedByUserId = "fixture-remote", serverTimestampUnixMs = 1,
+            };
+
+        private static bool ApplyTombstones(TeamForgeHierarchyTombstoneRecord[] rows, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("TryApplyAuthoritativeTombstones", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { rows, null };
+            bool result;
+            using (TeamForgeRemoteApplyScope.Enter()) result = (bool)method.Invoke(null, args);
+            error = (string)args[1];
+            return result;
+        }
+
+        private static bool ValidateNativeDeletion(GameObject owner, HashSet<string> ids, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("ValidateNativeDeletion", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { owner, ids, null };
+            var result = (bool)method.Invoke(null, args);
+            error = (string)args[2];
+            return result;
+        }
+
         private static bool ValidateEditableTarget(Dictionary<string, GameObject> objects, TeamForgeHierarchyState state,
             bool changesPlacement, out string error)
         {

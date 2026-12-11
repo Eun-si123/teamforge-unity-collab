@@ -1704,20 +1704,62 @@ namespace EunSung.TeamForge
             out string error)
         {
             if (!ValidatePrimitiveTombstones(tombstones, out error)) return false;
+            var rows = new List<KeyValuePair<string, string>>();
             foreach (var tombstone in tombstones ?? Array.Empty<TeamForgeHierarchyTombstoneRecord>())
+                rows.Add(new KeyValuePair<string, string>(tombstone.sceneId, tombstone.objectId));
+            if (!TryDestroyDeletedObjects(rows,
+                    "Tombstone target Scene identity does not match the authoritative snapshot.",
+                    out var destroyedIds, out error)) return false;
+            foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
+            return true;
+        }
+
+        private const string InnerPrefabDeletionRefusal =
+            "A shared deletion targets an object inside a Prefab instance without its whole instance, which only the instance root can remove.";
+
+        // Destroys every loaded object that a deletion names. An object whose
+        // place comes from a Prefab instance cannot be destroyed on its own; it
+        // goes with a deleted ancestor that can, which must be in the same
+        // deletion. That holds whatever order the list is in (a live delete
+        // lists the root first, a snapshot may list it last), and a list that
+        // names such an object without that ancestor is refused before
+        // anything is destroyed.
+        private static bool TryDestroyDeletedObjects(
+            List<KeyValuePair<string, string>> sceneAndObjectIds,
+            string sceneMismatchError,
+            out List<string> destroyedIds,
+            out string error)
+        {
+            destroyedIds = new List<string>();
+            var targets = new List<GameObject>();
+            var named = new HashSet<GameObject>();
+            foreach (var row in sceneAndObjectIds)
             {
-                if (!TeamForgeObjectIdentity.TryResolveGameObject(tombstone.objectId, out var target))
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
+                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.Key)
                 {
-                    continue;
-                }
-                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != tombstone.sceneId)
-                {
-                    error = "Tombstone target Scene identity does not match the authoritative snapshot.";
+                    error = sceneMismatchError;
                     return false;
                 }
-                DestroyAuthoritativeTarget(target);
-                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(tombstone.objectId);
+                destroyedIds.Add(row.Value);
+                if (named.Add(target)) targets.Add(target);
             }
+            var removedWithAncestor = new HashSet<GameObject>();
+            foreach (var target in targets)
+            {
+                if (!HasPrefabDefinedPlacement(target)) continue;
+                var covered = false;
+                for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
+                    covered = named.Contains(ancestor.gameObject) && !HasPrefabDefinedPlacement(ancestor.gameObject);
+                if (!covered || IsPrefabModeObject(target))
+                {
+                    error = InnerPrefabDeletionRefusal;
+                    return false;
+                }
+                removedWithAncestor.Add(target);
+            }
+            foreach (var target in targets)
+                if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
             error = string.Empty;
             return true;
         }
@@ -1791,27 +1833,11 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
-                    {
-                        if (!TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var target))
-                        {
-                            continue;
-                        }
-                        if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != message.sceneId)
-                        {
-                            error = "Remote delete target changed Scene ownership locally.";
-                            return false;
-                        }
-                        // A deleted instance root is destroyed with its contents
-                        // first; only an object whose place the Prefab asset
-                        // defines is refused, as Unity itself would.
-                        if (HasPrefabDefinedPlacement(target))
-                        {
-                            error = "A remote deletion targets an object inside a Prefab instance, which only its whole instance can remove.";
-                            return false;
-                        }
-                        DestroyAuthoritativeTarget(target);
-                    }
+                        deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
+                    if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
+                            out _, out error)) return false;
 
                     foreach (var state in changed)
                     {
