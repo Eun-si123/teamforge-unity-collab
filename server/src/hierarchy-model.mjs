@@ -12,7 +12,24 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "rename_object",
   "reparent_object",
   "reorder_sibling",
+  "set_active_state",
 ]);
+
+// A GameObject's own active checkbox (activeSelf). Records carry it only when
+// a capable Editor reported it; an absent value means "not tracked", never
+// "active", so an older Editor's seed cannot switch objects on elsewhere.
+export const HIERARCHY_ACTIVE_STATES = Object.freeze(["active", "inactive"]);
+export function isHierarchyActiveState(value) {
+  return typeof value === "string" && HIERARCHY_ACTIVE_STATES.includes(value);
+}
+function validateOptionalActiveState(value, name) {
+  return value === undefined || value === null || value === "" || isHierarchyActiveState(value)
+    ? null : `${name} must be active or inactive when present.`;
+}
+export function carriesHierarchyActiveState(message) {
+  return isHierarchyActiveState(message?.activeState) ||
+    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+}
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
 export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
@@ -65,6 +82,7 @@ function cloneRecord(record) {
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
+    ...(isHierarchyActiveState(record.activeState) ? {activeState:record.activeState} : {}),
   };
 }
 
@@ -201,6 +219,7 @@ export function validateHierarchySeed(message, config) {
       validateText(record.objectId, `${prefix}.objectId`, 512) ??
       validateHierarchyName(record.name, `${prefix}.name`, config.maxHierarchyNameLength) ??
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
+      validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -263,6 +282,9 @@ export function validateHierarchyOperation(message, config) {
   if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
       (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
     return "primitiveTemplate must be cube-v1 or sphere-v1 on a create_object only.";
+  if (validateOptionalActiveState(message.activeState, "activeState") ||
+      (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
+    return "activeState must be active or inactive, on a create_object or set_active_state only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
       (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
        validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))
@@ -306,6 +328,8 @@ export function validateHierarchyOperation(message, config) {
     }
     case "delete_object":
       return null;
+    case "set_active_state":
+      return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -332,6 +356,7 @@ export function hierarchyOperationFingerprint(message) {
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
+    ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
   });
 }
 
@@ -428,7 +453,8 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         validateTransformFields(row, "object") || !Number.isSafeInteger(row.siblingIndex) || row.siblingIndex < 0 ||
         !Number.isSafeInteger(row.createdRevision) || row.createdRevision < 0 ||
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
-        (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))))
+        (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
+        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)))
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
@@ -480,6 +506,7 @@ function normalizedSeedObjects(message) {
       localScale: copyVector3(source.localScale),
       createdRevision: 0,
       hierarchyRevision: message.baseRevision,
+      ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -749,6 +776,7 @@ export function prepareHierarchyOperation(
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
+        ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
       };
       nextObjects.set(key, record);
       changedKeys.add(key);
@@ -827,6 +855,11 @@ export function prepareHierarchyOperation(
       transformState = cloneRecord(existing);
       break;
     }
+    case "set_active_state":
+      existing.activeState = message.activeState;
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
     case "reorder_sibling": {
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&
           (message.siblingIndex === existing.siblingIndex ||
