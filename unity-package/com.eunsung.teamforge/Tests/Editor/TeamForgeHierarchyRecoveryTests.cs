@@ -399,40 +399,96 @@ namespace EunSung.TeamForge.Tests
                     var rows = new[] { Tombstone(scenario, inner), Tombstone(scenario, instance) };
                     var local = new GameObject("Unpublished Prefab addition");
                     local.transform.SetParent(instance.transform, false);
-                    var accepted = Apply(rows, out var error);
+                    var accepted = ApplyDeletion(scenario, live, rows, out var error);
                     Assert.That(accepted, Is.False);
                     Assert.That(error, Does.Contain("outside the committed subtree"));
                     Assert.That(instance != null && inner != null && local != null, Is.True);
                     Assert.That(scenario.Decoy != null, Is.True);
 
                     UnityEngine.Object.DestroyImmediate(local);
-                    Assert.That(Apply(rows, out error), Is.True, error);
+                    Assert.That(ApplyDeletion(scenario, live, rows, out error), Is.True, error);
                     Assert.That(instance == null && inner == null, Is.True);
                     Assert.That(scenario.Decoy != null, Is.True);
-
-                    bool Apply(TeamForgeHierarchyTombstoneRecord[] deleted, out string applyError)
-                    {
-                        if (!live) return ApplyTombstones(deleted, out applyError);
-                        var method = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
-                            BindingFlags.NonPublic | BindingFlags.Static);
-                        Assert.That(method, Is.Not.Null);
-                        var message = new HierarchyAppliedMessage
-                        {
-                            sceneId = scenario.SceneId, kind = "delete_object",
-                            deletedObjectIds = Array.ConvertAll(deleted, row => row.objectId),
-                            componentTopologyChanged = false,
-                        };
-                        var args = new object[] { message, new List<TeamForgeHierarchyState>(), null };
-                        var result = (bool)method.Invoke(null, args);
-                        applyError = (string)args[2];
-                        return result;
-                    }
                 });
             }
             finally
             {
                 capability.SetValue(null, previous);
             }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PlainParentDeletionPreservesAnUnpublishedPrefabMove(bool live)
+        {
+            var capability = typeof(TeamForgeConnectionService).GetField(
+                "<PrimitiveTemplateSyncAvailable>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(capability, Is.Not.Null);
+            var previous = capability.GetValue(null);
+            try
+            {
+                capability.SetValue(null, false);
+                WithSavedPrefabInstance((scenario, instance, inner) =>
+                {
+                    // A local, not-yet-shared move places an existing Prefab
+                    // under an ordinary shared Scene root. Neither Prefab ID is deleted.
+                    instance.transform.SetParent(scenario.Target.transform, false);
+                    scenario.Decoy.transform.SetParent(scenario.Target.transform, false);
+                    var rows = new[] { Tombstone(scenario, scenario.Target), Tombstone(scenario, scenario.Decoy) };
+                    if (!live) Array.Reverse(rows);
+                    Assert.That(ApplyDeletion(scenario, live, rows, out var error), Is.False);
+                    Assert.That(error, Does.Contain("outside the committed subtree"));
+                    Assert.That(scenario.Decoy != null && scenario.Target != null && instance != null && inner != null, Is.True);
+                    Assert.That(instance.transform.parent, Is.SameAs(scenario.Target.transform));
+
+                    // Preserve the local work, then retry the same authoritative deletion.
+                    instance.transform.SetParent(null, false);
+                    Assert.That(ApplyDeletion(scenario, live, rows, out error), Is.True, error);
+                    Assert.That(scenario.Decoy == null && scenario.Target == null, Is.True);
+                    Assert.That(instance != null && inner != null, Is.True);
+                });
+            }
+            finally { capability.SetValue(null, previous); }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PlainParentDeletionPreservesALocalOnlyChild(bool live)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var localChild = new GameObject("Unpublished child");
+                localChild.transform.SetParent(scenario.Target.transform, false);
+                scenario.Decoy.transform.SetParent(scenario.Target.transform, false);
+                var rows = new[] { Tombstone(scenario, scenario.Target), Tombstone(scenario, scenario.Decoy) };
+                if (!live) Array.Reverse(rows);
+                Assert.That(ApplyDeletion(scenario, live, rows, out var error), Is.False);
+                Assert.That(error, Does.Contain("outside the committed subtree"));
+                Assert.That(scenario.Target != null && scenario.Decoy != null && localChild != null, Is.True);
+
+                localChild.transform.SetParent(null, false);
+                Assert.That(ApplyDeletion(scenario, live, rows, out error), Is.True, error);
+                Assert.That(scenario.Target == null && scenario.Decoy == null, Is.True);
+                Assert.That(localChild != null, Is.True);
+            }
+        }
+
+        private static bool ApplyDeletion(RecoveryScene scenario, bool live, TeamForgeHierarchyTombstoneRecord[] deleted, out string applyError)
+        {
+            if (!live) return ApplyTombstones(deleted, out applyError);
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var message = new HierarchyAppliedMessage
+            {
+                sceneId = scenario.SceneId, kind = "delete_object",
+                deletedObjectIds = Array.ConvertAll(deleted, row => row.objectId),
+                componentTopologyChanged = false,
+            };
+            var args = new object[] { message, new List<TeamForgeHierarchyState>(), null };
+            var result = (bool)method.Invoke(null, args);
+            applyError = (string)args[2];
+            return result;
         }
 
         private static void WithSavedPrefabInstance(Action<RecoveryScene, GameObject, GameObject> body)
