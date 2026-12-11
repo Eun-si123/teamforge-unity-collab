@@ -33,7 +33,8 @@ function ancestors(value) {
   return result;
 }
 
-function draftFiles(baseManifest, localManifest, hostManifest, identityReview, dependencyConflicts) {
+function draftFiles(baseManifest, localManifest, hostManifest, identityReview, dependencyReview, signal) {
+  const dependencyConflicts = dependencyReview.blocked;
   const base = byPath(baseManifest), local = byPath(localManifest), host = byPath(hostManifest);
   const localChanges = changedPaths(base, local);
   const hostChanges = changedPaths(base, host);
@@ -100,12 +101,61 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
       conflictingUnits.add(key);
     }
   }
-  const dependencyRoots = new Set([...dependencyConflicts.keys()].map(rootOf));
-  const conflictRoots = new Set([...conflictingUnits].map(rootOf));
-  for (const related of groups.values()) {
-    if (conflictRoots.has(rootOf(related[0])))
-      for (const key of related) conflictingUnits.add(key);
+  // Resolve the interaction between path/GUID/folder conflicts and Prefab
+  // dependencies before building a candidate. The original overlap rules
+  // distinguish explicit conflicting units from affected ancestors; do not
+  // turn an affected ancestor into an explicit subtree conflict.
+  const changedUnits = new Set();
+  if (conflictingUnits.size) {
+    for (const name of localChanges) {
+      const key=unit(name);
+      if (dependencyReview.isDivergentSourceUnit(key) && !bytesEqual(local.get(name),host.get(name)))
+        changedUnits.add(key);
+    }
   }
+  const changedDescendants = new Map();
+  for (const key of changedUnits)
+    for (const parent of ancestors(key)) {
+      if (!changedDescendants.has(parent)) changedDescendants.set(parent,[]);
+      changedDescendants.get(parent).push(key);
+    }
+  const explicitQueue = [...conflictingUnits], expandedRoots = new Set();
+  const effective = new Set(), scannedSubtrees = new Set();
+  const addExplicit = key => {
+    if (conflictingUnits.has(key)) return;
+    conflictingUnits.add(key);
+    explicitQueue.push(key);
+  };
+  function affect(key, newlyAffected) {
+    if (!changedUnits.has(key)||effective.has(key)) return;
+    effective.add(key);
+    newlyAffected.push(key);
+  }
+  for (let cursor=0;cursor<explicitQueue.length;) {
+    throwIfDownloadCancelled(signal);
+    const newlyAffected=[];
+    // Drain aliases before asking the dependency graph for more conflicts.
+    while (cursor<explicitQueue.length) {
+      if (cursor%1024===0) throwIfDownloadCancelled(signal);
+      const key=explicitQueue[cursor++], root=rootOf(key);
+      if (!expandedRoots.has(root)) {
+        expandedRoots.add(root);
+        for (const related of groups.get(root)??[]) addExplicit(related);
+      }
+      affect(key,newlyAffected);
+      const parents=ancestors(key);
+      for (const parent of parents) affect(parent,newlyAffected);
+      if (!parents.some(parent=>scannedSubtrees.has(parent))) {
+        scannedSubtrees.add(key);
+        for (const child of changedDescendants.get(key)??[]) affect(child,newlyAffected);
+      }
+    }
+    // The retained Guest source may differ even when its own path did not
+    // overlap a Host edit (e.g. a parent folder metadata conflict). Feed
+    // every newly affected unit to the already-indexed dependency graph.
+    for (const key of dependencyReview.propagateWithheld(newlyAffected)) addExplicit(key);
+  }
+  const dependencyRoots = new Set([...dependencyConflicts.keys()].map(rootOf));
   const conflictAncestors = new Set([...conflictingUnits].flatMap(ancestors));
   const candidate = new Map(host);
   const recovery = new Map();
@@ -413,7 +463,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       base:previous.manifest,local,host:current.manifest,snapshots:identityReview.snapshots,
       readFile:file=>readMergeInput(file,combinedStore,signal),signal,
     });
-    const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview.blocked);
+    const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview, signal);
     const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
     rejectProjectIdentity(plan.files);
     rejectProjectIdentity(plan.recovery);

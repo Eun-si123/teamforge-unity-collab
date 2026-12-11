@@ -78,6 +78,7 @@ export async function inspectPrefabDependencyConflicts({base,local,host,snapshot
     }
   }
   const blocked=new Map(), queue=[], samples=[];
+  let propagateWithheld = () => [];
   const coverage={scanned:0,partial:0,unavailable:0,notNeeded:drift.size===0,
     uniqueReads:0,reusedScans:0,readBytes:0,graphEdges:0,graphBudgetOmitted:0};
   const changes = side => new Set([...new Set([...files.base.keys(),...files[side].keys()])]
@@ -150,8 +151,8 @@ export async function inspectPrefabDependencyConflicts({base,local,host,snapshot
       sourcePaths:drift.get(guid)?.paths??[],omittedSourcePaths:drift.get(guid)?.omittedPaths??0,dependencyDepth:depth});
     // Multi-source traversal, once per GUID. No recursive stack or
     // per-source graph walk; cycles and shared subgraphs terminate.
-    function downstream(seeds,reason) {
-      const graph=graphs.local, visited=new Set(), pending=[];
+    function downstream(seeds,reason,visited=new Set()) {
+      const graph=graphs.local, pending=[];
       for(const guid of seeds) {
         if(visited.has(guid)) continue;
         visited.add(guid);
@@ -195,12 +196,19 @@ export async function inspectPrefabDependencyConflicts({base,local,host,snapshot
     }
     // Propagate all withheld source units through unchanged intermediate
     // Prefabs, not just changed direct dependents. One walk suffices.
-    const seeds=new Set();
-    for(const key of queue)
-      for(const guid of guidByUnit.get(key)??[]) seeds.add(guid);
-    downstream(seeds,"guest_prefab_source_withheld");
+    const withheldVisited=new Set();
+    propagateWithheld = units => {
+      const seeds=new Set();
+      for(const key of units)
+        for(const guid of guidByUnit.get(key)??[]) seeds.add(guid);
+      const before=queue.length;
+      downstream(seeds,"guest_prefab_source_withheld",withheldVisited);
+      return queue.slice(before);
+    };
+    propagateWithheld(queue);
   }
   throwIfDownloadCancelled(signal);
-  return {blocked,report:{state:"transitive_prefab_dependency_review",divergentSources:drift.size,
-    blockedAssetUnits:blocked.size,coverage,samples,omittedSamples:blocked.size-samples.length,requiresUnityReview:true}};
+  return {blocked,propagateWithheld,isDivergentSourceUnit:key=>guidByUnit.has(key),
+    get report() { return {state:"transitive_prefab_dependency_review",divergentSources:drift.size,
+      blockedAssetUnits:blocked.size,coverage,samples,omittedSamples:blocked.size-samples.length,requiresUnityReview:true}; }};
 }

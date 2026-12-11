@@ -154,7 +154,15 @@ expects a different source. The graph now traverses unchanged intermediate
 Prefabs in both directions, and withheld sources propagate to other changed
 Guest dependents through those same links. The candidate keeps signed Host
 versions and Guest asset/metadata copies remain in unmerged-local (Guest
-deletions are recorded). Unrelated changes and matching source versions still
+deletions are recorded). Ordinary file conflicts, including folder metadata,
+GUID aliases and duplicate identities, can also withhold a changed Prefab
+source. The file planner feeds such sources back into the dependency graph
+and expands newly affected file groups until no additional units are
+withheld. The graph is reused without rereading payloads, and only changed,
+divergent Prefab sources need to be indexed under their ancestor paths.
+A source whose Guest edit is withheld at this stage is treated
+conservatively even if its own content later qualifies for a three-way
+merge. Dependent edits remain available separately for review. Unrelated changes and matching source versions still
 apply. This is intentionally conservative: a source rename or an unrelated
 edit in a dependent file can require review.
 
@@ -169,8 +177,8 @@ reachable GUID/edge a bounded number of times, including cycles. The existing
 32 MiB per-file read limit still applies. Unavailable, oversized, partial and
 graph-budget-omitted files are explicit coverage limitations, not clean
 dependency results. This is not an Editor resolver: arbitrary override-target
-GUIDs, binary data, unknown package sources and dependencies withheld for
-unrelated file-level conflicts can still require review. No source is rewritten
+GUIDs, binary data, unknown package sources and incomplete graph coverage still require
+review. No source is rewritten
 and no candidate is activated.
 
 A separate PrefabInstance override merge handles modern v2/v3 property

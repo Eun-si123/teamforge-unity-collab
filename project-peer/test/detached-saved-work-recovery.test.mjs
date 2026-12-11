@@ -67,7 +67,17 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "prefab-transitive" ? {
+      ...(semantic === "prefab-file-conflicts" ? {
+        "Assets/Models.meta":meta("1")+"folderAsset: yes\n",
+        "Assets/Models/Source.prefab":prefabSource(), "Assets/Models/Source.prefab.meta":meta("8"),
+        "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("4"),
+        "Assets/Dependent.unity":prefabRoom("0","0","4".repeat(32)), "Assets/Dependent.unity.meta":meta("6"),
+        "Assets/Independent.unity":unityText(), "Assets/Independent.unity.meta":meta("3"),
+        "Assets/Free.prefab":prefabSource(), "Assets/Free.prefab.meta":meta("9"),
+        "Assets/FreeScene.unity":prefabRoom("0","0","9".repeat(32)), "Assets/FreeScene.unity.meta":meta("5"),
+        "Assets/DuplicateSource.prefab":prefabSource(), "Assets/DuplicateSource.prefab.meta":meta("7"),
+        "Assets/DuplicateDependent.unity":prefabRoom("0","0","7".repeat(32)), "Assets/DuplicateDependent.unity.meta":meta("f"),
+      } : semantic === "prefab-transitive" ? {
         "Assets/HostRoot.prefab":prefabSource(), "Assets/HostRoot.prefab.meta":meta("8"),
         "Assets/GuestRoot.prefab":prefabSource(), "Assets/GuestRoot.prefab.meta":meta("9"),
         "Assets/HostVariant.prefab":prefabRoom(), "Assets/HostVariant.prefab.meta":meta("4"),
@@ -189,7 +199,17 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "prefab-transitive") {
+  if (semantic === "prefab-file-conflicts") {
+    await edit(source,"Models.meta",meta("2")+"folderAsset: yes\n");
+    await edit(old.activePath,"Models/Source.prefab",prefabSource().replace("m_Name: Child","m_Name: Guest Child"));
+    await edit(old.activePath,"Dependent.unity",prefabRoom("3","0","4".repeat(32)));
+    await edit(old.activePath,"Independent.unity",unityText("7"));
+    await edit(old.activePath,"Free.prefab",prefabSource().replace("m_Name: Child","m_Name: Free Child"));
+    await edit(old.activePath,"FreeScene.unity",prefabRoom("5","0","9".repeat(32)));
+    await edit(old.activePath,"DuplicateCopy.prefab",prefabSource().replace("m_Name: Child","m_Name: Duplicate"));
+    await edit(old.activePath,"DuplicateCopy.prefab.meta",meta("7"));
+    await edit(old.activePath,"DuplicateDependent.unity",prefabRoom("6","0","7".repeat(32)));
+  } else if (semantic === "prefab-transitive") {
     await edit(source,"HostRoot.prefab",prefabSource().replace("m_Name: Child","m_Name: Host Child"));
     await edit(old.activePath,"GuestScene.unity",prefabRoom("3","0","4".repeat(32)));
     await edit(old.activePath,"GuestRoot.prefab",prefabSource().replace("m_Name: Child","m_Name: Guest Child"));
@@ -820,4 +840,40 @@ test("actual recovery withholds indirect Prefab conflicts through unchanged inte
   assert.ok(report.prefabDependencyReview.coverage.reusedScans>=2);
   assert.deepEqual(new Set(report.conflicts.filter(row=>row.reason==="prefab_dependency_conflict").map(row=>row.path)),new Set(expected.map(([name])=>"Assets/"+name)));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("folder metadata conflict withholds dependent Guest changes through an unchanged Prefab variant",async t=>{
+  const d=await fixture(t,false,false,"prefab-file-conflicts");
+  const result=await recoverDetachedSavedWork(d.args);
+  const candidate=path.join(result.output,"candidate/Assets");
+  const unmerged=path.join(result.output,"unmerged-local/Assets");
+  const guestSource=prefabSource().replace("m_Name: Child","m_Name: Guest Child");
+  assert.equal(await readFile(path.join(candidate,"Models/Source.prefab"),"utf8"),prefabSource());
+  assert.equal(await readFile(path.join(candidate,"Dependent.unity"),"utf8"),prefabRoom("0","0","4".repeat(32)));
+  assert.equal(await readFile(path.join(unmerged,"Models/Source.prefab"),"utf8"),guestSource);
+  assert.equal(await readFile(path.join(unmerged,"Models/Source.prefab.meta"),"utf8"),meta("8"));
+  assert.equal(await readFile(path.join(unmerged,"Dependent.unity"),"utf8"),prefabRoom("3","0","4".repeat(32)));
+  assert.equal(await readFile(path.join(unmerged,"Dependent.unity.meta"),"utf8"),meta("6"));
+  assert.equal(await readFile(path.join(candidate,"Models.meta"),"utf8"),meta("2")+"folderAsset: yes\n");
+  assert.equal(await readFile(path.join(candidate,"Variant.prefab"),"utf8"),prefabVariant());
+  assert.equal(await readFile(path.join(candidate,"Independent.unity"),"utf8"),unityText("7"));
+  assert.equal(await readFile(path.join(candidate,"Free.prefab"),"utf8"),prefabSource().replace("m_Name: Child","m_Name: Free Child"));
+  assert.equal(await readFile(path.join(candidate,"FreeScene.unity"),"utf8"),prefabRoom("5","0","9".repeat(32)));
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.equal(report.prefabDependencyReview.blockedAssetUnits,2);
+  assert.deepEqual(report.prefabDependencyReview.samples.map(row=>[row.unit,row.reason,row.dependencyDepth]).sort((a,b)=>a[0].localeCompare(b[0])),[
+    ["assets/dependent.unity","guest_prefab_source_withheld",2],
+    ["assets/duplicatedependent.unity","guest_prefab_source_withheld",1]]);
+  await assert.rejects(access(path.join(candidate,"DuplicateCopy.prefab")),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(candidate,"DuplicateSource.prefab"),"utf8"),prefabSource());
+  assert.equal(await readFile(path.join(unmerged,"DuplicateCopy.prefab"),"utf8"),prefabSource().replace("m_Name: Child","m_Name: Duplicate"));
+  assert.equal(await readFile(path.join(unmerged,"DuplicateCopy.prefab.meta"),"utf8"),meta("7"));
+  assert.equal(await readFile(path.join(candidate,"DuplicateDependent.unity"),"utf8"),prefabRoom("0","0","7".repeat(32)));
+  assert.equal(await readFile(path.join(unmerged,"DuplicateDependent.unity"),"utf8"),prefabRoom("6","0","7".repeat(32)));
+  assert.ok(report.conflicts.some(row=>row.path==="Assets/Models/Source.prefab"));
+  assert.ok(report.conflicts.some(row=>row.path==="Assets/Dependent.unity"&&row.reason==="prefab_dependency_conflict"));
+  assert.ok(!report.applied.some(row=>row.path==="Assets/Dependent.unity"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Models/Source.prefab"),"utf8"),guestSource);
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Models.meta"),"utf8"),meta("2")+"folderAsset: yes\n");
 });

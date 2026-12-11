@@ -142,3 +142,31 @@ test("duplicate or noncanonical source rows have explicit partial coverage",asyn
   assert.equal(result.report.coverage.partial,1);
   assert.equal(result.blocked.size,1);
 });
+
+test("file-planner withholding can be propagated repeatedly without reading the graph again",async()=>{
+  const root=guidFor(1),middle=guidFor(2),other=guidFor(3);
+  const baseline={
+    "Assets/Root.prefab":prefabSource(),"Assets/Root.prefab.meta":prefabMeta(root),
+    "Assets/Middle.prefab":refScene(root),"Assets/Middle.prefab.meta":prefabMeta(middle),
+    "Assets/Other.prefab":prefabSource(),"Assets/Other.prefab.meta":prefabMeta(other),
+    "Assets/Scene.unity":refScene(middle),"Assets/OtherScene.unity":refScene(other),
+  };
+  const local={...baseline,"Assets/Root.prefab":prefabSource().replace("m_Name: Child","m_Name: Changed"),
+    "Assets/Other.prefab":prefabSource().replace("m_Name: Child","m_Name: Other"),
+    "Assets/Scene.unity":refScene(middle,"5"),"Assets/OtherScene.unity":refScene(other,"6")};
+  const data=fixture(baseline,local,baseline);
+  let reads=0;
+  const read=data.readFile;
+  data.readFile=async file=>{reads++;return read(file);};
+  const result=await inspectPrefabDependencyConflicts(data);
+  const originalReads=reads;
+  assert.equal(result.blocked.size,0);
+  assert.equal(result.isDivergentSourceUnit("assets/root.prefab"),true);
+  assert.equal(result.isDivergentSourceUnit("assets/middle.prefab"),false);
+  assert.deepEqual(result.propagateWithheld(["assets/root.prefab"]),["assets/scene.unity"]);
+  assert.deepEqual(result.propagateWithheld(["assets/root.prefab"]),[]);
+  assert.deepEqual(result.propagateWithheld(["assets/other.prefab"]),["assets/otherscene.unity"]);
+  assert.equal(result.report.blockedAssetUnits,2);
+  assert.equal(result.report.omittedSamples,0);
+  assert.equal(reads,originalReads);
+});
