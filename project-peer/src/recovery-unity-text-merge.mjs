@@ -107,7 +107,10 @@ function mergeDocument(base, local, host) {
   // Unknown component schemas can couple even separate scalar fields.
   // Preserve a one-sided whole-document change; do not compose two
   // different edits without a known schema.
-  if (!isGameObject(base) && !isTransform(base) && local.text !== base.text && host.text !== base.text)
+  // RectTransform anchors and offsets share layout invariants even when
+  // the changed property names differ; do not split the layout document.
+  if ((!isGameObject(base) && !(classId(base) === "4" && isTransform(base))) &&
+      local.text !== base.text && host.text !== base.text)
     return null;
   const merged = [base.lines[0]];
   for (const key of keys) {
@@ -469,7 +472,9 @@ function mergeStructural(base, local, host) {
               br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
               side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
         }
-        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        // Structural constraints (for example RequireComponent) may not
+        // appear as fileIDs. Keep divergent edits to one component list apart.
+        if (!sameOrder(br,lr) && !sameOrder(br,hr) && !sameOrder(lr,hr)) return null;
         merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
       } else {
         const parent = key === "m_Roots" ? "0" : id;
