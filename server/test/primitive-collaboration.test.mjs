@@ -239,7 +239,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property } = {}) {
+        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -249,6 +249,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
         ...(extended ? {supportsExtendedCollider: true} : {}),
+        ...(objectSettings ? {supportsHierarchyObjectSettings: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
         ...(renameRecovery !== undefined ? { supportsHierarchyRenameRecovery: renameRecovery } : {}),
         ...(reparentRecovery !== undefined ? { supportsHierarchyReparentRecovery: reparentRecovery } : {}),
@@ -2024,3 +2025,30 @@ for (const cached of [false, true]) {
     }
   });
 }
+
+test("signed native session negotiates object settings and typed Collider independently", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const a = await f.connect("dual-creator", {objectSettings:true});
+  assert.equal(a.ack.extendedColliderEnabled,true);
+  assert.equal(a.ack.hierarchyObjectSettingsEnabled,true);
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const typed = await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Dual Capsule"});
+  const settings = hierarchy(a,typed.topology,"create_object",{primitiveTemplate:undefined,componentEpoch:undefined,name:"Visible Layer",tag:"Player",layer:8,staticFlags:4});
+  const changed = await a.request(settings);
+  assert.equal(changed.type,"hierarchy_applied",JSON.stringify(changed));
+  const notTyped = await f.connect("settings-only",{extended:false,objectSettings:true,expected:"error"});
+  const notSettings = await f.connect("typed-only",{objectSettings:false,expected:"error"});
+  assert.equal(notTyped.ack.code,"extended_collider_editor_required");
+  assert.equal(notSettings.ack.code,"hierarchy_object_settings_upgrade_required");
+  assert.deepEqual(notTyped.frames.map(x=>x.type),["error"]);
+  assert.deepEqual(notSettings.frames.map(x=>x.type),["error"]);
+  const b = await f.connect("dual-reader",{objectSettings:true});
+  const state = await b.next(x=>x.type==="hierarchy_snapshot");
+  const marked = state.objects.find(x=>x.objectId===settings.objectId);
+  assert.deepEqual([marked.tag,marked.layer,marked.staticFlags],["Player",8,4]);
+  assert.equal(state.objects.find(x=>x.objectId===typed.message.objectId).primitiveTemplate,"capsule-v1");
+  const snapshot = await f.join(b,changed.serverRevision,{components:[],properties:[]});
+  assert.equal(snapshot.type,"component_snapshot",JSON.stringify(snapshot));
+  assert.equal(snapshot.components[0].typeName,"UnityEngine.CapsuleCollider");
+});
