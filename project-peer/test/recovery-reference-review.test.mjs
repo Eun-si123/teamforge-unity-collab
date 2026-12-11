@@ -93,3 +93,32 @@ test("corrupt reconstructed data and cancellation cannot produce a successful re
   data.files[0].fileHash="0".repeat(64);
   await assert.rejects(reviewRecoveryReferences(data),{code:"file_verification_failed"});
 });
+
+test("canonical wrapped Unity asset pointers preserve the warning and opening line", async () => {
+  const oneLine = source([["m_Shader",pptr("-64655",guid("b"),"3")]]);
+  const wrapped = oneLine.replace(", type: 3}","\u002c\n    type: 3}");
+  const expected = oneLine.split("\n").findIndex(line=>line.includes("m_Shader"))+1;
+  const data = fixture({"Assets/Mat.mat":wrapped.replaceAll("\n","\r\n")},[],[["Assets/Removed.shadergraph.meta",guid("b")]]);
+  const result = await reviewRecoveryReferences(data);
+  assert.equal(result.coverage.scanned,1);
+  assert.equal(result.potentialIssues,1);
+  assert.equal(result.issueSamples[0].status,"knownGuidNotIndexed");
+  assert.equal(result.issueSamples[0].line,expected);
+  assert.equal(result.requiresUnityReview,true);
+});
+
+test("unknown wrap, comments and text blocks do not claim asset references", async () => {
+  const wrapped = pptr("41",guid("b"),"3").replace(", type: 3}","\u002c\n    type: 3}");
+  const data = fixture({
+    "Assets/Malformed.mat":source([["m_Shader",wrapped.replace("    type:","  type:")]]),
+    "Assets/TooLong.mat":source([["m_Shader",wrapped.replace("type: 3}","type: "+ "1".repeat(260*1024)+"}")]]),
+    "Assets/Comment.mat":source([["m_Shader",wrapped]]).replace("  m_Shader:", "  # m_Shader:"),
+    "Assets/Text.asset":source([["literal","|\n    m_Shader: "+wrapped.replace("\n    ","\n      ")]]),
+  },[],[["Assets/Removed.shadergraph.meta",guid("b")]]);
+  const result=await reviewRecoveryReferences(data);
+  assert.equal(result.potentialIssues,0);
+  assert.equal(result.coverage.partial,2);
+  assert.equal(result.coverage.file_budget,1);
+  assert.equal(result.coverage.unsupported_text,1);
+  assert.equal(result.requiresUnityReview,true);
+});

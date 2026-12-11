@@ -63,9 +63,29 @@ async function scan(file, store, signal, remaining) {
       objectId = m[1];
       ids.add(objectId);
     } else if (/\bfileID\s*:/u.test(line)) {
-      const m = pointer.exec(line);
+      const lineNumber = i+1;
+      let m = pointer.exec(line);
+      // Unity wraps canonical asset pointers before the type field. Accept
+      // only that bounded continuation and reapply the complete pointer shape.
+      if (!m && objectId && line.endsWith(",") && startOffset<normalized.length) {
+        const followingNewline = normalized.indexOf("\n",startOffset);
+        const followingEnd = followingNewline<0 ? normalized.length : followingNewline;
+        if (followingEnd-startOffset<=64) {
+          const next = normalized.slice(startOffset,followingEnd);
+          const indent = /^ +/u.exec(line)?.[0];
+          const tail = /^( +)(type: [0-9]{1,3}\})$/u.exec(next);
+          if (indent && tail?.[1] === indent+"  ") {
+            const wrapped = pointer.exec(line+" "+tail[2]);
+            if (wrapped?.[2]) {
+              m = wrapped;
+              startOffset = followingEnd+1;
+              i++;
+            }
+          }
+        }
+      }
       if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
-      if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
+      if (m[1] !== "0") refs.push({objectId,line:lineNumber,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
     }
     if (ids.size+refs.length > remaining) return {state:"index_budget"};
   }
