@@ -531,6 +531,17 @@ internal static class Program
             Require(progress.IsIndeterminate, "Bundled Runtime startup must show real busy feedback.");
             Require(status.Text.Contains("runtime", StringComparison.OrdinalIgnoreCase),
                 "Startup must explain what the Launcher is doing.");
+            var recovery = (Button)window.FindName("RecoverSavedWorkButton");
+            var cancelRecovery = (Button)window.FindName("CancelSavedWorkRecoveryButton");
+            Require(!recovery.IsEnabled && cancelRecovery.Visibility == Visibility.Collapsed,
+                "Recovery must not run before the verified runtime is ready.");
+            typeof(MainWindow).GetField("_savedWorkRecoveryRunning", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(cancelRecovery.Visibility == Visibility.Visible && cancelRecovery.IsEnabled,
+                "An active saved-work recovery offers a distinct cancellation action.");
+            typeof(MainWindow).GetField("_savedWorkCancelPending", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(!cancelRecovery.IsEnabled, "Duplicate cancellation is disabled while acknowledgement is pending.");
         });
     }
 

@@ -4,6 +4,8 @@ import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
 
+import { recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
+
 const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
@@ -23,11 +25,16 @@ function exactKeys(frame, expected) {
     expected.every((key) => OPTIONAL_START_KEYS.has(key) || Object.hasOwn(frame, key));
 }
 
+const RECOVERY_FRAME_KEYS = Object.freeze({
+  recover_saved_work: ["id", "type", "managedRoot", "stateRoot", "previousProjectPath", "outputParent"],
+  cancel_saved_work_recovery: ["id", "type"],
+});
+
 function validateFrame(frame) {
   if (!frame || typeof frame !== "object" || Array.isArray(frame) ||
       typeof frame.id !== "string" || frame.id.length < 1 || frame.id.length > 128 ||
-      /[\u0000-\u001f\u007f]/u.test(frame.id) || !Object.hasOwn(FRAME_KEYS, frame.type) ||
-      !exactKeys(frame, FRAME_KEYS[frame.type])) {
+      /[\u0000-\u001f\u007f]/u.test(frame.id) || (!Object.hasOwn(FRAME_KEYS, frame.type) && !Object.hasOwn(RECOVERY_FRAME_KEYS, frame.type)) ||
+      !exactKeys(frame, Object.hasOwn(FRAME_KEYS, frame.type) ? FRAME_KEYS[frame.type] : RECOVERY_FRAME_KEYS[frame.type])) {
     fail("invalid_guest_request", "Guest bridge request fields are invalid.");
   }
   if (["inspect", "start"].includes(frame.type) &&
@@ -113,6 +120,7 @@ export async function runGuestBridge({
   const operations = new Set();
   let activeStartId = "";
   let closing = false;
+  let recoveryController = null;
   let closeResolve;
   const closed = new Promise((resolve) => { closeResolve = resolve; });
   const write = (value) => output.write(`${JSON.stringify(value)}\n`);
@@ -141,9 +149,31 @@ export async function runGuestBridge({
     error: guestErrorInfo(error, { secrets, diagnostics: orchestrator.diagnostics?.() ?? {} }),
   });
   const command = (frame) => {
+    if (frame.type === "recover_saved_work") {
+      if (activeStartId || recoveryController) {
+        write({ id: frame.id, event: "error", error: recoveryActionError({ code: "guest_operation_busy" }) });
+        return;
+      }
+      const controller = new AbortController();
+      recoveryController = controller;
+      track(recoverGuestSavedWork(frame, forbiddenRoots, controller.signal).then(result => {
+        write({ id: frame.id, event: "complete", result });
+      }).catch(error => {
+        write({ id: frame.id, event: "error", error: recoveryActionError(error) });
+      }).finally(() => {
+        if (recoveryController === controller) recoveryController = null;
+      }));
+      return;
+    }
+    if (frame.type === "cancel_saved_work_recovery") {
+      const accepted = recoveryController !== null;
+      recoveryController?.abort();
+      write({ id: frame.id, event: "complete", result: { accepted } });
+      return;
+    }
     if (frame.type === "start") {
       const id = frame.id;
-      if (activeStartId) {
+      if (activeStartId || recoveryController) {
         // The orchestrator rejects overlapping receives, but changing this ID
         // before that rejection would misattribute or drop the first run's events.
         terminalError(id, new TeamForgePeerError(
@@ -198,6 +228,7 @@ export async function runGuestBridge({
           case "resume": result = orchestrator.resume(); break;
           case "cancel": result = orchestrator.cancel(); break;
           case "shutdown":
+            recoveryController?.abort();
             result = orchestrator.cancel();
             closing = true;
             break;
@@ -231,6 +262,7 @@ export async function runGuestBridge({
     }
   } finally {
     closing = true;
+    recoveryController?.abort();
     orchestrator.cancel();
     finishIfIdle();
     await closed;

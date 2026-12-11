@@ -45,6 +45,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
+    ("detached recovery result validates the local folder and strict counts", SavedWorkRecoveryResultTests.DetachedResultAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
     ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
     ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),

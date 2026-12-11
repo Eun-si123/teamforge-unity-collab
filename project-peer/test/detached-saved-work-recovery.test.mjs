@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline";
 import { mkdir, readFile, readdir, rename, rm, writeFile, access } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +10,10 @@ import test from "node:test";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { recoverDetachedSavedWork } from "../src/detached-saved-work-recovery.mjs";
+import { prepareGuestDestination } from "../src/guest-destination.mjs";
+import { prepareGuestStateRoot } from "../src/guest-state.mjs";
+import { writeGuestTrustPin } from "../src/guest-trust.mjs";
+import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
@@ -19,7 +25,10 @@ async function fixture(t, extra = false, guidCases = false) {
   const source = path.join(root, "Host");
   const managedRoot = path.join(root, "Managed");
   const outputParent = path.join(root, "Recovery");
+  const stateRoot = path.join(root, "LauncherState");
   await mkdir(outputParent);
+  await prepareGuestDestination({ destinationRoot: managedRoot });
+  const state = await prepareGuestStateRoot({ stateRoot, destinationRoot: managedRoot });
   await createUnityProject(source, {
     assetFiles: {
       "Assets/Local.mat": "old material",
@@ -107,11 +116,13 @@ async function fixture(t, extra = false, guidCases = false) {
   const second = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture",
     projectUuid, baselineRevision: 2 });
   const active = await managed.activate({ ...second, trustApproval: async () => true, requireLaunchableProject: true });
+  await writeGuestTrustPin(state.guestRoot, { projectUuid,
+    ownerKeyId: second.descriptor.ownerKeyId, publisherKeyId: second.descriptor.publisherKeyId });
   // The current mutable folder is not the signed Host revision.
   await edit(active.activePath, "Host.txt", "unsent current local edit");
   const args = { managedRoot, projectUuid, previousRevision: 1, previousManifestHash: first.manifest.manifestHash,
     previousDescriptorHash: first.descriptor.descriptorHash, outputParent };
-  return { ...args, args, root, first, second, old, active, managed, pointer: await readFile(managed.currentPath) };
+  return { ...args, args, root, stateRoot, guestStateRoot: state.guestRoot, first, second, old, active, managed, pointer: await readFile(managed.currentPath) };
 }
 
 test("actual recovery CLI creates a detached candidate, preserves conflict bytes and both Active folders", async t => {
@@ -229,4 +240,92 @@ test("pre-existing signed Host duplicate identities are reported, not silently d
   assert.equal(await readFile(path.join(result.output, "candidate/Assets/HostDuplicate.mat"), "utf8"), "host duplicate");
   assert.equal(report.requiresUnityReview, true);
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+});
+
+// Use the real NDJSON bridge, not a mocked recovery operation. Every terminal
+// frame is correlated; stdin remains open while recovery is running.
+function openRecoveryBridge(t, forbiddenRoots = []) {
+  const input = new PassThrough(), output = new PassThrough();
+  const lines = createInterface({ input: output });
+  const pending = new Map();
+  lines.on("line", line => {
+    const frame = JSON.parse(line);
+    const resolve = pending.get(frame.id);
+    if (resolve && ["complete", "error"].includes(frame.event)) {
+      pending.delete(frame.id);
+      resolve(frame);
+    }
+  });
+  const completion = runGuestBridge({ input, output, forbiddenRoots });
+  const send = frame => new Promise(resolve => {
+    pending.set(frame.id, resolve);
+    input.write(JSON.stringify(frame) + "\n");
+  });
+  t.after(async () => { input.end(); await completion; lines.close(); output.end(); });
+  return { send };
+}
+
+function recoveryFrame(d, id = "recover") {
+  return { id, type: "recover_saved_work", managedRoot: d.managedRoot, stateRoot: d.stateRoot,
+    previousProjectPath: d.old.activePath, outputParent: d.outputParent };
+}
+
+test("Launcher bridge recovers a selected retained Project without manually supplying hashes or connecting", { timeout: 10_000 }, async t => {
+  const d = await fixture(t);
+  const bridge = openRecoveryBridge(t);
+  const frame = await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event, "complete", JSON.stringify(frame));
+  assert.equal(frame.result.state, "unvalidated_recovery_candidate");
+  assert.equal(frame.result.conflicts, 2);
+  assert.equal(frame.result.applied, 4);
+  assert.equal(await readFile(path.join(frame.result.output, "candidate/Assets/Local.mat"), "utf8"), "local material");
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  assert.equal((await bridge.send({ id: "health", type: "health" })).result.ready, true);
+  assert.equal((await bridge.send({ id: "idle-cancel", type: "cancel_saved_work_recovery" })).result.accepted, false);
+});
+
+test("Launcher recovery rejects current or unowned sources, protected destinations, and missing trust without leaking paths", { timeout: 10_000 }, async t => {
+  const d = await fixture(t);
+  const protectedRoot = path.join(d.root, "Runtime");
+  await mkdir(protectedRoot);
+  const otherManaged = path.join(d.root, "OtherManaged");
+  await prepareGuestDestination({ destinationRoot: otherManaged });
+  const bridge = openRecoveryBridge(t, [protectedRoot]);
+  for (const [id, changes, code] of [
+    ["current", { previousProjectPath: d.active.activePath }, "invalid_recovery_selection"],
+    ["other-project", { previousProjectPath: path.join(d.root, "Host") }, "invalid_recovery_selection"],
+    ["runtime", { outputParent: protectedRoot }, "invalid_recovery_destination"],
+    ["state", { outputParent: d.stateRoot }, "invalid_recovery_destination"],
+    ["project", { outputParent: path.join(d.root, "Host", "Assets") }, "invalid_recovery_destination"],
+    ["managed", { outputParent: d.old.activePath }, "invalid_recovery_destination"],
+    ["other-managed", { outputParent: otherManaged }, "invalid_recovery_destination"],
+    ["relative", { previousProjectPath: "relative/path" }, "invalid_recovery_selection"],
+  ]) {
+    const frame = await bridge.send({ ...recoveryFrame(d, id), ...changes });
+    assert.equal(frame.event, "error", JSON.stringify(frame));
+    assert.equal(frame.error.code, code);
+    assert.ok(!JSON.stringify(frame).includes(d.root));
+  }
+  await writeGuestTrustPin(d.guestStateRoot, { projectUuid: d.projectUuid,
+    ownerKeyId: d.second.descriptor.ownerKeyId, publisherKeyId: "0".repeat(64) });
+  const mismatch = await bridge.send(recoveryFrame(d, "wrong-trust"));
+  assert.equal(mismatch.error.code, "recovery_trust_unavailable");
+  assert.deepEqual(await readdir(d.outputParent), []);
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+});
+
+test("Launcher recovery can be cancelled, and an overlapping receive cannot take its operation", { timeout: 10_000 }, async t => {
+  const d = await fixture(t);
+  const bridge = openRecoveryBridge(t);
+  const recovery = bridge.send(recoveryFrame(d));
+  const receiving = bridge.send({ id: "receive", type: "start", invite: "{}",
+    managedRoot: d.managedRoot, stateRoot: d.stateRoot });
+  const cancelled = bridge.send({ id: "cancel", type: "cancel_saved_work_recovery" });
+  assert.equal((await receiving).error.code, "guest_operation_busy");
+  assert.equal((await cancelled).result.accepted, true);
+  assert.equal((await recovery).error.code, "download_cancelled");
+  assert.deepEqual(await readdir(d.outputParent), []);
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  // The same verified bridge remains usable after cancellation.
+  assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
 });

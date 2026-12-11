@@ -1,0 +1,53 @@
+using System.Text.Json;
+
+namespace TeamForge.Launcher.Core;
+
+// A detached draft is not a VerifiedActiveProject and must never reach the
+// Unity launch or join path. Its path is only offered for local inspection.
+public sealed record SavedWorkRecoveryResult(
+    string DirectoryPath, long CurrentRevision, long Applied, long AlreadyEqual,
+    long Conflicts, long CheckedMetadata, long UnidentifiedMetadata, long DuplicateGuids)
+{
+    public static SavedWorkRecoveryResult FromBridgeResult(JsonElement message, string outputParent)
+    {
+        if (message.ValueKind != JsonValueKind.Object ||
+            !message.TryGetProperty("state", out var state) || state.ValueKind != JsonValueKind.String ||
+            state.GetString() != "unvalidated_recovery_candidate" ||
+            !message.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.String ||
+            !message.TryGetProperty("guidReview", out var guids) || guids.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The runtime did not return a detached recovery result.");
+        if (!Path.IsPathFullyQualified(outputParent))
+            throw new InvalidDataException("The selected recovery parent must be an absolute path.");
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputParent));
+        var directory = Path.TrimEndingDirectorySeparator(PathSafety.NormalizeAbsolute(output.GetString()!, "Recovery folder"));
+        PathSafety.RequireContainedBy(directory, parent, "Recovery folder");
+        if (!string.Equals(Path.GetDirectoryName(directory), parent, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(directory).StartsWith("TeamForge-Recovery-", StringComparison.Ordinal) ||
+            Path.GetFileName(directory).Length <= "TeamForge-Recovery-".Length)
+            throw new InvalidDataException("Recovery must return a new child of the selected directory.");
+        var result = new SavedWorkRecoveryResult(directory, ReadCount(message, "currentRevision", 1),
+            ReadCount(message, "applied"), ReadCount(message, "alreadyEqual"), ReadCount(message, "conflicts"),
+            ReadCount(guids, "checkedMetadata"), ReadCount(guids, "unidentifiedMetadata"), ReadCount(guids, "duplicateGuids"));
+        result.ValidateFolder();
+        return result;
+    }
+
+    public void ValidateFolder()
+    {
+        PathSafety.RequireNoReparsePointsOnExistingPath(DirectoryPath);
+        PathSafety.RequireRegularFile(Path.Combine(DirectoryPath, "recovery-review.json"), long.MaxValue);
+        var candidate = Path.Combine(DirectoryPath, "candidate");
+        PathSafety.RequireNoReparsePointsOnExistingPath(candidate);
+        if (!Directory.Exists(candidate) ||
+            File.Exists(Path.Combine(candidate, "ProjectSettings", "TeamForgeProject.json")))
+            throw new InvalidDataException("The detached recovery candidate is unavailable or has an Active identity.");
+    }
+
+    private static long ReadCount(JsonElement source, string key, long minimum = 0)
+    {
+        if (!source.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.Number ||
+            !value.TryGetInt64(out var result) || result < minimum || result > 9_007_199_254_740_991L)
+            throw new InvalidDataException("The recovery result contains invalid counts.");
+        return result;
+    }
+}

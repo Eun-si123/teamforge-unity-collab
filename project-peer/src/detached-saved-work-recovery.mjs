@@ -138,7 +138,7 @@ function rejectProjectIdentity(files) {
 }
 
 export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previousRevision,
-  previousManifestHash, previousDescriptorHash, outputParent, signal }) {
+  previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust }) {
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase() ||
       !Number.isSafeInteger(previousRevision) || previousRevision < 1 ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? "")) {
@@ -159,6 +159,10 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
   if (!current || previousRevision >= current.baselineRevision) {
     fail("invalid_recovery_selection", "Recovery requires a retained older revision and a newer verified Active.");
   }
+  if (expectedTrust && (expectedTrust.projectUuid !== projectUuid ||
+      expectedTrust.ownerKeyId !== current.descriptor.ownerKeyId ||
+      expectedTrust.publisherKeyId !== current.descriptor.publisherKeyId))
+    fail("recovery_trust_unavailable", "The signed current revision differs from the stored Guest trust.");
   rejectProjectIdentity(current.manifest.files);
   const oldPath = path.join(managed.activeRoot, `${previousRevision}-${previousManifestHash.slice(0, 12)}`);
   await assertNoRedirectedDirectorySegments(oldPath);

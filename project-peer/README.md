@@ -66,12 +66,17 @@ already completed local key restore. This is not a restore-only command. Stop if
 match; do not generate a replacement key for an existing share. This does not
 rotate the Owner, replace Publisher keys, or recover a lost managed store.
 
-## Recover saved changes into a detached draft (advanced source CLI)
+## Recover saved changes into a detached draft
 
 After receiving a newer signed revision, the older managed Project folder remains
-available. Save local edits in that folder before recovery. Choose its exact
-revision, manifest hash and descriptor hash from its ProjectSettings/TeamForgeProject.json
-and an existing private directory outside the managed Projects root:
+available. Save local edits in that folder before recovery. The Windows Launcher
+offers **Recover saved work from an older revision…**: choose the retained
+Project folder and a separate output parent. Its verified runtime derives the
+exact revision and hashes and checks existing Guest trust. It can cancel the
+operation without overwriting either original. For advanced source use, choose
+the exact revision, manifest hash and descriptor hash from
+ProjectSettings/TeamForgeProject.json and a private directory outside the
+managed Projects root:
 
 ~~~text
 node project-peer/src/cli.mjs recover-saved-work --managed-root MANAGED_ROOT --project-uuid PROJECT_UUID --previous-revision NUMBER --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent EXISTING_DIRECTORY
@@ -100,8 +105,8 @@ not included. Review conflicts, references, import/compile and script/package
 trust before opening or using the draft. It is not launched or published.
 The operation requires space for the candidate and temporary captured chunks;
 an interrupted folder without a complete recovery-review.json is not a
-completed result. A Launcher/Editor workflow and semantic merge remain open
-under #645.
+completed result. Normal automatic revision switching, Unity Editor integration,
+semantic merge and reference validation remain open under #645.
 
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
 
