@@ -11,6 +11,8 @@ namespace EunSung.TeamForge
         public string Name = string.Empty;
         public string ParentObjectId = string.Empty;
         public string PrimitiveTemplate = string.Empty;
+        // GameObject.activeSelf as "active"/"inactive"; empty means not tracked.
+        public string ActiveState = string.Empty;
         public int SiblingIndex;
         public TeamForgeTransformState Transform = new TeamForgeTransformState();
         public long CreatedRevision;
@@ -25,6 +27,7 @@ namespace EunSung.TeamForge
                 Name = Name,
                 ParentObjectId = ParentObjectId,
                 PrimitiveTemplate = PrimitiveTemplate,
+                ActiveState = ActiveState,
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
                 CreatedRevision = CreatedRevision,
@@ -42,6 +45,7 @@ namespace EunSung.TeamForge
                 name = Name,
                 parentObjectId = ParentObjectId,
                 primitiveTemplate = PrimitiveTemplate,
+                activeState = ActiveState,
                 siblingIndex = SiblingIndex,
                 localPosition = transform.PositionDto(),
                 localRotation = transform.RotationDto(),
@@ -61,6 +65,7 @@ namespace EunSung.TeamForge
                 !ValidTextOrEmpty(record.parentObjectId, 512) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplateOrEmpty(record.primitiveTemplate) ||
                 (!string.IsNullOrEmpty(record.primitiveTemplate) && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                !IsActiveStateOrEmpty(record.activeState) ||
                 record.siblingIndex < 0 ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
@@ -87,6 +92,7 @@ namespace EunSung.TeamForge
                 Name = record.name,
                 ParentObjectId = record.parentObjectId?.Trim() ?? string.Empty,
                 PrimitiveTemplate = record.primitiveTemplate ?? string.Empty,
+                ActiveState = record.activeState ?? string.Empty,
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
                 CreatedRevision = record.createdRevision,
@@ -103,6 +109,21 @@ namespace EunSung.TeamForge
                    string.Equals(ParentObjectId, other.ParentObjectId, StringComparison.Ordinal) &&
                    string.Equals(PrimitiveTemplate, other.PrimitiveTemplate, StringComparison.Ordinal) &&
                    SiblingIndex == other.SiblingIndex;
+        }
+
+        public const string Active = "active";
+        public const string Inactive = "inactive";
+
+        public static string ActiveStateOf(GameObject target) => target.activeSelf ? Active : Inactive;
+
+        public static bool IsActiveStateOrEmpty(string value) =>
+            string.IsNullOrEmpty(value) || value == Active || value == Inactive;
+
+        // False for an untracked state: nothing to apply or compare.
+        public static bool TryGetActiveSelf(string activeState, out bool activeSelf)
+        {
+            activeSelf = activeState == Active;
+            return activeState == Active || activeState == Inactive;
         }
 
         private static bool ValidName(string value, int maximumLength)
@@ -174,6 +195,13 @@ namespace EunSung.TeamForge
             }
             state = null;
             return false;
+        }
+
+        // Allocation-free lookup for the frequent property-change pre-check.
+        internal bool TryGetActiveStateByKey(string key, out string activeState)
+        {
+            activeState = _objects.TryGetValue(key ?? string.Empty, out var stored) ? stored.ActiveState : string.Empty;
+            return !string.IsNullOrEmpty(activeState);
         }
 
         public bool Contains(string sceneId, string objectId)

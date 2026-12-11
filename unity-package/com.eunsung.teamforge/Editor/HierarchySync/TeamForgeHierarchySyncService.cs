@@ -31,6 +31,7 @@ namespace EunSung.TeamForge
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
+        private static bool _activeStateCheckScheduled;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
@@ -192,6 +193,12 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeChildrenOrder:
                         _scanScheduled = true;
                         return;
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        // The active checkbox raises no Hierarchy event. Property
+                        // edits are frequent, so Update first checks activeSelf only.
+                        if (TeamForgeConnectionService.HierarchyActiveStateAvailable)
+                            _activeStateCheckScheduled = true;
+                        break;
                 }
             }
         }
@@ -272,6 +279,11 @@ namespace EunSung.TeamForge
             {
                 return;
             }
+            if (_activeStateCheckScheduled)
+            {
+                _activeStateCheckScheduled = false;
+                if (!_scanScheduled && LocalActiveStateDiffers()) _scanScheduled = true;
+            }
             if (!_scanScheduled)
             {
                 return;
@@ -279,6 +291,18 @@ namespace EunSung.TeamForge
 
             _scanScheduled = false;
             ProcessOneLocalDifference();
+        }
+
+        private static bool LocalActiveStateDiffers()
+        {
+            foreach (var pair in LocalObjectByKey)
+            {
+                if (pair.Value != null && Authoritative.TryGetActiveStateByKey(pair.Key, out var activeState) &&
+                    TeamForgeHierarchyState.TryGetActiveSelf(activeState, out var activeSelf) &&
+                    pair.Value.activeSelf != activeSelf)
+                    return true;
+            }
+            return false;
         }
 
         private static void OnHierarchyMessageReceived(string messageType, string json)
@@ -918,6 +942,25 @@ namespace EunSung.TeamForge
 
                 foreach (var currentState in current)
                 {
+                    if (!TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                        !previousById.TryGetValue(currentState.ObjectId, out var previousState) ||
+                        string.IsNullOrEmpty(previousState.ActiveState) ||
+                        string.IsNullOrEmpty(currentState.ActiveState) ||
+                        currentState.ActiveState == previousState.ActiveState)
+                    {
+                        continue;
+                    }
+                    if (!ValidateEditableTarget(currentObjects, currentState, out var activeEditError))
+                    {
+                        RevertUnsafeLocalChange(activeEditError, currentState.SceneId, currentState.ObjectId);
+                        return;
+                    }
+                    SendOperation(CreateOperation("set_active_state", currentState, previousState));
+                    return;
+                }
+
+                foreach (var currentState in current)
+                {
                     if (!previousById.TryGetValue(currentState.ObjectId, out var previousState))
                     {
                         continue;
@@ -980,6 +1023,13 @@ namespace EunSung.TeamForge
                 parentObjectId = current?.ParentObjectId ?? string.Empty,
                 siblingIndex = current?.SiblingIndex ?? 0,
             };
+            if (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                (kind == "set_active_state" || kind == "create_object"))
+            {
+                // A shared primitive is created from a default, active Unity object.
+                message.activeState = string.IsNullOrEmpty(current?.ActiveState)
+                    ? TeamForgeHierarchyState.Active : current.ActiveState;
+            }
             if (kind == "create_object" || kind == "reparent_object")
             {
                 var transform = current.Transform;
@@ -1097,7 +1147,9 @@ namespace EunSung.TeamForge
                     var kind = (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
                                target.transform.parent != ResolveParent(state)
                         ? "reparent_object"
-                        : target.name != state.Name ? "rename_object" : "reorder_sibling";
+                        : target.name != state.Name ? "rename_object"
+                        : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
+                          target.activeSelf != authoritativeActive ? "set_active_state" : "reorder_sibling";
                     if (!TryRestoreRejectedTarget(sceneId, objectId, kind, out var error))
                     {
                         PauseHierarchyRecovery(reason + " " + error);
@@ -1146,11 +1198,24 @@ namespace EunSung.TeamForge
         private static bool TryRestoreRejectedTarget(string sceneId, string objectId, string kind, out string error)
         {
             error = "Exact live target recovery is unavailable; no arbitrary Undo or object reconstruction was attempted.";
-            if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling") return false;
+            if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling" &&
+                kind != "set_active_state") return false;
             if (!Authoritative.TryGet(sceneId, objectId, out var state) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
                 !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId ||
                 IsUnsafePrefabContext(target)) return false;
+
+            if (kind == "set_active_state")
+            {
+                if (!TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf)) return false;
+                Undo.ClearUndo(target);
+                target.SetActive(activeSelf);
+                if (PrefabUtility.IsPartOfPrefabInstance(target))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+                EditorSceneManager.MarkSceneDirty(target.scene);
+                error = string.Empty;
+                return true;
+            }
 
             var parent = ResolveParent(state);
             if (kind != "rename_object")
@@ -1298,6 +1363,9 @@ namespace EunSung.TeamForge
                     Transform = TeamForgeTransformState.Capture(gameObject.transform),
                     CreatedRevision = 0,
                     HierarchyRevision = Authority.SessionRevision,
+                    // Report it only when negotiated; the server refuses it otherwise.
+                    ActiveState = TeamForgeConnectionService.HierarchyActiveStateAvailable
+                        ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 states.Add(state);
                 var key = Key(sceneId, objectId);
@@ -1558,6 +1626,9 @@ namespace EunSung.TeamForge
                     savedSiblingGroups.Add(state.ParentObjectId, IsSavedSiblingDraft(scene, state, states));
                 if ((target.name != state.Name && !IsSavedRename(state, target)) ||
                     localParentId != state.ParentObjectId ||
+                    (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                     TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
+                     target.activeSelf != authoritativeActive) ||
                     (siblingChanged && !savedSiblingGroups[state.ParentObjectId]) ||
                     currentTransform == null ||
                     !currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()))
@@ -1778,7 +1849,11 @@ namespace EunSung.TeamForge
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
             var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
-            var changed = nameChanged || parentChanged || siblingChanged || transformChanged;
+            var desiredActive = target.activeSelf;
+            var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                                TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&
+                                target.activeSelf != desiredActive;
+            var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged;
             if (!changed)
             {
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -1789,7 +1864,7 @@ namespace EunSung.TeamForge
             }
 
             if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && exists && siblingChanged &&
-                !nameChanged && !parentChanged && !transformChanged && capturedTransform != null)
+                !nameChanged && !parentChanged && !transformChanged && !activeChanged && capturedTransform != null)
             {
                 target.transform.SetSiblingIndex(state.SiblingIndex);
                 EditorSceneManager.MarkSceneDirty(scene);
@@ -1824,10 +1899,18 @@ namespace EunSung.TeamForge
             {
                 target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
             }
+            if (activeChanged)
+            {
+                target.SetActive(desiredActive);
+            }
             if (PrefabUtility.IsPartOfPrefabInstance(target) &&
                 (parentChanged || siblingChanged || transformChanged))
             {
                 PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
+            }
+            if (activeChanged && PrefabUtility.IsPartOfPrefabInstance(target))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(target);
             }
             EditorSceneManager.MarkSceneDirty(scene);
             if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
