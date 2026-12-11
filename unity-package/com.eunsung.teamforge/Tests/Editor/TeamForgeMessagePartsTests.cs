@@ -183,6 +183,31 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void TransformSnapshotInPartsIsHandledOnceWholeAndOtherMessagesAreRefused()
+        {
+            using (var connection = new ConnectionScope())
+            {
+                connection.Negotiate(parts: true);
+                var snapshot = "{\"type\":\"transform_snapshot\",\"protocolVersion\":1,\"requestId\":\"\",\"name\":\"" +
+                    new string('t', 200 * 1024) + "\"}";
+                var received = new List<string>();
+                connection.OnTransform((type, text) => received.Add(type + "\n" + text));
+                foreach (var frame in TeamForgeMessageParts.Split(snapshot, Frame, Transfer))
+                    connection.Receive(frame);
+                Assert.That(received, Is.EqualTo(new[] { "transform_snapshot\n" + snapshot }));
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Connected));
+
+                // Any other message keeps the one-frame limit it always had.
+                var other = "{\"type\":\"transform_applied\",\"protocolVersion\":1,\"requestId\":\"\",\"name\":\"" +
+                    new string('a', 200 * 1024) + "\"}";
+                foreach (var frame in TeamForgeMessageParts.Split(other, Frame, TeamForgeMessageParts.NewTransferId()))
+                    connection.Receive(frame);
+                Assert.That(received.Count, Is.EqualTo(1));
+                Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
+            }
+        }
+
+        [Test]
         public void LargeSeedStillBindsTheAuthorityEpochButOtherCommandsKeepOneMessage()
         {
             const string epoch = "178fa4a2-a58b-4de2-8f0a-e9aed691b3e7";
@@ -225,9 +250,11 @@ namespace EunSung.TeamForge.Tests
                 // Nothing else in the Editor reacts to these fixture messages.
                 Set("Changed", null);
                 Set("HierarchyMessageReceived", null);
+                Set("TransformMessageReceived", null);
                 Set("_transport", Transport);
                 Set("<State>k__BackingField", TeamForgeConnectionState.Connected);
                 Set("<HierarchySyncAvailable>k__BackingField", true);
+                Set("<TransformSyncAvailable>k__BackingField", true);
                 Set("<DurableSessionRecoveryAvailable>k__BackingField", false);
             }
 
@@ -240,6 +267,8 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal void OnHierarchy(Action<string, string> handler) => Set("HierarchyMessageReceived", handler);
+
+            internal void OnTransform(Action<string, string> handler) => Set("TransformMessageReceived", handler);
 
             internal void Receive(string text)
             {

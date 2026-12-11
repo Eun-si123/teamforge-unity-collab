@@ -626,8 +626,9 @@ namespace EunSung.TeamForge
             RaiseChanged();
         }
 
-        // A Hierarchy snapshot larger than one message arrives as parts and is
-        // handled once whole, exactly as if it had come in one frame (#1143).
+        // A Hierarchy or Transform snapshot larger than one message arrives as
+        // parts and is handled once whole, exactly as if it had come in one
+        // frame (#1143).
         private static void HandleMessagePart(int epoch, IRealtimeTransport transport, string text)
         {
             if (State != TeamForgeConnectionState.Connected || !MessagePartsAvailable || _messageParts == null)
@@ -643,10 +644,10 @@ namespace EunSung.TeamForge
             }
             if (complete == null) return;
             if (!TeamForgeProtocol.TryReadEnvelope(complete, out var envelope, out error) ||
-                envelope.type != "hierarchy_snapshot")
+                (envelope.type != "hierarchy_snapshot" && envelope.type != "transform_snapshot"))
             {
                 HandleConnectionLoss(epoch, transport, string.IsNullOrEmpty(error)
-                    ? $"Server sent '{envelope?.type}' in parts; only a Hierarchy snapshot may arrive that way."
+                    ? $"Server sent '{envelope?.type}' in parts; only a Hierarchy or Transform snapshot may arrive that way."
                     : error, false);
                 return;
             }
