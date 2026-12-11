@@ -1130,9 +1130,10 @@ export function createTeamForgeServer(options = {}) {
         state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchySiblingRecovery;
         state.supportsHierarchyActiveState = wantsHierarchySync && wantsHierarchyActiveState;
         state.supportsHierarchyObjectSettings = wantsHierarchySync && wantsHierarchyObjectSettings;
-        // Only Hierarchy snapshots and seeds travel in parts, so parts need
-        // Hierarchy Sync. The assembled budget also bounds what may wait in
-        // this socket's send buffer for one snapshot to drain (#1143).
+        // Only Hierarchy snapshots and seeds and the late-join Transform
+        // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
+        // assembled budget may wait in this socket's send buffer, for those two
+        // snapshots sent back to back at join (#1143).
         state.supportsMessageParts = wantsHierarchySync && wantsMessageParts &&
           hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
         if (state.supportsMessageParts) {

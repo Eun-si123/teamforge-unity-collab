@@ -209,7 +209,7 @@ Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`
 
 Hello의 optional `supportsMessageParts: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `messagePartsEnabled`로 답한다. 켜지면 `maxAssembledMessageBytes`(기본 4 MiB, `TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES`, 16 KiB~16 MiB)도 함께 알린다. 이 값이 한 메시지 Hierarchy 예산보다 크지 않은 서버는 `messagePartsEnabled: false`로 답한다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
 
-한 메시지 예산을 넘는 `hierarchy_snapshot`(Server→Client)과 `hierarchy_seed`(Client→Server)는 원래 메시지의 JSON 텍스트를 잘라 연속된 `message_part` 메시지로 보낸다.
+한 메시지 예산을 넘는 `hierarchy_snapshot`·`transform_snapshot`(Server→Client)과 `hierarchy_seed`(Client→Server)는 원래 메시지의 JSON 텍스트를 잘라 연속된 `message_part` 메시지로 보낸다.
 
 | 필드 | 형식 | 설명 |
 | --- | --- | --- |
@@ -221,6 +221,8 @@ Hello의 optional `supportsMessageParts: true`는 Hierarchy Sync가 협상된 Co
 받는 쪽은 조각을 순서대로 모아 하나의 JSON으로 파싱한 뒤 원래 메시지와 똑같이 처리한다. 그래서 Scene은 전부 적용되거나 전혀 적용되지 않는다. 한 연결에는 한 번에 한 전송만 있고, `partIndex` 0은 끝나지 않은 이전 전송을 버린다. 순서가 어긋나거나 다른 전송의 조각, 예산을 넘는 크기, 조각으로 보낼 수 없는 메시지 type(Server가 받는 쪽은 `hierarchy_seed`만 허용)은 protocol error(`invalid_message_part`, `invalid_envelope`)로 연결을 닫는다. 협상하지 않은 연결의 `message_part`는 `message_parts_not_negotiated`로 닫는다. Server는 한 Snapshot의 조각을 다른 메시지 없이 연달아 보낸다. Unity Client는 seed 조각을 순서대로 보내지만 그 사이에 다른 메시지가 끼어들 수 있고, Server는 그 메시지를 평소처럼 처리한다. Unity Client는 짝 없는 서로게이트를 한 메시지로 보낼 때와 같게 U+FFFD로 바꿔 보낸다. 각 조각은 그 연결의 `maxOutboundMessageBytes`(Server→Client) 또는 `maxInboundMessageBytes`(Client→Server) 안에 들어간다.
 
 Session의 Hierarchy 예산은 그 Session의 모든 Hierarchy Client가 조각 전송을 협상했을 때만 `maxAssembledMessageBytes`이고, 아니면 한 메시지 예산이다. 구버전 Client가 있는 동안 그보다 큰 seed·operation은 `hierarchy_snapshot_size_limit`으로 거부되고, 한 메시지보다 큰 Hierarchy를 가진 Session에 들어오는 구버전 Client는 `hierarchy_snapshot_too_large` 오류 뒤 1009로 닫힌다.
+
+늦게 들어온 Client가 받는 `transform_snapshot`(확정된 Transform과 Lock)도 같다. 그 Session에서 Transform을 받는 모든 Client가 조각 전송을 협상했을 때만 예산이 `maxAssembledMessageBytes`이고, 아니면 `maxSnapshotBytes` 한 메시지다. 구버전 Client가 있는 동안 그보다 커지는 이동·Lock·편집은 `snapshot_size_limit`으로 거부되고, 한 메시지보다 큰 Transform snapshot을 가진 Session에 들어오는 구버전 Client는 `snapshot_too_large` 오류를 받는다. 보관하는 Transform 수 상한(`TEAMFORGE_MAX_RETAINED_TRANSFORMS`)은 기본 8,192이다.
 
 ## Phase 4 Hierarchy Operations
 
