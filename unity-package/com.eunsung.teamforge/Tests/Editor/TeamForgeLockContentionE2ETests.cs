@@ -33,6 +33,10 @@ namespace EunSung.TeamForge.Tests
             var settings = TeamForgeConnectionService.Settings;
             var previousSettings = new SettingsSnapshot(settings);
             Scene workingScene = default;
+            // Save the user/other tools' Editor-wide preference. This E2E must
+            // exercise hide/release unconditionally even on a runner where
+            // Tools.hidden was already true before the test began.
+            var originalNativeHandlesHidden = Tools.hidden;
             GameObject target = null;
             GameObject alternateParent = null;
             GameObject decoy = null;
@@ -49,6 +53,7 @@ namespace EunSung.TeamForge.Tests
 
             try
             {
+                Tools.hidden = false;
                 EnsureTemporaryFolder();
                 scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
                 workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -166,10 +171,36 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(peerLock, Is.Not.Null, "Peer B did not take the target lock for contention testing.");
                 AssertForeignLockCueMatchesLiveOwner(peerLock, expectedForeign: true);
+
+                Assert.That(Tools.hidden, Is.True,
+                    "Native Transform handles should be hidden while the real peer owns the selected lock.");
                 Assert.That(
                     VectorApproximately(target.transform.localPosition, PeerAuthoritativePosition),
                     Is.True,
                     "Unity did not apply Peer B's authoritative contention Transform.");
+
+                // Keep the locked target active within a real mixed selection.
+                // An Editor-wide handle lease may never hide the unlocked object's tools.
+                Selection.objects = new UnityEngine.Object[] { target, decoy };
+                yield return null;
+                if (Selection.activeGameObject != target)
+                {
+                    // Unity does not promise which element becomes active.
+                    Selection.objects = new UnityEngine.Object[] { decoy, target };
+                    yield return null;
+                }
+                Assert.That(Selection.count, Is.EqualTo(2));
+                Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target, decoy }));
+                Assert.That(Selection.activeGameObject, Is.SameAs(target),
+                    "Exercise mixed selection with the foreign-locked object active.");
+                Assert.That(Tools.hidden, Is.False,
+                    "The unlocked object must not lose native tools during mixed selection.");
+                Selection.objects = new UnityEngine.Object[] { target };
+                yield return null;
+                Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target }));
+                Assert.That(Tools.hidden, Is.True,
+                    "A single foreign-locked target should hide the native tools again.");
+                AssertForeignLockCueMatchesLiveOwner(peerLock, expectedForeign: true);
 
                 var contentionRevision = TeamForgeTransformSyncService.CurrentRevision;
 
@@ -180,8 +211,14 @@ namespace EunSung.TeamForge.Tests
                 {
                     Selection.activeGameObject = decoy;
                     yield return null;
+
+                    Assert.That(Tools.hidden, Is.False,
+                        "Switching away from a foreign-locked target must restore native tools.");
                     Selection.activeGameObject = target;
                     yield return null;
+
+                    Assert.That(Tools.hidden, Is.True,
+                        "Returning to the foreign-locked target should hide native tools again.");
 
                     Undo.RecordObject(target.transform, $"CI locked Transform contention {attempt}");
                     target.transform.localPosition = new Vector3(100f + attempt, 200f + attempt, 300f + attempt);
@@ -334,6 +371,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(unityLock, Is.Not.Null, "Unity A could not recover authority after contention ended.");
                 AssertForeignLockCueMatchesLiveOwner(unityLock, expectedForeign: false);
 
+                Assert.That(Tools.hidden, Is.False,
+                    "Native tools must reappear after the real peer releases and Unity regains the lock.");
+
                 var recoveryRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(50f, 60f, 70f);
                 deadline = EditorApplication.timeSinceStartup + 10.0;
@@ -369,6 +409,7 @@ namespace EunSung.TeamForge.Tests
                 Application.logMessageReceived -= logHandler;
                 Selection.activeObject = null;
                 TeamForgeConnectionService.Disconnect();
+                Tools.hidden = originalNativeHandlesHidden;
                 previousSettings.Restore(settings);
                 settings.SaveSettings();
 
