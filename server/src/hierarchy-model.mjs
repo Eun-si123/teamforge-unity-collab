@@ -450,8 +450,59 @@ export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
   return hierarchySnapshotAdmissionByteLength(session) > maximumBytes;
 }
 
+// Measuring the whole Hierarchy snapshot serializes every object, which made
+// each Transform update in a large Scene cost milliseconds (#1143). Hierarchy
+// edits and seeds replace session.hierarchyObjects and hierarchyTombstones,
+// and Scene IDs are only ever added. The one edit made in place, a moved
+// object's Transform, goes through setHierarchyRecordTransform, which adjusts
+// the remembered length by the exact change in that record's JSON. Anything
+// else means the remembered length is not used and the snapshot is measured
+// again. The send boundary still measures the real message.
+const hierarchyAdmissionMemo = new WeakMap();
+
+function currentHierarchyAdmissionMemo(session) {
+  const memo = hierarchyAdmissionMemo.get(session);
+  return memo &&
+    memo.objects === session.hierarchyObjects &&
+    memo.tombstones === session.hierarchyTombstones &&
+    memo.sceneIds === session.hierarchySceneIds &&
+    memo.sceneIdCount === (session.hierarchySceneIds?.size ?? 0)
+    ? memo
+    : null;
+}
+
 export function hierarchySnapshotAdmissionByteLength(session) {
-  return snapshotAdmissionByteLength(projectHierarchySnapshot(session, "", 0, false));
+  const memo = currentHierarchyAdmissionMemo(session);
+  if (memo) return memo.bytes;
+  const bytes = snapshotAdmissionByteLength(projectHierarchySnapshot(session, "", 0, false));
+  hierarchyAdmissionMemo.set(session, {
+    objects: session.hierarchyObjects,
+    tombstones: session.hierarchyTombstones,
+    sceneIds: session.hierarchySceneIds,
+    sceneIdCount: session.hierarchySceneIds?.size ?? 0,
+    bytes,
+  });
+  return bytes;
+}
+
+// The JSON of a record's Transform fields as projectHierarchySnapshot writes them.
+function recordTransformByteLength(record) {
+  return Buffer.byteLength(JSON.stringify(copyVector3(record.localPosition))) +
+    Buffer.byteLength(JSON.stringify(copyQuaternion(record.localRotation))) +
+    Buffer.byteLength(JSON.stringify(copyVector3(record.localScale)));
+}
+
+// Replaces the Transform of a record held in session.hierarchyObjects. The
+// caller passes values already in stored form (copied, rotation normalized).
+export function setHierarchyRecordTransform(session, record, transform) {
+  const memo = currentHierarchyAdmissionMemo(session);
+  const tracked = memo !== null && session.hierarchyObjects.get(objectKey(record.sceneId, record.objectId)) === record;
+  const before = tracked ? recordTransformByteLength(record) : 0;
+  record.localPosition = transform.localPosition;
+  record.localRotation = transform.localRotation;
+  record.localScale = transform.localScale;
+  if (tracked) memo.bytes += recordTransformByteLength(record) - before;
+  else if (memo) hierarchyAdmissionMemo.delete(session);
 }
 
 export function hierarchySnapshotByteLength(session) {
