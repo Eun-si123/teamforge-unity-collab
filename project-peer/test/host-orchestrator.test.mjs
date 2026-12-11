@@ -429,7 +429,7 @@ test("Host falls back once when the preferred Seed port cannot be bound", async 
   }
 });
 
-test("Host falls back from an occupied preferred Seed port and reuses the remembered fallback", async () => {
+async function assertRememberedSeedPort(t, rememberedBindRefused) {
   const root = await temporaryRoot("teamforge-seed-port-fallback-");
   const occupied = net.createServer();
   await new Promise((resolve, reject) => {
@@ -458,6 +458,15 @@ test("Host falls back from an occupied preferred Seed port and reuses the rememb
     assert.equal(occupied.listening, true);
 
     orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+    const startSeed = orchestrator.lifecycle.ensureSeed.bind(orchestrator.lifecycle);
+    const startAttempts = t.mock.method(orchestrator.lifecycle, "ensureSeed", async (options) => {
+      if (rememberedBindRefused && options.port === rememberedPort) {
+        throw new TeamForgePeerError("transfer_bind_unavailable", "Fixture refused the remembered port.", {
+          causeCode: "EADDRINUSE",
+        });
+      }
+      return startSeed(options);
+    });
     const resumePlan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
     assert.equal(resumePlan.review.reuseExistingBaseline, true);
     const resumed = await orchestrator.commitHost({
@@ -467,13 +476,36 @@ test("Host falls back from an occupied preferred Seed port and reuses the rememb
       preferredSeedPort: rememberedPort,
     });
     assert.equal(resumed.state, "host_ready");
-    assert.equal(resumed.seed.port, rememberedPort);
+    const attemptedPorts = startAttempts.mock.calls.map(({ arguments: [options] }) => options.port);
+    assert(attemptedPorts.length === 1 || attemptedPorts.length === 2);
+    assert.equal(attemptedPorts[0], rememberedPort);
+    if (rememberedBindRefused) {
+      assert.deepEqual(attemptedPorts, [rememberedPort, 0]);
+    }
+    // After Stop the OS may hand the previous ephemeral port to another socket.
+    // Reuse is preferred, not guaranteed; a single automatic fallback stays valid.
+    if (attemptedPorts.length === 1) {
+      assert.equal(resumed.seed.port, rememberedPort);
+    } else {
+      assert.equal(attemptedPorts[1], 0);
+      assert(resumed.seed.port > 0 && resumed.seed.port <= 65_535);
+    }
+    const readySeed = await startAttempts.mock.calls.at(-1).result;
+    assert.equal(resumed.seed.port, readySeed.endpoint.port);
+    assert.notEqual(resumed.seed.port, preferredPort);
+    assert.equal(occupied.listening, true);
   } finally {
     await orchestrator.stop().catch(() => {});
     await new Promise((resolve) => occupied.close(() => resolve()));
     await cleanup(root);
   }
-});
+}
+
+test("Host falls back from an occupied Seed port and prefers the remembered port on restart", (t) =>
+  assertRememberedSeedPort(t, false));
+
+test("Host uses automatic bind when the remembered Seed port cannot be rebound", (t) =>
+  assertRememberedSeedPort(t, true));
 
 test("owned LAN Host uses its bound Coordinator for control even when Guest address is not locally routable", async () => {
   const root = await temporaryRoot("teamforge-local-control-route-");
