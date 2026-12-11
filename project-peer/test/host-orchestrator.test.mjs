@@ -461,7 +461,7 @@ async function assertRememberedSeedPort(t, rememberedBindRefused) {
     const startSeed = orchestrator.lifecycle.ensureSeed.bind(orchestrator.lifecycle);
     const startAttempts = t.mock.method(orchestrator.lifecycle, "ensureSeed", async (options) => {
       if (rememberedBindRefused && options.port === rememberedPort) {
-        throw new TeamForgePeerError("transfer_bind_unavailable", "Fixture refused the remembered port.", {
+        throw new TeamForgePeerError("port_conflict", "Fixture refused the remembered port.", {
           causeCode: "EADDRINUSE",
         });
       }
