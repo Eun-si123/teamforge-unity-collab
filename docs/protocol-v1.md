@@ -201,7 +201,7 @@ Hierarchy Sync는 저장된 깨끗한 Scene에서 초기 authoritative seed를 �
 | `tombstones` | object array | 삭제된 identity records |
 | `serverTimestampUnixMs` | integer | Server snapshot 시각 |
 
-Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 협상된 Session에서는 optional `activeState`도 가질 수 있다(아래 GameObject active state 참고). 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다.
+Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 협상된 Session에서는 optional `activeState`와 `tag`/`layer`/`staticFlags`도 가질 수 있다(아래 GameObject active state, GameObject Tag·Layer·Static 참고). 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다.
 
 `hierarchy_seed`는 `userId`, `sceneId`, `baseRevision`, clean saved Object records를 포함한다. 초기 clean seed의 Object ID는 logical `tf:` ID가 아니어야 한다. 같은 의미의 seed 재전송은 idempotent하게 처리되며, authoritative state와 다른 seed는 fail-closed conflict다.
 
@@ -215,13 +215,19 @@ Client `hierarchy_operation`은 다음 공통 필드를 가진다.
 - `sceneId` / `objectId`
 - `baseRevision`
 
-Operation kind는 `create_object`, `delete_object`, `rename_object`, `reparent_object`, `reorder_sibling`, `set_active_state`이다. Create/reparent는 authoritative local Transform을 함께 보낸다.
+Operation kind는 `create_object`, `delete_object`, `rename_object`, `reparent_object`, `reorder_sibling`, `set_active_state`, `set_object_settings`이다. Create/reparent는 authoritative local Transform을 함께 보낸다.
 
 ### GameObject active state (#1143)
 
 Hello의 optional `supportsHierarchyActiveState: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `hierarchyActiveStateEnabled: true`로 확인된다. 협상된 Client만 seed record, `create_object`, `set_active_state`에 `activeState`(`"active"` 또는 `"inactive"`, GameObject `activeSelf`)를 보낼 수 있고, 협상하지 않은 Connection이 보내면 `hierarchy_active_state_not_negotiated` error로 거부된다. 빈 문자열은 값이 없는 것으로 취급한다.
 
 Object record의 `activeState`가 없으면 "추적하지 않음"이며 active로 해석하지 않는다. 구버전 Editor의 seed가 다른 Editor의 비활성 Object를 켜지 않게 하기 위한 경계다. `set_active_state`와 `activeState: "inactive"`인 `create_object`는 같은 Session에 이 capability가 없는 Hierarchy Client가 있으면 `hierarchy_active_state_peer_unsupported` conflict로 거부된다. 다른 Hierarchy 편집은 기존 `activeState`를 유지하며, durable checkpoint 복구도 같은 값을 검증해 복원한다.
+
+### GameObject Tag·Layer·Static (#1143)
+
+Hello의 optional `supportsHierarchyObjectSettings: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `hierarchyObjectSettingsEnabled: true`로 확인된다. 협상된 Client만 seed record, `create_object`, `set_object_settings`에 `tag`(Tag Manager 이름, 앞뒤 공백 없음, 최대 128자), `layer`(0–31), `staticFlags`(0 이상의 `StaticEditorFlags` 비트값)를 함께 보낼 수 있다. 협상하지 않은 Connection이 보내면 `hierarchy_object_settings_not_negotiated` error로 거부된다. `set_object_settings`는 세 값을 모두 요구하고, 다른 operation kind는 이 값을 가질 수 없다.
+
+`tag`가 없거나 빈 문자열이면 세 값 모두 "추적하지 않음"이다. JsonUtility는 int를 항상 0으로 쓰므로, 구버전 record를 Untagged/Default/비 Static으로 덮어쓰지 않기 위한 경계다. 저장된 Scene의 값은 모든 Editor의 Project 사본에 이미 있으므로 seed는 이 capability가 없는 Hierarchy Client가 있어도 받아들인다. 그런 Client는 새 Object를 Unity 기본값(Untagged, layer 0, 비 Static)으로 만들기 때문에, Session 중의 변경인 `set_object_settings`와 기본값이 아닌 값을 가진 `create_object`는 그런 Client가 있으면 `hierarchy_object_settings_peer_unsupported` conflict로 거부된다. 받아들여진 두 경우는 record에 `objectSettingsChanged: true`로 표시되고, 기본값으로 만든 Object는 표시하지 않는다. 표시된 record가 있는 Session에는 이 capability가 없는 Hierarchy Client의 hello가 `hierarchy_object_settings_upgrade_required` protocol error로 거부된다. 다른 Hierarchy 편집은 기존 값을 유지하며, durable checkpoint 복구도 같은 값과 표시를 검증해 복원한다. 받는 Editor의 Tag Manager에 없는 tag는 다른 tag로 바꾸지 않고, Object를 바꾸기 전에 적용을 거부한다.
 
 Hierarchy operation은 Transform과 달리 **정확한** `baseRevision == serverRevision`을 요구한다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
 

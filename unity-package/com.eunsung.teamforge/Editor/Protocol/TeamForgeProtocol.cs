@@ -75,6 +75,7 @@ namespace EunSung.TeamForge
         public bool supportsHierarchyReparentRecovery = true;
         public bool supportsHierarchySiblingRecovery = true;
         public bool supportsHierarchyActiveState = true;
+        public bool supportsHierarchyObjectSettings = true;
         public string userName;
         public string projectId;
         public string sessionId;
@@ -123,6 +124,7 @@ namespace EunSung.TeamForge
         public bool hierarchyReparentRecoveryEnabled;
         public bool hierarchySiblingRecoveryEnabled;
         public bool hierarchyActiveStateEnabled;
+        public bool hierarchyObjectSettingsEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -415,6 +417,11 @@ namespace EunSung.TeamForge
         public string primitiveTemplate;
         // "active", "inactive", or empty when the shared state does not track it.
         public string activeState;
+        // GameObject tag, layer and StaticEditorFlags. An empty tag means the
+        // shared state does not track them; layer and staticFlags are then ignored.
+        public string tag;
+        public int layer;
+        public int staticFlags;
         public string sceneId;
         public string objectId;
         public string name;
@@ -470,6 +477,9 @@ namespace EunSung.TeamForge
     {
         public string primitiveTemplate;
         public string activeState;
+        public string tag;
+        public int layer;
+        public int staticFlags;
         public string componentEpoch;
         public string operationId;
         public string userId;

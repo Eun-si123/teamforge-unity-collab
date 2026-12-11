@@ -317,6 +317,74 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void ChangedTagLayerAndStaticFlagsPublishOneSettingsOperation()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.TrackSecondRootObjectSettings();
+                scenario.SecondRoot.tag = "EditorOnly";
+                scenario.SecondRoot.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(scenario.SecondRoot, StaticEditorFlags.BatchingStatic);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var operation = scenario.SentOperations[0];
+                Assert.That(operation.kind, Is.EqualTo("set_object_settings"));
+                Assert.That(operation.sceneId, Is.EqualTo(scenario.SecondSceneId));
+                Assert.That(operation.objectId, Is.EqualTo(scenario.SecondRootId));
+                Assert.That(operation.tag, Is.EqualTo("EditorOnly"));
+                Assert.That(operation.layer, Is.EqualTo(2));
+                Assert.That(operation.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+            }
+        }
+
+        [Test]
+        public void RefusedSettingsChangeRestoresTheSharedTagLayerAndStaticFlags()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.TrackSecondRootObjectSettings();
+                scenario.SecondRoot.tag = "EditorOnly";
+                scenario.SecondRoot.layer = 4;
+                GameObjectUtility.SetStaticEditorFlags(scenario.SecondRoot, StaticEditorFlags.OccluderStatic);
+
+                var revert = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "RevertUnsafeLocalChange", BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That(revert, Is.Not.Null);
+                revert.Invoke(null, new object[] { "Refused by test.", scenario.SecondSceneId, scenario.SecondRootId });
+
+                Assert.That(scenario.SecondRoot.tag, Is.EqualTo(TeamForgeHierarchyState.DefaultTag));
+                Assert.That(scenario.SecondRoot.layer, Is.Zero);
+                Assert.That(GameObjectUtility.GetStaticEditorFlags(scenario.SecondRoot), Is.EqualTo((StaticEditorFlags)0));
+                Assert.That((bool)Field(typeof(TeamForgeHierarchySyncService), "_recoveryBlocked").GetValue(null), Is.False);
+            }
+        }
+
+        [Test]
+        public void UndefinedSharedTagIsRefusedBeforeAnyLocalChange()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);
+                Assert.That(scenario.Registry.TryGet(scenario.SecondSceneId, scenario.SecondRootId, out var state), Is.True);
+                state.Name = "Renamed by the remote Editor";
+                state.Tag = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
+                state.Layer = 3;
+                var ensure = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "EnsureAndApplyObject", BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That(ensure, Is.Not.Null);
+                var arguments = new object[] { state, null, null, true };
+
+                Assert.That((bool)ensure.Invoke(null, arguments), Is.False);
+                Assert.That((string)arguments[2], Does.Contain(state.Tag));
+                Assert.That(scenario.SecondRoot.name, Is.EqualTo("Second Scene Root"),
+                    "an unapplicable tag must not leave a half-applied object");
+                Assert.That(scenario.SecondRoot.layer, Is.Zero);
+            }
+        }
+
         private static FieldInfo Field(Type type, string name)
         {
             return type.GetField(name, BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic)
@@ -431,6 +499,15 @@ namespace EunSung.TeamForge.Tests
                 ((Dictionary<string, GameObject>)Field(typeof(TeamForgeHierarchySyncService), "LocalObjectByKey").GetValue(null))
                     [sceneId + "\n" + objectId] = target;
                 return objectId;
+            }
+
+            internal void TrackSecondRootObjectSettings()
+            {
+                Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);
+                Assert.That(Registry.TryGet(SecondSceneId, SecondRootId, out var state), Is.True);
+                state.CaptureObjectSettings(SecondRoot);
+                Assert.That(state.TracksObjectSettings, Is.True);
+                Registry.Upsert(state);
             }
 
             internal void CloseFirstScene()

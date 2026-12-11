@@ -19,6 +19,9 @@ namespace EunSung.TeamForge
         }
         [Serializable] private sealed class TemplateFields { public string primitiveTemplate, componentEpoch; }
         [Serializable] private sealed class EpochField { public string componentEpoch; }
+        // Negotiated Hierarchy values; written only when the sender tracks them.
+        [Serializable] private sealed class ActiveStateField { public string activeState; }
+        [Serializable] private sealed class ObjectSettingsFields { public string tag; public int layer, staticFlags; }
         [Serializable] private sealed class LegacyRecord
         {
             public string sceneId, objectId, name, parentObjectId;
@@ -34,6 +37,23 @@ namespace EunSung.TeamForge
             public long baseRevision;
             public LegacyRecord[] objects;
         }
+        [Serializable] private sealed class TrackedRecord
+        {
+            public string sceneId, objectId, name, parentObjectId;
+            public int siblingIndex;
+            public TeamForgeVector3Dto localPosition;
+            public TeamForgeQuaternionDto localRotation;
+            public TeamForgeVector3Dto localScale;
+            public long createdRevision, hierarchyRevision;
+            public string activeState, tag;
+            public int layer, staticFlags;
+        }
+        [Serializable] private sealed class TrackedSeed : ProtocolEnvelope
+        {
+            public string userId, sceneId;
+            public long baseRevision;
+            public TrackedRecord[] objects;
+        }
 
         internal static string SerializeOperation(HierarchyOperationMessage message)
         {
@@ -46,23 +66,42 @@ namespace EunSung.TeamForge
                 name = message.name, parentObjectId = message.parentObjectId, siblingIndex = message.siblingIndex,
                 localPosition = message.localPosition, localRotation = message.localRotation, localScale = message.localScale,
             });
-            string extra = null;
             if (!string.IsNullOrEmpty(message.primitiveTemplate))
-                extra = JsonUtility.ToJson(new TemplateFields { primitiveTemplate = message.primitiveTemplate, componentEpoch = message.componentEpoch });
+                json = Append(json, new TemplateFields { primitiveTemplate = message.primitiveTemplate, componentEpoch = message.componentEpoch });
             else if (!string.IsNullOrEmpty(message.componentEpoch))
-                extra = JsonUtility.ToJson(new EpochField { componentEpoch = message.componentEpoch });
-            return extra == null ? json : json.Substring(0, json.Length - 1) + "," + extra.Substring(1);
+                json = Append(json, new EpochField { componentEpoch = message.componentEpoch });
+            if (!string.IsNullOrEmpty(message.activeState))
+                json = Append(json, new ActiveStateField { activeState = message.activeState });
+            if (!string.IsNullOrEmpty(message.tag))
+                json = Append(json, new ObjectSettingsFields { tag = message.tag, layer = message.layer, staticFlags = message.staticFlags });
+            return json;
+        }
+
+        private static string Append(string json, object fields)
+        {
+            var extra = JsonUtility.ToJson(fields);
+            return json.Substring(0, json.Length - 1) + "," + extra.Substring(1);
         }
 
         internal static bool TrySerializeSeed(HierarchySeedMessage message, out string json)
         {
             json = null;
             if (message == null || message.objects == null) return false;
+            var tracked = false;
+            foreach (var row in message.objects)
+            {
+                if (row == null || !string.IsNullOrEmpty(row.primitiveTemplate)) return false;
+                tracked |= !string.IsNullOrEmpty(row.activeState) || !string.IsNullOrEmpty(row.tag);
+            }
+            if (tracked)
+            {
+                json = SerializeTrackedSeed(message);
+                return true;
+            }
             var rows = new LegacyRecord[message.objects.Length];
             for (var index = 0; index < rows.Length; index++)
             {
                 var row = message.objects[index];
-                if (row == null || !string.IsNullOrEmpty(row.primitiveTemplate)) return false;
                 rows[index] = new LegacyRecord
                 {
                     sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
@@ -75,6 +114,29 @@ namespace EunSung.TeamForge
             { type = message.type, protocolVersion = message.protocolVersion, requestId = message.requestId,
                 userId = message.userId, sceneId = message.sceneId, baseRevision = message.baseRevision, objects = rows });
             return true;
+        }
+
+        // Untracked rows write "" and 0, which the server reads as "not tracked".
+        private static string SerializeTrackedSeed(HierarchySeedMessage message)
+        {
+            var rows = new TrackedRecord[message.objects.Length];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                var row = message.objects[index];
+                var settings = !string.IsNullOrEmpty(row.tag);
+                rows[index] = new TrackedRecord
+                {
+                    sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
+                    siblingIndex = row.siblingIndex, localPosition = row.localPosition,
+                    localRotation = row.localRotation, localScale = row.localScale,
+                    createdRevision = row.createdRevision, hierarchyRevision = row.hierarchyRevision,
+                    activeState = row.activeState ?? string.Empty, tag = settings ? row.tag : string.Empty,
+                    layer = settings ? row.layer : 0, staticFlags = settings ? row.staticFlags : 0,
+                };
+            }
+            return JsonUtility.ToJson(new TrackedSeed
+            { type = message.type, protocolVersion = message.protocolVersion, requestId = message.requestId,
+                userId = message.userId, sceneId = message.sceneId, baseRevision = message.baseRevision, objects = rows });
         }
     }
 }

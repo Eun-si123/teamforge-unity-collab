@@ -1358,6 +1358,7 @@ namespace EunSung.TeamForge.Tests
                 "<RequiredComponentSceneId>k__BackingField",
                 "<TransformSyncAvailable>k__BackingField",
                 "<HierarchySyncAvailable>k__BackingField",
+                "<HierarchyObjectSettingsAvailable>k__BackingField",
                 "<ProjectTransferAvailable>k__BackingField",
                 "<ConnectionId>k__BackingField",
                 "<MessagesSent>k__BackingField");
