@@ -348,7 +348,7 @@ lease. These read-only checks reserve nothing and cannot commit an edit.
 `src/component-property-foundation.mjs` can also prepare a same-Session frozen
 typed property snapshot and inspect one exact target. Snapshots reject duplicate
 Component/path records and apply explicit count policy plus prototype ceilings
-of 2,048 records and 256 KiB canonical UTF-8 bytes. Target lookup revalidates the
+of 2,048 records and 768 KiB canonical UTF-8 bytes. Target lookup revalidates the
 current revision, owner and typed policy; it never substitutes another property
 or returns a repair message. Values remain local prototype test data, not a live
 authoritative seed. See `test/component-property-snapshot.test.mjs` for byte/count,

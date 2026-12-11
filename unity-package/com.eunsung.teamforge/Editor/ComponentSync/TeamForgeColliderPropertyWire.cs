@@ -11,10 +11,11 @@ namespace EunSung.TeamForge
     // and native value types, then constructs immutable allowlisted values.
     internal static class TeamForgeColliderPropertyWire
     {
-        private const int MaximumBytes = 512 * 1024;
-        // Independent of the catalog limit: the 512 KiB snapshot cap and the
-        // server's ledger byte budget bind first, so 1536 rows is never the
-        // limit a real Scene reaches, Capsule rows included.
+        // Same as the transport's received-message limit: a full 512-Collider
+        // snapshot from a real Scene is larger than 512 KiB (#1143).
+        private const int MaximumBytes = 1024 * 1024;
+        // 512 Box/Sphere Colliders. A Scene of only CapsuleColliders (5 rows
+        // each) reaches this at 307; raising it is open work on #1151.
         private const int MaximumProperties = 1536;
         [Serializable] private sealed class StringValue { public string value; }
 
