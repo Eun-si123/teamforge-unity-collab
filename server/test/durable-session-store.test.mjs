@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DurableSessionStoreError, openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
   projectId: "durable-project",
@@ -141,6 +142,30 @@ test("checkpoint-only admission keeps revision and a canonical reorder keeps che
   store.commit(intent(1, { baseRevision: 1, checkpoint: { ...initial, admittedScene: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, operation: null }));
   assert.equal(store.load(scope).revision, 1);
   assert.equal(store.load(scope).checkpoint.admittedScene, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+});
+
+test("the default checkpoint limit holds a Session at every snapshot budget (#1143)", async t => {
+  // Hierarchy, Transform and Collider snapshots are each at most one Editor
+  // message. Saved owner IDs (at most 10,000 of about 80 bytes) and primitive
+  // owners (at most 4,096 of about 100 bytes) come on top of them.
+  const worst = 3 * UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES + 10_000 * 80 + 4_096 * 100;
+  assert.ok(DEFAULT_MAX_CHECKPOINT_BYTES >= worst, `${DEFAULT_MAX_CHECKPOINT_BYTES} < ${worst}`);
+  const f = await fixture(t);
+  const store = f.open();
+  const rows = (count, prefix) => Array.from({ length: count }, (_, index) => ({
+    objectId: `GlobalObjectId_V1-2-${"d".repeat(32)}-${9_223_372_036_854_770_000n + BigInt(index)}-0`,
+    name: `${prefix} ${index} `.padEnd(128, "x"), detail: "y".repeat(300),
+  }));
+  const large = { formatVersion: 1, hierarchy: rows(2_000, "Object"), transforms: rows(2_000, "Moved"),
+    colliders: rows(2_000, "Collider"), owners: rows(2_500, "Owner") };
+  const bytes = Buffer.byteLength(JSON.stringify(large));
+  assert.ok(bytes > worst, `${bytes} bytes`);
+  store.commit(intent(1, { checkpoint: large }));
+  assert.deepEqual(store.load(scope).checkpoint, large);
+  // The limit itself still holds.
+  const tooLarge = { ...large, padding: "z".repeat(DEFAULT_MAX_CHECKPOINT_BYTES - bytes) };
+  expectStoreError(() => store.commit(intent(2, { checkpoint: tooLarge })), "INVALID_INPUT");
+  assert.equal(store.load(scope).revision, 1);
 });
 
 test("non-JSON or unbounded caller data is refused without executing accessors or mutating storage", async t => {

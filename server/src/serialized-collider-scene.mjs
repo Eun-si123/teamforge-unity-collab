@@ -5,7 +5,6 @@ import { COLLIDER_TYPES, COLLIDER_VALUE_LIMIT, COLLIDER_YAML, MAX_COLLIDERS } fr
 
 const MAX_YAML_BYTES = 16 * 1024 * 1024;
 const MAX_DOCS = 65_536;
-const MAX_LINES = 131_072;
 const TYPE_BY_CLASS = new Map(Object.entries(COLLIDER_YAML).map(([typeName, yaml]) => [yaml.classId, typeName]));
 const isColliderClass = classId => TYPE_BY_CLASS.has(classId);
 const HEADER = /^--- !u!([0-9]{1,10}) &(-?[1-9][0-9]{0,19})$/u;
@@ -74,20 +73,27 @@ export function inspectSerializedColliderSceneValues({
         (total, row) => total + COLLIDER_TYPES[row.typeName].length, 0))
     return rejected("Requires a bounded, complete Scene Collider observation and signed-source byte input.");
 
-  // Precount newlines BEFORE String.split. A 16 MiB file containing only
-  // newlines could otherwise create millions of JS string/array entries.
-  let lineCount = 1;
-  for (const byte of sceneBytes) {
-    if (byte === 10 && ++lineCount > MAX_LINES)
-      return rejected("Scene text exceeds the maximum YAML line count.");
-  }
   let yaml;
   try { yaml = new TextDecoder("utf-8", { fatal: true }).decode(sceneBytes); }
   catch { return rejected("Scene content is not strict UTF-8 text."); }
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(yaml))
     return rejected("Scene YAML contains unsupported binary control characters.");
-  const lines = yaml.split(/\r?\n/u);
-  if (lines[0] !== "%YAML 1.1" || lines[1] !== "%TAG !u! tag:unity3d.com,2011:")
+  // Read one line at a time rather than String.split. MAX_YAML_BYTES bounds
+  // the work, and a 16 MiB file of bare newlines never becomes millions of
+  // retained strings. A 131,072-line cap used to stand here instead; it
+  // refused ordinary Scenes of about 1,200 to 1,400 rendered objects, which
+  // the Unity Editor witness (no line cap) accepts (#1143).
+  let cursor = 0;
+  function readLine() {
+    if (cursor > yaml.length) return null;
+    let end = yaml.indexOf("\n", cursor);
+    const last = end < 0;
+    if (last) end = yaml.length;
+    const line = yaml.slice(cursor, !last && yaml[end - 1] === "\r" ? end - 1 : end);
+    cursor = end + 1;
+    return line;
+  }
+  if (readLine() !== "%YAML 1.1" || readLine() !== "%TAG !u! tag:unity3d.com,2011:")
     return rejected("Scene must use the supported Unity text serialization header.");
 
   const seenIds = new Set(), owners = new Map(), colliders = new Map();
@@ -109,8 +115,7 @@ export function inspectSerializedColliderSceneValues({
     colliders.set(current.id, current);
     return true;
   }
-  for (let index = 2; index < lines.length; index++) {
-    const line = lines[index];
+  for (let line = readLine(); line !== null; line = readLine()) {
     if (line.length > 16_384)
       return rejected("Unity Scene YAML exceeds the per-line length budget.");
     if (line.startsWith("---")) {
