@@ -7,6 +7,55 @@ using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
+    // Tools.hidden is Editor-wide. Only restore it when TeamForge itself
+    // changed the value, and never erase a preexisting hidden preference.
+    internal sealed class TeamForgeNativeHandleVisibilityLease
+    {
+        private bool _scopeEnded;
+
+        internal bool OwnsHiddenState { get; private set; }
+
+        internal void Refresh(bool showForeignLock, bool interactionIdle)
+        {
+            if (_scopeEnded)
+            {
+                return;
+            }
+            if (!showForeignLock)
+            {
+                Restore();
+                return;
+            }
+            if (OwnsHiddenState || Tools.hidden || !interactionIdle)
+            {
+                return;
+            }
+            Tools.hidden = true;
+            OwnsHiddenState = true;
+        }
+
+        internal void EndScope()
+        {
+            _scopeEnded = true;
+            Restore();
+        }
+
+        internal void Restore()
+        {
+            if (!OwnsHiddenState)
+            {
+                return;
+            }
+            // Do not overwrite an explicit change made while the lease was
+            // active if the native handles are already visible.
+            if (Tools.hidden)
+            {
+                Tools.hidden = false;
+            }
+            OwnsHiddenState = false;
+        }
+    }
+
     [InitializeOnLoad]
     public static partial class TeamForgeTransformSyncService
     {
@@ -14,6 +63,8 @@ namespace EunSung.TeamForge
         private const int MaximumPendingLocalOperations = 64;
         private const double IdentityValidationIntervalSeconds = 0.5;
         private const string BaselineSessionStateKey = "EunSung.TeamForge.TransformBaseline.v1";
+        private static readonly TeamForgeNativeHandleVisibilityLease NativeHandleVisibility =
+            new TeamForgeNativeHandleVisibilityLease();
 
         private static readonly HashSet<string> AppliedOperationIds =
             new HashSet<string>(StringComparer.Ordinal);
@@ -87,7 +138,11 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
+            // End the Editor-wide UI lease first. Recovery can publish a
+            // synchronous state change while a foreign lock is still visible.
+            AssemblyReloadEvents.beforeAssemblyReload += NativeHandleVisibility.EndScope;
             AssemblyReloadEvents.beforeAssemblyReload += BeforeTransformAssemblyReload;
+            EditorApplication.quitting += NativeHandleVisibility.EndScope;
             EditorApplication.quitting += PreserveRecoveryBeforeEndingScope;
             SceneView.duringSceneGui += OnSceneGUI;
             EditorApplication.update += Update;
@@ -383,6 +438,7 @@ namespace EunSung.TeamForge
                 SetStatus("Server does not support Transform Sync.");
             }
 
+            RefreshNativeHandleVisibility();
             RaiseChanged();
         }
 
@@ -408,6 +464,7 @@ namespace EunSung.TeamForge
 
             FinishTrackingSelection();
             BeginTrackingSelection(!suppressAutomaticLock);
+            RefreshNativeHandleVisibility();
         }
 
         private static void OnHierarchyChanged()
@@ -427,6 +484,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneGUI(SceneView sceneView)
         {
+            RefreshNativeHandleVisibility();
             if (sceneView == null ||
                 Event.current == null || Event.current.type != EventType.Repaint ||
                 sceneView.position.width < 180f || sceneView.position.height < 110f ||
@@ -508,6 +566,33 @@ namespace EunSung.TeamForge
                 owner = owner.Substring(0, 48) + "…";
             }
             return true;
+        }
+
+        private static void RefreshNativeHandleVisibility()
+        {
+            // This suppresses only Unity's built-in Move/Rotate/Scale handles;
+            // Inspector, scripts and custom Editor handles remain protected by
+            // the existing server authority and reactive Transform recovery.
+            // Notifications from a secondary target can arrive synchronously
+            // while it is in focus; the Editor-wide flag still belongs to the
+            // active selection rather than to that transient focus.
+            var primaryFocused = ReferenceEquals(_focus, PrimaryTarget);
+            var target = primaryFocused ? _selectedObject : PrimaryTarget.Object;
+            var sceneId = primaryFocused ? _selectedSceneId : PrimaryTarget.SceneId;
+            var objectId = primaryFocused ? _selectedObjectId : PrimaryTarget.ObjectId;
+            var shouldHide = _wasConnected &&
+                             Authority.IsConnected &&
+                             Authority.TransformSyncAvailable &&
+                             !EditorApplication.isPlayingOrWillChangePlaymode &&
+                             target != null &&
+                             Selection.activeGameObject == target &&
+                             !string.IsNullOrWhiteSpace(sceneId) &&
+                             !string.IsNullOrWhiteSpace(objectId) &&
+                             Authority.Locks.TryGet(sceneId, objectId, out var owner) &&
+                             TryGetForeignLockOwnerLabel(owner, Authority.ConnectionId, out _) &&
+                             // The lease is Editor-wide, so count all selected objects.
+                             Selection.count == 1;
+            NativeHandleVisibility.Refresh(shouldHide, GUIUtility.hotControl == 0);
         }
 
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
@@ -861,6 +946,7 @@ namespace EunSung.TeamForge
 
         private static void ResetSelectionTracking()
         {
+            NativeHandleVisibility.Restore();
             _selectedObject = null;
             _selectedSceneId = string.Empty;
             _selectedObjectId = string.Empty;
@@ -1004,6 +1090,9 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            // The visibility lease is Editor-wide. Refresh once even when no
+            // Transform target remains, before visiting per-object state.
+            RefreshNativeHandleVisibility();
             if (!_wasConnected || TrackedSelectionCount == 0)
             {
                 return;
@@ -2300,6 +2389,7 @@ namespace EunSung.TeamForge
 
         private static void RaiseChanged()
         {
+            RefreshNativeHandleVisibility();
             Changed?.Invoke();
         }
 
