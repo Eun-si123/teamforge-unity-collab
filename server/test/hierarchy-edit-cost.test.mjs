@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  hierarchySnapshotAdmissionByteLength,
+  hierarchySnapshotMessage,
+  prepareHierarchyOperation,
+  prepareHierarchySeed,
+  setHierarchyRecordTransform,
+  snapshotAdmissionByteLength,
+  validateHierarchyOperation,
+} from "../src/hierarchy-model.mjs";
+
+// Hierarchy edits measure only what they touch, share untouched records with
+// the current Hierarchy and skip the parent-graph pass when no parent link
+// changes (#1143). These tests hold each shortcut to the full answer.
+
+const sceneId = "scene-편집-비용";
+const key = (objectId) => JSON.stringify([sceneId, objectId]);
+const measuredFresh = (state) => snapshotAdmissionByteLength(hierarchySnapshotMessage(state));
+const editor = { userId: "editor-a" };
+
+function config(overrides = {}) {
+  return Object.freeze({
+    maxHierarchyObjects: 64,
+    maxHierarchyTombstones: 6,
+    maxHierarchySnapshotBytes: 1024 * 1024,
+    maxHierarchyDepth: 4,
+    maxHierarchyNameLength: 128,
+    ...overrides,
+  });
+}
+
+function transform(seed = 0) {
+  return {
+    localPosition: { x: seed * 0.125, y: -seed, z: 1e-7 * seed },
+    localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 },
+  };
+}
+
+function saved(objectId, parentObjectId = "", siblingIndex = 0, name = objectId) {
+  return { objectId, name, parentObjectId, siblingIndex, ...transform() };
+}
+
+function seededState(objects, settings = config()) {
+  const state = { revision: 0, hierarchyObjects: new Map(), hierarchyTombstones: new Map(), hierarchySceneIds: new Set() };
+  const prepared = prepareHierarchySeed(state, { requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0, objects }, settings);
+  assert.equal(prepared.error, undefined, prepared.reason);
+  state.hierarchyObjects = prepared.nextObjects;
+  state.hierarchySceneIds.add(sceneId);
+  return state;
+}
+
+let operationCount = 0;
+function operation(state, kind, objectId, fields = {}) {
+  operationCount += 1;
+  const message = {
+    requestId: `request-${operationCount}`,
+    operationId: `operation-${operationCount}`,
+    userId: "editor-a",
+    kind,
+    sceneId,
+    objectId,
+    baseRevision: state.revision,
+    ...fields,
+  };
+  assert.equal(validateHierarchyOperation(message, config()), null, `${kind} must be a valid request`);
+  return message;
+}
+
+function commit(state, prepared) {
+  state.hierarchyObjects = prepared.nextObjects;
+  state.hierarchyTombstones = prepared.nextTombstones;
+  state.revision = prepared.serverRevision;
+}
+
+// A small deterministic generator, so a failure names a reproducible step.
+function generator(seed) {
+  let value = seed >>> 0;
+  return (limit) => {
+    value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+    // The high bits: an LCG's low bits repeat with a short period.
+    return Math.floor((value / 2 ** 32) * limit);
+  };
+}
+
+const names = ["짧음", "A much longer GameObject name that grows the snapshot", "Café 🎈", "x"];
+
+function randomEdit(state, next, created) {
+  const ids = Array.from(state.hierarchyObjects.values(), (row) => row.objectId);
+  const target = ids[next(ids.length)];
+  const choice = next(8);
+  if (choice === 0 || ids.length < 4) {
+    const objectId = `tf:${(created.count += 1).toString(16).padStart(32, "0")}`;
+    return operation(state, "create_object", objectId, {
+      name: names[next(names.length)], parentObjectId: target && next(3) !== 0 ? target : "",
+      siblingIndex: next(4), ...transform(created.count),
+      ...(next(2) ? { activeState: "inactive" } : {}),
+    });
+  }
+  if (choice === 1) return operation(state, "rename_object", target, { name: names[next(names.length)] });
+  if (choice === 2) return operation(state, "reorder_sibling", target, { siblingIndex: next(5) });
+  if (choice === 3) {
+    return operation(state, "reparent_object", target, {
+      parentObjectId: next(3) === 0 ? "" : ids[next(ids.length)], siblingIndex: next(4), ...transform(next(9)),
+    });
+  }
+  if (choice === 4) return operation(state, "set_active_state", target, { activeState: next(2) ? "active" : "inactive" });
+  if (choice === 5) {
+    return operation(state, "set_object_settings", target, { tag: next(2) ? "Player" : "Untagged", layer: next(32), staticFlags: next(8) });
+  }
+  return operation(state, "delete_object", target);
+}
+
+test("every edit's remembered Hierarchy length equals a fresh measurement (#1143)", () => {
+  const settings = config({ maxHierarchyDepth: 6 });
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const state = seededState([
+      saved("root"), saved("child-a", "root", 0, "이름 있는 자식"), saved("child-b", "root", 1),
+      saved("leaf", "child-a"), saved("other-root", "", 1),
+    ], settings);
+    const next = generator(seed);
+    const created = { count: seed * 1000 };
+    let accepted = 0;
+    const kinds = new Set();
+    for (let step = 0; step < 160; step += 1) {
+      const message = randomEdit(state, next, created);
+      const before = hierarchySnapshotAdmissionByteLength(state);
+      const prepared = prepareHierarchyOperation(state, message, editor, settings, false);
+      if (prepared.conflict) {
+        assert.equal(hierarchySnapshotAdmissionByteLength(state), before, `seed ${seed} step ${step}: a refused edit changed nothing`);
+        continue;
+      }
+      commit(state, prepared);
+      accepted += 1;
+      kinds.add(message.kind);
+      assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state),
+        `seed ${seed} step ${step}: ${message.kind}`);
+      // A later move adjusts the adopted length in place.
+      const moved = state.hierarchyObjects.values().next().value;
+      if (moved && next(3) === 0) {
+        setHierarchyRecordTransform(state, moved, {
+          localPosition: { x: 123.456789, y: -0.000001, z: 1e21 },
+          localRotation: { x: 0, y: 0.7071067811865476, z: 0, w: 0.7071067811865476 },
+          localScale: { x: 2, y: 2, z: 2 },
+        });
+        assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state), `seed ${seed} step ${step}: move`);
+      }
+    }
+    assert.ok(accepted > 60, `seed ${seed} accepted only ${accepted} edits`);
+    assert.equal(state.hierarchyTombstones.size, settings.maxHierarchyTombstones, "the run must reach tombstone eviction");
+    assert.equal(kinds.size, 7, `seed ${seed} accepted only ${Array.from(kinds)}`);
+  }
+});
+
+test("an edit exactly at the Hierarchy budget is accepted and one byte over is refused with the size it needs (#1143)", () => {
+  const state = seededState([saved("root"), saved("child", "root")]);
+  const rename = operation(state, "rename_object", "child", { name: "a considerably longer replacement name 이름" });
+  const probe = prepareHierarchyOperation(state, rename, editor, config(), false);
+  assert.equal(probe.conflict, undefined);
+  const neededBytes = measuredFresh({ ...state, hierarchyObjects: probe.nextObjects, hierarchyTombstones: probe.nextTombstones });
+
+  const refused = prepareHierarchyOperation(state, rename, editor, config({ maxHierarchySnapshotBytes: neededBytes - 1 }), false);
+  assert.equal(refused.conflict, "hierarchy_snapshot_size_limit");
+  assert.match(refused.reason, new RegExp(`would need a ${neededBytes}-byte`));
+
+  const accepted = prepareHierarchyOperation(state, rename, editor, config({ maxHierarchySnapshotBytes: neededBytes }), false);
+  assert.equal(accepted.conflict, undefined);
+
+  const deletion = operation(state, "delete_object", "root");
+  const deleted = prepareHierarchyOperation(state, deletion, editor, config(), false);
+  const deletedBytes = measuredFresh({ ...state, hierarchyObjects: deleted.nextObjects, hierarchyTombstones: deleted.nextTombstones });
+  const tight = prepareHierarchyOperation(state, deletion, editor, config({ maxHierarchySnapshotBytes: deletedBytes - 1 }), false);
+  assert.equal(tight.conflict, "hierarchy_snapshot_size_limit", "tombstones count toward the measured size");
+});
+
+test("an edit changes only its own copies of records, even when it is refused or never published (#1143)", () => {
+  const state = seededState([saved("root"), saved("a", "root", 0), saved("b", "root", 1), saved("c", "root", 2)]);
+  const before = structuredClone(Array.from(state.hierarchyObjects));
+  const originals = new Map(state.hierarchyObjects);
+
+  const edits = [
+    operation(state, "rename_object", "a", { name: "renamed" }),
+    operation(state, "reorder_sibling", "c", { siblingIndex: 0 }),
+    operation(state, "reparent_object", "b", { parentObjectId: "", siblingIndex: 0, ...transform(3) }),
+    operation(state, "set_active_state", "root", { activeState: "inactive" }),
+    operation(state, "set_object_settings", "a", { tag: "Player", layer: 5, staticFlags: 1 }),
+    operation(state, "delete_object", "a"),
+  ];
+  for (const message of edits) {
+    const prepared = prepareHierarchyOperation(state, message, editor, config(), false);
+    assert.equal(prepared.conflict, undefined, message.kind);
+    for (const [entryKey, row] of prepared.nextObjects) {
+      if (prepared.changedObjects.some((changed) => key(changed.objectId) === entryKey)) {
+        assert.notEqual(row, originals.get(entryKey), `${message.kind} must copy ${entryKey} before changing it`);
+      }
+    }
+  }
+  // A refused move and a refused size check leave the published records alone too.
+  const tooDeep = operation(state, "reparent_object", "root", { parentObjectId: "c", siblingIndex: 0, ...transform() });
+  assert.equal(prepareHierarchyOperation(state, tooDeep, editor, config(), false).conflict, "parent_cycle");
+  const tooBig = prepareHierarchyOperation(state, edits[0], editor, config({ maxHierarchySnapshotBytes: 1 }), false);
+  assert.equal(tooBig.conflict, "hierarchy_snapshot_size_limit");
+
+  assert.deepEqual(Array.from(state.hierarchyObjects), before);
+  for (const [entryKey, row] of state.hierarchyObjects) assert.equal(row, originals.get(entryKey));
+});
+
+test("the parent depth limit still holds when a deep chain is reached through an object already measured (#1143)", () => {
+  // root -> a -> b -> c is depth 3. "d" is listed after "c" was measured, so
+  // its walk stops at "c" and must still add c's depth.
+  const settings = config({ maxHierarchyDepth: 3 });
+  const empty = () => ({ revision: 0, hierarchyObjects: new Map(), hierarchyTombstones: new Map(), hierarchySceneIds: new Set() });
+  const chain = [saved("c", "b"), saved("b", "a"), saved("a", "root"), saved("root")];
+  const atLimit = prepareHierarchySeed(empty(), { requestId: "s", userId: "editor-a", sceneId, baseRevision: 0, objects: chain }, settings);
+  assert.equal(atLimit.error, undefined);
+  const overLimit = prepareHierarchySeed(empty(),
+    { requestId: "s", userId: "editor-a", sceneId, baseRevision: 0, objects: [...chain, saved("d", "c")] }, settings);
+  assert.equal(overLimit.error, "invalid_hierarchy_seed");
+  assert.match(overLimit.reason, /maximum parent depth/);
+
+  const cycle = prepareHierarchySeed(empty(),
+    { requestId: "s", userId: "editor-a", sceneId, baseRevision: 0, objects: [saved("p", "q"), saved("q", "p"), saved("r")] }, settings);
+  assert.match(cycle.reason, /parent cycle/);
+  const missing = prepareHierarchySeed(empty(),
+    { requestId: "s", userId: "editor-a", sceneId, baseRevision: 0, objects: [saved("r"), saved("orphan", "nobody")] }, settings);
+  assert.match(missing.reason, /missing parent/);
+
+  // A move under the deepest object is still refused on an edit.
+  const state = seededState(chain, settings);
+  const extra = operation(state, "create_object", `tf:${"e".repeat(32)}`, { name: "extra", parentObjectId: "", siblingIndex: 0, ...transform() });
+  commit(state, prepareHierarchyOperation(state, extra, editor, settings, false));
+  const underDeepest = operation(state, "reparent_object", `tf:${"e".repeat(32)}`, { parentObjectId: "c", siblingIndex: 0, ...transform() });
+  const refused = prepareHierarchyOperation(state, underDeepest, editor, settings, false);
+  assert.equal(refused.conflict, "invalid_hierarchy");
+  assert.match(refused.reason, /maximum parent depth/);
+});
