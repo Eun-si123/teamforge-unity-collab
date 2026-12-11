@@ -15,7 +15,7 @@ test("same property conflict, rotation components, hierarchy edits and incomplet
   assert.equal(merge(base, unityText("1"), unityText("2")).state, "property_conflict");
   const rotate = (x,y) => base.replace("x: 0, y: 0, z: 0, w: 1", "x: " + x + ", y: " + y + ", z: 0, w: 1");
   assert.equal(merge(base, rotate("1","0"), rotate("0","1")).state, "property_conflict");
-  assert.equal(merge(base, base.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 9}"), unityText("0","0","Host")).state, "property_conflict");
+  assert.equal(merge(base, base.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 9}"), unityText("0","0","Host")).state, "structural_conflict");
   assert.equal(merge(base, base.slice(0,base.indexOf("--- !u!4")), unityText("1")).state, "structural_conflict");
 });
 test("nested property blocks are preserved as whole values, and ambiguous serialization is not guessed", () => {
@@ -99,7 +99,7 @@ test("one-side deletion combines unrelated edits but rejects delete/edit and new
   assert.equal(merge(newRef,deletionWithRef,externalRef).state,"merged");
 });
 
-test("structural graph merges independent membership but refuses reordered existing roots, cycles and edits to an affected parent", () => {
+test("structural graph merges independent membership and root reorder but refuses cycles and conflicting parent edits", () => {
   const a = objectText("10","11","A");
   const b = objectText("20","21","B");
   const c = objectText("30","31","C");
@@ -109,7 +109,7 @@ test("structural graph merges independent membership but refuses reordered exist
   const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
   assert.equal(merge(base,structure,bothStructure).bytes.toString(),
     sceneGraphText([a,objectText("40","41","D"),b,c],["11","41","21","31"]));
-  assert.equal(merge(base,sceneGraphText([a,b,c],["21","11","31"]),edit).state,"structural_conflict");
+  assert.equal(merge(base,sceneGraphText([a,b,c],["21","11","31"]),edit).bytes.toString(),sceneGraphText([objectText("10","11","Edited A"),b,c],["21","11","31"]));
   const cycle = sceneGraphText([objectText("10","11","A",{parent:"31",children:["31"]}),b,
     objectText("30","31","C",{parent:"11",children:["11"]})],["21"]);
   assert.equal(merge(base,cycle,edit).state,"structural_conflict");
@@ -202,4 +202,85 @@ test("simultaneous allocation of identical fileIDs is not collapsed; shared-list
     objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]));
   const sameOwner = sceneGraphText([objectText("10","11","A",{components:["42"]}),collider("42","10"),b],["11","21"]);
   assert.equal(merge(base,local,sameOwner).state,"structural_conflict");
+});
+
+test("reparent keeps the moved object's local pose with the new parent and combines unrelated edits", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const parent = objectText("10","11","A",{children:["31"]});
+  const child = objectText("30","31","C",{parent:"11",position:"7"});
+  const moved = sceneGraphText([parent,b,child],["11","21"]);
+  const editedB = objectText("20","21","Host B");
+  const other = sceneGraphText([a,editedB,c],["11","21","31"]);
+  const expected = sceneGraphText([parent,editedB,child],["11","21"]);
+  for (const args of [[base,moved,other],[base,other,moved]]) {
+    const result = merge(...args);
+    assert.equal(result.state,"merged");
+    assert.equal(result.kind,"hierarchy");
+    assert.equal(result.bytes.toString(),expected);
+  }
+  const pose = sceneGraphText([a,b,objectText("30","31","C",{position:"9"})],["11","21","31"]);
+  assert.equal(merge(base,moved,pose).state,"structural_conflict");
+  const otherParent = sceneGraphText([a,objectText("20","21","B",{children:["31"]}),
+    objectText("30","31","C",{parent:"21"})],["11","21"]);
+  assert.equal(merge(base,moved,otherParent).state,"structural_conflict");
+  // A child moved back to the root retains its new local pose.
+  assert.equal(merge(moved,base,moved.replace("m_Name: B","m_Name: Host B")).bytes.toString(),
+    base.replace("m_Name: B","m_Name: Host B"));
+});
+
+test("independent reparent operations combine, including different children moved to the same parent", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C"), d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c,d],["11","21","31","41"]);
+  const local = sceneGraphText([objectText("10","11","A",{children:["31"]}),b,objectText("30","31","C",{parent:"11"}),d],["11","21","41"]);
+  const host = sceneGraphText([a,objectText("20","21","B",{children:["41"]}),c,objectText("40","41","D",{parent:"21"})],["11","21","31"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{children:["31"]}),objectText("20","21","B",{children:["41"]}),
+    objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"21"})],["11","21"]));
+  const sameParent = sceneGraphText([objectText("10","11","A",{children:["41"]}),b,c,objectText("40","41","D",{parent:"11"})],["11","21","31"]);
+  assert.equal(merge(base,local,sameParent).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{children:["41","31"]}),b,
+    objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"11"})],["11","21"]));
+});
+
+test("a merge must not create a hierarchy cycle or move into a deleted parent", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const local = sceneGraphText([objectText("10","11","A",{parent:"21"}),
+    objectText("20","21","B",{children:["11"]}),c],["21","31"]);
+  const host = sceneGraphText([objectText("10","11","A",{children:["21"]}),
+    objectText("20","21","B",{parent:"11"}),c],["11","31"]);
+  assert.equal(merge(base,local,host).state,"structural_conflict");
+  assert.equal(merge(base,local,sceneGraphText([a,c],["11","31"])).state,"structural_conflict");
+});
+
+test("root and child reorders combine independent edits but incompatible orders and insertion anchors conflict", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C"), d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const reordered = sceneGraphText([a,b,c],["31","11","21"]);
+  const edited = base.replace("m_Name: B","m_Name: Edited");
+  assert.equal(merge(base,reordered,edited).bytes.toString(),reordered.replace("m_Name: B","m_Name: Edited"));
+  assert.equal(merge(base,reordered,sceneGraphText([a,b,c],["21","31","11"])).state,"structural_conflict");
+  const added = sceneGraphText([a,b,c,d],["11","21","41","31"]);
+  assert.equal(merge(base,reordered,added).state,"structural_conflict");
+  const parent = objectText("10","11","A",{children:["21","31","41"]});
+  const kids = [objectText("20","21","B",{parent:"11"}),objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"11"})];
+  const nestedBase = sceneGraphText([parent,...kids],["11"]);
+  const nestedOrder = sceneGraphText([objectText("10","11","A",{children:["41","21","31"]}),...kids],["11"]);
+  assert.equal(merge(nestedBase,nestedOrder,nestedBase.replace("m_Name: B","m_Name: Edited")).bytes.toString(),
+    nestedOrder.replace("m_Name: B","m_Name: Edited"));
+});
+
+test("ordinary Prefab internal reparenting retains a single root and rejects incompatible legacy root-order fields", () => {
+  const a = objectText("10","11","Root",{children:["21","31"]});
+  const b = objectText("20","21","B",{parent:"11"}), c = objectText("30","31","C",{parent:"11"});
+  const wrap = docs => "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+docs.join("");
+  const base = wrap([a,b,c]);
+  const local = wrap([objectText("10","11","Root",{children:["21"]}),
+    objectText("20","21","B",{parent:"11",children:["31"]}),objectText("30","31","C",{parent:"21",position:"2"})]);
+  assert.equal(merge(base,local,base.replace("m_Name: Root","m_Name: Renamed")).bytes.toString(),
+    local.replace("m_Name: Root","m_Name: Renamed"));
+  const legacy = base.replace("m_Father: {fileID: 11}","m_Father: {fileID: 11}\n  m_RootOrder: 0");
+  assert.equal(merge(legacy,legacy.replace("m_RootOrder: 0","m_RootOrder: 1"),legacy.replace("m_Name: Root","m_Name: Renamed")).state,
+    "structural_conflict");
 });

@@ -114,20 +114,28 @@ member or at the end. In the same insertion gap, Host additions precede Guest
 additions, with each side's relative order preserved. The graph checks
 recognized local fileIDs, reciprocal component ownership, parent/child links,
 cycles and SceneRoots membership. Concurrent ID allocation, delete-versus-edit,
-two-sided additions to the same Component list, edits to an affected structure
-document, reparent/reorder, unknown reference encodings and stripped/PrefabInstance
-structure remain explicit conflicts. Different edits within an unknown
+two-sided additions to the same Component list, incompatible edits to an affected
+structure document, unknown reference encodings and stripped/PrefabInstance
+structure remain explicit conflicts. Ordinary reparenting and root/child sibling
+reorder now merge with independent edits. A moved Transform's local pose and
+new parent are kept together; incompatible changes to that same Transform,
+competing destinations, cycles, deleted parents, conflicting surviving-member
+orders and ambiguous insertion anchors remain conflicts. A one-sided or matching
+reorder is preserved. Concurrent independent moves can combine, including
+different children moved under the same parent. Scenes use explicit SceneRoots;
+legacy multi-root graphs without it and changed legacy m_RootOrder fields
+remain unresolved. Different edits within an unknown
 component document are atomic, even when they change separate scalar fields:
 a schema is required to establish that they are independent. One-sided
 component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
 serialization are also retained separately. The current in-memory merge
 budget is 32 MiB per input; larger files remain recoverable as conflicts.
-The report distinguishes property and object-membership merges and records
+The report distinguishes property, hierarchy and object-membership merges and records
 reasons for unresolved attempts; the Launcher shows the text-merge count
 independently of whole-file changes.
 This implementation is not UnityYAMLMerge and does not establish that Unity can
-import the result. Reparenting/reordering, shared Component-list additions, complex serialized properties,
+import the result. Competing reparent/reorder semantics, shared Component-list additions, complex serialized properties,
 external asset/fileID dependency validation and actual Editor verification
 remain open.
 Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)

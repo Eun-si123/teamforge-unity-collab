@@ -44,7 +44,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "both-structural" ? {
+      ...(semantic === "hierarchy" ? {
+        "Assets/Reparent.unity": originalGraph(), "Assets/Reparent.unity.meta": meta("4"),
+        "Assets/Reorder.unity": originalGraph(), "Assets/Reorder.unity.meta": meta("5"),
+        "Assets/ParentConflict.unity": originalGraph(), "Assets/ParentConflict.unity.meta": meta("6"),
+      } : semantic === "both-structural" ? {
         "Assets/BothAdded.unity": originalGraph(), "Assets/BothAdded.unity.meta": meta("4"),
         "Assets/BothDeleted.unity": sceneGraphText([objectText("10","11","A"),objectText("20","21","B"),objectText("30","31","C")],["11","21","31"]), "Assets/BothDeleted.unity.meta": meta("5"),
         "Assets/Collision.unity": originalGraph(), "Assets/Collision.unity.meta": meta("6"),
@@ -133,7 +137,17 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "both-structural") {
+  if (semantic === "hierarchy") {
+    const a = objectText("10","11","A"), b = objectText("20","21","B");
+    const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
+      objectText("20","21","B",{parent:"11",position:"7"})],["11"]);
+    await edit(old.activePath,"Reparent.unity",moved);
+    await edit(source,"Reparent.unity",originalGraph().replace("m_Name: A","m_Name: Host A"));
+    await edit(old.activePath,"Reorder.unity",sceneGraphText([a,b],["21","11"]));
+    await edit(source,"Reorder.unity",originalGraph().replace("m_Name: B","m_Name: Host B"));
+    await edit(old.activePath,"ParentConflict.unity",moved);
+    await edit(source,"ParentConflict.unity",sceneGraphText([a,objectText("20","21","B",{position:"9"})],["11","21"]));
+  } else if (semantic === "both-structural") {
     const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
     const d = objectText("40","41","D");
     await edit(old.activePath,"BothAdded.unity",newGraph());
@@ -519,5 +533,30 @@ test("actual detached recovery combines both-sided membership changes and preser
   assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Collision.unity",reason:"structural_conflict"}]);
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/BothAdded.unity"),"utf8"),newGraph());
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/BothDeleted.unity"),"utf8"),sceneGraphText([b,c],["21","31"]));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("actual recovery materializes reparented poses and sibling order while preserving competing pose changes", async t => {
+  const d = await fixture(t,false,false,"hierarchy");
+  const bridge = openRecoveryBridge(t);
+  const result = await bridge.send(recoveryFrame(d));
+  assert.equal(result.event,"complete",JSON.stringify(result));
+  assert.equal(result.result.semanticMerged,2);
+  const candidate = path.join(result.result.output,"candidate/Assets");
+  const unmerged = path.join(result.result.output,"unmerged-local/Assets");
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
+    objectText("20","21","B",{parent:"11",position:"7"})],["11"]);
+  assert.equal(await readFile(path.join(candidate,"Reparent.unity"),"utf8"),moved.replace("m_Name: A","m_Name: Host A"));
+  assert.equal(await readFile(path.join(candidate,"Reorder.unity"),"utf8"),sceneGraphText([a,b],["21","11"]).replace("m_Name: B","m_Name: Host B"));
+  assert.equal(await readFile(path.join(candidate,"ParentConflict.unity"),"utf8"),
+    sceneGraphText([a,objectText("20","21","B",{position:"9"})],["11","21"]));
+  assert.equal(await readFile(path.join(unmerged,"ParentConflict.unity"),"utf8"),moved);
+  const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(row => [row.path,row.kind]),[
+    ["Assets/Reorder.unity","hierarchy"],["Assets/Reparent.unity","hierarchy"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/ParentConflict.unity",reason:"structural_conflict"}]);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Reparent.unity"),"utf8"),moved);
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Reparent.unity"),"utf8"),originalGraph().replace("m_Name: A","m_Name: Host A"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

@@ -264,6 +264,60 @@ function mergeMembershipOrder(base, local, host, retained) {
   return result.length === retained.size && new Set(result).size === result.length ? result : null;
 }
 
+// Hierarchy order is an explicit user edit. Keep a one-sided reorder or
+// an identical reorder. For concurrent insertions, require unambiguous
+// anchors in the chosen surviving order; do not invent a conflicting order.
+function mergeHierarchyOrder(base, local, host, retained) {
+  const survivors = base.filter(id => retained.has(id));
+  const stable = new Set(survivors);
+  const projections = [local,host].map(side => side.filter(id => stable.has(id)));
+  const [left,right] = projections;
+  if (left.length !== survivors.length || right.length !== survivors.length) return null;
+  const order = sameOrder(left,right) ? left : sameOrder(left,survivors) ? right :
+    sameOrder(right,survivors) ? left : null;
+  if (!order) return null;
+  const indexes = new Map(order.map((id,i) => [id,i]));
+  const bySide = [];
+  for (const side of [host,local]) {
+    const buckets = new Map();
+    let previous = null;
+    const filtered = side.filter(id => retained.has(id));
+    const runs = [];
+    let pending = [];
+    for (const id of filtered) {
+      if (!stable.has(id)) { pending.push(id); continue; }
+      if (pending.length) runs.push({previous,next:id,ids:pending});
+      previous = id;
+      pending = [];
+    }
+    if (pending.length) runs.push({previous,next:null,ids:pending});
+    for (const run of runs) {
+      const gap = run.previous === null ? 0 : indexes.get(run.previous)+1;
+      const end = run.next === null ? order.length : indexes.get(run.next);
+      if (gap !== end) return null;
+      buckets.set(gap,run.ids);
+    }
+    bySide.push(buckets);
+  }
+  const result = [];
+  const seen = new Set();
+  for (let i=0;i<=order.length;i++) {
+    const h = bySide[0].get(i) ?? [], l = bySide[1].get(i) ?? [];
+    const hostIds = new Set(h);
+    // The same reparented member may occur in both lists. If its ordering
+    // is disputed, do not resolve by arbitrarily dropping one occurrence.
+    const common = l.some(id => hostIds.has(id));
+    if (common && !sameOrder(h,l)) return null;
+    for (const id of common ? h : [...h,...l]) {
+      if (seen.has(id)) return null;
+      seen.add(id);
+      result.push(id);
+    }
+    if (i<order.length) { seen.add(order[i]); result.push(order[i]); }
+  }
+  return result.length === retained.size && seen.size === retained.size ? result : null;
+}
+
 function renderReferences(key, refs) {
   if (!refs.length) return "  " + key + ": []";
   return "  " + key + ":\n" + refs.map(id => key === "m_Component" ?
@@ -295,7 +349,6 @@ function mergeStructural(base, local, host) {
       retained.add(id);
     }
   }
-  if (!added.size && !deleted.size) return null;
   for (const [ids,nodes] of [[added,null],[deleted,b]]) {
     for (const id of ids) {
       const {doc,values} = (nodes ?? (l.has(id) ? l : h)).get(id);
@@ -304,12 +357,21 @@ function mergeStructural(base, local, host) {
         if (values.has(key) && reference(values,key) !== "0") return null;
     }
   }
-  // Each input may insert/delete members, not reorder surviving members.
-  for (const side of [localIds,hostIds]) {
-    const present = new Set(side);
-    if (!sameOrder(baseIds.filter(id => present.has(id)),side.filter(id => b.has(id)))) return null;
+  const mergedParents = new Map();
+  for (const id of retained) {
+    const node = l.get(id) ?? h.get(id);
+    if (!isTransform(node.doc)) continue;
+    const parent = added.has(id) ? reference(node.values,"m_Father") :
+      choose(...[b,l,h].map(nodes => reference(nodes.get(id).values,"m_Father")));
+    if (parent === null || (parent !== "0" && !retained.has(parent))) return null;
+    mergedParents.set(id,parent);
   }
-  const order = mergeMembershipOrder(baseIds,localIds,hostIds,retained);
+  // Prefabs without SceneRoots have a single root. Legacy multi-root
+  // Scenes without an explicit root list need a separate ordering contract.
+  if (![...b.values()].some(node => isSceneRoots(node.doc)) &&
+      [b,l,h].some(nodes => [...nodes.values()].filter(node => isTransform(node.doc) &&
+        reference(node.values,"m_Father") === "0").length !== 1)) return null;
+  const order = mergeHierarchyOrder(baseIds,localIds,hostIds,retained);
   if (!order) return null;
   const result = [];
   for (const id of order) {
@@ -318,37 +380,55 @@ function mergeStructural(base, local, host) {
     const keys = [...original.values.keys()];
     if (!sameOrder(keys,[...left.values.keys()]) || !sameOrder(keys,[...right.values.keys()])) return null;
     const replacements = new Map();
+    const fatherChanged = isTransform(original.doc) &&
+      (original.values.get("m_Father") !== left.values.get("m_Father") ||
+       original.values.get("m_Father") !== right.values.get("m_Father"));
     for (const key of keys) {
       const before = original.values.get(key), lv = left.values.get(key), hv = right.values.get(key);
       if (!structural.test(key) || (before === lv && before === hv)) continue;
+      if (key === "m_Father" && fatherChanged) continue;
       if (!structuralListKey(original.doc,key)) return null;
       const refs = [original,left,right].map(node => referenceList(node.values,key));
       if (refs.some(value => !value)) return null;
       const [br,lr,hr] = refs;
       const baseRefs = new Set(br);
-      // Membership changes may refer only to globally added/deleted IDs.
-      // Moving an existing member between lists needs a reparent contract.
-      for (const [side, nodes] of [[lr,l],[hr,h]]) {
-        const sideSet = new Set(side);
-        if (!sameOrder(br.filter(ref => sideSet.has(ref)),side.filter(ref => baseRefs.has(ref))) ||
-            br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
-            side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
+      let merged;
+      if (key === "m_Component") {
+        // Do not infer component transfer or concurrent addition order on
+        // one owner: Unity component constraints extend beyond fileIDs.
+        for (const [side,nodes] of [[lr,l],[hr,h]]) {
+          const sideSet = new Set(side);
+          if (!sameOrder(br.filter(ref => sideSet.has(ref)),side.filter(ref => baseRefs.has(ref))) ||
+              br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
+              side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
+        }
+        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
+      } else {
+        const parent = key === "m_Roots" ? "0" : id;
+        const members = new Set([...lr,...hr].filter(ref => mergedParents.get(ref) === parent));
+        merged = mergeHierarchyOrder(br,lr,hr,members);
       }
-      const members = new Set([...lr,...hr].filter(ref => retained.has(ref)));
-      const merged = mergeMembershipOrder(br,lr,hr,members);
       if (!merged) return null;
-      // Two additions to the same component list can have ordering and
-      // dependency constraints beyond fileIDs. Keep this case explicit.
-      if (key === "m_Component" && lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
       replacements.set(key,renderReferences(key,merged));
     }
-    if (replacements.size) {
-      // Avoid merging parent transform/component-list changes with other
-      // properties on the same document. Distinct documents still merge.
-      for (const key of keys)
-        if (!replacements.has(key) && (original.values.get(key) !== left.values.get(key) ||
-            original.values.get(key) !== right.values.get(key))) return null;
-      const text = [original.doc.lines[0],...keys.map(key => replacements.get(key) ?? original.values.get(key))].join("\n");
+    if (replacements.size || fatherChanged) {
+      const ordinary = keys.filter(key => !replacements.has(key));
+      const blocks = [original,left,right].map(node => ordinary.map(key => node.values.get(key)).join("\n"));
+      const [before,lv,hv] = blocks;
+      const chosen = choose(before,lv,hv);
+      if (chosen === null) return null;
+      // Parent and local pose belong together. Preserve the whole change
+      // from its side; a concurrent edit to that same transform conflicts.
+      // Also avoid mixing a changed child/component list with a divergent
+      // edit to that document on the other side.
+      const listChanged = node => [...replacements.keys()].some(key =>
+        node.values.get(key) !== original.values.get(key));
+      if ((listChanged(left) && hv !== before && hv !== lv) ||
+          (listChanged(right) && lv !== before && lv !== hv)) return null;
+      const source = chosen === hv ? right : left;
+      if (fatherChanged && reference(source.values,"m_Father") !== mergedParents.get(id)) return null;
+      const text = [original.doc.lines[0],...keys.map(key => replacements.get(key) ?? source.values.get(key))].join("\n");
       result.push({...right.doc,text,lines:text.split("\n")});
     } else {
       const text = mergeDocument(original.doc,left.doc,right.doc);
@@ -356,6 +436,8 @@ function mergeStructural(base, local, host) {
       result.push({...right.doc,text,lines:text.split("\n")});
     }
   }
+  if (![...b.values()].some(node => isSceneRoots(node.doc)) &&
+      [...mergedParents.values()].filter(parent => parent === "0").length !== 1) return null;
   return graph(result) ? result : null;
 }
 
@@ -366,7 +448,16 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes) {
   const matches = other => other.docs.length === base.docs.length &&
     other.docs.every((d,i) => sameIdentity(d,base.docs[i]));
   let docs;
-  const structuralChange = !matches(local) || !matches(host);
+  const membershipChange = !matches(local) || !matches(host);
+  const hierarchyFields = doc => {
+    const keys = isTransform(doc) ? ["m_Father","m_Children","m_RootOrder"] : isSceneRoots(doc) ? ["m_Roots"] : [];
+    if (!keys.length) return "";
+    const values = fields(doc);
+    return values ? keys.map(key => values.get(key)).join("\0") : doc.text;
+  };
+  const structuralChange = membershipChange || [local,host].some(side =>
+    side.docs.some((doc,i) => hierarchyFields(doc) !== hierarchyFields(base.docs[i])));
+
   if (structuralChange) {
     docs = mergeStructural(base,local,host);
     if (!docs) return { state: "structural_conflict" };
@@ -381,5 +472,5 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes) {
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
   const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + output.join("\n").replaceAll("\n",host.eol) + host.eol);
-  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: structuralChange ? "object_membership" : "properties" } : { state: "merge_budget" };
+  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : "properties" } : { state: "merge_budget" };
 }
