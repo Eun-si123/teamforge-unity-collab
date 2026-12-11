@@ -163,6 +163,9 @@ test("an edit exactly at the Hierarchy budget is accepted and one byte over is r
   const refused = prepareHierarchyOperation(state, rename, editor, config({ maxHierarchySnapshotBytes: neededBytes - 1 }), false);
   assert.equal(refused.conflict, "hierarchy_snapshot_size_limit");
   assert.match(refused.reason, new RegExp(`would need a ${neededBytes}-byte`));
+  // The refusal reports the committed row, not the rejected rename.
+  assert.deepEqual(refused.authoritativeObject, state.hierarchyObjects.get(key("child")));
+  assert.equal(refused.authoritativeObject.name, "child");
 
   const accepted = prepareHierarchyOperation(state, rename, editor, config({ maxHierarchySnapshotBytes: neededBytes }), false);
   assert.equal(accepted.conflict, undefined);
@@ -234,4 +237,6 @@ test("the parent depth limit still holds when a deep chain is reached through an
   const refused = prepareHierarchyOperation(state, underDeepest, editor, settings, false);
   assert.equal(refused.conflict, "invalid_hierarchy");
   assert.match(refused.reason, /maximum parent depth/);
+  assert.deepEqual(refused.authoritativeObject, state.hierarchyObjects.get(key(`tf:${"e".repeat(32)}`)));
+  assert.equal(refused.authoritativeObject.parentObjectId, "");
 });

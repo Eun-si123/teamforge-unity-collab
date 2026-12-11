@@ -1083,6 +1083,9 @@ export function prepareHierarchyOperation(
       return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
   }
 
+  // A refusal from here on comes after the edit changed its copy of the
+  // target, so it reports the committed row the client must restore.
+  const committedObject = session.hierarchyObjects.get(key) ?? null;
   // A rename, active state, settings or sibling move keeps every object and
   // parent link of the current Hierarchy, whose graph was checked when it was
   // seeded, restored or edited. Only edits that add, remove or re-link an
@@ -1091,7 +1094,7 @@ export function prepareHierarchyOperation(
     ? null
     : validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
   if (graphError) {
-    return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: existing };
+    return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
   const evictedTombstoneKeys = [];
   while (nextTombstones.size > config.maxHierarchyTombstones) {
@@ -1120,7 +1123,7 @@ export function prepareHierarchyOperation(
     return {
       conflict: "hierarchy_snapshot_size_limit",
       reason: hierarchyBudgetRefusal("This edit", shadowBytes, config, session),
-      authoritativeObject: existing,
+      authoritativeObject: committedObject,
     };
   }
   rememberPreparedAdmissionLength(shadow, shadowBytes);
