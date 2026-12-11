@@ -84,6 +84,22 @@ function generator(seed) {
   };
 }
 
+// An independent, deliberately simple full check of every parent chain.
+function referenceGraphError(state, maximumDepth) {
+  const byId = new Map(Array.from(state.hierarchyObjects.values(), (row) => [row.objectId, row]));
+  for (const row of byId.values()) {
+    const seen = new Set([row.objectId]);
+    let depth = 0;
+    for (let parent = row.parentObjectId; parent; parent = byId.get(parent).parentObjectId) {
+      if (!byId.has(parent)) return `missing parent of ${row.objectId}`;
+      if (seen.has(parent)) return `cycle through ${row.objectId}`;
+      if (++depth > maximumDepth) return `depth of ${row.objectId}`;
+      seen.add(parent);
+    }
+  }
+  return null;
+}
+
 const names = ["짧음", "A much longer GameObject name that grows the snapshot", "Café 🎈", "x"];
 
 function randomEdit(state, next, created) {
@@ -136,6 +152,9 @@ test("every edit's remembered Hierarchy length equals a fresh measurement (#1143
       kinds.add(message.kind);
       assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state),
         `seed ${seed} step ${step}: ${message.kind}`);
+      // Edits that skip the full parent-graph pass must still leave a valid graph.
+      assert.equal(referenceGraphError(state, settings.maxHierarchyDepth), null,
+        `seed ${seed} step ${step}: ${message.kind} left an invalid graph`);
       // A later move adjusts the adopted length in place.
       const moved = state.hierarchyObjects.values().next().value;
       if (moved && next(3) === 0) {
@@ -229,12 +248,22 @@ test("the parent depth limit still holds when a deep chain is reached through an
     { requestId: "s", userId: "editor-a", sceneId, baseRevision: 0, objects: [saved("r"), saved("orphan", "nobody")] }, settings);
   assert.match(missing.reason, /missing parent/);
 
+  // A new object under the deepest one is refused, and one level up is not.
+  const deepState = seededState(chain, settings);
+  const underDeepest = (parentObjectId, objectId) => prepareHierarchyOperation(deepState,
+    operation(deepState, "create_object", objectId, { name: "new", parentObjectId, siblingIndex: 0, ...transform() }),
+    editor, settings, false);
+  const tooDeepCreate = underDeepest("c", `tf:${"d".repeat(32)}`);
+  assert.equal(tooDeepCreate.conflict, "invalid_hierarchy");
+  assert.match(tooDeepCreate.reason, /maximum parent depth/);
+  assert.equal(underDeepest("b", `tf:${"d".repeat(32)}`).conflict, undefined);
+
   // A move under the deepest object is still refused on an edit.
   const state = seededState(chain, settings);
   const extra = operation(state, "create_object", `tf:${"e".repeat(32)}`, { name: "extra", parentObjectId: "", siblingIndex: 0, ...transform() });
   commit(state, prepareHierarchyOperation(state, extra, editor, settings, false));
-  const underDeepest = operation(state, "reparent_object", `tf:${"e".repeat(32)}`, { parentObjectId: "c", siblingIndex: 0, ...transform() });
-  const refused = prepareHierarchyOperation(state, underDeepest, editor, settings, false);
+  const moveUnderDeepest = operation(state, "reparent_object", `tf:${"e".repeat(32)}`, { parentObjectId: "c", siblingIndex: 0, ...transform() });
+  const refused = prepareHierarchyOperation(state, moveUnderDeepest, editor, settings, false);
   assert.equal(refused.conflict, "invalid_hierarchy");
   assert.match(refused.reason, /maximum parent depth/);
   assert.deepEqual(refused.authoritativeObject, state.hierarchyObjects.get(key(`tf:${"e".repeat(32)}`)));
