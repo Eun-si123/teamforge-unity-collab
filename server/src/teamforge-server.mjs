@@ -30,8 +30,17 @@ import {
   budgetAlignmentWarnings,
   clientReceiveBudget,
   effectiveSnapshotBudget,
+  hierarchySnapshotBudget,
   inboundMessageBudget,
 } from "./policy-profile.mjs";
+import { hasSessionObjectSettingsChange } from "./hierarchy-model.mjs";
+import {
+  INBOUND_PART_MESSAGE_TYPES,
+  MESSAGE_PART_TYPE,
+  MessagePartAssembler,
+  OUTBOUND_PART_MESSAGE_TYPES,
+  splitIntoParts,
+} from "./message-parts.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import {
@@ -46,6 +55,9 @@ const NOOP_LOGGER = Object.freeze({
 });
 const MAX_BUFFERED_BYTES = Symbol("teamForgeMaxBufferedBytes");
 const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
+// Set only for a connection that negotiated message parts: the largest
+// complete message that may reach it as several frames (#1143).
+const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
 // Requests that would change shared realtime state, acquire edit authority or
@@ -173,8 +185,22 @@ function safeSend(socket, message, lazyPayload) {
   const maximumOutboundBytes = socket[MAX_OUTBOUND_BYTES];
   const payloadBytes = Buffer.byteLength(payload, "utf8");
   if (Number.isSafeInteger(maximumOutboundBytes) && payloadBytes > maximumOutboundBytes) {
-    refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes);
-    return false;
+    // A client that negotiated message parts gets a large Hierarchy snapshot
+    // as consecutive frames, sent here back to back so nothing interleaves.
+    const parts = payloadBytes <= (socket[MAX_ASSEMBLED_BYTES] ?? 0) &&
+      OUTBOUND_PART_MESSAGE_TYPES.has(typeof message === "object" ? message?.type : undefined)
+      ? splitIntoParts(payload, maximumOutboundBytes) : null;
+    if (!parts) {
+      refuseOversizedOutboundMessage(socket, payloadBytes, maximumOutboundBytes);
+      return false;
+    }
+    try {
+      for (const part of parts) socket.send(part);
+      return true;
+    } catch {
+      socket.terminate();
+      return false;
+    }
   }
 
   try {
@@ -495,7 +521,8 @@ export function createTeamForgeServer(options = {}) {
           safeSend(target.socket, effect.error);
           target.socket.close(effect.closeCode, effect.closeReason);
         } else {
-          safeSend(target.socket, payload);
+          // Keep the message itself so a large snapshot can go in parts.
+          safeSend(target.socket, effect.message, () => payload);
         }
         continue;
       }
@@ -859,11 +886,14 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyReparentRecovery: false,
       supportsHierarchySiblingRecovery: false,
       supportsHierarchyActiveState: false,
+      supportsHierarchyObjectSettings: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsComponentStructureSync: false,
       supportsPrimitiveTemplateSync: false,
       supportsProjectTransfer: false,
+      supportsMessageParts: false,
+      messageParts: null,
       projectClientRegistered: false,
       userId: "",
       userColor: "",
@@ -932,6 +962,34 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
+      // A message sent in parts is handled once its last part arrives, as if
+      // it had come in one frame. Only a Hierarchy seed may arrive this way.
+      if (message.type === MESSAGE_PART_TYPE) {
+        if (!state.messageParts) {
+          closeWithProtocolError(socket, "message_parts_not_negotiated",
+            "Message parts require the negotiated message-parts capability.");
+          return;
+        }
+        const assembled = state.messageParts.accept(message);
+        if (assembled.error) {
+          closeWithProtocolError(socket, "invalid_message_part", assembled.error);
+          return;
+        }
+        if (assembled.complete === undefined) return;
+        try {
+          message = JSON.parse(assembled.complete);
+        } catch {
+          closeWithProtocolError(socket, "invalid_json", "The assembled message is not valid JSON.");
+          return;
+        }
+        const assembledError = validateEnvelope(message) ??
+          (INBOUND_PART_MESSAGE_TYPES.has(message.type) ? null : "This message type cannot be sent in parts.");
+        if (assembledError) {
+          closeWithProtocolError(socket, "invalid_envelope", assembledError, message?.requestId ?? "");
+          return;
+        }
+      }
+
       if (message.type === "hello") {
         if (state.helloAccepted) {
           safeSend(socket, errorMessage("hello_already_received", "Hello was already accepted.", message.requestId ?? ""));
@@ -951,6 +1009,8 @@ export function createTeamForgeServer(options = {}) {
         const wantsHierarchyReparentRecovery = message.supportsHierarchyReparentRecovery === true;
         const wantsHierarchySiblingRecovery = message.supportsHierarchySiblingRecovery === true;
         const wantsHierarchyActiveState = message.supportsHierarchyActiveState === true;
+        const wantsHierarchyObjectSettings = message.supportsHierarchyObjectSettings === true;
+        const wantsMessageParts = message.supportsMessageParts === true;
         const validationError =
           validateText(message.requestId, "requestId", 128) ??
           validateText(message.userName, "userName", 64) ??
@@ -988,6 +1048,10 @@ export function createTeamForgeServer(options = {}) {
             ? null : "supportsHierarchySiblingRecovery must be a boolean.") ??
           (message.supportsHierarchyActiveState === undefined || typeof message.supportsHierarchyActiveState === "boolean"
             ? null : "supportsHierarchyActiveState must be a boolean.") ??
+          (message.supportsHierarchyObjectSettings === undefined || typeof message.supportsHierarchyObjectSettings === "boolean"
+            ? null : "supportsHierarchyObjectSettings must be a boolean.") ??
+          (message.supportsMessageParts === undefined || typeof message.supportsMessageParts === "boolean"
+            ? null : "supportsMessageParts must be a boolean.") ??
           (durable && (wantsHierarchySync || wantsTransformSync) && (!wantsDurableSessionRecovery || !wantsProjectTransfer)
             ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
           (wantsPrimitiveTemplateSync && (!wantsComponentStructureSync || !wantsComponentPropertySync || !wantsHierarchySync || !wantsProjectTransfer)
@@ -1036,6 +1100,14 @@ export function createTeamForgeServer(options = {}) {
             return;
           }
         }
+        if (wantsHierarchySync && !wantsHierarchyObjectSettings &&
+            Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
+              ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+          // Same boundary for Tag, Layer or Static values shared in this Session.
+          closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
+            "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
+          return;
+        }
 
         state.helloAccepted = true;
         // Never send a frame larger than this client announced it can receive.
@@ -1057,6 +1129,18 @@ export function createTeamForgeServer(options = {}) {
         state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyReparentRecovery;
         state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchySiblingRecovery;
         state.supportsHierarchyActiveState = wantsHierarchySync && wantsHierarchyActiveState;
+        state.supportsHierarchyObjectSettings = wantsHierarchySync && wantsHierarchyObjectSettings;
+        // Only Hierarchy snapshots and seeds travel in parts, so parts need
+        // Hierarchy Sync. The assembled budget also bounds what may wait in
+        // this socket's send buffer for one snapshot to drain (#1143).
+        state.supportsMessageParts = wantsHierarchySync && wantsMessageParts &&
+          hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+        if (state.supportsMessageParts) {
+          const assembled = hierarchySnapshotBudget(config);
+          state.messageParts = new MessagePartAssembler(assembled);
+          socket[MAX_ASSEMBLED_BYTES] = assembled;
+          socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes + 2 * assembled;
+        }
         const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
           state.supportsHierarchySiblingRecovery;
         state.userId = wantsPresence || wantsProjectTransfer ? message.userId.trim() : state.connectionId;
@@ -1122,6 +1206,9 @@ export function createTeamForgeServer(options = {}) {
           ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
           ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
           ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
+          ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
+          ...(wantsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
+            ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
           projectTransferEnabled: state.supportsProjectTransfer,
           userId: state.userId,
           userColor: state.userColor,

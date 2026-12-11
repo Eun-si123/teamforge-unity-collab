@@ -21,8 +21,15 @@ import {
   validateHierarchySeed,
   isPrimitiveTemplate,
   carriesHierarchyActiveState,
+  carriesHierarchyObjectSettings,
+  hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
-import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
+import {
+  effectiveSnapshotBudget,
+  hierarchyBudgetRefusal,
+  hierarchySnapshotBudget,
+  snapshotBudgetRefusal,
+} from "./policy-profile.mjs";
 import {
   commitComponentPropertyTransaction,
   readComponentPropertyTransaction,
@@ -347,10 +354,20 @@ function activeStateNegotiationError(connection, message) {
     : null;
 }
 
-function hasLegacyHierarchyPeer(session, connection) {
+function objectSettingsNegotiationError(connection, message) {
+  return carriesHierarchyObjectSettings(message) && !connection.supportsHierarchyObjectSettings
+    ? send(connection.connectionId, errorMessage(
+      "hierarchy_object_settings_not_negotiated",
+      "GameObject Tag, Layer and Static flags require the negotiated Hierarchy object-settings capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
+function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
   for (const member of session.members.values()) {
     if (member.connectionId !== connection.connectionId &&
-        member.supportsHierarchySync && !member.supportsHierarchyActiveState) return true;
+        member.supportsHierarchySync && !member[capability]) return true;
   }
   return false;
 }
@@ -598,6 +615,8 @@ export class SessionAuthority {
       supportsComponentStructureSync: connection.supportsComponentStructureSync === true,
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
+      supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
+      supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
     session.members.set(connection.userId, record);
@@ -632,12 +651,16 @@ export class SessionAuthority {
     }));
 
     if (connection.supportsHierarchySync) {
+      // This Editor is already a member, so the Session budget is the one it
+      // can receive: in parts only when it negotiated them (#1143).
       effects.push(boundedSend(
         connection.connectionId,
         hierarchySnapshotMessage(session, requestId, timestamp),
-        effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes"),
+        hierarchySnapshotBudget(this.config, session),
         "hierarchy_snapshot_too_large",
-        "The retained Hierarchy snapshot exceeds this server's effective message budget.",
+        connection.supportsMessageParts === true
+          ? "The retained Hierarchy snapshot exceeds this server's effective message budget."
+          : "This Session's Hierarchy is larger than one message. Update TeamForge to join it.",
       ));
     }
     if (connection.supportsTransformSync) {
@@ -751,7 +774,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    const activeStateError = activeStateNegotiationError(connection, message);
+    const activeStateError = activeStateNegotiationError(connection, message) ??
+      objectSettingsNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -826,7 +850,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    const activeStateError = activeStateNegotiationError(connection, message);
+    const activeStateError = activeStateNegotiationError(connection, message) ??
+      objectSettingsNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
@@ -955,6 +980,23 @@ export class SessionAuthority {
         message,
         "hierarchy_active_state_peer_unsupported",
         "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
+        existingHierarchyRecord,
+        timestamp,
+      )));
+      return { effects };
+    }
+    // An Editor without the capability would keep the old Tag, Layer or
+    // Static flags, or build a new object with Unity's defaults, so refuse
+    // what it cannot apply instead of diverging. Saved Scene seeds and new
+    // objects on the defaults are values that Editor already has.
+    if ((message.kind === "set_object_settings" ||
+         (message.kind === "create_object" && hasNonDefaultObjectSettings(message))) &&
+        hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(
+        session,
+        message,
+        "hierarchy_object_settings_peer_unsupported",
+        "Another Editor in this Session cannot apply GameObject Tag, Layer or Static changes. Update TeamForge there first.",
         existingHierarchyRecord,
         timestamp,
       )));
@@ -1416,7 +1458,7 @@ export class SessionAuthority {
     }
     const transformSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
     const transformBudget = effectiveSnapshotBudget(this.config, "maxSnapshotBytes");
-    const hierarchyBudget = effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes");
+    const hierarchyBudget = hierarchySnapshotBudget(this.config, session);
     if (
       transformSnapshotBytes > transformBudget ||
       hierarchyExceedsSnapshotAdmission(session, hierarchyBudget)
@@ -1432,7 +1474,7 @@ export class SessionAuthority {
         "snapshot_size_limit",
         transformSnapshotBytes > transformBudget
           ? snapshotBudgetRefusal("This Transform", transformSnapshotBytes, this.config, "maxSnapshotBytes")
-          : snapshotBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, "maxHierarchySnapshotBytes"),
+          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, session),
         message.requestId,
       )));
       return { effects };
