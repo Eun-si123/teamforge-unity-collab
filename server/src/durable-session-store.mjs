@@ -418,15 +418,18 @@ export function openDurableSessionStore(options = {}) {
             nextOperation.fingerprint, baseRevision, revision, nextOperation.result_json, checksum,
             nextOperation.checksum);
           db.exec('COMMIT;'); transaction = false;
-          // Up to two receipts, bounded together to 512 KiB of UTF-8 JSON.
+          // Up to two receipts, bounded together to one checkpoint's byte limit.
+          // A Scene near the Editor limits writes a checkpoint of 1 MiB or more on
+          // every confirmed edit; re-validating the stored copy doubled that cost
+          // and blocked the event loop for every Editor in the Session (#1143).
           // Keep the latest other scope if it fits, not two copies of one scope.
           const bytes = Buffer.byteLength(checkpointJson);
           const sameScope = (receipt) => receipt &&
             scope.projectId === receipt.projectId && scope.sessionId === receipt.sessionId &&
             scope.projectUuid === receipt.projectUuid;
           const other = sameScope(lastCheckpoint) ? priorCheckpoint : lastCheckpoint;
-          priorCheckpoint = other && bytes + other.bytes <= 512 * 1024 ? other : undefined;
-          lastCheckpoint = bytes <= 512 * 1024
+          priorCheckpoint = other && bytes + other.bytes <= maxCheckpointBytes ? other : undefined;
+          lastCheckpoint = bytes <= maxCheckpointBytes
             ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
           return { scope, epoch, revision, checkpoint: JSON.parse(checkpointJson), checksum, replayed: false };
         } catch (error) {
