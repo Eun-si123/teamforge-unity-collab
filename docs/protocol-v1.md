@@ -205,6 +205,23 @@ Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`
 
 `hierarchy_seed`는 `userId`, `sceneId`, `baseRevision`, clean saved Object records를 포함한다. 초기 clean seed의 Object ID는 logical `tf:` ID가 아니어야 한다. 같은 의미의 seed 재전송은 idempotent하게 처리되며, authoritative state와 다른 seed는 fail-closed conflict다.
 
+### 큰 Hierarchy 조각 전송 (#1143)
+
+Hello의 optional `supportsMessageParts: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `messagePartsEnabled`로 답한다. 켜지면 `maxAssembledMessageBytes`(기본 4 MiB, `TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES`, 16 KiB~16 MiB)도 함께 알린다. 이 값이 한 메시지 Hierarchy 예산보다 크지 않은 서버는 `messagePartsEnabled: false`로 답한다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
+
+한 메시지 예산을 넘는 `hierarchy_snapshot`(Server→Client)과 `hierarchy_seed`(Client→Server)는 원래 메시지의 JSON 텍스트를 잘라 연속된 `message_part` 메시지로 보낸다.
+
+| 필드 | 형식 | 설명 |
+| --- | --- | --- |
+| `transferId` | 32 lowercase hex | 한 전송의 식별자 |
+| `partIndex` | integer | 0부터 시작, `partCount` 미만 |
+| `partCount` | integer | 2~1,024 |
+| `text` | non-empty string | 원래 JSON 텍스트의 이 조각. 서로게이트 쌍을 가르지 않는다 |
+
+받는 쪽은 조각을 순서대로 모아 하나의 JSON으로 파싱한 뒤 원래 메시지와 똑같이 처리한다. 그래서 Scene은 전부 적용되거나 전혀 적용되지 않는다. 한 연결에는 한 번에 한 전송만 있고, `partIndex` 0은 끝나지 않은 이전 전송을 버린다. 순서가 어긋나거나 다른 전송의 조각, 예산을 넘는 크기, 조각으로 보낼 수 없는 메시지 type(Server가 받는 쪽은 `hierarchy_seed`만 허용)은 protocol error(`invalid_message_part`, `invalid_envelope`)로 연결을 닫는다. 협상하지 않은 연결의 `message_part`는 `message_parts_not_negotiated`로 닫는다. Server는 한 Snapshot의 조각을 다른 메시지 없이 연달아 보낸다. 각 조각은 그 연결의 `maxOutboundMessageBytes`(Server→Client) 또는 `maxInboundMessageBytes`(Client→Server) 안에 들어간다.
+
+Session의 Hierarchy 예산은 그 Session의 모든 Hierarchy Client가 조각 전송을 협상했을 때만 `maxAssembledMessageBytes`이고, 아니면 한 메시지 예산이다. 구버전 Client가 있는 동안 그보다 큰 seed·operation은 `hierarchy_snapshot_size_limit`으로 거부되고, 한 메시지보다 큰 Hierarchy를 가진 Session에 들어오는 구버전 Client는 `hierarchy_snapshot_too_large` 오류 뒤 1009로 닫힌다.
+
 ## Phase 4 Hierarchy Operations
 
 Client `hierarchy_operation`은 다음 공통 필드를 가진다.
@@ -261,7 +278,7 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 - Server 최대 **수신** 메시지 크기 기본값: `maxMessageBytes`와 같고(`TEAMFORGE_MAX_INBOUND_MESSAGE_BYTES`), 최대 16 MiB까지 따로 올릴 수 있다. Editor가 한 번에 보내는 큰 Scene Seed를 받기 위한 값이며 Unity 수신 상한과는 무관하다(#658).
 - Unity Client 최대 수신 안전 한도: 1 MiB. 이 한도를 넘는 메시지는 Transport가 수신 바이트 수와 함께 Fault를 낸다.
 - Server Transform Snapshot 기본 상한: 900 KiB(`TEAMFORGE_MAX_SNAPSHOT_BYTES`)
-- Server Hierarchy 기본 상한: 2,048 objects, 4,096 tombstones, 1 MiB snapshot(`TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES`), depth 256, name 128 characters
+- Server Hierarchy 기본 상한: 8,192 objects, 16,384 tombstones, 한 메시지 1 MiB snapshot(`TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES`), 조각 전송을 협상한 Session은 4 MiB(`TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES`), depth 256, name 128 characters
 - Snapshot 예산과 `maxMessageBytes`는 같은 WebSocket 메시지 한 건을 재는 값이므로, 실제 적용되는 상한은 둘 중 작은 값이다. 예산이 더 큰 설정은 거부되지 않고 기동 시 경고하며, 그 Operation은 작은 상한으로 거부된다(#658).
 - Hello에는 선택 필드 `maxReceivedMessageBytes`(1024~16,777,216)를 실을 수 있다. 서버는 이 연결로 보내는 한 건의 메시지를 `min(maxMessageBytes, 선언값)`으로 제한하고, 넘는 메시지는 보내지 않고 `outbound_message_budget_exceeded` 오류 뒤 1009로 닫는다. 선언이 없으면 Unity Editor 상한 1 MiB를 적용한다. Hello Ack은 `maxInboundMessageBytes`, `maxOutboundMessageBytes`, `maxHierarchySnapshotBytes`, `maxSnapshotBytes`(모두 실제 적용값)를 함께 알린다.
 - Server 연결별 메시지 빈도 기본값: 초당 60개, 설정 가능

@@ -24,7 +24,12 @@ import {
   carriesHierarchyObjectSettings,
   hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
-import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
+import {
+  effectiveSnapshotBudget,
+  hierarchyBudgetRefusal,
+  hierarchySnapshotBudget,
+  snapshotBudgetRefusal,
+} from "./policy-profile.mjs";
 import {
   commitComponentPropertyTransaction,
   readComponentPropertyTransaction,
@@ -611,6 +616,7 @@ export class SessionAuthority {
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
+      supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
     session.members.set(connection.userId, record);
@@ -645,12 +651,16 @@ export class SessionAuthority {
     }));
 
     if (connection.supportsHierarchySync) {
+      // This Editor is already a member, so the Session budget is the one it
+      // can receive: in parts only when it negotiated them (#1143).
       effects.push(boundedSend(
         connection.connectionId,
         hierarchySnapshotMessage(session, requestId, timestamp),
-        effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes"),
+        hierarchySnapshotBudget(this.config, session),
         "hierarchy_snapshot_too_large",
-        "The retained Hierarchy snapshot exceeds this server's effective message budget.",
+        connection.supportsMessageParts === true
+          ? "The retained Hierarchy snapshot exceeds this server's effective message budget."
+          : "This Session's Hierarchy is larger than one message. Update TeamForge to join it.",
       ));
     }
     if (connection.supportsTransformSync) {
@@ -1448,7 +1458,7 @@ export class SessionAuthority {
     }
     const transformSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
     const transformBudget = effectiveSnapshotBudget(this.config, "maxSnapshotBytes");
-    const hierarchyBudget = effectiveSnapshotBudget(this.config, "maxHierarchySnapshotBytes");
+    const hierarchyBudget = hierarchySnapshotBudget(this.config, session);
     if (
       transformSnapshotBytes > transformBudget ||
       hierarchyExceedsSnapshotAdmission(session, hierarchyBudget)
@@ -1464,7 +1474,7 @@ export class SessionAuthority {
         "snapshot_size_limit",
         transformSnapshotBytes > transformBudget
           ? snapshotBudgetRefusal("This Transform", transformSnapshotBytes, this.config, "maxSnapshotBytes")
-          : snapshotBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, "maxHierarchySnapshotBytes"),
+          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, session),
         message.requestId,
       )));
       return { effects };

@@ -37,6 +37,25 @@ export const SNAPSHOT_MESSAGE_BUDGETS = Object.freeze([
 // budget instead of forcing one knob to serve both directions (#658).
 export const MAX_INBOUND_MESSAGE_BYTES = 16 * 1024 * 1024;
 
+// The largest Hierarchy snapshot or seed an Editor that negotiated message
+// parts can send or receive as consecutive frames (#1143). Older Editors keep
+// the single-message budget, so a Session only grows past it while every
+// Hierarchy Editor in it can take parts.
+export const MAX_HIERARCHY_ASSEMBLED_BYTES = 16 * 1024 * 1024;
+
+// The Hierarchy budget for one Session: the assembled budget when every Editor
+// that receives Hierarchy snapshots there negotiated message parts, otherwise
+// the single-message budget. With no `session`, the largest budget any
+// Session may hold (used when restoring stored state).
+export function hierarchySnapshotBudget(config, session) {
+  const single = effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+  const assembled = config?.maxHierarchyAssembledBytes;
+  if (!Number.isSafeInteger(assembled) || assembled <= single) return single;
+  for (const member of session?.members?.values?.() ?? [])
+    if (member.supportsHierarchySync && !member.supportsMessageParts) return single;
+  return assembled;
+}
+
 // A client may announce the receive budget it can actually handle in its Hello
 // (maxReceivedMessageBytes). Connections that do not announce one are bounded
 // by the Unity Editor limit, which is what every current Editor honours.
@@ -78,6 +97,21 @@ export function snapshotBudgetRefusal(label, requiredBytes, config, budgetName) 
     `${UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES} bytes.`;
 }
 
+// The Hierarchy counterpart of snapshotBudgetRefusal(): says which budget
+// applied to this Session and, when an older Editor holds it to one message,
+// that updating that Editor lifts it (#1143).
+export function hierarchyBudgetRefusal(label, requiredBytes, config, session) {
+  const budget = hierarchySnapshotBudget(config, session);
+  const single = effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+  if (budget > single)
+    return `${label} would need a ${requiredBytes}-byte Hierarchy snapshot, above this Session's ${budget}-byte ` +
+      "limit (maxHierarchyAssembledBytes).";
+  const refusal = snapshotBudgetRefusal(label, requiredBytes, config, "maxHierarchySnapshotBytes");
+  return hierarchySnapshotBudget(config) > single
+    ? `${refusal} An Editor in this Session cannot receive the Hierarchy in parts; update TeamForge there to share a larger Scene.`
+    : refusal;
+}
+
 export function assertEditorReceivableBudgets(config) {
   for (const name of EDITOR_OUTBOUND_MESSAGE_BUDGETS) {
     if (config[name] > UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES) {
@@ -86,6 +120,12 @@ export function assertEditorReceivableBudgets(config) {
     }
   }
   const inbound = config.maxInboundMessageBytes;
+  const assembled = config.maxHierarchyAssembledBytes;
+  if (assembled !== undefined &&
+      (!Number.isSafeInteger(assembled) || assembled < 16_384 || assembled > MAX_HIERARCHY_ASSEMBLED_BYTES)) {
+    throw new Error(`maxHierarchyAssembledBytes (${assembled}) must be an integer between 16384 and ` +
+      `${MAX_HIERARCHY_ASSEMBLED_BYTES} bytes.`);
+  }
   if (inbound !== undefined &&
       (!Number.isSafeInteger(inbound) || inbound < 1_024 || inbound > MAX_INBOUND_MESSAGE_BYTES)) {
     throw new Error(`maxInboundMessageBytes (${inbound}) must be an integer between 1024 and ` +
@@ -127,9 +167,14 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   // transform_snapshot. At 512, the 513th different object anyone moved in a
   // long Session was refused (#1143).
   maxRetainedTransforms: 2_048,
-  maxHierarchyObjects: 2_048,
-  maxHierarchyTombstones: 4_096,
+  // Hierarchy objects and tombstones are bounded by snapshot bytes as well;
+  // these counts only stop a Session from growing without limit. A Scene of a
+  // few thousand GameObjects fits once Editors exchange snapshots in parts
+  // (#1143); older Editors stay within the single-message budget.
+  maxHierarchyObjects: 8_192,
+  maxHierarchyTombstones: 16_384,
   maxHierarchySnapshotBytes: 1_048_576,
+  maxHierarchyAssembledBytes: 4 * 1_048_576,
   maxHierarchyDepth: 256,
   maxHierarchyNameLength: 128,
   maxLocksPerConnection: 8,
