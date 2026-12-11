@@ -67,7 +67,10 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "prefab-file-conflicts" ? {
+      ...(semantic === "capture-storage" ? {
+        "Assets/LargeA.bin":Buffer.concat([Buffer.alloc(1024*1024,81),Buffer.alloc(1024*1024,82)]),
+        "Assets/LargeB.bin":Buffer.concat([Buffer.alloc(1024*1024,81),Buffer.alloc(1024*1024,82)]),
+      } : semantic === "prefab-file-conflicts" ? {
         "Assets/Models.meta":meta("1")+"folderAsset: yes\n",
         "Assets/Models/Source.prefab":prefabSource(), "Assets/Models/Source.prefab.meta":meta("8"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("4"),
@@ -199,7 +202,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "prefab-file-conflicts") {
+  if (semantic === "capture-storage") {
+    await edit(old.activePath,"LocalLarge.bin",Buffer.concat([Buffer.alloc(1024*1024,83),Buffer.alloc(1024*1024,83)]));
+  } else if (semantic === "prefab-file-conflicts") {
     await edit(source,"Models.meta",meta("2")+"folderAsset: yes\n");
     await edit(old.activePath,"Models/Source.prefab",prefabSource().replace("m_Name: Child","m_Name: Guest Child"));
     await edit(old.activePath,"Dependent.unity",prefabRoom("3","0","4".repeat(32)));
@@ -891,4 +896,85 @@ test("over-budget Unity text preserves exact Guest files and continues independe
   assert.equal(await readFile(path.join(result.output,"candidate/Assets/Prop.prefab"),"utf8"),unityText("1","2"));
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Room.unity"),"utf8"),text);
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("recovery reuses verified current signed chunks and stages duplicate new content once",async t=>{
+  const d=await fixture(t,false,false,"capture-storage");
+  const put=ChunkStore.prototype.put, writes=new Map();
+  let calls=0, logicalBytes=0;
+  const mock=t.mock.method(ChunkStore.prototype,"put",async function(bytes,hash){
+    assert.ok(this.root.endsWith("temporary-chunks"),"recovery must not write managed chunks");
+    calls++;logicalBytes+=bytes.length;
+    const result=await put.call(this,bytes,hash);
+    writes.set(result,bytes.length);
+    return result;
+  });
+  const start=performance.now();
+  const result=await recoverDetachedSavedWork(d.args);
+  const elapsed=performance.now()-start;
+  mock.mock.restore();
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  const stagedUniqueBytes=[...writes.values()].reduce((a,b)=>a+b,0);
+  for(const name of ["LargeA.bin","LargeB.bin","LocalLarge.bin"]){
+    assert.deepEqual(await readFile(path.join(result.output,"candidate/Assets",name)),
+      await readFile(path.join(d.old.activePath,"Assets",name)));
+  }
+  assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Conflict.prefab"),"utf8"),"local prefab");
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  await assert.rejects(access(path.join(result.output,"temporary-chunks")),{code:"ENOENT"});
+  console.log("capture-storage measurement",JSON.stringify({calls,logicalBytes,stagedUniqueBytes,elapsedMs:Math.round(elapsed)}));
+  assert.ok(report.captureStorage.reusedSignedBytes>=2*1024*1024);
+  assert.ok(report.captureStorage.duplicateBytes>=3*1024*1024);
+  assert.equal(report.captureStorage.stagedBytes,stagedUniqueBytes);
+  assert.equal(report.captureStorage.stagedChunks,calls);
+  assert.equal(calls,writes.size);
+  assert.equal(writes.has(sha256(Buffer.alloc(1024*1024,81))),false);
+  assert.equal(writes.has(sha256(Buffer.alloc(1024*1024,82))),false);
+  assert.equal(writes.has(sha256(Buffer.alloc(1024*1024,83))),true);
+});
+
+test("missing and corrupt reusable signed chunks fall back to actual retained bytes without shared cache writes",async t=>{
+  const d=await fixture(t,false,false,"capture-storage");
+  const chunks=d.second.manifest.files.find(f=>f.path==="Assets/LargeA.bin").chunks;
+  assert.equal(chunks.length,2);
+  const missing=d.second.store.pathForHash(chunks[0].hash);
+  const corrupt=d.second.store.pathForHash(chunks[1].hash);
+  await rm(missing);
+  await writeFile(corrupt,Buffer.alloc(chunks[1].size,99));
+  const result=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.ok(report.captureStorage.stagedBytes>=3*1024*1024);
+  assert.deepEqual(await readFile(path.join(result.output,"candidate/Assets/LargeA.bin")),
+    await readFile(path.join(d.old.activePath,"Assets/LargeA.bin")));
+  await assert.rejects(access(missing),{code:"ENOENT"});
+  assert.deepEqual(await readFile(corrupt),Buffer.alloc(chunks[1].size,99));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+for (const damage of ["missing","corrupt"]) test("a borrowed required chunk becoming "+damage+" after verification fails cleanly without rereading mutable source",async t=>{
+  const d=await fixture(t,false,false,"capture-storage");
+  const chunk=d.second.manifest.files.find(f=>f.path==="Assets/LargeA.bin").chunks[0];
+  const sentinel=path.join(d.outputParent,"Existing.txt");
+  await writeFile(sentinel,"keep");
+  const has=ChunkStore.prototype.has;
+  let removed=false;
+  const mock=t.mock.method(ChunkStore.prototype,"has",async function(hash,size,verify){
+    const result=await has.call(this,hash,size,verify);
+    if(!removed&&this.root===d.second.store.root&&hash===chunk.hash&&verify===true&&result){
+      removed=true;
+      if (damage==="missing") await rm(this.pathForHash(hash));
+      else await writeFile(this.pathForHash(hash),Buffer.alloc(size,99));
+    }
+    return result;
+  });
+  await assert.rejects(recoverDetachedSavedWork(d.args),{code:damage==="missing"?"chunk_unavailable":"invalid_stored_chunk"});
+  mock.mock.restore();
+  assert.equal(removed,true);
+  assert.deepEqual(await readdir(d.outputParent),["Existing.txt"]);
+  assert.equal(await readFile(sentinel,"utf8"),"keep");
+  assert.deepEqual(await readFile(path.join(d.old.activePath,"Assets/LargeA.bin")),
+    Buffer.concat([Buffer.alloc(1024*1024,81),Buffer.alloc(1024*1024,82)]));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  const retry=await recoverDetachedSavedWork(d.args);
+  assert.equal(retry.state,"unvalidated_recovery_candidate");
 });

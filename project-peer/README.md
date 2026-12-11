@@ -262,9 +262,25 @@ revision, a publication or a verified semantic Unity merge. Edits saved in the
 newer mutable Active folder, unsaved Editor state and excluded local files are
 not included. Review conflicts, references, import/compile and script/package
 trust before opening or using the draft. It is not launched or published.
-The operation requires space for the candidate and temporary captured chunks;
-an interrupted folder without a complete recovery-review.json is not a
-completed result. Normal automatic revision switching, Unity Editor integration,
+The operation requires space for the candidate and temporary captured chunks.
+Every actual saved Guest byte is still read and hashed through the normal
+stable-source manifest capture. A chunk that is also in the current signed
+manifest and passes size/hash verification in the managed cache is reused
+read-only instead of being copied into private staging. Missing or corrupt
+cache entries at capture time use the actual captured Guest bytes instead,
+without modifying or repairing the managed cache. Repeated identical chunks
+are staged once per operation. Subsequent reads still verify content; if
+required borrowed bytes disappear or become corrupt after capture, the
+operation fails safely rather than rereading mutable project files. Retry
+can capture those missing chunks from the retained Guest project. This
+trades a private duplicate of already-verified current bytes for reliance
+on the current cache remaining available through recovery.
+
+The report's captureStorage counts unique staged and reused signed chunks
+and their logical byte sizes, plus repeated chunk occurrences and byte sizes.
+These are capture-phase counters, not physical disk allocation, total
+recovery space, or subsequent semantic-merge output bytes. An interrupted
+folder without a complete recovery-review.json is not a completed result. Normal automatic revision switching, Unity Editor integration,
 semantic merge and reference validation remain open under #645.
 
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)

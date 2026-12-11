@@ -323,7 +323,7 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       continue;
     }
     if (result.remappedFileIds?.length &&
-        await hasOtherSceneGuidReference(localManifest,entry.name,entry.sceneGuid,localStore,signal)) {
+        await hasOtherSceneGuidReference(localManifest,entry.name,entry.sceneGuid,store,signal)) {
       unresolved.push({path:entry.name,reason:"external_scene_reference"});
       continue;
     }
@@ -440,19 +440,45 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
   const localCache = path.join(output, "temporary-chunks");
   const localStore = new ChunkStore(localCache);
   try {
-    // Capture actual saved bytes in private staging; do not write any
-    // unpublished content into the managed cache or signed metadata.
+    // Hash actual saved bytes regardless of reuse. Only borrow content
+    // already addressed by the current signed manifest and verified in
+    // the managed store. Never put unpublished content into that store.
+    const signedHashes = new Set();
+    for (const file of current.manifest.files)
+      for (const chunk of file.chunks) signedHashes.add(chunk.hash);
+    const captured = new Set(), borrowed = new Set();
+    const captureStorage = { stagedChunks:0, stagedBytes:0, reusedSignedChunks:0,
+      reusedSignedBytes:0, duplicateChunks:0, duplicateBytes:0 };
     const { manifest: local } = await buildManifest({
       projectRoot: oldPath, projectUuid, baselineRevision: previousRevision,
       chunkSize: current.manifest.chunkSize, checkPublicationBudget: true,
-      store: { put(bytes, hash) { throwIfDownloadCancelled(signal); return localStore.put(bytes, hash); } },
+      store: { async put(bytes, hash) {
+        throwIfDownloadCancelled(signal);
+        if (captured.has(hash) || borrowed.has(hash)) {
+          captureStorage.duplicateChunks++;
+          captureStorage.duplicateBytes+=bytes.length;
+          return hash;
+        }
+        if (signedHashes.has(hash) && await store.has(hash,bytes.length,true)) {
+          throwIfDownloadCancelled(signal);
+          borrowed.add(hash);
+          captureStorage.reusedSignedChunks++;
+          captureStorage.reusedSignedBytes+=bytes.length;
+        } else {
+          throwIfDownloadCancelled(signal);
+          await localStore.put(bytes,hash);
+          captured.add(hash);
+          captureStorage.stagedChunks++;
+          captureStorage.stagedBytes+=bytes.length;
+        }
+        return hash;
+      } },
     });
     throwIfDownloadCancelled(signal);
     const oldAfter = await readUnityProjectDescriptor(oldPath, { expectedProjectUuid: projectUuid, required: true });
     if (oldAfter.digest !== digest) fail("recovery_source_changed", "The retained Project identity changed during capture.");
-    // Host bytes come only from the independently verified chunk cache;
-    // local bytes come from the pinned capture. Equal hashes are equivalent.
-    const captured = new Set(local.files.flatMap(file => file.chunks.map(chunk => chunk.hash)));
+    // All reads still verify the addressed bytes. If a borrowed chunk
+    // disappears later, fail rather than reread a mutable Unity project.
     const combinedStore = { read(hash, size) {
       return captured.has(hash) ? localStore.read(hash, size) : store.read(hash, size);
     } };
@@ -487,7 +513,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
     await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, combinedStore, signal);
     if (plan.recovery.length) {
-      await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, localStore, signal);
+      await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, combinedStore, signal);
     }
     throwIfDownloadCancelled(signal);
     const latest = await managed.validatedCurrent();
@@ -501,7 +527,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentRevision: current.baselineRevision, currentManifestHash: current.manifestHash,
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
-      guidReview, semanticReview, referenceReview, prefabDependencyReview:dependencyReview.report,
+      guidReview, semanticReview, referenceReview, prefabDependencyReview:dependencyReview.report, captureStorage,
       // GUID coverage, text merge and offline reference findings are partial
       // evidence, not complete dependency resolution, import, compile or activation.
       requiresUnityReview: true,
