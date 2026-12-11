@@ -1,5 +1,15 @@
 # TeamForge 目前狀態
 
+**2026-12-11 後續原始碼檢查點（不是發行版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍處於開啟狀態。目前的原始碼與測試證據涵蓋以下不同的工作流程：
+
+| 一般 Unity 操作 | 目前支援範圍 | 已驗證範圍 |
+| --- | --- | --- |
+| 編輯已儲存的既有 Prefab 實例 | 可共享重新命名、啟用核取方塊與 Tag/Layer/Static，並記錄為屬性覆寫。不必解包即可變更父層、重新排序或刪除的，只有最外層根物件。不包含透過 Unity 原生操作建立新實例、在 Prefab Mode 中編輯，或在 Editor 當機後復原進行中的實例編輯。 | [#1170](https://github.com/Eun-si123/teamforge-unity-collab/pull/1170) 在三個 Unity 版本上的 EditMode 測試，涵蓋重新命名與覆寫記錄、拒絕變更內部物件的階層位置，以及補同步時先收到子物件或先收到根物件的兩種刪除順序。 |
+| 刪除已儲存的共享 Prefab 根物件，而 Guest 已在本機新增子物件 | 即時套用及補同步時，TeamForge 都會在本機新增的子 GameObject 被一併刪除之前拒絕刪除。遭阻擋的操作不會自動重試，也不會保護所有尚未發布的 Component 或屬性編輯。 | [#1171](https://github.com/Eun-si123/teamforge-unity-collab/pull/1171) 在三個 Unity 版本上的 EditMode 測試，涵蓋未啟用 Primitive Template Sync 的兩條路徑，以及移除本機新增物件後的重試。 |
+| 共享大型 Hierarchy 或供稍後加入者使用的移動狀態快照 | 已協商支援分段傳輸的 Editor 可以傳送 Hierarchy 的初始資料，並接收超出單則訊息大小的 Hierarchy 或 Transform 快照，但須符合各自的記錄數與位元組數限制。相容性和 Collider 的參與條件另行適用，不保證每個大型 Scene 都能加入。 | [#1166](https://github.com/Eun-si123/teamforge-unity-collab/pull/1166)、[#1168](https://github.com/Eun-si123/teamforge-unity-collab/pull/1168)：已驗證 Unity 訊息派送與伺服器端稍後加入；尚未使用在兩台實體電腦上執行的 Editor 完整驗證大型 Scene。 |
+
+這些是 `main` 分支的原始碼和自動測試結果，不代表更新了 r11 套件，也不代表完成了新的雙 PC 實地驗收。下方先前的檢查點記錄的是舊容量，不是目前分段 Hierarchy 的上限。
+
 > 2026-12-11 原始碼更新（不是新發行版）：#1153 在各 Editor 之間共享 GameObject 的啟用核取方塊，並在持久復原時保留；#1155 會拒絕無法表示未啟用物件的舊版 Hierarchy Editor。藉由 #1154 與 #1157，含最多 512 個 Box/SphereCollider 的真實已儲存 Scene 可以加入 Collider 協作；先前約 250 個 Collider 或約 1,200 個算繪物件就會被拒絕。#1156 讓一個 Session 可共享約 1,500 個（原為 512 個）不同物件的移動，並將持久檢查點上限提高到 8 MiB。由於 Hierarchy 同步在一個 Session 中最多容納 2,048 個 GameObject，超過此數的 Scene 仍無法加入 Collider 協作。依據僅為 Node 測試與單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
 > 2026-12-10 原始碼更新（不是新發行版）：M1–M5 整合候選 #620 與 #817 均未合併即關閉（2026-12-05、2026-12-08），因此 main 中沒有執行中的 M4→M5 切換；正在執行持久化 M4 Session 的 Coordinator 仍會拒絕在該工作階段中直接變更 Baseline。自 #1124（2026-12-10 合併）起，main 中封裝的 Unity Host 流程預設啟用 M1–M4，並在發布已變更的 Baseline 時將先前的 Session 儲存移入封存而不刪除任何內容；r11 不含此變更，目前也還沒有兩台 Unity Editor 或實體電腦的驗證。自 r11（2026-11-21）以來沒有新套件，自 r10（2026-11-04）以來也沒有在兩台實體 Windows 電腦上測試。#1144 擴充了這個預設啟用的流程：共享 Cube/Sphere 的建立現在也支援 URP 與 HDRP 專案；在共享父物件下建立的 Cube/Sphere 也會共享，並沿用父物件的圖層；Collider 數值上限提高到 ±100,000；開啟已儲存 Scene 的 Editor 連線後會自動加入 Collider 協作。修改過材質或 Collider 的副本在其他 Editor 中仍顯示為空物件，其他基本形狀、Prefab 與多 Scene 編輯尚不支援。依據僅為單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
