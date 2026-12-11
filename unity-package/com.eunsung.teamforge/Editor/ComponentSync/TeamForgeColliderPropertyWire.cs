@@ -11,7 +11,9 @@ namespace EunSung.TeamForge
     // and native value types, then constructs immutable allowlisted values.
     internal static class TeamForgeColliderPropertyWire
     {
-        private const int MaximumBytes = 512 * 1024;
+        // Same as the transport's received-message limit: a full 512-Collider
+        // snapshot from a real Scene is larger than 512 KiB (#1143).
+        private const int MaximumBytes = 1024 * 1024;
         private const int MaximumProperties = 1536;
         [Serializable] private sealed class StringValue { public string value; }
 

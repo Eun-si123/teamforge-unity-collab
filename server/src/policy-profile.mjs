@@ -122,7 +122,11 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   rateLimitPerSecond: 60,
   lockLeaseMilliseconds: 15_000,
   maxRecentOperations: 4_096,
-  maxRetainedTransforms: 512,
+  // One confirmed Transform row per object moved in the Session. The count
+  // matches maxHierarchyObjects; maxSnapshotBytes is what bounds the late-join
+  // transform_snapshot. At 512, the 513th different object anyone moved in a
+  // long Session was refused (#1143).
+  maxRetainedTransforms: 2_048,
   maxHierarchyObjects: 2_048,
   maxHierarchyTombstones: 4_096,
   maxHierarchySnapshotBytes: 1_048_576,
