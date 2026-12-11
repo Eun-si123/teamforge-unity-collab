@@ -12,12 +12,19 @@ import {
   validateComponentPropertyCandidate,
 } from "./component-property-foundation.mjs";
 import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
+import { COLLIDER_TYPE_NAMES, COLLIDER_TYPES, colliderValueInRange } from "./component-collider-contract.mjs";
 import { validateText } from "./protocol.mjs";
 import { classifyComponentPropertyReplay } from "./component-operation-preflight.mjs";
 
 const transactions = new WeakMap();
 const MAX_HISTORY = 4096;
-const MAX_LEDGER_BYTES = 256 * 1024;
+// Sized so the count limits (512 Colliders / 1536 rows) bind first. The
+// largest row the validated grammar allows (GUID Scene, two 94-character
+// GlobalObjectIds, allowlisted type/path, float vector, safe-integer revision)
+// serializes to under 512 bytes, so 1536 rows fit in 768 KiB. 256 KiB refused
+// real Scenes with about 250 Box Colliders (#1143). Outbound frames stay
+// separately bounded by maxSnapshotBytes and the Unity receive limit.
+const MAX_LEDGER_BYTES = 768 * 1024;
 
 function validSeedPolicy(policy) {
   // Even offline/locally prepared policies must not execute accessors or proxy
@@ -414,7 +421,7 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
 
 // Structure mode is activated only after the production caller verified the
 // exact signed Scene. Initial saved-source validators remain unchanged.
-const RUNTIME_TYPES = new Set(["UnityEngine.BoxCollider", "UnityEngine.SphereCollider"]);
+const RUNTIME_TYPES = new Set(COLLIDER_TYPE_NAMES);
 const STRUCTURE_FIELDS = ["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"];
 function inertExact(value, fields) {
   if (!value || typeof value !== "object" || nodeTypes.isProxy(value) || Array.isArray(value)) return false;
@@ -496,9 +503,8 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
   const authority = runtimeAuthority(session,tx,intent,operationId,connection,now,fp);
   if (authority) return authority;
   if (!row || row.valueKind !== intent.valueKind) return rejected("component_property_target_missing","The exact property must exist in the runtime catalog.",session);
-  const minimum = ["m_Size","m_Radius"].includes(intent.propertyPath) ? 0 : -100;
-  const values = intent.valueKind === "boolean" ? [] : intent.valueKind === "vector3" ? [intent.value.x,intent.value.y,intent.value.z] : [intent.value];
-  if (!RUNTIME_TYPES.has(intent.typeName) || values.some(n=>n<minimum || n>100))
+  if (!RUNTIME_TYPES.has(intent.typeName) ||
+      !colliderValueInRange(intent.typeName, intent.propertyPath, intent.valueKind, intent.value))
     return rejected("component_property_range_exceeded","Collider value is outside its exact runtime range.",session);
   const applied = Object.freeze({type:"component_property_applied",operationId,userId:connection.userId,...intent,
     value:safeValue(intent.valueKind,intent.value),serverRevision:session.revision+1});
@@ -508,9 +514,8 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
   return Object.freeze({status:"committed_locally",applied,serverRevision:session.revision});
 }
 function initialRows(intent, revision) {
-  return [["m_IsTrigger","boolean",false],["m_Center","vector3",{x:0,y:0,z:0}],
-    intent.typeName === "UnityEngine.BoxCollider" ? ["m_Size","vector3",{x:1,y:1,z:1}] : ["m_Radius","float",0.5]]
-    .map(([propertyPath,valueKind,value])=>ledgerRecord({...intent,propertyPath,valueKind,value},revision));
+  return COLLIDER_TYPES[intent.typeName].map(({path,kind,initial})=>
+    ledgerRecord({...intent,propertyPath:path,valueKind:kind,value:initial},revision));
 }
 export function commitComponentStructureTransaction(session, intent, operationId, connection, now,
   inspectProjection = () => null, inspectDurableOperation) {

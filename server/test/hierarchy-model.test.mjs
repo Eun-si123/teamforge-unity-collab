@@ -9,6 +9,7 @@ import {
   isLogicalHierarchyObjectId,
   prepareHierarchyOperation,
   prepareHierarchySeed,
+  restoreHierarchyCheckpoint,
   validateHierarchyOperation,
   validateHierarchySeed,
 } from "../src/hierarchy-model.mjs";
@@ -408,6 +409,63 @@ test("create, reorder, and reparent preserve initial transform while canonicaliz
     .sort((a, b) => a.siblingIndex - b.siblingIndex);
   assert.deepEqual(childSiblings.map((item) => item.siblingIndex), [0, 1, 2]);
   assert.equal(childSiblings.at(-1).objectId, createdMessage.objectId, "out-of-range sibling index must clamp canonically");
+});
+
+test("GameObject active state is tracked only when reported and survives other edits and recovery (#1143)", () => {
+  const state = session();
+  const baseline = seed("scene-ops", 0, [
+    { ...saved("global-root"), activeState: "active" },
+    { ...saved("global-a", "global-root", 0), activeState: "inactive" },
+    saved("legacy-untracked", "global-root", 1),
+  ]);
+  assert.equal(validateHierarchySeed(baseline, wideConfig), null);
+  assert.match(validateHierarchySeed(seed("scene-ops", 0, [{ ...saved("x"), activeState: true }]), wideConfig),
+    /activeState must be active or inactive/);
+  state.hierarchyObjects = prepareHierarchySeed(state, baseline, wideConfig).nextObjects;
+  state.hierarchySceneIds.add("scene-ops");
+  const record = (objectId) => state.hierarchyObjects.get(JSON.stringify(["scene-ops", objectId]));
+  assert.equal(record("global-a").activeState, "inactive");
+  assert.equal(Object.hasOwn(record("legacy-untracked"), "activeState"), false,
+    "an absent value means untracked, never active");
+
+  const toggle = operation("set_active_state", { objectId: "global-a", activeState: "active" });
+  assert.equal(validateHierarchyOperation(toggle, wideConfig), null);
+  assert.match(validateHierarchyOperation(operation("set_active_state", { objectId: "global-a" }), wideConfig),
+    /requires activeState/);
+  assert.match(validateHierarchyOperation(operation("set_active_state", { objectId: "global-a", activeState: false }), wideConfig),
+    /activeState must be active or inactive/);
+  assert.match(validateHierarchyOperation(operation("rename_object", { objectId: "global-a", activeState: "inactive" }), wideConfig),
+    /create_object or set_active_state only/);
+  const applied = commitPrepared(state,
+    prepareHierarchyOperation(state, toggle, { userId: "editor-a" }, wideConfig, false));
+  assert.equal(applied.serverRevision, 1);
+  assert.deepEqual(applied.changedObjects.map((item) => [item.objectId, item.activeState, item.hierarchyRevision]),
+    [["global-a", "active", 1]]);
+
+  const locked = prepareHierarchyOperation(state,
+    operation("set_active_state", { objectId: "global-a", activeState: "inactive", baseRevision: 1 }),
+    { userId: "editor-a" }, wideConfig, true);
+  assert.equal(locked.conflict, "locked_by_other_user");
+  assert.equal(record("global-a").activeState, "active", "a refused toggle leaves authority unchanged");
+
+  commitPrepared(state, prepareHierarchyOperation(state,
+    operation("rename_object", { objectId: "global-a", baseRevision: 1, name: "Renamed" }),
+    { userId: "editor-a" }, wideConfig, false));
+  assert.equal(record("global-a").activeState, "active", "other edits keep the active state");
+
+  const createdMessage = operation("create_object", { baseRevision: 2, activeState: "inactive" });
+  assert.equal(validateHierarchyOperation(createdMessage, wideConfig), null);
+  const created = commitPrepared(state,
+    prepareHierarchyOperation(state, createdMessage, { userId: "editor-a" }, wideConfig, false));
+  assert.equal(created.changedObjects.find((item) => item.objectId === createdMessage.objectId).activeState, "inactive");
+
+  const snapshot = hierarchySnapshotMessage(state);
+  const restored = restoreHierarchyCheckpoint(snapshot, state.revision, wideConfig);
+  assert.equal(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", createdMessage.objectId])).activeState, "inactive");
+  assert.equal(Object.hasOwn(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "legacy-untracked"])), "activeState"), false);
+  const corrupt = structuredClone(snapshot);
+  corrupt.objects.find((item) => item.objectId === "global-a").activeState = "hidden";
+  assert.throws(() => restoreHierarchyCheckpoint(corrupt, state.revision, wideConfig), /invalid object record/);
 });
 
 test("delete removes a full logical subtree, tombstones every ID, and prevents resurrection", () => {

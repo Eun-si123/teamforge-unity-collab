@@ -397,6 +397,39 @@ test("Session Authority rejects ambiguous and logical baseline identities withou
   assert.equal(state.revision, 0);
 });
 
+test("a first Scene seed cannot publish inactive state to an already joined legacy Hierarchy Editor", () => {
+  const authority = createSessionAuthority(config);
+  const capable = connection({ supportsHierarchyActiveState: true });
+  const legacy = connection({ connectionId: "legacy", userId: "legacy" });
+  const transformOnly = connection({ connectionId: "transform-only", userId: "transform-only", supportsHierarchySync: false });
+  register(authority, capable);
+  register(authority, legacy);
+  register(authority, transformOnly);
+  const session = authority.sessions.get(capable.sessionKey);
+  const seed = (sceneId, activeState) => authority.dispatch({
+    type: "hierarchy_seed", connection: capable,
+    message: { requestId: `seed-${sceneId}`, userId: capable.userId, sceneId, baseRevision: 0,
+      objects: [{ objectId: "global-root", name: "Root", parentObjectId: "", siblingIndex: 0,
+        ...transformState(), ...(activeState ? { activeState } : {}) }],
+    },
+    nowUnixMs: 2_000,
+  });
+  const before = structuredClone(session);
+  const refused = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(refused), ["hierarchy_conflict"]);
+  assert.equal(refused.effects[0].message.reason, "hierarchy_active_state_peer_unsupported");
+  assert.deepEqual(session, before, "the rejected seed must not register the Scene or broadcast a partial snapshot");
+
+  assert.equal(seed("active", "active").effects[0].message.type, "hierarchy_seed_accepted");
+  assert.equal(seed("old-format").effects[0].message.type, "hierarchy_seed_accepted");
+  authority.dispatch({ type: "remove_presence", connection: legacy, nowUnixMs: 2_000 });
+  const admitted = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(admitted), ["hierarchy_seed_accepted", "hierarchy_snapshot"]);
+  const repeated = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(repeated), ["hierarchy_seed_accepted"]);
+  assert.equal(repeated.effects[0].message.idempotent, true);
+});
+
 test("Session Authority preserves exact Hierarchy revision and non-resurrectable tombstones", () => {
   const authority = createSessionAuthority(config);
   const editor = connection();

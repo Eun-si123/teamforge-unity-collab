@@ -905,6 +905,15 @@ static Task TestReceiveProgressAsync()
     var downloadingWithChunks = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3}""");
     Equal("Receiving project data… 2 of 3 chunks verified.", downloadingWithChunks.StatusText);
     Equal<double?>(25, downloadingWithChunks.Percent);  // unequal chunk sizes: bytes still drive the bar
+    var resumed = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3,"resumedChunks":1}""");
+    Equal("Receiving project data… 2 of 3 chunks verified (1 reused from cache).", resumed.StatusText);
+    Equal<double?>(25, resumed.Percent);
+    foreach (var value in new[] { "0", "-1", "3", "1.5", "\"1\"", "9007199254740992" })
+    {
+        var invalidReuse = Read("{\"state\":\"Downloading\",\"completedChunks\":2,\"totalChunks\":3,\"resumedChunks\":" + value + "}");
+        Equal("Receiving project data… 2 of 3 chunks verified.", invalidReuse.StatusText);
+    }
+    Equal("custom progress", Read("""{"state":"Downloading","completedChunks":2,"totalChunks":3,"resumedChunks":1,"message":"custom progress"}""").StatusText);
     Equal("Receiving project data… 0 of 3 chunks verified.", Read("""{"state":"Downloading","completedChunks":0,"totalChunks":3}""").StatusText);
     var allChunksWithoutBytes = Read("""{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
     Equal("Receiving project data… 3 of 3 chunks verified.", allChunksWithoutBytes.StatusText);
