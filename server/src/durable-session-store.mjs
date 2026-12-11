@@ -196,12 +196,14 @@ CREATE TABLE operation_results (
 ) STRICT;`;
 
 // A checkpoint holds the Hierarchy and Transform snapshots, the Collider
-// snapshot and the Collider's saved and primitive owner IDs. Each snapshot is
-// bounded by an Editor receive budget of at most 1 MiB, and the owner lists add
-// at most about 1.2 MiB more. A checkpoint above this limit stops every
-// Editor's realtime editing, so the default leaves room for all of them at
-// their limits. At 2 MiB, a large Scene after a long Session reached it (#1143).
-export const DEFAULT_MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024;
+// snapshot and the Collider's saved and primitive owner IDs. The Hierarchy may
+// reach the 4 MiB assembled budget by default (16 MiB at most) when Editors
+// exchange it in parts; the other snapshots stay within 1 MiB each, and the
+// owner lists add at most about 1.2 MiB more. A checkpoint above this limit
+// stops every Editor's realtime editing, so the default leaves room for all of
+// them at their default limits. At 2 MiB, a large Scene after a long Session
+// reached it (#1143).
+export const DEFAULT_MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 
 /** Synchronous SQLite owner. Open only when durable mode is enabled by the caller. */
 export function openDurableSessionStore(options = {}) {
