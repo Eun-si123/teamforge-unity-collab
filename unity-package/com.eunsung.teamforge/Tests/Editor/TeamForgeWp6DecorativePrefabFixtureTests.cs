@@ -30,7 +30,8 @@ namespace EunSung.TeamForge.Tests
                 // EditMode can start with an untitled Scene. Use the same
                 // disposable Single-mode setup as the other saved WP6 fixtures.
                 scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene),
+                    "The disposable Single-mode Scene must be the active witness source.");
                 var ordinary = new GameObject("Ordinary collider");
                 var collider = ordinary.AddComponent<BoxCollider>();
                 collider.size = new Vector3(2f, 3f, 4f);
@@ -82,7 +83,8 @@ namespace EunSung.TeamForge.Tests
 
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
-                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene),
+                    "The disposable Single-mode Scene must be the active witness source.");
                 parent = scene.GetRootGameObjects().Single(root => root.name == "Ordinary parent");
                 decoration = parent.transform.GetChild(0).gameObject;
                 Assert.That(decoration.name, Is.EqualTo("Renamed decorative instance"));
