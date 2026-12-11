@@ -261,6 +261,28 @@ test("warm checkpoint validation still reads SQLite and isolates caller objects"
   }
 });
 
+test("a confirmed edit does not parse its stored checkpoint, yet every reader gets its own copy (#1143)", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  store.commit(intent(1));
+  const parse = t.mock.method(JSON, "parse");
+  const parsedCheckpoints = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const second = store.commit(intent(2));
+  assert.equal(store.findOperation(lookup(2)).revision, 2);
+  assert.equal(parsedCheckpoints(), 0, "commit and receipt lookup read only revision and epoch");
+  assert.deepEqual(second.checkpoint, checkpoint(2));
+  second.checkpoint.hierarchy[0].name = "receiver changed its copy";
+  assert.equal(second.checkpoint.hierarchy[0].name, "receiver changed its copy");
+  const loaded = store.load(scope);
+  assert.deepEqual(loaded.checkpoint, checkpoint(2));
+  loaded.checkpoint = null;
+  assert.equal(loaded.checkpoint, null);
+  const replay = store.commit(intent(2));
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.checkpoint, checkpoint(2));
+  assert.deepEqual({ ...store.load(scope) }, { scope, epoch, revision: 2, checksum: second.checksum, checkpoint: checkpoint(2) });
+});
+
 test("a large Scene checkpoint keeps its warm receipt and still detects stored tampering (#1143)", async t => {
   const f = await fixture(t);
   let connection;
