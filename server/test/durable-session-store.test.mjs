@@ -227,6 +227,44 @@ test("warm checkpoint validation still reads SQLite and isolates caller objects"
   }
 });
 
+test("a large Scene checkpoint keeps its warm receipt and still detects stored tampering (#1143)", async t => {
+  const f = await fixture(t);
+  let connection;
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    const result = Reflect.apply(exec, this, [sql]);
+    if (sql === "BEGIN EXCLUSIVE; COMMIT;") connection = this;
+    return result;
+  });
+  const store = f.open();
+  try {
+    assert.ok(connection, "capture the exclusive fixture connection");
+    // Above the former 512 KiB receipt budget, like a 2,048-object Scene.
+    const large = revision => ({ ...checkpoint(revision), padding: "p".repeat(1024 * 1024) });
+    const otherScope = { ...scope, sessionId: "another-durable-session" };
+    store.commit(intent(1, { checkpoint: large(1) }));
+    store.commit(intent(1, { scope: otherScope, checkpoint: large(1) }));
+    assert.equal(store.commit(intent(2, { checkpoint: large(2) })).revision, 2);
+
+    const query = connection.prepare("SELECT checkpoint_json AS json, checksum FROM session_checkpoints WHERE session_id = ?");
+    const update = connection.prepare("UPDATE session_checkpoints SET checkpoint_json = ?, checksum = ? WHERE session_id = ?");
+    for (const target of [scope, otherScope]) {
+      const actual = query.get(target.sessionId);
+      const cube = target === scope ? "Cube 2" : "Cube 1";
+      update.run(actual.json.replace(cube, "Cube 9"), actual.checksum, target.sessionId);
+      expectStoreError(() => store.load(target), "INTEGRITY_ERROR");
+      update.run(actual.json, "0".repeat(64), target.sessionId);
+      expectStoreError(() => store.load(target), "INTEGRITY_ERROR");
+      update.run(actual.json, actual.checksum, target.sessionId);
+      assert.equal(store.load(target).checkpoint.hierarchy[0].name, cube);
+    }
+    assert.equal(store.commit(intent(3, { checkpoint: large(3) })).revision, 3);
+    assert.equal(store.commit(intent(2, { scope: otherScope, checkpoint: large(2) })).revision, 2);
+  } finally {
+    store.close();
+  }
+});
+
 test("stored checksum corruption refuses load and reopen without resetting the database", async t => {
   const f = await fixture(t);
   const store = f.open();
