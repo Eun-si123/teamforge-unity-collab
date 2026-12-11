@@ -144,6 +144,38 @@ test("checkpoint-only admission keeps revision and a canonical reorder keeps che
   assert.equal(store.load(scope).checkpoint.admittedScene, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 });
 
+test("stored checkpoint bytes are sorted-key JSON and the byte limit counts UTF-8 exactly", async t => {
+  // An independent reference for the stored format: keys in code-unit order,
+  // otherwise JSON.stringify. Keys repeat across rows, as in a real Scene.
+  const reference = value => Array.isArray(value) ? `[${value.map(reference).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${reference(value[key])}`).join(",")}}`
+      : JSON.stringify(value);
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    name: `Kübel ${index} 한글 😀 "quoted" \\ \u0001`, zeta: -0, alpha: [index * 0.1, 1e21, 5e-7, true, null],
+    "ключ": { b: false, a: index, "": "" }, [`only-${index}`]: index,
+  }));
+  const value = { rows, Zed: 1, zed: 2, "\u00e9": "\ud800 lone", nested: [[[]], {}] };
+  const bytes = Buffer.byteLength(reference(value));
+  // "é" is two UTF-8 bytes: replacing the number 1 adds exactly three.
+  const accented = { ...value, Zed: "é" };
+  const expected = reference(accented);
+  assert.equal(Buffer.byteLength(expected), bytes + 3);
+  const f = await fixture(t, { maxCheckpointBytes: bytes + 3 });
+  const store = f.open();
+  store.commit(intent(1, { checkpoint: value, operation: null }));
+  store.commit(intent(1, { baseRevision: 1, checkpoint: accented, operation: null }));
+  expectStoreError(() => store.commit(intent(1, { baseRevision: 1, checkpoint: { ...value, Zed: "ée" }, operation: null })),
+    "INVALID_INPUT");
+  store.close();
+  const database = new DatabaseSync(f.filePath, { readOnly: true });
+  try {
+    assert.equal(database.prepare("SELECT checkpoint_json AS json FROM session_checkpoints").get().json, expected);
+  } finally {
+    database.close();
+  }
+});
+
 test("the default checkpoint limit holds a Session at every snapshot budget (#1143)", async t => {
   // Hierarchy, Transform and Collider snapshots are each at most one Editor
   // message. Saved owner IDs (at most 10,000 of about 80 bytes) and primitive
