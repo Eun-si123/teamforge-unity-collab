@@ -1,5 +1,15 @@
 # TeamForge の現在の状況
 
+**2026-12-11 の後続ソースチェックポイント（リリースではありません）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) は未完了です。現時点のソースとテスト結果が対象とするワークフローは次のとおりです。
+
+| 通常の Unity 操作 | 現在の対象範囲 | 確認済みの範囲 |
+| --- | --- | --- |
+| 保存済みの既存 Prefab インスタンスを編集する | 名前の変更、アクティブ状態のチェックボックス、Tag/Layer/Static は共有でき、プロパティのオーバーライドとして記録されます。展開せずに親の変更、並べ替え、削除ができるのは最外層のルートだけです。Unity 標準操作による新規インスタンスの作成、Prefab Mode 内での編集、Editor のクラッシュ時に進行中だったインスタンス編集の復旧は含みません。 | [#1170](https://github.com/Eun-si123/teamforge-unity-collab/pull/1170) の Unity 3 バージョンの EditMode テストでは、名前変更とオーバーライド、内部オブジェクトの配置変更の拒否、追いつき時の子先行・ルート先行双方の削除を確認しました。 |
+| Guest がローカルの子を追加した状態で、共有された保存済み Prefab のルートを削除する | リアルタイム適用時も追いつき時も、ローカルで追加された子 GameObject を巻き込む前に TeamForge が削除を拒否します。拒否された操作の自動再試行や、未公開の Component・プロパティ編集すべての保護は行いません。 | [#1171](https://github.com/Eun-si123/teamforge-unity-collab/pull/1171) の Unity 3 バージョンの EditMode テストでは、Primitive Template Sync がない場合の両経路と、ローカルの追加分を削除した後の再試行を確認しました。 |
+| 大規模な Hierarchy や、途中参加者向けの移動スナップショットを共有する | 分割送受信機能をネゴシエーション済みの Editor は、Hierarchy の初期データを送信し、1 メッセージに収まらない Hierarchy または Transform のスナップショットを受信できます。レコード数とバイト数には別々の上限があります。互換性と Collider の参加条件も別に適用され、すべての大規模 Scene が参加できるわけではありません。 | [#1166](https://github.com/Eun-si123/teamforge-unity-collab/pull/1166)、[#1168](https://github.com/Eun-si123/teamforge-unity-collab/pull/1168)：Unity のメッセージ振り分けとサーバー側の途中参加を確認しました。物理マシン上の 2 つの Editor による大規模 Scene 全体の検証は未実施です。 |
+
+これらは `main` のソースと自動テストの結果であり、r11 パッケージの更新や、PC 2 台での新たな実機受け入れ検証ではありません。以下の以前のチェックポイントは旧上限を記録したものであり、現在の分割 Hierarchy の上限ではありません。
+
 > 2026-12-11 のソース更新（新しいリリースではありません）：#1153 は GameObject のアクティブ チェックボックスを Editor 間で共有し、永続復旧でも保持します。#1155 は非アクティブなオブジェクトを表現できない旧版の Hierarchy Editor を拒否します。#1154 と #1157 により、Box/SphereCollider が 512 個までの実際の保存済み Scene が Collider 共同編集に参加できます。以前は Collider 約 250 個、または描画オブジェクト約 1,200 個で拒否されていました。#1156 により、1 つの Session で移動を共有できる異なるオブジェクトが 512 個から約 1,500 個に増え、永続チェックポイントの上限は 8 MiB になりました。Hierarchy 同期は 1 つの Session で GameObject を最大 2,048 個までしか保持しないため、それを超える Scene はまだ Collider 共同編集に参加できません。根拠は Node テストと、Editor 1 台と Node Peer による Unity CI のみです。この更新は以下の古い記述より優先されます。状態は引き続き FIELD BLOCKED です。[STATUS.md](STATUS.md)
 
 > 2026-12-10 のソース更新（新しいリリースではありません）：M1–M5 の統合候補 #620 と #817 はマージされずにクローズされました（2026-12-05、2026-12-08）。そのため main には実行中の M4→M5 切り替えがなく、永続化された M4 Session を実行中の Coordinator は、Session を継続したまま Baseline を変更する要求を引き続き拒否します。#1124（2026-12-10 にマージ）以降、main のパッケージ版 Unity Host フローは M1–M4 を既定で有効にし、変更された Baseline を公開するときは以前の Session ストアを削除せずにアーカイブへ移動します。r11 にはこの変更がなく、Unity Editor 2 台や物理 PC での検証もまだありません。r11（2026-11-21）以降の新パッケージはなく、r10（2026-11-04）以降、物理 Windows PC 2 台でのテストも行われていません。#1144 はこの既定有効の経路を拡張しました。共有 Cube/Sphere の作成は URP と HDRP のプロジェクトでも使え、共有された親の下に作った Cube/Sphere も親のレイヤーで共有され、Collider の値は ±100,000 まで受け付け、保存済み Scene を開いた Editor は接続すると自動で Collider 共同編集に参加します。マテリアルや Collider を変更したコピーは他の Editor では空のオブジェクトとして届き、他のプリミティブ形状・Prefab・複数 Scene の編集は未対応です。根拠は Editor 1 台と Node Peer による Unity CI のみです。この更新は以下の古い記述より優先されます。状態は引き続き FIELD BLOCKED です。[STATUS.md](STATUS.md)

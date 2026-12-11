@@ -1758,29 +1758,34 @@ namespace EunSung.TeamForge
                 }
                 removedWithAncestor.Add(target);
             }
-            // Whole Prefab removal implicitly destroys its descendants, even
-            // when there is no component topology update or Primitive Template
-            // capability. Check the covered Scene subtree before any mutation.
-            Dictionary<string, HashSet<string>> prefabDeletionIdsByScene = null;
+            // Deleting a plain parent also destroys its descendants. Preflight each
+            // outermost deleted subtree before changing any object, even when the
+            // frame has no component topology and the peer has no primitive support.
+            Dictionary<string, HashSet<string>> deletionIdsByScene = null;
             foreach (var target in targets)
             {
-                if (removedWithAncestor.Contains(target) || !PrefabUtility.IsPartOfPrefabInstance(target)) continue;
+                if (removedWithAncestor.Contains(target) ||
+                    (target.transform.childCount == 0 && !PrefabUtility.IsPartOfPrefabInstance(target))) continue;
+                var covered = false;
+                for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
+                    covered = named.Contains(ancestor.gameObject);
+                if (covered) continue; // Its outermost named ancestor validates the entire branch.
                 if (!TryGetSceneId(target.scene, out var sceneId))
                 {
                     error = sceneMismatchError;
                     return false;
                 }
-                if (prefabDeletionIdsByScene == null)
+                if (deletionIdsByScene == null)
                 {
-                    prefabDeletionIdsByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                    deletionIdsByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
                     foreach (var row in sceneAndObjectIds)
                     {
-                        if (!prefabDeletionIdsByScene.TryGetValue(row.Key, out var ids))
-                            prefabDeletionIdsByScene.Add(row.Key, ids = new HashSet<string>(StringComparer.Ordinal));
+                        if (!deletionIdsByScene.TryGetValue(row.Key, out var ids))
+                            deletionIdsByScene.Add(row.Key, ids = new HashSet<string>(StringComparer.Ordinal));
                         ids.Add(row.Value);
                     }
                 }
-                if (!ValidateNativeDeletion(target, prefabDeletionIdsByScene[sceneId], out error)) return false;
+                if (!ValidateNativeDeletion(target, deletionIdsByScene[sceneId], out error)) return false;
             }
             foreach (var target in targets)
                 if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
