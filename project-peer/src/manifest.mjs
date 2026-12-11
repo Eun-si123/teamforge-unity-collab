@@ -119,13 +119,15 @@ function checkPublicationManifestFloor(files, chunkSize) {
   }
 }
 
-async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
+async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, signal) {
+  signal?.throwIfAborted();
   const discovered = file.sourceIdentity;
   if (discovered.size < 0n || discovered.size > BigInt(Number.MAX_SAFE_INTEGER)) {
     fail("source_changed", "Source file exceeds the supported manifest size.");
   }
   const size = Number(discovered.size);
   const before = await sourceFileIdentity(file, projectRoot, canonicalRoot);
+  signal?.throwIfAborted();
   if (!sameSourceIdentity(discovered, before)) {
     fail("source_changed", "Source file changed after content discovery.");
   }
@@ -151,10 +153,12 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
       fail("source_changed", "Source file changed before hashing.");
     }
     while (offset < size) {
+      signal?.throwIfAborted();
       const length = Math.min(chunkSize, size - offset);
       const buffer = Buffer.allocUnsafe(length);
       let filled = 0;
       while (filled < length) {
+        signal?.throwIfAborted();
         const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled).catch(() => {
           fail("source_changed", "Source file could not be safely read while building the manifest.");
         });
@@ -163,6 +167,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
         }
         filled += bytesRead;
       }
+      signal?.throwIfAborted();
       fileHasher.update(buffer);
       const hash = sha256(buffer);
       await store.put(buffer, hash);
@@ -189,11 +194,13 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot) {
   return manifestFile(file, size, fileHasher.digest("hex"), chunks);
 }
 
-export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles) {
+export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles, signal) {
+  signal?.throwIfAborted();
   const packagePath = path.resolve(projectRoot, "Packages");
   const entries = await readdir(packagePath, { withFileTypes: true });
   const paths = new Set(manifestFiles.map((file) => file.path));
   for (const entry of entries) {
+    signal?.throwIfAborted();
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
       continue;
     }
@@ -223,6 +230,7 @@ export async function buildManifest({
   chunkSize = DEFAULT_CHUNK_SIZE,
   store,
   checkPublicationBudget = false,
+  signal,
 }) {
   if (!UUID_PATTERN.test(projectUuid ?? "")) {
     fail("invalid_project_uuid", "projectUuid must be a canonical UUID.");
@@ -235,17 +243,18 @@ export async function buildManifest({
   }
   validateChunkSize(chunkSize);
 
-  const discovery = await discoverProjectContent(projectRoot);
+  const discovery = await discoverProjectContent(projectRoot, signal);
   const canonicalRoot = discovery.canonicalRoot;
   assertPortableSourceTree(discovery.files);
   if (checkPublicationBudget) checkPublicationManifestFloor(discovery.files, chunkSize);
   const files = [];
   for (const file of discovery.files) {
-    files.push(await hashFile(file, chunkSize, store, path.resolve(projectRoot), canonicalRoot));
+    files.push(await hashFile(file, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal));
   }
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
-  await assertEmbeddedPackageCoverage(projectRoot, files);
-  await assertProjectContentUnchanged(projectRoot, discovery);
+  await assertEmbeddedPackageCoverage(projectRoot, files, signal);
+  await assertProjectContentUnchanged(projectRoot, discovery, signal);
+  signal?.throwIfAborted();
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const totalChunks = files.reduce((sum, file) => sum + file.chunks.length, 0);
   const base = {

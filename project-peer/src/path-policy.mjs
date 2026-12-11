@@ -233,7 +233,7 @@ export function sameSourceIdentity(left, right) {
     left.ctimeNs === right.ctimeNs && left.mode === right.mode;
 }
 
-async function rejectOwnerPrivateKeyContent(absolutePath, relativePath, discovered) {
+async function rejectOwnerPrivateKeyContent(absolutePath, relativePath, discovered, signal) {
   if (path.extname(relativePath).toLowerCase() !== ".json") {
     return;
   }
@@ -279,6 +279,7 @@ async function rejectOwnerPrivateKeyContent(absolutePath, relativePath, discover
     const decoder = new StringDecoder("utf8");
     let offset = 0;
     while (offset < size) {
+      signal?.throwIfAborted();
       const length = Math.min(buffer.length, size - offset);
       const { bytesRead } = await handle.read(buffer, 0, length, offset).catch(() => {
         fail("source_changed", "Source JSON could not be safely read during content discovery.");
@@ -530,7 +531,8 @@ export async function validateUnityPackageMetadataShape(projectRoot, maximumByte
   return lockChecked && manifestChecked;
 }
 
-async function scanProjectContent(projectRoot, expectedFiles = null) {
+async function scanProjectContent(projectRoot, expectedFiles, signal) {
+  signal?.throwIfAborted();
   const absoluteRoot = path.resolve(projectRoot);
   const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
     fail("project_root_unavailable", `Project root is unavailable: ${error.message}`);
@@ -568,6 +570,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
     }
   }
   for (const candidate of packageRoots.values()) {
+    signal?.throwIfAborted();
     candidate.absolutePath = await assertContainedRealPath(
       absoluteRoot,
       canonicalRoot,
@@ -641,7 +644,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
         fail("source_changed", "Transfer source changed after content discovery.");
       }
     } else {
-      await rejectOwnerPrivateKeyContent(absolute, relative, info);
+      await rejectOwnerPrivateKeyContent(absolute, relative, info, signal);
     }
     const folded = relative.toLowerCase();
     const collision = caseFolded.get(folded);
@@ -673,12 +676,14 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
   }
 
   async function walk(absolute) {
+    signal?.throwIfAborted();
     const info = await lstat(absolute, { bigint: true }).catch((error) => {
       if (error.code === "ENOENT") {
         return null;
       }
       throw error;
     });
+    signal?.throwIfAborted();
     if (!info) {
       return;
     }
@@ -757,18 +762,20 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
       );
     }
   }
+  signal?.throwIfAborted();
   return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
 }
 
-export function discoverProjectContent(projectRoot) {
-  return scanProjectContent(projectRoot);
+export function discoverProjectContent(projectRoot, signal) {
+  return scanProjectContent(projectRoot, null, signal);
 }
 
 // Reuse the exact include/exclude rules once after hashing. Identical file
 // identities already passed Owner-file checks during discovery.
-export async function assertProjectContentUnchanged(projectRoot, discovery) {
+export async function assertProjectContentUnchanged(projectRoot, discovery, signal) {
   const expectedFiles = new Map(discovery.files.map(file => [file.path, file]));
-  const checked = await scanProjectContent(projectRoot, expectedFiles).catch(() => {
+  const checked = await scanProjectContent(projectRoot, expectedFiles, signal).catch(() => {
+    signal?.throwIfAborted();
     fail("source_changed", "Publish source changed or could not be verified after hashing. Review the saved Project again.");
   });
   if (path.relative(checked.canonicalRoot, discovery.canonicalRoot) !== "" ||

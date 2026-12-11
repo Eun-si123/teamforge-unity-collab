@@ -14,7 +14,8 @@ export async function reviewGuestSavedWork(current, incoming, signal) {
       baselineRevision: current.baselineRevision,
       chunkSize: current.manifest.chunkSize,
       checkPublicationBudget: true,
-      store: { put() { throwIfDownloadCancelled(signal); } },
+      signal,
+      store: { put() {} },
     }));
   } catch {
     throwIfDownloadCancelled(signal);
