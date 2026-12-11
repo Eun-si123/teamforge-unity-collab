@@ -51,7 +51,13 @@ function scopeArgs(scope) {
 
 // Do not call toJSON or access getters supplied by application or network state.
 // This format is deliberately narrower than JSON.stringify's coercion rules.
+// Every value costs at least two bytes of JSON with its separator, so the byte
+// limit already bounds the work; the node limit only adds a floor for small
+// budgets. A fixed 250,000 refused a large Scene's checkpoint far below its
+// byte limit (8,000 objects with 4,000 of them moved), and a refused
+// checkpoint stops realtime editing for the whole Session (#1143).
 function canonical(value, maximumBytes) {
+  const maximumNodes = Math.max(250_000, Math.ceil(maximumBytes / 2));
   let bytes = 0;
   let nodes = 0;
   const chunks = [];
@@ -65,7 +71,7 @@ function canonical(value, maximumBytes) {
     chunks.push(text);
   }
   function visit(item, depth) {
-    if (++nodes > 250_000 || depth > 64)
+    if (++nodes > maximumNodes || depth > 64)
       refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
     if (typeof item === 'string') {
       if (item.length > maximumBytes - bytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
