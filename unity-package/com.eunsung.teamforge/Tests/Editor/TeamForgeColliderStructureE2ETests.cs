@@ -907,11 +907,21 @@ namespace EunSung.TeamForge.Tests
                 // Level geometry often lives on its own layer; Unity's creation
                 // under it gives the child that layer.
                 parent.layer = 4;
+                var beforeSibling = TeamForgeHierarchySyncService.TrackedObjectCount;
+                var existingChild = new GameObject("Existing shared child");
+                GameObjectUtility.SetParentAndAlign(existingChild, parent);
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == beforeSibling + 1 &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, 20, "The parent already has an authoritative child");
                 var childIndex = parent.transform.childCount;
+                var targetSlot = existingChild.transform.GetSiblingIndex();
+                var localPose = new Vector3(1.25f, -2f, 3.5f);
                 var nativeIds = CatalogIds();
                 var nativeChild = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 var nativeBox = nativeChild.GetComponent<BoxCollider>();
                 GameObjectUtility.SetParentAndAlign(nativeChild, parent);
+                nativeChild.transform.SetSiblingIndex(targetSlot);
+                nativeChild.transform.localPosition = localPose;
                 Assert.That(nativeChild.layer, Is.EqualTo(4));
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => CatalogReady(2), 20,
@@ -926,7 +936,10 @@ namespace EunSung.TeamForge.Tests
                     .changedObjects.Single(record => record.objectId == nativeRow.objectId);
                 Assert.That(nativeRecord.sceneId, Is.EqualTo(sceneId));
                 Assert.That(nativeRecord.parentObjectId, Is.EqualTo(parentId));
-                Assert.That(nativeRecord.siblingIndex, Is.EqualTo(childIndex));
+                Assert.That(nativeRecord.siblingIndex, Is.EqualTo(targetSlot));
+                Assert.That(nativeChild.transform.GetSiblingIndex(), Is.EqualTo(targetSlot));
+                Assert.That(existingChild.transform.GetSiblingIndex(), Is.EqualTo(targetSlot + 1));
+                Assert.That(nativeChild.transform.localPosition, Is.EqualTo(localPose));
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
 
                 // A copy of a shared Cube whose Components were not edited (what

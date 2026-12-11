@@ -597,6 +597,34 @@ test("M3 rejects forged baseline primitive templates and treats empty optional D
   assert.deepEqual(after.components,initial.components);assert.deepEqual(after.tombstones,initial.tombstones);
 });
 
+test("M3 parented creation preserves local pose and exact sibling order, without bypassing parent authority", async t => {
+  const {f,a,initial}=await setup(t);
+  const b=await f.connect("editor-b");await f.join(b);
+  const parent=gid(10);
+  const other=logicalObject(999_999);
+  assertRefused(await a.request(hierarchy(a,initial,"create_object",{parentObjectId:other})),/^missing_parent$/);
+  await f.lock(b,parent);
+  assertRefused(await a.request(hierarchy(a,initial,"create_object",{parentObjectId:parent})),/^parent_locked_by_other_user$/);
+  await f.release(b,parent);
+  assert.equal((await f.snapshot(a,initial)).serverRevision,initial.serverRevision);
+  const first=await create(f,a,initial,{parentObjectId:parent,siblingIndex:0});
+  const localPosition={x:1.25,y:-2,z:3.5};
+  const second=await create(f,a,first.topology,{
+    parentObjectId:parent,siblingIndex:0,primitiveTemplate:"sphere-v1",localPosition,
+  });
+  const changed=second.applied.changedObjects.map(({objectId,parentObjectId,siblingIndex,localPosition}) =>
+    ({objectId,parentObjectId,siblingIndex,localPosition})).sort((x,y)=>x.siblingIndex-y.siblingIndex);
+  assert.deepEqual(changed,[
+    {objectId:second.message.objectId,parentObjectId:parent,siblingIndex:0,localPosition},
+    {objectId:first.message.objectId,parentObjectId:parent,siblingIndex:1,localPosition:first.message.localPosition},
+  ]);
+  assert.equal(second.collider.typeName,sphereType);
+  const observed=await b.next(value=>value.type==="hierarchy_applied" && value.operationId===second.message.operationId);
+  assert.deepEqual(observed.changedObjects,second.applied.changedObjects);
+  const observedTopology=await topologyAfter(b,observed);
+  assert.deepEqual(observedTopology.components,second.topology.components);
+});
+
 test("M3 deletion requires owned leases, refuses foreign subtree locks and preserves nonprimitive Collider owners",async t=>{
   const {f,a,initial}=await setup(t);
   const b=await f.connect("editor-b");await f.join(b);
