@@ -18,7 +18,13 @@ import { classifyComponentPropertyReplay } from "./component-operation-preflight
 
 const transactions = new WeakMap();
 const MAX_HISTORY = 4096;
-const MAX_LEDGER_BYTES = 256 * 1024;
+// Sized so the count limits (512 Colliders / 1536 rows) bind first. The
+// largest row the validated grammar allows (GUID Scene, two 94-character
+// GlobalObjectIds, allowlisted type/path, float vector, safe-integer revision)
+// serializes to under 512 bytes, so 1536 rows fit in 768 KiB. 256 KiB refused
+// real Scenes with about 250 Box Colliders (#1143). Outbound frames stay
+// separately bounded by maxSnapshotBytes and the Unity receive limit.
+const MAX_LEDGER_BYTES = 768 * 1024;
 
 function validSeedPolicy(policy) {
   // Even offline/locally prepared policies must not execute accessors or proxy

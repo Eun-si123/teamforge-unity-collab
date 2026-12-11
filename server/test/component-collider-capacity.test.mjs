@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { WebSocket } from "ws";
+import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
+import { ChunkStore } from "../../project-peer/src/content-store.mjs";
+import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
+
+// The documented Collider capacity is 512 Colliders / 1536 properties. Real
+// Unity Scenes use 19-digit YAML file IDs, so these tests size every row like a
+// large saved Scene rather than like the short IDs of the other fixtures (#1143).
+const sceneId = "cccccccccccccccccccccccccccccccc";
+const scenePath = "Assets/Scenes/Capacity.unity";
+const projectId = "collider-capacity";
+const projectUuid = "7f0b6a4e-2a5d-4c1e-9d3b-5f6e7a8b9c0d";
+const boxType = "UnityEngine.BoxCollider";
+const largestFileId = 9_223_372_036_854_770_000n; // close to Unity's signed 64-bit YAML file ID
+const objectFileId = index => String(largestFileId + BigInt(index * 2));
+const componentFileId = index => String(largestFileId + BigInt(index * 2 + 1));
+const gid = fileId => `GlobalObjectId_V1-2-${sceneId}-${fileId}-0`;
+const prefabFields = "  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}\n";
+const metaBytes = Buffer.from(`fileFormatVersion: 2\nguid: ${sceneId}\nDefaultImporter:\n  externalObjects: {}\n`);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+let sequence = 0;
+const epochOf = client => client.ack.authorityEpoch ? { authorityEpoch: client.ack.authorityEpoch } : {};
+const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `capacity-${++sequence}`, ...fields });
+
+function colliderScene(count) {
+  const components = Array.from({ length: count }, (_, index) => ({
+    objectId: gid(objectFileId(index)), componentId: gid(componentFileId(index)), typeName: boxType,
+  }));
+  const properties = components.flatMap(identity => [
+    { ...identity, propertyPath: "m_IsTrigger", valueKind: "boolean", value: false },
+    { ...identity, propertyPath: "m_Center", valueKind: "vector3", value: { x: -12.345678, y: 0.000123, z: 98.76543 } },
+    { ...identity, propertyPath: "m_Size", valueKind: "vector3", value: { x: 1.25, y: 2.5, z: 3.75 } },
+  ]);
+  const bytes = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + components.map((_, index) =>
+    `--- !u!1 &${objectFileId(index)}\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: ${componentFileId(index)}}\n` +
+    `--- !u!65 &${componentFileId(index)}\nBoxCollider:\n${prefabFields}  m_GameObject: {fileID: ${objectFileId(index)}}\n` +
+    "  m_IsTrigger: 0\n  m_Center: {x: -12.345678, y: 0.000123, z: 98.76543}\n  m_Size: {x: 1.25, y: 2.5, z: 3.75}\n").join(""));
+  return { components, properties, bytes };
+}
+
+async function openClient(url) {
+  const socket = new WebSocket(url, { maxPayload: UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES });
+  const queue = [], waiters = [];
+  socket.on("message", data => {
+    const value = JSON.parse(data.toString("utf8"));
+    value.frameBytes = data.length;
+    const index = waiters.findIndex(waiter => waiter.predicate(value));
+    if (index < 0) queue.push(value);
+    else waiters.splice(index, 1)[0].resolve(value);
+  });
+  await new Promise((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  const client = {
+    next(predicate) {
+      const index = queue.findIndex(predicate);
+      if (index >= 0) return Promise.resolve(queue.splice(index, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const waiter = { predicate, resolve };
+        waiters.push(waiter);
+        setTimeout(() => {
+          const at = waiters.indexOf(waiter);
+          if (at >= 0) { waiters.splice(at, 1); reject(new Error("Timed out; queued: " + queue.map(value => value.type).join(", "))); }
+        }, 10_000);
+      });
+    },
+    request(value) {
+      const result = client.next(reply => reply.requestId === value.requestId);
+      socket.send(JSON.stringify(value));
+      return result;
+    },
+    close: () => new Promise(resolve => {
+      if (socket.readyState === WebSocket.CLOSED) resolve();
+      else { socket.once("close", resolve); socket.terminate(); }
+    }),
+  };
+  return client;
+}
+
+async function fixture(t, scene) {
+  const root = await temporaryRoot("teamforge-collider-capacity-");
+  const publication = await publicationFixture(root, {
+    projectId, projectUuid, assetFiles: { [scenePath]: scene.bytes, [scenePath + ".meta"]: metaBytes },
+  });
+  const managedRoot = path.join(root, "managed");
+  const metadataRoot = path.join(managedRoot, projectUuid, "metadata");
+  await mkdir(metadataRoot, { recursive: true });
+  await writeFile(path.join(metadataRoot, "project.json"), JSON.stringify({
+    schemaVersion: 1, productVersion: "0.5.1", projectId, projectUuid, createdAtUnixMs: Date.now(),
+  }));
+  const store = new ChunkStore(path.join(metadataRoot, "chunks"));
+  for (const file of publication.manifest.files) {
+    for (const chunk of file.chunks) await store.put(await publication.store.read(chunk.hash, chunk.size), chunk.hash);
+  }
+  for (const [directory, hash, value] of [
+    ["manifests", publication.manifest.manifestHash, publication.manifest],
+    ["descriptors", publication.descriptor.descriptorHash, publication.descriptor],
+  ]) {
+    await mkdir(path.join(metadataRoot, directory), { recursive: true });
+    await writeFile(path.join(metadataRoot, directory, hash + ".json"), JSON.stringify(value));
+  }
+  // Fixture storage only; the server still verifies the signed manifest and every Scene byte.
+  await writeFile(path.join(metadataRoot, "published.json"), JSON.stringify({
+    schemaVersion: 1, projectUuid, baselineRevision: 1,
+    manifestHash: publication.manifest.manifestHash, descriptorHash: publication.descriptor.descriptorHash,
+    ownerKeyId: publication.descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
+  }));
+  // Default message budgets on purpose: the capacity has to fit what ships.
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, enableComponentPropertySync: true, enableComponentStructureSync: true,
+    componentProjectManagedRoot: managedRoot,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const address = await server.start();
+  const clients = [];
+  t.after(async () => {
+    await Promise.all(clients.map(client => client.close()));
+    await server.stop();
+    await cleanup(root);
+  });
+  return {
+    async connect(userId) {
+      const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
+      clients.push(client);
+      client.userId = userId;
+      client.ack = await client.request(envelope("hello", {
+        projectId, sessionId: "collider-capacity-session", userId, userName: userId, userColor: "#AABBCC",
+        supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+        supportsProjectTransfer: true, supportsComponentPropertySync: true,
+        supportsComponentStructureSync: true, supportsDurableSessionRecovery: true,
+      }));
+      assert.equal(client.ack.type, "hello_ack");
+      assert.equal(client.ack.componentStructureSyncEnabled, true);
+      return client;
+    },
+    async bootstrap(client) {
+      const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = publication.descriptor;
+      const published = await client.request(envelope("project_baseline_publish", { userId: client.userId, ...descriptor }));
+      assert.equal(published.type, "project_baseline_changed");
+      const seeded = await client.request(envelope("hierarchy_seed", {
+        userId: client.userId, sceneId, baseRevision: 0,
+        ...epochOf(client),
+        objects: scene.components.map((row, index) => ({
+          objectId: row.objectId, name: `Collider ${index}`, parentObjectId: "", siblingIndex: index,
+          localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+          localScale: { x: 1, y: 1, z: 1 },
+        })),
+      }));
+      assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded).slice(0, 400));
+    },
+    join(client) {
+      return client.request(envelope("component_scene_join", {
+        sceneId, scenePath, sceneFileSha256: sha(scene.bytes), sceneMetaSha256: sha(metaBytes),
+        baseRevision: 0, components: scene.components, properties: scene.properties,
+        ...epochOf(client),
+      }));
+    },
+  };
+}
+
+test("a saved Scene with the documented 512 Box Colliders and large Unity file IDs is shared (#1143)", async t => {
+  const scene = colliderScene(512);
+  const f = await fixture(t, scene);
+  const a = await f.connect("editor-a");
+  await f.bootstrap(a);
+  const first = await f.join(a);
+  assert.equal(first.type, "component_snapshot", JSON.stringify(first).slice(0, 400));
+  assert.equal(first.properties.length, 1536);
+  assert.equal(first.components.length, 512);
+  // The full snapshot still fits the shipped outbound and Unity receive budgets.
+  assert.ok(first.frameBytes <= LEGACY_SERVER_CONNECTION_DEFAULTS.maxSnapshotBytes, `${first.frameBytes} bytes`);
+  assert.ok(first.frameBytes <= UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES);
+  assert.ok(first.frameBytes > 512 * 1024, "This Scene must exercise a snapshot above the former Unity parse cap.");
+
+  const b = await f.connect("editor-b");
+  const joined = await f.join(b);
+  assert.equal(joined.type, "component_snapshot", JSON.stringify(joined).slice(0, 400));
+  assert.equal(joined.snapshotHash, first.snapshotHash);
+
+  // An edit on the last Collider is accepted and reaches the other Editor.
+  const last = scene.components.at(-1);
+  const locked = await a.request(envelope("lock_request", { userId: a.userId, sceneId, objectId: last.objectId, ...epochOf(a) }));
+  assert.equal(locked.type, "lock_granted", JSON.stringify(locked));
+  const target = first.properties.find(row => row.componentId === last.componentId && row.propertyPath === "m_IsTrigger");
+  const edit = envelope("component_property_set", {
+    operationId: `capacity-edit-${sequence}`, epoch: first.epoch, sceneId, objectId: last.objectId,
+    componentId: last.componentId, typeName: boxType, propertyPath: "m_IsTrigger", valueKind: "boolean",
+    value: true, baseRevision: first.serverRevision, expectedRevision: target.serverRevision,
+    expectedValue: false, compensatesOperationId: "",
+  });
+  const broadcast = b.next(value => value.type === "component_property_applied" && value.operationId === edit.operationId);
+  const applied = await a.request(edit);
+  assert.equal(applied.type, "component_property_applied", JSON.stringify(applied));
+  assert.equal((await broadcast).value, true);
+});
+
+test("one Collider over the documented capacity is still refused before admission (#1143)", async t => {
+  const scene = colliderScene(513);
+  const f = await fixture(t, scene);
+  const a = await f.connect("editor-a");
+  await f.bootstrap(a);
+  const refused = await f.join(a);
+  assert.equal(refused.type, "component_property_rejected", JSON.stringify(refused).slice(0, 400));
+  // The count limit refuses it, not a byte budget that would hide the real cause.
+  assert.equal(refused.error, "component_limit_exceeded");
+});
