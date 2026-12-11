@@ -113,13 +113,14 @@ async function fixture(t, scene) {
     ownerKeyId: publication.descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
   }));
   // Default message budgets on purpose: the capacity has to fit what ships.
-  const server = createTeamForgeServer({
+  const options = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true, enableComponentStructureSync: true,
     componentProjectManagedRoot: managedRoot,
     durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
     logger: { info() {}, warn() {}, error() {} },
-  });
-  const address = await server.start();
+  };
+  let server = createTeamForgeServer(options);
+  let address = await server.start();
   const clients = [];
   t.after(async () => {
     await Promise.all(clients.map(client => client.close()));
@@ -127,7 +128,13 @@ async function fixture(t, scene) {
     await cleanup(root);
   });
   return {
-    async connect(userId) {
+    async restart() {
+      await Promise.all(clients.map(client => client.close()));
+      await server.stop();
+      server = createTeamForgeServer(options);
+      address = await server.start();
+    },
+    async connect(userId, { activeState = false, expected = "hello_ack" } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -136,12 +143,13 @@ async function fixture(t, scene) {
         supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
         supportsProjectTransfer: true, supportsComponentPropertySync: true,
         supportsComponentStructureSync: true, supportsDurableSessionRecovery: true,
+        ...(activeState ? { supportsHierarchyActiveState: true } : {}),
       }));
-      assert.equal(client.ack.type, "hello_ack");
-      assert.equal(client.ack.componentStructureSyncEnabled, true);
+      assert.equal(client.ack.type, expected);
+      if (expected === "hello_ack") assert.equal(client.ack.componentStructureSyncEnabled, true);
       return client;
     },
-    async bootstrap(client) {
+    async bootstrap(client, { inactive = false } = {}) {
       const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = publication.descriptor;
       const published = await client.request(envelope("project_baseline_publish", { userId: client.userId, ...descriptor }));
       assert.equal(published.type, "project_baseline_changed");
@@ -152,6 +160,7 @@ async function fixture(t, scene) {
           objectId: row.objectId, name: `Collider ${index}`, parentObjectId: "", siblingIndex: index,
           localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
           localScale: { x: 1, y: 1, z: 1 },
+          ...(inactive ? { activeState: "inactive" } : {}),
         })),
       }));
       assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded).slice(0, 400));
@@ -200,6 +209,23 @@ test("a saved Scene with the documented 512 Box Colliders and large Unity file I
   const applied = await a.request(edit);
   assert.equal(applied.type, "component_property_applied", JSON.stringify(applied));
   assert.equal((await broadcast).value, true);
+});
+
+test("late legacy Hierarchy admission is refused after an inactive Scene is restored from SQLite", async t => {
+  const scene = colliderScene(1);
+  const f = await fixture(t, scene);
+  const editor = await f.connect("current-editor", { activeState: true });
+  await f.bootstrap(editor, { inactive: true });
+  await f.restart();
+  const legacy = await f.connect("legacy-editor", { expected: "error" });
+  assert.equal(legacy.ack.code, "hierarchy_active_state_upgrade_required");
+  const current = await f.connect("rejoined-current-editor", { activeState: true });
+  assert.equal(current.ack.hierarchyActiveStateEnabled, true);
+  assert.equal(current.ack.durableSessionId, editor.ack.durableSessionId);
+  assert.notEqual(current.ack.authorityEpoch, editor.ack.authorityEpoch);
+  const snapshot = await current.next(frame => frame.type === "hierarchy_snapshot");
+  assert.deepEqual(snapshot.objects.map(row => [row.objectId, row.activeState]),
+    [[scene.components[0].objectId, "inactive"]]);
 });
 
 test("one Collider over the documented capacity is still refused before admission (#1143)", async t => {
