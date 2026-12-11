@@ -4,7 +4,7 @@ import {
   validateTextOrEmpty,
   validateVector3,
 } from "./protocol.mjs";
-import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
+import { hierarchyBudgetRefusal, hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -542,10 +542,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
 
   const result = {hierarchySceneIds, hierarchyObjects, hierarchyTombstones};
   const storedBytes = hierarchySnapshotByteLength({...result, revision});
-  if (storedBytes > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))
+  if (storedBytes > hierarchySnapshotBudget(config))
     throw new Error("Stored Hierarchy cannot fit the configured recovery response budget: " +
       `it needs a ${storedBytes}-byte snapshot message, above the ` +
-      `${effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes")}-byte effective limit.`);
+      `${hierarchySnapshotBudget(config)}-byte effective limit.`);
   return result;
 }
 
@@ -683,11 +683,11 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchyObjects: nextObjects,
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), hierarchySnapshotBudget(config, session))) {
     return {
       error: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("The Hierarchy seed",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
+      reason: hierarchyBudgetRefusal("The Hierarchy seed",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, session),
     };
   }
   return { nextObjects, idempotent: false, reconciledCount };
@@ -959,11 +959,11 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), hierarchySnapshotBudget(config, session))) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("This edit",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
+      reason: hierarchyBudgetRefusal("This edit",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, session),
       authoritativeObject: existing,
     };
   }

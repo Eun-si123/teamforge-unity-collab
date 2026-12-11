@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   LEGACY_SERVER_CONNECTION_DEFAULTS,
   MAX_INBOUND_MESSAGE_BYTES,
+  MAX_HIERARCHY_ASSEMBLED_BYTES,
   UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
   legacyServerProfile,
 } from "./policy-profile.mjs";
@@ -149,6 +150,13 @@ export function profileFromEnv(env = process.env) {
       env.TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES,
       DEFAULTS.maxHierarchySnapshotBytes,
       16_384,
+    ),
+    maxHierarchyAssembledBytes: parseInteger(
+      "TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES",
+      env.TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES,
+      DEFAULTS.maxHierarchyAssembledBytes,
+      16_384,
+      MAX_HIERARCHY_ASSEMBLED_BYTES,
     ),
     maxHierarchyDepth: parseInteger(
       "TEAMFORGE_MAX_HIERARCHY_DEPTH",

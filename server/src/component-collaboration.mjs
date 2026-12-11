@@ -22,7 +22,7 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
 import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
-import { effectiveSnapshotBudget } from "./policy-profile.mjs";
+import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_LEDGERS = 128;
@@ -565,7 +565,9 @@ export class ComponentCollaboration {
     const hierarchyView = hierarchySnapshotMessage({...session,hierarchyObjects:prepared.nextObjects,
       hierarchyTombstones:prepared.nextTombstones,revision:prepared.serverRevision},"\uffff".repeat(128),Number.MAX_SAFE_INTEGER);
     const hierarchyResult = {...applied,componentTopologyChanged:true,requestId:"\uffff".repeat(128),serverTimestampUnixMs:Number.MAX_SAFE_INTEGER};
-    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > Math.min(this.maximumBytes,effectiveSnapshotBudget(this.authority.config,"maxHierarchySnapshotBytes")) ||
+    // The recovery view is a Hierarchy snapshot, so it has the Session's
+    // Hierarchy budget (sent in parts when every Editor can take them).
+    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > hierarchySnapshotBudget(this.authority.config,session) ||
         Buffer.byteLength(JSON.stringify(hierarchyResult)) > this.maximumBytes)
       return denied("primitive_hierarchy_snapshot_size_limit","The complete primitive Hierarchy result/recovery view exceeds its message budget.");
     const topology = Object.freeze({...snapshot,type:"component_topology_changed",requestId:""});
