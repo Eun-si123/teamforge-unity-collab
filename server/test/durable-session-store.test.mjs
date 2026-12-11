@@ -283,6 +283,27 @@ test("a confirmed edit does not parse its stored checkpoint, yet every reader ge
   assert.deepEqual({ ...store.load(scope) }, { scope, epoch, revision: 2, checksum: second.checksum, checkpoint: checkpoint(2) });
 });
 
+test("lazy checkpoints remain readable in frozen receipts and writable in sealed receipts", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  const parse = t.mock.method(JSON, "parse");
+  const parses = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const saved = Object.freeze(store.commit(intent(1)));
+  const warm = Object.freeze(store.load(scope));
+  const sealed = Object.seal(store.load(scope));
+  assert.equal(parses(), 0, "freezing or sealing must not eagerly decode the checkpoint");
+  assert.deepEqual(saved.checkpoint, checkpoint(1));
+  assert.equal(saved.checkpoint, saved.checkpoint);
+  assert.equal(parses(), 1, "a frozen receipt still caches its first read");
+  assert.deepEqual(warm.checkpoint, checkpoint(1));
+  assert.notEqual(saved.checkpoint, warm.checkpoint);
+  assert.throws(() => { warm.checkpoint = null; }, TypeError);
+  sealed.checkpoint = null;
+  assert.equal(sealed.checkpoint, null);
+  assert.equal(parses(), 2, "a write before reading does not decode unused JSON");
+  assert.deepEqual(store.load(scope).checkpoint, checkpoint(1));
+});
+
 test("a large Scene checkpoint keeps its warm receipt and still detects stored tampering (#1143)", async t => {
   const f = await fixture(t);
   let connection;
