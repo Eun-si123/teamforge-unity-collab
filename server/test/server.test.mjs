@@ -1042,6 +1042,37 @@ test("GameObject active state is shared only between Editors that negotiated it 
     const relayed = await nextOfType(b.inbox, "hierarchy_applied");
     assert.equal(relayed.changedObjects.find((item) => item.objectId === rootId).activeState, "inactive");
 
+    const incompatible = await openWebSocket(url);
+    editors.push(incompatible);
+    const incompatibleInbox = createJsonInbox(incompatible);
+    try {
+      incompatible.send(JSON.stringify(hierarchyHello({
+        requestId: "editor-c-late", sessionId, userId: "editor-c",
+      })));
+      const refusal = await incompatibleInbox.next();
+      assert.equal(refusal.type, "error", "an incompatible Editor must not receive a successful hello");
+      assert.equal(refusal.code, "hierarchy_active_state_upgrade_required");
+      assert.equal(refusal.requestId, "editor-c-late");
+    } finally {
+      incompatibleInbox.dispose();
+    }
+
+    // The existing compatible peers remain connected. A Transform-only Editor
+    // never consumes the Hierarchy active-state snapshot.
+    const observer = await join("transform-only", { supportsHierarchySync: false });
+    assert.equal(observer.ack.transformSyncEnabled, true);
+    assert.equal(observer.ack.hierarchySyncEnabled, false);
+    a.socket.send(JSON.stringify(hierarchyOperation("set_active_state", {
+      requestId: "reactivate-root",
+      operationId: "reactivate-root",
+      objectId: rootId,
+      baseRevision: 1,
+      activeState: "active",
+    })));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_applied")).serverRevision, 2);
+    assert.equal((await nextOfType(b.inbox, "hierarchy_applied"))
+      .changedObjects.find((item) => item.objectId === rootId).activeState, "active");
+
     const legacy = await join("editor-c", {});
     assert.equal(Object.hasOwn(legacy.ack, "hierarchyActiveStateEnabled"), false);
     legacy.socket.send(JSON.stringify(hierarchyOperation("set_active_state", {
@@ -1049,8 +1080,8 @@ test("GameObject active state is shared only between Editors that negotiated it 
       operationId: "legacy-toggle",
       userId: "editor-c",
       objectId: rootId,
-      baseRevision: 1,
-      activeState: "active",
+      baseRevision: 2,
+      activeState: "inactive",
     })));
     const notNegotiated = await nextOfType(legacy.inbox, "error");
     assert.equal(notNegotiated.code, "hierarchy_active_state_not_negotiated");
@@ -1059,23 +1090,23 @@ test("GameObject active state is shared only between Editors that negotiated it 
       requestId: "toggle-with-legacy-peer",
       operationId: "toggle-with-legacy-peer",
       objectId: rootId,
-      baseRevision: 1,
-      activeState: "active",
+      baseRevision: 2,
+      activeState: "inactive",
     })));
     const refused = await nextOfType(a.inbox, "hierarchy_conflict");
     assert.equal(refused.reason, "hierarchy_active_state_peer_unsupported");
-    assert.equal(refused.authoritativeObject.activeState, "inactive");
+    assert.equal(refused.authoritativeObject.activeState, "active");
 
     legacy.socket.send(JSON.stringify(hierarchyOperation("rename_object", {
       requestId: "legacy-rename",
       operationId: "legacy-rename",
       userId: "editor-c",
       objectId: rootId,
-      baseRevision: 1,
+      baseRevision: 2,
       name: "Renamed by legacy",
     })));
     const renamed = await nextOfType(legacy.inbox, "hierarchy_applied");
-    assert.equal(renamed.changedObjects.find((item) => item.objectId === rootId).activeState, "inactive",
+    assert.equal(renamed.changedObjects.find((item) => item.objectId === rootId).activeState, "active",
       "an Editor without the capability keeps the shared active state on its other edits");
   } finally {
     for (const socket of editors) await closeWebSocket(socket);
