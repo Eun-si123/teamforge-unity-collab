@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  hierarchySnapshotAdmissionByteLength,
+  hierarchySnapshotMessage,
+  setHierarchyRecordTransform,
+  snapshotAdmissionByteLength,
+} from "../src/hierarchy-model.mjs";
+import { transformSnapshotAdmissionByteLength } from "../src/session-authority.mjs";
+
+const sceneId = "scene-가나다";
+const key = (objectId) => JSON.stringify([sceneId, objectId]);
+
+function record(objectId, name) {
+  return {
+    sceneId, objectId, name, parentObjectId: "", siblingIndex: 0,
+    localPosition: { x: 1, y: 2, z: 3 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, createdRevision: 1, hierarchyRevision: 1,
+  };
+}
+
+function hierarchySession() {
+  const objects = [record("a", "한글 이름 🎈"), record("b", "Café"), record("c", "plain")];
+  return {
+    revision: 4,
+    hierarchySceneIds: new Set([sceneId]),
+    hierarchyObjects: new Map(objects.map((row) => [key(row.objectId), row])),
+    hierarchyTombstones: new Map(),
+  };
+}
+
+const measuredFresh = (session) => snapshotAdmissionByteLength(hierarchySnapshotMessage(session));
+
+const awkwardTransforms = [
+  { localPosition: { x: -0.000001234, y: 1e21, z: -0 }, localRotation: { x: 0.5, y: -0.5, z: 0.5, w: -0.5 }, localScale: { x: 10, y: 0.1, z: 1 } },
+  { localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } },
+  { localPosition: { x: 123456.789, y: -98765.4321, z: 5e-324 }, localRotation: { x: 0.7071067811865476, y: 0, z: 0, w: 0.7071067811865476 }, localScale: { x: 2.5, y: 2.5, z: 2.5 } },
+];
+
+test("the remembered Hierarchy length follows each moved object exactly (#1143)", () => {
+  const session = hierarchySession();
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+  for (const [index, transform] of awkwardTransforms.entries()) {
+    const target = session.hierarchyObjects.get(key(["a", "b", "c"][index]));
+    setHierarchyRecordTransform(session, target, transform);
+    assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session), `after move ${index}`);
+  }
+});
+
+test("a replaced Hierarchy, a new Scene or a restored Scene list is measured again (#1143)", () => {
+  const session = hierarchySession();
+  hierarchySnapshotAdmissionByteLength(session);
+
+  // An edit replaces the map with clones that hold a longer name.
+  session.hierarchyObjects = new Map(Array.from(session.hierarchyObjects, ([entryKey, row]) =>
+    [entryKey, { ...row, name: `${row.name} renamed 이름` }]));
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+
+  session.hierarchyTombstones = new Map([[key("gone"), {
+    sceneId, objectId: "gone", deletedRevision: 5, deletedByUserId: "editor-a", serverTimestampUnixMs: 1,
+  }]]);
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+
+  session.hierarchySceneIds.add("scene-second");
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+
+  // Recovery can install a different Scene list of the same size.
+  session.hierarchySceneIds = new Set([sceneId, "scene-a-much-longer-replacement"]);
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+});
+
+test("moving a record outside the current Hierarchy drops the remembered length (#1143)", () => {
+  const session = hierarchySession();
+  hierarchySnapshotAdmissionByteLength(session);
+  const detached = { ...session.hierarchyObjects.get(key("a")) };
+  setHierarchyRecordTransform(session, detached, awkwardTransforms[0]);
+  // The setter could not tell how the snapshot changed, so it forgot the
+  // length. Prove that by editing the live record behind its back.
+  session.hierarchyObjects.get(key("a")).name = "edited without the setter in a test";
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), measuredFresh(session));
+});
+
+function transformRow(objectId, userId, x) {
+  return {
+    type: "transform_applied", protocolVersion: 1, requestId: "", operationId: "0".repeat(32),
+    userId, sceneId, objectId, baseRevision: 1, serverRevision: 2,
+    localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, serverTimestampUnixMs: 1,
+  };
+}
+
+function transformSession(rows, locks = []) {
+  return {
+    revision: 9,
+    transforms: new Map(rows.map((row) => [key(row.objectId), row])),
+    locks: new Map(locks.map((lock) => [key(lock.objectId), lock])),
+  };
+}
+
+const transformFresh = (session) => snapshotAdmissionByteLength({
+  type: "transform_snapshot", protocolVersion: 1, requestId: "", serverRevision: session.revision,
+  transforms: Array.from(session.transforms.values()), locks: Array.from(session.locks.values()),
+  serverTimestampUnixMs: 0,
+});
+
+test("the Transform snapshot length adds each row once and matches the whole message (#1143)", () => {
+  const lock = { sceneId, objectId: "a", ownerUserId: "편집자", ownerConnectionId: "c", expiresAtUnixMs: 9 };
+  for (const rows of [[], [transformRow("a", "editor-a", 1)],
+    [transformRow("a", "편집자 🎨", -0.5), transformRow("b", "editor-b", 1e-7), transformRow("c", "editor-c", 42)]]) {
+    for (const locks of [[], [lock]]) {
+      const session = transformSession(rows, locks);
+      assert.equal(transformSnapshotAdmissionByteLength(session), transformFresh(session));
+      // Measured again from the remembered row lengths.
+      assert.equal(transformSnapshotAdmissionByteLength(session), transformFresh(session));
+    }
+  }
+});
+
+test("a measured Transform row cannot be edited in place (#1143)", () => {
+  const row = transformRow("a", "editor-a", 1);
+  transformSnapshotAdmissionByteLength(transformSession([row]));
+  assert.throws(() => { row.localPosition = { x: 99, y: 0, z: 0 }; }, TypeError);
+  assert.throws(() => { row.localPosition.x = 99; }, TypeError);
+  assert.equal(row.localPosition.x, 1);
+});
