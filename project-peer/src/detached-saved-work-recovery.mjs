@@ -137,8 +137,42 @@ function rejectProjectIdentity(files) {
   }
 }
 
+// The same signed historical identity check is used by discovery and recovery.
+export async function validateRetainedRecoveryRevision({ managed, current, previousRevision,
+  previousManifestHash, previousDescriptorHash }) {
+  if (!Number.isSafeInteger(previousRevision) || previousRevision < 1 || previousRevision >= current.baselineRevision ||
+      !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? ""))
+    fail("invalid_recovery_selection", "The retained revision must be older than the current signed revision.");
+  const projectUuid = current.projectUuid;
+  const storeRoot = managed.metadataRoot;
+  const oldPath = path.join(managed.activeRoot, `${previousRevision}-${previousManifestHash.slice(0, 12)}`);
+  await assertNoRedirectedDirectorySegments(oldPath);
+  await assertNoRedirectedDirectorySegments(path.join(oldPath, "ProjectSettings"));
+  const [priorManifest, priorDescriptor] = await Promise.all([
+    readPublicationMetadata(path.join(storeRoot, "manifests", previousManifestHash + ".json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES),
+    readPublicationMetadata(path.join(storeRoot, "descriptors", previousDescriptorHash + ".json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES),
+  ]);
+  const previous = { manifest: priorManifest.value, descriptor: priorDescriptor.value };
+  validateManifest(previous.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: previousManifestHash });
+  validateDescriptor(previous.descriptor, { expectedProjectId: current.descriptor.projectId, expectedProjectUuid: projectUuid,
+    expectedManifestHash: previousManifestHash, trustedOwnerKeyId: current.descriptor.ownerKeyId });
+  if (previous.descriptor.descriptorHash !== previousDescriptorHash ||
+      previous.descriptor.baselineRevision !== previousRevision || previous.manifest.baselineRevision !== previousRevision) {
+    fail("invalid_recovery_selection", "The retained signed revision does not share the current Project owner and identity.");
+  }
+  const { descriptor: oldIdentity, digest } = await readUnityProjectDescriptor(oldPath, {
+    expectedProjectUuid: projectUuid, expectedUnityVersion: previous.descriptor.unityVersion, required: true,
+  });
+  if (oldIdentity.baselineRevision !== previousRevision ||
+      oldIdentity.manifestHash !== previousManifestHash || oldIdentity.descriptorHash !== previousDescriptorHash) {
+    fail("invalid_recovery_selection", "The retained Project folder does not match the selected signed revision.");
+  }
+
+  return { oldPath, previous, digest };
+}
+
 export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previousRevision,
-  previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust }) {
+  previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust, expectedCurrentDescriptorHash }) {
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase() ||
       !Number.isSafeInteger(previousRevision) || previousRevision < 1 ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? "")) {
@@ -163,29 +197,12 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       expectedTrust.ownerKeyId !== current.descriptor.ownerKeyId ||
       expectedTrust.publisherKeyId !== current.descriptor.publisherKeyId))
     fail("recovery_trust_unavailable", "The signed current revision differs from the stored Guest trust.");
+  if (expectedCurrentDescriptorHash !== undefined && current.descriptorHash !== expectedCurrentDescriptorHash)
+    fail("recovery_current_changed", "The current signed revision changed since selection. Refresh the revision list.");
   rejectProjectIdentity(current.manifest.files);
-  const oldPath = path.join(managed.activeRoot, `${previousRevision}-${previousManifestHash.slice(0, 12)}`);
-  await assertNoRedirectedDirectorySegments(oldPath);
-  await assertNoRedirectedDirectorySegments(path.join(oldPath, "ProjectSettings"));
-  const [priorManifest, priorDescriptor] = await Promise.all([
-    readPublicationMetadata(path.join(storeRoot, "manifests", previousManifestHash + ".json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES),
-    readPublicationMetadata(path.join(storeRoot, "descriptors", previousDescriptorHash + ".json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES),
-  ]);
-  const previous = { manifest: priorManifest.value, descriptor: priorDescriptor.value };
-  validateManifest(previous.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: previousManifestHash });
-  validateDescriptor(previous.descriptor, { expectedProjectId: current.descriptor.projectId, expectedProjectUuid: projectUuid,
-    expectedManifestHash: previousManifestHash, trustedOwnerKeyId: current.descriptor.ownerKeyId });
-  if (previous.descriptor.descriptorHash !== previousDescriptorHash ||
-      previous.descriptor.baselineRevision !== previousRevision || previous.manifest.baselineRevision !== previousRevision) {
-    fail("invalid_recovery_selection", "The retained signed revision does not share the current Project owner and identity.");
-  }
-  const { descriptor: oldIdentity, digest } = await readUnityProjectDescriptor(oldPath, {
-    expectedProjectUuid: projectUuid, expectedUnityVersion: previous.descriptor.unityVersion, required: true,
+  const { oldPath, previous, digest } = await validateRetainedRecoveryRevision({
+    managed, current, previousRevision, previousManifestHash, previousDescriptorHash,
   });
-  if (oldIdentity.baselineRevision !== previousRevision ||
-      oldIdentity.manifestHash !== previousManifestHash || oldIdentity.descriptorHash !== previousDescriptorHash) {
-    fail("invalid_recovery_selection", "The retained Project folder does not match the selected signed revision.");
-  }
 
   // Only a new child of an existing ordinary directory, outside the managed
   // tree. No user-selected existing folder is ever overwritten.

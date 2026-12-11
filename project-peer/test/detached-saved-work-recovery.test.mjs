@@ -122,7 +122,7 @@ async function fixture(t, extra = false, guidCases = false) {
   await edit(active.activePath, "Host.txt", "unsent current local edit");
   const args = { managedRoot, projectUuid, previousRevision: 1, previousManifestHash: first.manifest.manifestHash,
     previousDescriptorHash: first.descriptor.descriptorHash, outputParent };
-  return { ...args, args, root, stateRoot, guestStateRoot: state.guestRoot, first, second, old, active, managed, pointer: await readFile(managed.currentPath) };
+  return { ...args, args, root, source, engine, stateRoot, guestStateRoot: state.guestRoot, first, second, old, active, managed, pointer: await readFile(managed.currentPath) };
 }
 
 test("actual recovery CLI creates a detached candidate, preserves conflict bytes and both Active folders", async t => {
@@ -328,4 +328,66 @@ test("Launcher recovery can be cancelled, and an overlapping receive cannot take
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
   // The same verified bridge remains usable after cancellation.
   assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
+});
+
+test("revision discovery lists signed retained revisions by name, skips damaged siblings, and recovers the exact selection", { timeout: 10000 }, async t => {
+  const d = await fixture(t);
+  const bad = path.join(d.managed.activeRoot, "1-000000000000");
+  await mkdir(bad);
+  const bridge = openRecoveryBridge(t);
+  const frame = await bridge.send({ id: "list", type: "list_saved_work", managedRoot: d.managedRoot, stateRoot: d.stateRoot });
+  assert.equal(frame.event, "complete", JSON.stringify(frame));
+  assert.deepEqual(frame.result, { state: "recovery_revision_list", unavailable: 1, omitted: 0, revisions: [{
+    projectId: "recovery-fixture", projectUuid: d.projectUuid, previousPath: d.old.activePath,
+    previousRevision: 1, previousDescriptorHash: d.first.descriptor.descriptorHash,
+    currentRevision: 2, currentDescriptorHash: d.second.descriptor.descriptorHash,
+  }] });
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  const row = frame.result.revisions[0];
+  const selection = { ...recoveryFrame(d), type: "recover_listed_work",
+    expectedPreviousDescriptorHash: row.previousDescriptorHash, expectedCurrentDescriptorHash: row.currentDescriptorHash };
+  const result = await bridge.send(selection);
+  assert.equal(result.event, "complete", JSON.stringify(result));
+  assert.equal(result.result.currentRevision, 2);
+  assert.equal(await readFile(path.join(result.result.output, "candidate/Assets/Local.mat"), "utf8"), "local material");
+});
+
+test("listed recovery rejects an actual newer activation until the revision list is refreshed", { timeout: 10000 }, async t => {
+  const d = await fixture(t);
+  const bridge = openRecoveryBridge(t);
+  const listRequest = { id: "list", type: "list_saved_work", managedRoot: d.managedRoot, stateRoot: d.stateRoot };
+  const row = (await bridge.send(listRequest)).result.revisions[0];
+  await writeFile(path.join(d.source, "Assets/Host.txt"), "revision 3");
+  const third = await d.engine.preparePublication({ projectRoot: d.source, projectId: "recovery-fixture",
+    projectUuid: d.projectUuid, baselineRevision: 3 });
+  await d.managed.activate({ ...third, trustApproval: async () => true, requireLaunchableProject: true });
+  const pointer = await readFile(d.managed.currentPath);
+  const stale = await bridge.send({ ...recoveryFrame(d), type: "recover_listed_work",
+    expectedPreviousDescriptorHash: row.previousDescriptorHash, expectedCurrentDescriptorHash: row.currentDescriptorHash });
+  assert.equal(stale.error.code, "recovery_current_changed");
+  assert.deepEqual(await readdir(d.outputParent), []);
+  const fresh = (await bridge.send({ ...listRequest, id: "fresh" })).result;
+  assert.deepEqual(fresh.revisions.map(r => [r.previousRevision, r.currentRevision]), [[2, 3], [1, 3]]);
+  const next = fresh.revisions[1];
+  const result = await bridge.send({ ...recoveryFrame(d, "fresh-recover"), type: "recover_listed_work",
+    expectedPreviousDescriptorHash: next.previousDescriptorHash, expectedCurrentDescriptorHash: next.currentDescriptorHash });
+  assert.equal(result.event, "complete", JSON.stringify(result));
+  assert.equal(result.result.currentRevision, 3);
+  assert.deepEqual(await readFile(d.managed.currentPath), pointer);
+});
+
+test("revision discovery respects stored trust and cancellation without changing files", { timeout: 10000 }, async t => {
+  const d = await fixture(t);
+  const bridge = openRecoveryBridge(t);
+  const request = { id: "list", type: "list_saved_work", managedRoot: d.managedRoot, stateRoot: d.stateRoot };
+  const pending = bridge.send(request);
+  const cancel = await bridge.send({ id: "cancel-list", type: "cancel_saved_work_recovery" });
+  assert.equal(cancel.result.accepted, true);
+  assert.equal((await pending).error.code, "download_cancelled");
+  await writeGuestTrustPin(d.guestStateRoot, { projectUuid: d.projectUuid,
+    ownerKeyId: d.second.descriptor.ownerKeyId, publisherKeyId: "0".repeat(64) });
+  const result = await bridge.send({ ...request, id: "untrusted" });
+  assert.deepEqual(result.result, { state: "recovery_revision_list", revisions: [], unavailable: 1, omitted: 0 });
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  assert.deepEqual(await readdir(d.outputParent), []);
 });

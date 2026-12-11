@@ -4,7 +4,7 @@ import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
 
-import { recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
+import { listGuestSavedWork, recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
 
 const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
@@ -26,6 +26,8 @@ function exactKeys(frame, expected) {
 }
 
 const RECOVERY_FRAME_KEYS = Object.freeze({
+  list_saved_work: ["id", "type", "managedRoot", "stateRoot"],
+  recover_listed_work: ["id", "type", "managedRoot", "stateRoot", "previousProjectPath", "outputParent", "expectedCurrentDescriptorHash", "expectedPreviousDescriptorHash"],
   recover_saved_work: ["id", "type", "managedRoot", "stateRoot", "previousProjectPath", "outputParent"],
   cancel_saved_work_recovery: ["id", "type"],
 });
@@ -149,14 +151,15 @@ export async function runGuestBridge({
     error: guestErrorInfo(error, { secrets, diagnostics: orchestrator.diagnostics?.() ?? {} }),
   });
   const command = (frame) => {
-    if (frame.type === "recover_saved_work") {
+    if (["list_saved_work", "recover_saved_work", "recover_listed_work"].includes(frame.type)) {
       if (activeStartId || recoveryController) {
         write({ id: frame.id, event: "error", error: recoveryActionError({ code: "guest_operation_busy" }) });
         return;
       }
       const controller = new AbortController();
       recoveryController = controller;
-      track(recoverGuestSavedWork(frame, forbiddenRoots, controller.signal).then(result => {
+      const action = frame.type === "list_saved_work" ? listGuestSavedWork : recoverGuestSavedWork;
+      track(action(frame, forbiddenRoots, controller.signal).then(result => {
         write({ id: frame.id, event: "complete", result });
       }).catch(error => {
         write({ id: frame.id, event: "error", error: recoveryActionError(error) });

@@ -27,15 +27,27 @@ public partial class MainWindow
         {
             var managedRoot = RequireManagedRoot();
             var context = _unityProjectContext;
-            var knownPath = _readyProject?.ActivePath ?? _existingVerifiedProject?.ActivePath;
-            var initialDirectory = knownPath is not null ? Path.GetDirectoryName(knownPath) : managedRoot;
-            var source = new OpenFolderDialog
+            var revisions = await ListSavedWorkAsync(managedRoot);
+            if (!CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext) || revisions is null) return;
+            var selection = new SavedWorkRevisionDialog(revisions) { Owner = this };
+            if (selection.ShowDialog() != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
+            var chosen = selection.SelectedRevision;
+            string previousPath;
+            if (chosen is not null) previousPath = chosen.PreviousPath;
+            else if (selection.BrowseRequested)
             {
-                Title = "Choose the older TeamForge project containing your saved work",
-                InitialDirectory = initialDirectory is not null && Directory.Exists(initialDirectory) ? initialDirectory : managedRoot,
-                AddToRecent = false, Multiselect = false,
-            };
-            if (source.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
+                var knownPath = _readyProject?.ActivePath ?? _existingVerifiedProject?.ActivePath;
+                var initialDirectory = knownPath is not null ? Path.GetDirectoryName(knownPath) : managedRoot;
+                var source = new OpenFolderDialog
+                {
+                    Title = "Choose the older TeamForge project containing your saved work",
+                    InitialDirectory = initialDirectory is not null && Directory.Exists(initialDirectory) ? initialDirectory : managedRoot,
+                    AddToRecent = false, Multiselect = false,
+                };
+                if (source.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
+                previousPath = source.FolderName;
+            }
+            else return;
             var output = new OpenFolderDialog
             {
                 Title = "Choose a separate folder for the recovery draft",
@@ -43,11 +55,12 @@ public partial class MainWindow
                 InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             };
             if (output.ShowDialog(this) != true || !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
+            var selectedSummary = chosen is null ? "" : chosen.DisplayName + "\n\n";
             if (MessageBox.Show(this,
-                "Save any remaining changes in the older Unity project first. TeamForge will create a separate draft using the current approved revision and saved older changes. Conflicts are preserved separately. Newer local edits and unsaved changes are not included. Neither original is overwritten, and the draft will not open or join Unity automatically.",
+                selectedSummary + "Save any remaining changes in the older Unity project first. TeamForge will create a separate draft using the current approved revision and saved older changes. Conflicts are preserved separately. Newer local edits and unsaved changes are not included. Neither original is overwritten, and the draft will not open or join Unity automatically.",
                 "Recover saved work", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK ||
                 !CanMutateRecovery || !ReferenceEquals(context, _unityProjectContext)) return;
-            await CreateSavedWorkRecoveryAsync(managedRoot, source.FolderName, output.FolderName);
+            await CreateSavedWorkRecoveryAsync(managedRoot, previousPath, output.FolderName, chosen);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or Win32Exception)
         {
@@ -55,7 +68,46 @@ public partial class MainWindow
         }
     }
 
-    private async Task CreateSavedWorkRecoveryAsync(string managedRoot, string previousPath, string outputParent)
+    private async Task<SavedWorkRevisionList?> ListSavedWorkAsync(string managedRoot)
+    {
+        var bridge = _bridge;
+        if (bridge is null || _previewOperation is not null) return null;
+        var operation = BeginUnityOperation();
+        if (operation is null) return null;
+        var previousProgress = ReceiveProgress.IsIndeterminate;
+        _savedWorkRecoveryRunning = true;
+        _savedWorkCancelPending = false;
+        UpdateSavedWorkRecoveryActions();
+        ReceiveProgress.IsIndeterminate = true;
+        StatusText.Text = "Finding retained project revisions…";
+        try
+        {
+            var message = await bridge.SendRequestAsync("list_saved_work", new Dictionary<string, object?>
+            {
+                ["managedRoot"] = managedRoot, ["stateRoot"] = _userPaths.StateDirectory,
+            }, operation.Token);
+            if (!IsCurrentUnityOperation(operation)) return null;
+            var result = SavedWorkRevisionList.FromBridgeResult(message, managedRoot);
+            StatusText.Text = $"Found {result.Revisions.Count:N0} retained revisions.";
+            return result;
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { return null; }
+        catch (BridgeException exception)
+        {
+            if (IsCurrentUnityOperation(operation))
+                StatusText.Text = DiagnosticHistory.Redact(exception.UserMessage, _pendingAccessCode, AccessCodeBox.Password);
+            return null;
+        }
+        finally
+        {
+            _savedWorkRecoveryRunning = false;
+            _savedWorkCancelPending = false;
+            ReceiveProgress.IsIndeterminate = previousProgress;
+            FinishUnityOperation(operation);
+        }
+    }
+
+    private async Task CreateSavedWorkRecoveryAsync(string managedRoot, string previousPath, string outputParent, SavedWorkRevisionChoice? choice)
     {
         var bridge = _bridge;
         if (bridge is null || _previewOperation is not null) return;
@@ -69,11 +121,17 @@ public partial class MainWindow
         StatusText.Text = "Comparing saved work and creating a separate recovery draft…";
         try
         {
-            var message = await bridge.SendRequestAsync("recover_saved_work", new Dictionary<string, object?>
+            var values = new Dictionary<string, object?>
             {
                 ["managedRoot"] = managedRoot, ["stateRoot"] = _userPaths.StateDirectory,
                 ["previousProjectPath"] = previousPath, ["outputParent"] = outputParent,
-            }, operation.Token);
+            };
+            if (choice is not null)
+            {
+                values["expectedPreviousDescriptorHash"] = choice.PreviousDescriptorHash;
+                values["expectedCurrentDescriptorHash"] = choice.CurrentDescriptorHash;
+            }
+            var message = await bridge.SendRequestAsync(choice is null ? "recover_saved_work" : "recover_listed_work", values, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             _savedWorkRecoveryRunning = false;
             UpdateSavedWorkRecoveryActions();

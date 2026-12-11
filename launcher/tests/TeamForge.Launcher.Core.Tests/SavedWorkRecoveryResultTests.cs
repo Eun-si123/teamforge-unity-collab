@@ -53,7 +53,50 @@ internal static class SavedWorkRecoveryResultTests
         return Task.CompletedTask;
     }
 
-    private static void Reject(Func<SavedWorkRecoveryResult> decode)
+    public static Task RevisionListAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "teamforge-revision-list");
+        var uuid = "00000000-0000-4000-8000-000000000001";
+        var path = Path.Combine(root, uuid, "active", "1-aaaaaaaaaaaa");
+        var row = new Dictionary<string, object?>
+        {
+            ["projectId"] = "Example project", ["projectUuid"] = uuid, ["previousPath"] = path,
+            ["previousRevision"] = 1, ["currentRevision"] = 2,
+            ["previousDescriptorHash"] = new string('a', 64), ["currentDescriptorHash"] = new string('b', 64),
+        };
+        var payload = new Dictionary<string, object?>
+        {
+            ["state"] = "recovery_revision_list", ["revisions"] = new[] { row }, ["unavailable"] = 1, ["omitted"] = 0,
+        };
+        SavedWorkRevisionList Decode() => SavedWorkRevisionList.FromBridgeResult(JsonSerializer.SerializeToElement(payload), root);
+        var list = Decode();
+        if (list.Revisions.Count != 1 || list.Revisions[0].PreviousPath != path ||
+            list.Revisions[0].CurrentRevision != 2 || list.Unavailable != 1 ||
+            list.Revisions[0].CurrentDescriptorHash != new string('b',64))
+            throw new Exception("Revision list did not preserve the selected identity.");
+        foreach (var (key, invalid) in new (string Key, object? Value)[]
+        {
+            ("projectUuid", "../escape"),
+            ("previousPath", Path.Combine(root, "other", "active", "1-aaaaaaaaaaaa")),
+            ("previousPath", Path.Combine(root, uuid, "active", "1-aaaaaaaaaaaa", "1-bbbbbbbbbbbb")),
+            ("previousPath", Path.Combine(root, uuid, "active", "2-aaaaaaaaaaaa")),
+            ("previousRevision", 2), ("currentRevision", "2"),
+            ("previousDescriptorHash", "bad"), ("currentDescriptorHash", new string('B', 64)),
+            ("projectId", "unsafe\nname"),
+        })
+        {
+            var before = row[key]; row[key] = invalid;
+            Reject(Decode);
+            row[key] = before;
+        }
+        payload["revisions"] = new[] { row, row };
+        Reject(Decode);
+        payload["revisions"] = Array.Empty<object>();
+        if (Decode().Revisions.Count != 0) throw new Exception("Empty revision list must be valid.");
+        return Task.CompletedTask;
+    }
+
+    private static void Reject<T>(Func<T> decode)
     {
         try { _ = decode(); }
         catch (InvalidDataException) { return; }

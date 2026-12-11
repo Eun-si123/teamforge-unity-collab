@@ -1,18 +1,21 @@
 // Local Launcher action for an explicitly selected retained revision.
 // No invite, network operation, trust change or activation is performed.
 import path from "node:path";
-import { lstat, realpath } from "node:fs/promises";
-import { UUID_PATTERN } from "./constants.mjs";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { GUEST_MANAGED_ROOT_MARKER, inspectGuestDestination } from "./guest-destination.mjs";
 import { GUEST_STATE_MARKER, inspectGuestStateRoot } from "./guest-state.mjs";
 import { readGuestTrustPin } from "./guest-trust.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax, isPathInsideOrEqual } from "./filesystem-safety.mjs";
-import { recoverDetachedSavedWork } from "./detached-saved-work-recovery.mjs";
+import { recoverDetachedSavedWork, validateRetainedRecoveryRevision } from "./detached-saved-work-recovery.mjs";
 
-export function validateRecoveryAction(frame) {
-  for (const key of ["managedRoot", "stateRoot", "previousProjectPath", "outputParent"]) {
+import { ChunkStore } from "./content-store.mjs";
+import { ManagedProjectStore } from "./managed-project.mjs";
+
+function validatePaths(frame, keys) {
+  for (const key of keys) {
     const value = frame[key];
     if (typeof value !== "string" || !path.isAbsolute(value) || value.length > 4096 ||
         /[\u0000-\u001f\u007f]/u.test(value))
@@ -21,12 +24,89 @@ export function validateRecoveryAction(frame) {
   }
 }
 
-export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
-  validateRecoveryAction(frame);
+async function inspectRecoveryRoots(frame, forbiddenRoots, signal) {
+  validatePaths(frame, ["managedRoot", "stateRoot"]);
   throwIfDownloadCancelled(signal);
   const state = await inspectGuestStateRoot({ stateRoot: frame.stateRoot, forbiddenRoots, destinationRoot: frame.managedRoot });
   const destination = await inspectGuestDestination({ destinationRoot: frame.managedRoot,
     forbiddenRoots: [...forbiddenRoots, state.launcherRoot] });
+  return { state, destination };
+}
+
+// Return only verified historical identities. Broken revisions do not conceal
+// healthy siblings. Bound the wire response rather than silently truncate it;
+// the direct folder selection remains available for any omitted entry.
+export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
+  const { state, destination } = await inspectRecoveryRoots(frame, forbiddenRoots, signal);
+  const result = { state: "recovery_revision_list", revisions: [], unavailable: 0, omitted: 0 };
+  if (!state.managed || !destination.managed) return result;
+  let bytes = 0;
+  for (const project of destination.projects) {
+    throwIfDownloadCancelled(signal);
+    let managed, current;
+    try {
+      const metadata = path.join(destination.destination, project.projectUuid, "metadata");
+      for (const directory of [metadata, path.join(metadata, "manifests"), path.join(metadata, "descriptors"), path.join(metadata, "chunks")])
+        await assertNoRedirectedDirectorySegments(directory);
+      managed = new ManagedProjectStore({ managedRoot: destination.destination, projectUuid: project.projectUuid,
+        chunkStore: new ChunkStore(path.join(metadata, "chunks")) });
+      current = await managed.validatedCurrent();
+      if (!current) continue;
+      const trust = await readGuestTrustPin(state.guestRoot, project.projectUuid);
+      if (trust.state !== "valid" || trust.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
+          trust.pin.publisherKeyId !== current.descriptor.publisherKeyId ||
+          current.descriptor.projectId !== project.projectId) {
+        result.unavailable++;
+        continue;
+      }
+      await assertNoRedirectedDirectorySegments(managed.activeRoot);
+    } catch {
+      throwIfDownloadCancelled(signal);
+      result.unavailable++;
+      continue;
+    }
+    let entries;
+    try { entries = await readdir(managed.activeRoot, { withFileTypes: true }); }
+    catch { result.unavailable++; continue; }
+    entries.sort((a, b) => (Number(b.name.split("-")[0]) || 0) - (Number(a.name.split("-")[0]) || 0) ||
+      a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      throwIfDownloadCancelled(signal);
+      if (!/^[1-9][0-9]*-[0-9a-f]{12}$/u.test(entry.name)) continue;
+      const revision = Number(entry.name.split("-")[0]);
+      if (!Number.isSafeInteger(revision) || revision >= current.baselineRevision) continue;
+      try {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error("redirected revision");
+        const previousPath = path.join(managed.activeRoot, entry.name);
+        validatePaths({ previousPath }, ["previousPath"]);
+        await assertNoRedirectedDirectorySegments(path.join(previousPath, "ProjectSettings"));
+        const { descriptor } = await readUnityProjectDescriptor(previousPath, { expectedProjectUuid: project.projectUuid, required: true });
+        if (descriptor.baselineRevision !== revision || entry.name !== `${revision}-${descriptor.manifestHash.slice(0,12)}`)
+          throw new Error("revision mismatch");
+        await validateRetainedRecoveryRevision({ managed, current, previousRevision: revision,
+          previousManifestHash: descriptor.manifestHash, previousDescriptorHash: descriptor.descriptorHash });
+        const row = { projectId: project.projectId, projectUuid: project.projectUuid, previousPath,
+          previousRevision: revision, previousDescriptorHash: descriptor.descriptorHash,
+          currentRevision: current.baselineRevision, currentDescriptorHash: current.descriptorHash };
+        const cost = Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
+        if (bytes + cost > 900_000) result.omitted++;
+        else { result.revisions.push(row); bytes += cost; }
+      } catch {
+        throwIfDownloadCancelled(signal);
+        result.unavailable++;
+      }
+    }
+  }
+  throwIfDownloadCancelled(signal);
+  return result;
+}
+
+export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
+  validatePaths(frame, ["previousProjectPath", "outputParent"]);
+  if (frame.type === "recover_listed_work" && (!SHA256_PATTERN.test(frame.expectedCurrentDescriptorHash ?? "") ||
+      !SHA256_PATTERN.test(frame.expectedPreviousDescriptorHash ?? "")))
+    fail("invalid_recovery_selection", "The selected revision identity is invalid.");
+  const { state, destination } = await inspectRecoveryRoots(frame, forbiddenRoots, signal);
   if (!state.managed || !destination.managed)
     fail("invalid_recovery_selection", "Choose a previously received TeamForge Project.");
   const selected = path.resolve(frame.previousProjectPath);
@@ -42,6 +122,8 @@ export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
   const { descriptor } = await readUnityProjectDescriptor(canonical, { expectedProjectUuid: projectUuid, required: true });
   if (name !== `${descriptor.baselineRevision}-${descriptor.manifestHash.slice(0, 12)}`)
     fail("invalid_recovery_selection", "The selected folder does not match its signed revision identity.");
+  if (frame.type === "recover_listed_work" && descriptor.descriptorHash !== frame.expectedPreviousDescriptorHash)
+    fail("invalid_recovery_selection", "The retained revision changed since selection. Refresh the revision list.");
   const trust = await readGuestTrustPin(state.guestRoot, projectUuid);
   if (trust.state !== "valid") fail("recovery_trust_unavailable", "The existing Guest trust record is unavailable.");
   const outputParent = path.resolve(frame.outputParent);
@@ -70,6 +152,7 @@ export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
     previousRevision: descriptor.baselineRevision, previousManifestHash: descriptor.manifestHash,
     previousDescriptorHash: descriptor.descriptorHash, outputParent: output, signal,
     expectedTrust: trust.pin,
+    ...(frame.type === "recover_listed_work" ? { expectedCurrentDescriptorHash: frame.expectedCurrentDescriptorHash } : {}),
   });
 }
 
@@ -80,6 +163,7 @@ export function recoveryActionError(error) {
   const messages = {
     invalid_recovery_selection: "Select an older retained TeamForge revision with a newer received revision.",
     invalid_recovery_destination: "Choose a separate existing folder outside TeamForge and other Unity projects.",
+    recovery_current_changed: "The current revision changed since selection. Refresh the revision list.",
     recovery_trust_unavailable: "The current received revision does not match stored Guest trust. Receive and approve it again.",
     download_cancelled: "Recovery cancelled. The original projects remain unchanged.",
     guest_operation_busy: "Another receive or recovery is already running.",

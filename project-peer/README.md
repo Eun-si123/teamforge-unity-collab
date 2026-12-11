@@ -70,9 +70,12 @@ rotate the Owner, replace Publisher keys, or recover a lost managed store.
 
 After receiving a newer signed revision, the older managed Project folder remains
 available. Save local edits in that folder before recovery. The Windows Launcher
-offers **Recover saved work from an older revision…**: choose the retained
-Project folder and a separate output parent. Its verified runtime derives the
-exact revision and hashes and checks existing Guest trust. It can cancel the
+offers **Recover saved work from an older revision…**: choose the project name
+and retained revision from a verified local list, then a separate output parent.
+The listed signed historical and current identities are rechecked at recovery;
+if a new revision was activated, refresh the list. Manual folder browsing remains
+available, including for entries omitted by the bridge response budget.
+Its verified runtime derives the exact revision and hashes and checks existing Guest trust. It can cancel the
 operation without overwriting either original. For advanced source use, choose
 the exact revision, manifest hash and descriptor hash from
 ProjectSettings/TeamForgeProject.json and a private directory outside the

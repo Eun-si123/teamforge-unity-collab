@@ -52,6 +52,7 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),
@@ -520,6 +521,27 @@ internal static class Program
             Require(input.Password.Length == 0 && PendingCode(window) is null, "Shutdown must retire credential copies.");
             RequireMasked(input);
         });
+    }
+
+    private static void SavedWorkRevisionChoiceDialog()
+    {
+        var choice = new SavedWorkRevisionChoice("Example", "00000000-0000-4000-8000-000000000001",
+            "synthetic", 1, 2, new string('a', 64), new string('b', 64));
+        var dialog = new SavedWorkRevisionDialog(new SavedWorkRevisionList(new[] { choice }, 1, 0));
+        try
+        {
+            var root = (DockPanel)dialog.Content;
+            var list = root.Children.OfType<ListBox>().Single();
+            var buttons = root.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+            Require(list.Items.Count == 1 && !buttons[0].IsEnabled && buttons[1].IsEnabled,
+                "Choose requires a real revision selection; browse remains available.");
+            list.SelectedIndex = 0;
+            Require(buttons[0].IsEnabled && ReferenceEquals(list.SelectedItem, choice),
+                "Selecting the actual list entry enables choosing that revision.");
+            list.SelectedIndex = -1;
+            Require(!buttons[0].IsEnabled, "Clearing the selection disables choosing.");
+        }
+        finally { dialog.Close(); }
     }
 
     private static void MainWindowStartupProgress()
