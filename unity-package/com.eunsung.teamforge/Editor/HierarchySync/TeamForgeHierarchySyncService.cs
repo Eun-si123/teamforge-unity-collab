@@ -1758,6 +1758,30 @@ namespace EunSung.TeamForge
                 }
                 removedWithAncestor.Add(target);
             }
+            // Whole Prefab removal implicitly destroys its descendants, even
+            // when there is no component topology update or Primitive Template
+            // capability. Check the covered Scene subtree before any mutation.
+            Dictionary<string, HashSet<string>> prefabDeletionIdsByScene = null;
+            foreach (var target in targets)
+            {
+                if (removedWithAncestor.Contains(target) || !PrefabUtility.IsPartOfPrefabInstance(target)) continue;
+                if (!TryGetSceneId(target.scene, out var sceneId))
+                {
+                    error = sceneMismatchError;
+                    return false;
+                }
+                if (prefabDeletionIdsByScene == null)
+                {
+                    prefabDeletionIdsByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                    foreach (var row in sceneAndObjectIds)
+                    {
+                        if (!prefabDeletionIdsByScene.TryGetValue(row.Key, out var ids))
+                            prefabDeletionIdsByScene.Add(row.Key, ids = new HashSet<string>(StringComparer.Ordinal));
+                        ids.Add(row.Value);
+                    }
+                }
+                if (!ValidateNativeDeletion(target, prefabDeletionIdsByScene[sceneId], out error)) return false;
+            }
             foreach (var target in targets)
                 if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
             error = string.Empty;
