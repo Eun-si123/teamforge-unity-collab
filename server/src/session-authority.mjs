@@ -8,7 +8,6 @@ import {
 } from "./protocol.mjs";
 import {
   hierarchyOperationFingerprint,
-  hierarchyExceedsSnapshotAdmission,
   hierarchyRecordForTransform,
   setHierarchyRecordTransform,
   snapshotAdmissionByteLength,
@@ -1498,10 +1497,11 @@ export class SessionAuthority {
     const transformSnapshotBytes = transformSnapshotAdmissionByteLength(session);
     const transformBudget = transformSnapshotBudget(this.config, session);
     const hierarchyBudget = hierarchySnapshotBudget(this.config, session);
-    if (
-      transformSnapshotBytes > transformBudget ||
-      hierarchyExceedsSnapshotAdmission(session, hierarchyBudget)
-    ) {
+    const transformRefused = transformSnapshotBytes > transformBudget;
+    // Measure the proposed Hierarchy before any rollback, so a refusal names
+    // the size this move would need rather than the restored one.
+    const hierarchySnapshotBytes = transformRefused ? 0 : hierarchySnapshotAdmissionByteLength(session);
+    if (transformRefused || hierarchySnapshotBytes > hierarchyBudget) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);
       if (hierarchyRecord && previousHierarchyTransform) {
@@ -1509,9 +1509,9 @@ export class SessionAuthority {
       }
       effects.push(send(connection.connectionId, errorMessage(
         "snapshot_size_limit",
-        transformSnapshotBytes > transformBudget
+        transformRefused
           ? transformBudgetRefusal("This Transform", transformSnapshotBytes, this.config, session)
-          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, session),
+          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotBytes, this.config, session),
         message.requestId,
       )));
       return { effects };

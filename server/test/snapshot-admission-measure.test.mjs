@@ -123,3 +123,50 @@ test("a measured Transform row cannot be edited in place (#1143)", () => {
   assert.throws(() => { row.localPosition.x = 99; }, TypeError);
   assert.equal(row.localPosition.x, 1);
 });
+
+test("a move refused for the Hierarchy budget names the size the move would need (#1143)", async () => {
+  const { DEFAULTS } = await import("../src/config.mjs");
+  const { createSessionAuthority, makeSessionKey } = await import("../src/session-authority.mjs");
+  const nowUnixMs = 1_800_000_000_000;
+  const editor = {
+    connectionId: "connection-a", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    userId: "editor-a", userName: "Editor A", userColor: "#336699", projectId: "project-a", sessionId: "session-a",
+    sessionKey: makeSessionKey("project-a", "session-a"),
+  };
+  const objectId = "tf:22222222222222222222222222222222";
+  const longMove = {
+    localPosition: { x: 123.456789012345, y: -98765.4321098765, z: 0.000001234567 },
+    localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1.23456789012345, y: 1.23456789012345, z: 1.23456789012345 },
+  };
+  const setup = (maxHierarchySnapshotBytes) => {
+    const authority = createSessionAuthority({ ...DEFAULTS, maxHierarchySnapshotBytes });
+    authority.dispatch({ type: "register_presence", connection: editor, requestId: "hello", nowUnixMs });
+    const send = (type, message) => authority.dispatch({ type, connection: editor, nowUnixMs,
+      message: { userId: editor.userId, sceneId: "scene", ...message } }).effects.at(-1).message;
+    assert.equal(send("hierarchy_seed", { requestId: "seed", baseRevision: 0, objects: [] }).type, "hierarchy_snapshot");
+    assert.equal(send("hierarchy_operation", { requestId: "create", operationId: "create", kind: "create_object",
+      objectId, baseRevision: 0, name: "Object", parentObjectId: "", siblingIndex: 0,
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+      localScale: { x: 1, y: 1, z: 1 } }).type, "hierarchy_applied");
+    assert.equal(send("lock_request", { requestId: "lock", objectId }).type, "lock_state_changed");
+    const session = authority.sessions.get(editor.sessionKey);
+    const move = () => send("transform_update", { requestId: "move", operationId: "move", objectId,
+      baseRevision: 1, ...longMove });
+    return { session, move };
+  };
+
+  const roomy = setup(DEFAULTS.maxHierarchySnapshotBytes);
+  const restoredBytes = hierarchySnapshotAdmissionByteLength(roomy.session);
+  assert.equal(roomy.move().type, "transform_applied");
+  const neededBytes = hierarchySnapshotAdmissionByteLength(roomy.session);
+  assert.ok(neededBytes > restoredBytes);
+
+  assert.equal(setup(neededBytes).move().type, "transform_applied");
+  const tight = setup(neededBytes - 1);
+  const refused = tight.move();
+  assert.equal(refused.code, "snapshot_size_limit");
+  assert.match(refused.message, new RegExp(`would need a ${neededBytes}-byte `, "u"),
+    "the refusal names the size of the proposed Hierarchy, not of the restored one");
+  assert.equal(hierarchySnapshotAdmissionByteLength(tight.session), restoredBytes, "the refused move is rolled back");
+});
