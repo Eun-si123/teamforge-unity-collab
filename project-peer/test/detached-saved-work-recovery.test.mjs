@@ -318,10 +318,17 @@ test("actual recovery CLI creates a detached candidate, preserves conflict bytes
   assert.equal(report.requiresUnityReview, true);
   assert.equal(report.currentLocalEditsIncluded, false);
   assert.ok(report.applied.some(row => row.path === "Assets/Removed.txt" && row.localDeleted));
+  assert.equal(result.reviewGuideAvailable,true);
+  const guide=await readFile(path.join(result.output,"recovery-review.txt"),"utf8");
+  assert.match(guide,/Detached draft, NOT an approved or joined project/);
+  assert.match(guide,/Candidate: "candidate\/Assets\/Conflict.prefab", "candidate\/Assets\/Conflict.prefab.meta"/);
+  assert.match(guide,/Preserved: "unmerged-local\/Assets\/Conflict.prefab", "unmerged-local\/Assets\/Conflict.prefab.meta"/);
+  assert.equal(report.reviewGuide.groups,1);
+  assert.equal(report.reviewGuide.truncated,false);
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
   assert.equal(await read(d.old.activePath, "Conflict.prefab"), "local prefab");
   assert.equal(await read(d.active.activePath, "Host.txt"), "unsent current local edit");
-  assert.deepEqual((await readdir(result.output)).sort(), ["candidate", "recovery-review.json", "unmerged-local"]);
+  assert.deepEqual((await readdir(result.output)).sort(), ["candidate", "recovery-review.json", "recovery-review.txt", "unmerged-local"]);
   const again = await recoverDetachedSavedWork(d.args);
   assert.notEqual(again.output, result.output);
   assert.equal(await read(project, "Local.mat"), "local material");
@@ -362,6 +369,10 @@ test("competing asset renames and folder metadata versus descendant edits are no
   const report = JSON.parse(await readFile(path.join(result.output, "recovery-review.json"), "utf8"));
   assert.ok(report.conflicts.some(row => row.path === "Assets/GuestMove.mat"));
   assert.ok(report.conflicts.some(row => row.path === "Assets/Folder.meta"));
+  const guide=await readFile(path.join(result.output,"recovery-review.txt"),"utf8");
+  assert.match(guide,/"Assets\/GuestMove.mat" — Guest change/);
+  assert.match(guide,/Candidate: "candidate\/Assets\/HostMove.mat", "candidate\/Assets\/HostMove.mat.meta"/);
+  assert.match(guide,/Preserved: "unmerged-local\/Assets\/GuestMove.mat", "unmerged-local\/Assets\/GuestMove.mat.meta"/);
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
 });
 

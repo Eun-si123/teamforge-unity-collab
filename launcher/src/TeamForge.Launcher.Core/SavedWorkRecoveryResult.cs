@@ -12,6 +12,7 @@ public sealed record SavedWorkRecoveryResult(
     public long? SemanticMerged { get; init; }
     public long? RemappedScenes { get; init; }
     public SavedWorkReferenceSummary? ReferenceReview { get; init; }
+    public bool ReviewGuideAvailable { get; init; }
 
     public static SavedWorkRecoveryResult FromBridgeResult(JsonElement message, string outputParent)
     {
@@ -37,6 +38,13 @@ public sealed record SavedWorkRecoveryResult(
             SemanticMerged = message.TryGetProperty("semanticMerged", out _) ? ReadCount(message, "semanticMerged") : null,
             RemappedScenes = message.TryGetProperty("remappedScenes", out _) ? ReadCount(message, "remappedScenes") : null,
             ReferenceReview = message.TryGetProperty("referenceReview", out var review) ? ReadReferenceReview(review) : null,
+            ReviewGuideAvailable = message.TryGetProperty("reviewGuideAvailable", out var guide)
+                ? guide.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw new InvalidDataException("The recovery guide availability is invalid."),
+                } : false,
         };
         if (result.RemappedScenes is long remapped && (result.SemanticMerged is not long merged || remapped > merged))
             throw new InvalidDataException("The recovery result contains inconsistent Scene remap counts.");
@@ -48,11 +56,33 @@ public sealed record SavedWorkRecoveryResult(
     {
         PathSafety.RequireNoReparsePointsOnExistingPath(DirectoryPath);
         PathSafety.RequireRegularFile(Path.Combine(DirectoryPath, "recovery-review.json"), long.MaxValue);
+        if (ReviewGuideAvailable)
+            PathSafety.RequireRegularFile(Path.Combine(DirectoryPath, "recovery-review.txt"), 1024 * 1024);
         var candidate = Path.Combine(DirectoryPath, "candidate");
         PathSafety.RequireNoReparsePointsOnExistingPath(candidate);
         if (!Directory.Exists(candidate) ||
             File.Exists(Path.Combine(candidate, "ProjectSettings", "TeamForgeProject.json")))
             throw new InvalidDataException("The detached recovery candidate is unavailable or has an Active identity.");
+    }
+
+    public bool HasPreservedFiles => Directory.Exists(Path.Combine(DirectoryPath, "unmerged-local"));
+
+    // Fixed folder names only. Never shell-open a path supplied by a report,
+    // or launch the detached draft as Unity/Active.
+    public string GetReviewDirectory(SavedWorkReviewTarget target)
+    {
+        ValidateFolder();
+        var directory = target switch
+        {
+            SavedWorkReviewTarget.Review => DirectoryPath,
+            SavedWorkReviewTarget.Candidate => Path.Combine(DirectoryPath, "candidate"),
+            SavedWorkReviewTarget.Preserved => Path.Combine(DirectoryPath, "unmerged-local"),
+            _ => throw new InvalidDataException("The requested recovery view is invalid."),
+        };
+        PathSafety.RequireNoReparsePointsOnExistingPath(directory);
+        if (!Directory.Exists(directory))
+            throw new InvalidDataException("The requested recovery folder is unavailable.");
+        return directory;
     }
 
     private static SavedWorkReferenceSummary ReadReferenceReview(JsonElement review)
@@ -79,3 +109,6 @@ public sealed record SavedWorkRecoveryResult(
 
 public sealed record SavedWorkReferenceSummary(long Scanned, long Partial, long OutsideFormat, long MetadataExcluded,
     long Skipped, long PotentialIssues, long Unverified);
+
+
+public enum SavedWorkReviewTarget { Review, Candidate, Preserved }

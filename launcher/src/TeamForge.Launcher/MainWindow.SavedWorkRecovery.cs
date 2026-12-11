@@ -148,13 +148,13 @@ public partial class MainWindow
                 : "\nOffline reference review unavailable";
             StatusText.Text = $"Recovery draft created: {result.Applied:N0} file changes applied, {(result.SemanticMerged?.ToString("N0") ?? "unknown")} text merges, {result.Conflicts:N0} conflicting paths preserved. Review before using it.";
             AppendDiagnostic("saved_work_recovery_candidate_created");
-            var answer = MessageBox.Show(this,
-                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}{remapSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}{referenceSummary}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review.\n\nOpen the recovery folder?\n{result.DirectoryPath}",
-                "Recovery draft created", MessageBoxButton.YesNo, MessageBoxImage.Information);
-            if (answer == MessageBoxResult.Yes && IsCurrentUnityOperation(operation))
+            var review = new SavedWorkReviewDialog(result,
+                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}{remapSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}{referenceSummary}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review. Folder actions do not launch Unity or join a session.")
+            { Owner = this };
+            if (review.ShowDialog() == true && review.SelectedTarget is { } target && IsCurrentUnityOperation(operation))
             {
-                result.ValidateFolder();
-                try { using var folder = Process.Start(new ProcessStartInfo(result.DirectoryPath) { UseShellExecute = true }); }
+                var directory = result.GetReviewDirectory(target);
+                try { using var folder = Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true }); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
                 {
                     StatusText.Text = "The recovery draft was created, but Windows could not open its folder.";

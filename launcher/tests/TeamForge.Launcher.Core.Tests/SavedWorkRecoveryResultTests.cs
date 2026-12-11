@@ -24,6 +24,30 @@ internal static class SavedWorkRecoveryResultTests
             if (result.SemanticMerged is not null || result.RemappedScenes is not null || result.ReferenceReview is not null || result.DirectoryPath != output || result.Applied != 4 || result.Conflicts != 2 ||
                 result.CurrentRevision != 2 || result.CheckedMetadata != 10 || result.UnidentifiedMetadata != 1)
                 throw new Exception("The actual detached result must preserve its path and counts.");
+            if (result.ReviewGuideAvailable || result.HasPreservedFiles ||
+                result.GetReviewDirectory(SavedWorkReviewTarget.Review) != output ||
+                result.GetReviewDirectory(SavedWorkReviewTarget.Candidate) != Path.Combine(output, "candidate"))
+                throw new Exception("Older results must still expose only valid folders.");
+            Reject(() => result.GetReviewDirectory(SavedWorkReviewTarget.Preserved));
+            Reject(() => result.GetReviewDirectory((SavedWorkReviewTarget)999));
+            payload["reviewGuideAvailable"] = true;
+            Reject(Decode);
+            File.WriteAllText(Path.Combine(output, "recovery-review.txt"), "Review before use");
+            Directory.CreateDirectory(Path.Combine(output, "unmerged-local"));
+            result = Decode();
+            if (!result.ReviewGuideAvailable || !result.HasPreservedFiles ||
+                result.GetReviewDirectory(SavedWorkReviewTarget.Preserved) != Path.Combine(output, "unmerged-local"))
+                throw new Exception("The guide and preserved folder must be available.");
+            Directory.Delete(Path.Combine(output, "unmerged-local"));
+            Reject(() => result.GetReviewDirectory(SavedWorkReviewTarget.Preserved));
+            if (!OperatingSystem.IsWindows())
+            {
+                // Windows symlink creation can require extra privileges.
+                var redirected = Path.Combine(output, "unmerged-local");
+                Directory.CreateSymbolicLink(redirected, root);
+                Reject(() => result.GetReviewDirectory(SavedWorkReviewTarget.Preserved));
+                Directory.Delete(redirected);
+            }
             payload["semanticMerged"] = 2;
             payload["remappedScenes"] = 1;
             if (Decode().SemanticMerged != 2 || Decode().RemappedScenes != 1) throw new Exception("Semantic merge count must remain distinct from whole-file changes.");
@@ -32,6 +56,7 @@ internal static class SavedWorkRecoveryResultTests
                 throw new Exception("Offline reference counts must be distinct from merge conflicts.");
             foreach (var (key, invalid) in new (string Key, object? Value)[]
             {
+                ("reviewGuideAvailable", "true"),
                 ("state", "Complete"),
                 ("output", root),
                 ("output", Path.Combine(root, "TeamForge-Recovery-test", "TeamForge-Recovery-nested")),

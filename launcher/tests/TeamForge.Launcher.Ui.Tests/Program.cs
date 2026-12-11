@@ -53,6 +53,7 @@ internal static class Program
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
             ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
+            ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),
@@ -542,6 +543,38 @@ internal static class Program
             Require(!buttons[0].IsEnabled, "Clearing the selection disables choosing.");
         }
         finally { dialog.Close(); }
+    }
+
+    private static void SavedWorkReviewFolderDialog()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "teamforge-review-ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var result = new SavedWorkRecoveryResult(root, 2, 1, 0, 0, 0, 0, 0) { ReviewGuideAvailable = true };
+            var dialog = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var panel = (DockPanel)dialog.Content;
+                var buttons = panel.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons.Length == 4 && buttons[0].IsEnabled && buttons[1].IsEnabled &&
+                    !buttons[2].IsEnabled && buttons[3].IsCancel && dialog.SelectedTarget is null,
+                    "No preserved folder or implicit action may be selected.");
+                Require(panel.Children.OfType<TextBlock>().Single().Text.Contains("recovery-review.txt"),
+                    "Explain where to start the review.");
+            }
+            finally { dialog.Close(); }
+            Directory.CreateDirectory(Path.Combine(root, "unmerged-local"));
+            var withFiles = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var buttons = ((DockPanel)withFiles.Content).Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons[2].IsEnabled && withFiles.SelectedTarget is null,
+                    "A preserved folder enables only an explicit inspection action.");
+            }
+            finally { withFiles.Close(); }
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     private static void MainWindowStartupProgress()

@@ -14,6 +14,7 @@ import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
 import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies.mjs";
 import { createRecoveryMaterializationReader } from "./recovery-materialization-reader.mjs";
+import { createRecoveryReviewGuide } from "./recovery-review-guide.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
@@ -219,7 +220,8 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
         ![local,host,candidate].every(map=>bytesEqual(file,map.get(name))&&bytesEqual(base.get(meta),map.get(meta)))) continue;
     stablePrefabSources.set(guid,file);
   }
-  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources };
+  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources,
+    reviewRoot:rootOf,reviewAliases:root=>groups.get(root) };
 }
 
 async function readMergeInput(file, store, signal) {
@@ -545,6 +547,10 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     };
     await rm(localCache, { recursive: true, force: true });
     throwIfDownloadCancelled(signal);
+    const guide = createRecoveryReviewGuide(report,plan,signal);
+    await writeFile(path.join(output,"recovery-review.txt"),guide.text,{flag:"wx",mode:0o600,flush:true});
+    report.reviewGuide = {file:"recovery-review.txt",groups:guide.groups,shownGroups:guide.shownGroups,truncated:guide.truncated};
+    throwIfDownloadCancelled(signal);
     const reportTemp = path.join(output, "recovery-review.pending.json");
     await writeFile(reportTemp, JSON.stringify(report, null, 2) + "\n",
       { flag: "wx", mode: 0o600, flush: true });
@@ -552,6 +558,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
+      reviewGuideAvailable: true,
       semanticMerged: semanticReview.merged.length,
       remappedScenes: semanticReview.merged.filter(row => row.remappedFileIds?.length).length,
       referenceReview: {scanned:referenceReview.coverage.scanned,partial:referenceReview.coverage.partial,

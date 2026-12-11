@@ -90,7 +90,16 @@ file bytes with the retained signed baseline and the current signed revision.
 It builds `candidate/` from the latter and non-overlapping local changes;
 `unmerged-local/` preserves changed local files and their available asset/meta
 companions for detected conflicts. `recovery-review.json` records applied paths,
-equal changes, conflicts and deletions. Canonical GUIDs are read from verified
+equal changes, conflicts and deletions. A separate plain-text
+recovery-review.txt explains the review workflow and lists related candidate
+and preserved Guest paths (including asset/meta companions and recognized
+rename aliases), proposed deletions, text merges and reference/dependency
+findings. The preview is limited to 200 groups or entries per section,
+12 related paths per side/group and 1 MiB overall; omitted entries are
+explicit. The groups are review hints, not independently safe resolution
+choices. The JSON report remains the completion marker and detailed record,
+and both reports describe creation-time evidence, not later edits to the
+draft. Canonical GUIDs are read from verified
 metadata chunks, with exact .meta hashes as a fallback. This relates moved
 assets even when importer settings change and keeps detected duplicate GUID
 changes out of the candidate. The report lists recognized, unidentified and
