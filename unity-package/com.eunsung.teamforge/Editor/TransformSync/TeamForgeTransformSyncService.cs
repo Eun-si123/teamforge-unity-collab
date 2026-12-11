@@ -7,6 +7,55 @@ using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
+    // Tools.hidden is Editor-wide. Only restore it when TeamForge itself
+    // changed the value, and never erase a preexisting hidden preference.
+    internal sealed class TeamForgeNativeHandleVisibilityLease
+    {
+        private bool _scopeEnded;
+
+        internal bool OwnsHiddenState { get; private set; }
+
+        internal void Refresh(bool showForeignLock, bool interactionIdle)
+        {
+            if (_scopeEnded)
+            {
+                return;
+            }
+            if (!showForeignLock)
+            {
+                Restore();
+                return;
+            }
+            if (OwnsHiddenState || Tools.hidden || !interactionIdle)
+            {
+                return;
+            }
+            Tools.hidden = true;
+            OwnsHiddenState = true;
+        }
+
+        internal void EndScope()
+        {
+            _scopeEnded = true;
+            Restore();
+        }
+
+        internal void Restore()
+        {
+            if (!OwnsHiddenState)
+            {
+                return;
+            }
+            // Do not overwrite an explicit change made while the lease was
+            // active if the native handles are already visible.
+            if (Tools.hidden)
+            {
+                Tools.hidden = false;
+            }
+            OwnsHiddenState = false;
+        }
+    }
+
     [InitializeOnLoad]
     public static partial class TeamForgeTransformSyncService
     {
@@ -14,6 +63,8 @@ namespace EunSung.TeamForge
         private const int MaximumPendingLocalOperations = 64;
         private const double IdentityValidationIntervalSeconds = 0.5;
         private const string BaselineSessionStateKey = "EunSung.TeamForge.TransformBaseline.v1";
+        private static readonly TeamForgeNativeHandleVisibilityLease NativeHandleVisibility =
+            new TeamForgeNativeHandleVisibilityLease();
 
         private static readonly HashSet<string> AppliedOperationIds =
             new HashSet<string>(StringComparer.Ordinal);
@@ -87,7 +138,11 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
+            // End the Editor-wide UI lease first. Recovery can publish a
+            // synchronous state change while a foreign lock is still visible.
+            AssemblyReloadEvents.beforeAssemblyReload += NativeHandleVisibility.EndScope;
             AssemblyReloadEvents.beforeAssemblyReload += BeforeTransformAssemblyReload;
+            EditorApplication.quitting += NativeHandleVisibility.EndScope;
             EditorApplication.quitting += PreserveRecoveryBeforeEndingScope;
             SceneView.duringSceneGui += OnSceneGUI;
             EditorApplication.update += Update;
@@ -119,16 +174,22 @@ namespace EunSung.TeamForge
             string sceneId,
             IEnumerable<string> deletedObjectIds)
         {
-            TeamForgeHierarchyState selectedAuthoritativeState = null;
             var activeSelection = Selection.activeGameObject;
-            var activeObjectId = string.Empty;
-            var activeSceneId = string.Empty;
-            var canMatchActiveSelection =
-                _selectedObject == null &&
-                activeSelection != null &&
-                Selection.gameObjects != null &&
-                Selection.gameObjects.Length == 1 &&
-                TryGetSceneId(activeSelection, out activeSceneId);
+            // Selected objects that are not tracked yet: a fresh create or
+            // duplicate awaiting acceptance, or a selection made before the
+            // Hierarchy snapshot. Accepting one of them starts its tracking.
+            // Each candidate's identity is resolved once here; a changed state
+            // is then compared by key and confirmed against the updated baseline.
+            var untrackedSelection = new List<(GameObject Target, string SceneId, string ObjectId)>();
+            foreach (var selected in UntrackedSelectedObjects())
+            {
+                if (TryGetSceneId(selected, out var selectedSceneId) &&
+                    TeamForgeObjectIdentity.TryGetCanonicalObjectId(selected, null, out var selectedObjectId))
+                {
+                    untrackedSelection.Add((selected, selectedSceneId, selectedObjectId));
+                }
+            }
+            var acceptedSelection = new List<KeyValuePair<GameObject, TeamForgeHierarchyState>>();
 
             if (changedObjects != null)
             {
@@ -150,15 +211,22 @@ namespace EunSung.TeamForge
                             RestoreTransformConflictBlock();
                         }
                     }
-                    else if (canMatchActiveSelection &&
-                             state.SceneId == activeSceneId &&
-                             Baseline.TryGetCanonicalObjectId(
-                                 activeSceneId,
-                                 activeSelection,
-                                 out activeObjectId) &&
-                             MatchesAuthoritativeSelection(activeSceneId, activeObjectId, state))
+                    else
                     {
-                        selectedAuthoritativeState = state;
+                        for (var index = 0; index < untrackedSelection.Count; index++)
+                        {
+                            var candidate = untrackedSelection[index];
+                            if (state.SceneId == candidate.SceneId &&
+                                state.ObjectId == candidate.ObjectId &&
+                                Baseline.TryGetCanonicalObjectId(candidate.SceneId, candidate.Target, out var candidateObjectId) &&
+                                MatchesAuthoritativeSelection(candidate.SceneId, candidateObjectId, state))
+                            {
+                                acceptedSelection.Add(
+                                    new KeyValuePair<GameObject, TeamForgeHierarchyState>(candidate.Target, state));
+                                untrackedSelection.RemoveAt(index);
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -179,28 +247,11 @@ namespace EunSung.TeamForge
             // A freshly-created object is selected by Unity before its create_object operation
             // is acknowledged. The initial selection callback therefore sees no Transform
             // baseline entry and intentionally refuses to track it. Once Hierarchy authority
-            // accepts that same object, retry selection tracking immediately. If the user
-            // moved it while create_object was in flight, retain the server-approved create
-            // transform as the last confirmed value so the post-lock delta is sent instead
-            // of being silently adopted as a new local baseline.
-            if (selectedAuthoritativeState != null &&
-                _selectedObject == null &&
-                Selection.activeGameObject == activeSelection)
+            // accepts that same object, retry tracking it immediately (each selected object
+            // of a multi-selection the same way).
+            if (acceptedSelection.Count > 0 && Selection.activeGameObject == activeSelection)
             {
-                BeginTrackingSelection(_wasConnected);
-                if (_selectedObject == activeSelection && selectedAuthoritativeState.Transform != null)
-                {
-                    var authoritativeTransform = selectedAuthoritativeState.Transform.Clone();
-                    var currentTransform = TeamForgeTransformState.Capture(activeSelection.transform);
-                    if (currentTransform != null &&
-                        !authoritativeTransform.ApproximatelyEquals(currentTransform))
-                    {
-                        _lastObservedState = authoritativeTransform.Clone();
-                        _lastConfirmedState = authoritativeTransform.Clone();
-                        _stateAtLockRequest = authoritativeTransform.Clone();
-                        _dirty = true;
-                    }
-                }
+                TrackAcceptedSelection(acceptedSelection);
             }
         }
 
@@ -387,6 +438,7 @@ namespace EunSung.TeamForge
                 SetStatus("Server does not support Transform Sync.");
             }
 
+            RefreshNativeHandleVisibility();
             RaiseChanged();
         }
 
@@ -412,6 +464,7 @@ namespace EunSung.TeamForge
 
             FinishTrackingSelection();
             BeginTrackingSelection(!suppressAutomaticLock);
+            RefreshNativeHandleVisibility();
         }
 
         private static void OnHierarchyChanged()
@@ -431,6 +484,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneGUI(SceneView sceneView)
         {
+            RefreshNativeHandleVisibility();
             if (sceneView == null ||
                 Event.current == null || Event.current.type != EventType.Repaint ||
                 sceneView.position.width < 180f || sceneView.position.height < 110f ||
@@ -512,6 +566,33 @@ namespace EunSung.TeamForge
                 owner = owner.Substring(0, 48) + "…";
             }
             return true;
+        }
+
+        private static void RefreshNativeHandleVisibility()
+        {
+            // This suppresses only Unity's built-in Move/Rotate/Scale handles;
+            // Inspector, scripts and custom Editor handles remain protected by
+            // the existing server authority and reactive Transform recovery.
+            // Notifications from a secondary target can arrive synchronously
+            // while it is in focus; the Editor-wide flag still belongs to the
+            // active selection rather than to that transient focus.
+            var primaryFocused = ReferenceEquals(_focus, PrimaryTarget);
+            var target = primaryFocused ? _selectedObject : PrimaryTarget.Object;
+            var sceneId = primaryFocused ? _selectedSceneId : PrimaryTarget.SceneId;
+            var objectId = primaryFocused ? _selectedObjectId : PrimaryTarget.ObjectId;
+            var shouldHide = _wasConnected &&
+                             Authority.IsConnected &&
+                             Authority.TransformSyncAvailable &&
+                             !EditorApplication.isPlayingOrWillChangePlaymode &&
+                             target != null &&
+                             Selection.activeGameObject == target &&
+                             !string.IsNullOrWhiteSpace(sceneId) &&
+                             !string.IsNullOrWhiteSpace(objectId) &&
+                             Authority.Locks.TryGet(sceneId, objectId, out var owner) &&
+                             TryGetForeignLockOwnerLabel(owner, Authority.ConnectionId, out _) &&
+                             // The lease is Editor-wide, so count all selected objects.
+                             Selection.count == 1;
+            NativeHandleVisibility.Refresh(shouldHide, GUIUtility.hotControl == 0);
         }
 
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
@@ -865,6 +946,7 @@ namespace EunSung.TeamForge
 
         private static void ResetSelectionTracking()
         {
+            NativeHandleVisibility.Restore();
             _selectedObject = null;
             _selectedSceneId = string.Empty;
             _selectedObjectId = string.Empty;
@@ -1008,6 +1090,9 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            // The visibility lease is Editor-wide. Refresh once even when no
+            // Transform target remains, before visiting per-object state.
+            RefreshNativeHandleVisibility();
             if (!_wasConnected || TrackedSelectionCount == 0)
             {
                 return;
@@ -2304,6 +2389,7 @@ namespace EunSung.TeamForge
 
         private static void RaiseChanged()
         {
+            RefreshNativeHandleVisibility();
             Changed?.Invoke();
         }
 
