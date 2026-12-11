@@ -1025,6 +1025,18 @@ export function createTeamForgeServer(options = {}) {
           return;
         }
 
+        if (wantsHierarchySync && !wantsHierarchyActiveState) {
+          const session = authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()));
+          // Legacy Hierarchy clients cannot apply an explicitly inactive row.
+          // Refuse before accepting hello or registering any Project/Presence state.
+          for (const row of session?.hierarchyObjects.values() ?? []) {
+            if (row.activeState !== "inactive") continue;
+            closeWithProtocolError(socket, "hierarchy_active_state_upgrade_required",
+              "This Session has inactive shared GameObjects. Update TeamForge to join Hierarchy Sync.", message.requestId);
+            return;
+          }
+        }
+
         state.helloAccepted = true;
         // Never send a frame larger than this client announced it can receive.
         socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
