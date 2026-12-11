@@ -68,3 +68,77 @@ test("unknown serialization, missing source rows, and unavailable historical rea
   data.readFile=async file=>{const bytes=await original(file);controller.abort();return bytes;};
   await assert.rejects(inspectPrefabDependencyConflicts({...data,signal:controller.signal}),{code:"download_cancelled"});
 });
+
+const guidFor = n => n.toString(16).padStart(32,"0");
+const refScene = (guid,x="0") => instanceScene([
+  overrideRow("11","m_LocalPosition.x",x,"{fileID: 0}",guid),
+],{guid});
+const prefabMeta = guid => "fileFormatVersion: 2\nguid: "+guid+"\n";
+
+test("unchanged middle Prefabs carry divergent source changes in both directions",async()=>{
+  const root=guidFor(1),middle=guidFor(2),upper=guidFor(3);
+  const baseline={
+    "Assets/Root.prefab":prefabSource(),"Assets/Root.prefab.meta":prefabMeta(root),
+    "Assets/Middle.prefab":refScene(root),"Assets/Middle.prefab.meta":prefabMeta(middle),
+    "Assets/Upper.prefab":refScene(middle),"Assets/Upper.prefab.meta":prefabMeta(upper),
+    "Assets/Scene.unity":refScene(upper),
+    "Assets/Independent.unity":refScene(guidFor(99)),
+  };
+  const editedRoot={...baseline,"Assets/Root.prefab":prefabSource().replace("m_Name: Child","m_Name: Changed")};
+  const editedScene={...baseline,"Assets/Scene.unity":refScene(upper,"7"),"Assets/Independent.unity":refScene(guidFor(99),"8")};
+  const forward=await inspectPrefabDependencyConflicts(fixture(baseline,editedScene,editedRoot));
+  assert.deepEqual([...forward.blocked.keys()],["assets/scene.unity"]);
+  assert.equal(forward.blocked.get("assets/scene.unity").sourceGuid,root);
+  assert.equal(forward.blocked.get("assets/scene.unity").dependencyDepth,3);
+  const backward=await inspectPrefabDependencyConflicts(fixture(baseline,editedRoot,editedScene));
+  assert.deepEqual([...backward.blocked.keys()],["assets/root.prefab"]);
+  assert.equal(backward.blocked.get("assets/root.prefab").sourceGuid,root);
+  assert.equal(backward.blocked.get("assets/root.prefab").dependencyDepth,3);
+  assert.ok(forward.report.coverage.reusedScans>=2);
+});
+
+test("withheld Guest source propagates through an unchanged variant to another changed Guest scene",async()=>{
+  const root=guidFor(1),middle=guidFor(2);
+  const baseline={
+    "Assets/Root.prefab":prefabSource(),"Assets/Root.prefab.meta":prefabMeta(root),
+    "Assets/Middle.prefab":refScene(root),"Assets/Middle.prefab.meta":prefabMeta(middle),
+    "Assets/HostScene.unity":refScene(middle),"Assets/GuestScene.unity":refScene(middle),
+  };
+  const local={...baseline,"Assets/Root.prefab":prefabSource().replace("m_Name: Child","m_Name: Changed"),
+    "Assets/GuestScene.unity":refScene(middle,"5")};
+  const host={...baseline,"Assets/HostScene.unity":refScene(middle,"6")};
+  const result=await inspectPrefabDependencyConflicts(fixture(baseline,local,host));
+  assert.deepEqual([...result.blocked.keys()],["assets/root.prefab","assets/guestscene.unity"]);
+  assert.equal(result.blocked.get("assets/guestscene.unity").reason,"guest_prefab_source_withheld");
+  assert.equal(result.blocked.get("assets/guestscene.unity").dependencyDepth,2);
+});
+
+test("cyclic and shared graphs terminate and identical contents are read once",async()=>{
+  const n=1500, baseline={};
+  for(let i=1;i<=n;i++){
+    baseline["Assets/P"+i+".prefab"]=refScene(guidFor(i===1?n:i-1));
+    baseline["Assets/P"+i+".prefab.meta"]=prefabMeta(guidFor(i));
+  }
+  baseline["Assets/Scene.unity"]=refScene(guidFor(n));
+  const local={...baseline,"Assets/Scene.unity":refScene(guidFor(n),"5")};
+  const host={...baseline,"Assets/P1.prefab":refScene(guidFor(n),"6")};
+  const data=fixture(baseline,local,host);
+  let reads=0;
+  const read=data.readFile;
+  data.readFile=async file=>{reads++;return read(file);};
+  const result=await inspectPrefabDependencyConflicts(data);
+  assert.deepEqual([...result.blocked.keys()],["assets/scene.unity"]);
+  assert.equal(result.blocked.get("assets/scene.unity").dependencyDepth,n);
+  assert.equal(reads,n+2);
+  assert.equal(result.report.coverage.uniqueReads,reads);
+  assert.equal(result.report.coverage.reusedScans,n-1);
+  assert.equal(result.report.coverage.graphEdges,n*2+1);
+});
+
+test("duplicate or noncanonical source rows have explicit partial coverage",async()=>{
+  const bad=scene("3").replace("  m_SourcePrefab:","  m_SourcePrefab: {fileID: 100100000, guid: "+guidFor(4)+", type: 3}\n  m_SourcePrefab:");
+  const data=fixture(initial,{...initial,"Assets/Scene.unity":bad},{...initial,"Assets/Root.prefab":prefabSource().replace("m_Name: Child","m_Name: Changed")});
+  const result=await inspectPrefabDependencyConflicts(data);
+  assert.equal(result.report.coverage.partial,1);
+  assert.equal(result.blocked.size,1);
+});
