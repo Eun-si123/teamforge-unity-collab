@@ -20,7 +20,6 @@ namespace EunSung.TeamForge.Tests
             var folder = "Assets/" + name;
             var prefabPath = folder + "/Decorative.prefab";
             var scenePath = folder + "/Mixed.unity";
-            var oldScene = SceneManager.GetActiveScene();
             var oldMode = EditorSettings.serializationMode;
             Scene scene = default;
             GameObject source = null;
@@ -28,7 +27,9 @@ namespace EunSung.TeamForge.Tests
             {
                 EditorSettings.serializationMode = SerializationMode.ForceText;
                 Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
-                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                // EditMode can start with an untitled Scene. Use the same
+                // disposable Single-mode setup as the other saved WP6 fixtures.
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Assert.That(SceneManager.SetActiveScene(scene), Is.True);
                 var ordinary = new GameObject("Ordinary collider");
                 var collider = ordinary.AddComponent<BoxCollider>();
@@ -79,8 +80,8 @@ namespace EunSung.TeamForge.Tests
                 var ordinaryId = GlobalObjectId.GetGlobalObjectIdSlow(collider).ToString();
                 Assert.That(before.Observations.Single().ComponentId, Is.EqualTo(ordinaryId));
 
-                Assert.That(EditorSceneManager.CloseScene(scene, true), Is.True);
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                 Assert.That(SceneManager.SetActiveScene(scene), Is.True);
                 parent = scene.GetRootGameObjects().Single(root => root.name == "Ordinary parent");
                 decoration = parent.transform.GetChild(0).gameObject;
@@ -121,8 +122,8 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (source != null) Object.DestroyImmediate(source);
-                if (oldScene.IsValid() && oldScene.isLoaded) SceneManager.SetActiveScene(oldScene);
-                if (scene.IsValid() && scene.isLoaded) EditorSceneManager.CloseScene(scene, true);
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 EditorSettings.serializationMode = oldMode;
                 if (AssetDatabase.IsValidFolder(folder)) AssetDatabase.DeleteAsset(folder);
             }
