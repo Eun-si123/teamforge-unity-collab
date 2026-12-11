@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -207,6 +208,81 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HierarchyObjectSettingsRoundTripAndRejectInvalidValues()
+        {
+            var source = State("scene-a", "tf:0123456789abcdef0123456789abcdef", "Tagged", string.Empty, 0);
+            source.Tag = "EditorOnly";
+            source.Layer = 31;
+            source.StaticFlags = (int)(StaticEditorFlags.BatchingStatic | StaticEditorFlags.OccluderStatic);
+
+            Assert.That(TeamForgeHierarchyState.TryFromRecord(source.ToRecord(), out var restored, out var error), Is.True, error);
+            Assert.That(restored.TracksObjectSettings, Is.True);
+            Assert.That(restored.Tag, Is.EqualTo("EditorOnly"));
+            Assert.That(restored.Layer, Is.EqualTo(31));
+            Assert.That(restored.StaticFlags, Is.EqualTo(source.StaticFlags));
+            Assert.That(restored.Clone().StaticFlags, Is.EqualTo(source.StaticFlags));
+
+            // JsonUtility writes a missing tag as "" and ints as 0: an older
+            // record means "not tracked", never "reset to Untagged".
+            var untracked = source.ToRecord();
+            untracked.tag = string.Empty;
+            Assert.That(TeamForgeHierarchyState.TryFromRecord(untracked, out restored, out error), Is.True, error);
+            Assert.That(restored.TracksObjectSettings, Is.False);
+            Assert.That(restored.Layer, Is.Zero);
+            Assert.That(restored.StaticFlags, Is.Zero);
+
+            foreach (var mutate in new Action<TeamForgeHierarchyObjectRecord>[]
+                     {
+                         record => record.layer = 32,
+                         record => record.layer = -1,
+                         record => record.staticFlags = -1,
+                         record => record.tag = " Player",
+                         record => record.tag = new string('t', 129),
+                     })
+            {
+                var invalid = source.ToRecord();
+                mutate(invalid);
+                Assert.That(TeamForgeHierarchyState.TryFromRecord(invalid, out _, out _), Is.False);
+            }
+        }
+
+        [Test]
+        public void HierarchyObjectSettingsApplyOnlyTagsThisProjectDefines()
+        {
+            var target = new GameObject("Settings target");
+            try
+            {
+                var state = State("scene-a", "tf:0123456789abcdef0123456789abcdef", target.name, string.Empty, 0);
+                Assert.That(state.ObjectSettingsDiffer(target), Is.False, "an untracked state never differs");
+
+                state.CaptureObjectSettings(target);
+                Assert.That(state.Tag, Is.EqualTo(TeamForgeHierarchyState.DefaultTag));
+                Assert.That(state.ObjectSettingsDiffer(target, TeamForgeHierarchyState.DefinedTags()), Is.False);
+
+                state.Tag = "EditorOnly";
+                state.Layer = 2;
+                state.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+                Assert.That(state.ObjectSettingsDiffer(target), Is.True);
+                Assert.That(state.CanApplyObjectSettings(out var error), Is.True, error);
+                state.ApplyObjectSettings(target);
+                Assert.That(target.tag, Is.EqualTo("EditorOnly"));
+                Assert.That(target.layer, Is.EqualTo(2));
+                Assert.That(GameObjectUtility.GetStaticEditorFlags(target), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                Assert.That(state.ObjectSettingsDiffer(target, TeamForgeHierarchyState.DefinedTags()), Is.False);
+
+                var undefined = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
+                state.Tag = undefined;
+                Assert.That(state.ObjectSettingsDiffer(target, TeamForgeHierarchyState.DefinedTags()), Is.True);
+                Assert.That(state.CanApplyObjectSettings(out error), Is.False);
+                Assert.That(error, Does.Contain(undefined));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
         public void HierarchyStatePreservesPrintableLeadingAndTrailingNameSpaces()
         {
             var source = State("scene-a", "tf:0123456789abcdef0123456789abcdef", "  Spaced Name  ", string.Empty, 0);
@@ -278,7 +354,7 @@ namespace EunSung.TeamForge.Tests
             }
             finally
             {
-                Object.DestroyImmediate(target);
+                UnityEngine.Object.DestroyImmediate(target);
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             }
         }

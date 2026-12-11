@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   hierarchyExceedsSnapshotAdmission,
   hierarchySnapshotMessage,
+  hierarchyOperationFingerprint,
   snapshotAdmissionByteLength,
   exceedsSnapshotAdmission,
   SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
@@ -466,6 +467,77 @@ test("GameObject active state is tracked only when reported and survives other e
   const corrupt = structuredClone(snapshot);
   corrupt.objects.find((item) => item.objectId === "global-a").activeState = "hidden";
   assert.throws(() => restoreHierarchyCheckpoint(corrupt, state.revision, wideConfig), /invalid object record/);
+});
+
+test("GameObject Tag, Layer and Static flags are tracked only when reported and survive other edits and recovery (#1143)", () => {
+  const state = session();
+  const settings = (tag, layer, staticFlags) => ({ tag, layer, staticFlags });
+  const baseline = seed("scene-ops", 0, [
+    { ...saved("global-root"), ...settings("Untagged", 0, 0) },
+    { ...saved("global-a", "global-root", 0), ...settings("MainCamera", 5, 4) },
+    // Unity's JsonUtility always writes integers; without a tag they mean nothing.
+    { ...saved("legacy-untracked", "global-root", 1), tag: "", layer: 0, staticFlags: 0 },
+  ]);
+  assert.equal(validateHierarchySeed(baseline, wideConfig), null);
+  for (const invalid of [settings("Player", 32, 0), settings("Player", -1, 0), settings("Player", 0, -1),
+    settings("Player", 0, 2 ** 31), settings(" Player", 0, 0), settings("Player\n", 0, 0), settings(7, 0, 0),
+    settings("Player", 1.5, 0), { tag: "Player" }]) {
+    assert.match(validateHierarchySeed(seed("scene-ops", 0, [{ ...saved("x"), ...invalid }]), wideConfig),
+      /tag, layer and staticFlags/, JSON.stringify(invalid));
+  }
+  state.hierarchyObjects = prepareHierarchySeed(state, baseline, wideConfig).nextObjects;
+  state.hierarchySceneIds.add("scene-ops");
+  const record = (objectId) => state.hierarchyObjects.get(JSON.stringify(["scene-ops", objectId]));
+  const settingsOf = (objectId) => ({ tag: record(objectId).tag, layer: record(objectId).layer, staticFlags: record(objectId).staticFlags });
+  assert.deepEqual(settingsOf("global-a"), settings("MainCamera", 5, 4));
+  for (const field of ["tag", "layer", "staticFlags"])
+    assert.equal(Object.hasOwn(record("legacy-untracked"), field), false, "an absent tag means untracked, never default");
+
+  const change = operation("set_object_settings", { objectId: "global-a", ...settings("Player", 8, 1) });
+  assert.equal(validateHierarchyOperation(change, wideConfig), null);
+  assert.match(validateHierarchyOperation(operation("set_object_settings", { objectId: "global-a" }), wideConfig),
+    /requires tag, layer and staticFlags/);
+  assert.match(validateHierarchyOperation(operation("set_object_settings", { objectId: "global-a", ...settings("Player", 40, 0) }), wideConfig),
+    /tag, layer and staticFlags must be/);
+  assert.match(validateHierarchyOperation(operation("rename_object", { objectId: "global-a", ...settings("Player", 0, 0) }), wideConfig),
+    /create_object or set_object_settings only/);
+  assert.equal(validateHierarchyOperation(operation("rename_object", { objectId: "global-a", name: "Same", tag: "", layer: 0, staticFlags: 0 }), wideConfig),
+    null, "untracked integer defaults on other operations are ignored");
+  const applied = commitPrepared(state,
+    prepareHierarchyOperation(state, change, { userId: "editor-a" }, wideConfig, false));
+  assert.equal(applied.serverRevision, 1);
+  assert.deepEqual(applied.changedObjects.map((item) => [item.objectId, item.tag, item.layer, item.staticFlags, item.hierarchyRevision]),
+    [["global-a", "Player", 8, 1, 1]]);
+  assert.notEqual(hierarchyOperationFingerprint(change),
+    hierarchyOperationFingerprint({ ...change, layer: 9 }), "a replay with other settings is not the same operation");
+
+  const locked = prepareHierarchyOperation(state,
+    operation("set_object_settings", { objectId: "global-a", baseRevision: 1, ...settings("Untagged", 0, 0) }),
+    { userId: "editor-a" }, wideConfig, true);
+  assert.equal(locked.conflict, "locked_by_other_user");
+  assert.deepEqual(settingsOf("global-a"), settings("Player", 8, 1), "a refused change leaves authority unchanged");
+
+  commitPrepared(state, prepareHierarchyOperation(state,
+    operation("rename_object", { objectId: "global-a", baseRevision: 1, name: "Renamed" }),
+    { userId: "editor-a" }, wideConfig, false));
+  assert.deepEqual(settingsOf("global-a"), settings("Player", 8, 1), "other edits keep the settings");
+
+  const createdMessage = operation("create_object", { baseRevision: 2, ...settings("EditorOnly", 3, 127) });
+  assert.equal(validateHierarchyOperation(createdMessage, wideConfig), null);
+  const created = commitPrepared(state,
+    prepareHierarchyOperation(state, createdMessage, { userId: "editor-a" }, wideConfig, false));
+  assert.equal(created.changedObjects.find((item) => item.objectId === createdMessage.objectId).layer, 3);
+
+  const snapshot = hierarchySnapshotMessage(state);
+  const restored = restoreHierarchyCheckpoint(snapshot, state.revision, wideConfig);
+  const restoredCreated = restored.hierarchyObjects.get(JSON.stringify(["scene-ops", createdMessage.objectId]));
+  assert.deepEqual([restoredCreated.tag, restoredCreated.layer, restoredCreated.staticFlags], ["EditorOnly", 3, 127]);
+  assert.equal(Object.hasOwn(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "legacy-untracked"])), "tag"), false);
+  for (const damage of [{ layer: 32 }, { tag: undefined }, { staticFlags: "1" }]) {
+    const corrupt = structuredClone(snapshot);
+    Object.assign(corrupt.objects.find((item) => item.objectId === "global-a"), damage);
+    assert.throws(() => restoreHierarchyCheckpoint(corrupt, state.revision, wideConfig), /invalid object record/, JSON.stringify(damage));
+  }
 });
 
 test("delete removes a full logical subtree, tombstones every ID, and prevents resurrection", () => {

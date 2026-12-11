@@ -13,6 +13,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "reparent_object",
   "reorder_sibling",
   "set_active_state",
+  "set_object_settings",
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -29,6 +30,40 @@ function validateOptionalActiveState(value, name) {
 export function carriesHierarchyActiveState(message) {
   return isHierarchyActiveState(message?.activeState) ||
     (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+}
+
+// A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
+// carries all three only when a capable Editor reported them; a missing tag
+// means "not tracked", never Untagged/Default/not static, so an older Editor's
+// seed cannot reset them elsewhere. Layer and flags are ignored while the tag
+// is absent because Unity's JsonUtility always writes integer fields.
+export const HIERARCHY_MAX_TAG_LENGTH = 128;
+const MAX_STATIC_FLAGS = 0x7fffffff;
+function tracksObjectSettings(source) {
+  return typeof source?.tag === "string" && source.tag !== "";
+}
+export function isHierarchyObjectSettings(source) {
+  return tracksObjectSettings(source) &&
+    validateText(source.tag, "tag", HIERARCHY_MAX_TAG_LENGTH) === null && source.tag === source.tag.trim() &&
+    Number.isSafeInteger(source.layer) && source.layer >= 0 && source.layer <= 31 &&
+    Number.isSafeInteger(source.staticFlags) && source.staticFlags >= 0 && source.staticFlags <= MAX_STATIC_FLAGS;
+}
+function validateOptionalObjectSettings(source, prefix) {
+  if (source?.tag === undefined || source.tag === null || source.tag === "") return null;
+  return isHierarchyObjectSettings(source) ? null :
+    `${prefix}tag, layer and staticFlags must be a canonical tag, a layer from 0 to 31 and non-negative static flags.`;
+}
+export function objectSettingsOf(source) {
+  return isHierarchyObjectSettings(source)
+    ? {tag: source.tag, layer: source.layer, staticFlags: source.staticFlags} : {};
+}
+export function hasNonDefaultObjectSettings(source) {
+  return isHierarchyObjectSettings(source) &&
+    (source.tag !== "Untagged" || source.layer !== 0 || source.staticFlags !== 0);
+}
+export function carriesHierarchyObjectSettings(message) {
+  return tracksObjectSettings(message) ||
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
@@ -83,6 +118,7 @@ function cloneRecord(record) {
     hierarchyRevision: record.hierarchyRevision,
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
     ...(isHierarchyActiveState(record.activeState) ? {activeState:record.activeState} : {}),
+    ...objectSettingsOf(record),
   };
 }
 
@@ -220,6 +256,7 @@ export function validateHierarchySeed(message, config) {
       validateHierarchyName(record.name, `${prefix}.name`, config.maxHierarchyNameLength) ??
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
+      validateOptionalObjectSettings(record, `${prefix}.`) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -285,6 +322,10 @@ export function validateHierarchyOperation(message, config) {
   if (validateOptionalActiveState(message.activeState, "activeState") ||
       (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
     return "activeState must be active or inactive, on a create_object or set_active_state only.";
+  const settingsError = validateOptionalObjectSettings(message, "");
+  if (settingsError) return settingsError;
+  if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
+    return "tag, layer and staticFlags are allowed on a create_object or set_object_settings only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
       (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
        validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))
@@ -330,6 +371,8 @@ export function validateHierarchyOperation(message, config) {
       return null;
     case "set_active_state":
       return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
+    case "set_object_settings":
+      return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -357,6 +400,7 @@ export function hierarchyOperationFingerprint(message) {
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
     ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+    ...objectSettingsOf(message),
   });
 }
 
@@ -454,7 +498,8 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         !Number.isSafeInteger(row.createdRevision) || row.createdRevision < 0 ||
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
-        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)))
+        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
+        ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
@@ -507,6 +552,7 @@ function normalizedSeedObjects(message) {
       createdRevision: 0,
       hierarchyRevision: message.baseRevision,
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
+      ...objectSettingsOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -777,6 +823,7 @@ export function prepareHierarchyOperation(
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+        ...objectSettingsOf(message),
       };
       nextObjects.set(key, record);
       changedKeys.add(key);
@@ -857,6 +904,11 @@ export function prepareHierarchyOperation(
     }
     case "set_active_state":
       existing.activeState = message.activeState;
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    case "set_object_settings":
+      Object.assign(existing, objectSettingsOf(message));
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;

@@ -21,6 +21,8 @@ import {
   validateHierarchySeed,
   isPrimitiveTemplate,
   carriesHierarchyActiveState,
+  carriesHierarchyObjectSettings,
+  hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
 import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 import {
@@ -347,10 +349,20 @@ function activeStateNegotiationError(connection, message) {
     : null;
 }
 
-function hasLegacyHierarchyPeer(session, connection) {
+function objectSettingsNegotiationError(connection, message) {
+  return carriesHierarchyObjectSettings(message) && !connection.supportsHierarchyObjectSettings
+    ? send(connection.connectionId, errorMessage(
+      "hierarchy_object_settings_not_negotiated",
+      "GameObject Tag, Layer and Static flags require the negotiated Hierarchy object-settings capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
+function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
   for (const member of session.members.values()) {
     if (member.connectionId !== connection.connectionId &&
-        member.supportsHierarchySync && !member.supportsHierarchyActiveState) return true;
+        member.supportsHierarchySync && !member[capability]) return true;
   }
   return false;
 }
@@ -598,6 +610,7 @@ export class SessionAuthority {
       supportsComponentStructureSync: connection.supportsComponentStructureSync === true,
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
+      supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       presence: initialPresence(connection, timestamp),
     };
     session.members.set(connection.userId, record);
@@ -751,7 +764,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    const activeStateError = activeStateNegotiationError(connection, message);
+    const activeStateError = activeStateNegotiationError(connection, message) ??
+      objectSettingsNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -787,6 +801,14 @@ export class SessionAuthority {
         return { effects: [send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_active_state_peer_unsupported",
           "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
+          null, timestamp,
+        ))] };
+      }
+      if (message.objects.some(hasNonDefaultObjectSettings) &&
+          hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
+        return { effects: [send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_object_settings_peer_unsupported",
+          "Another Editor in this Session cannot apply GameObject Tag, Layer or Static flags. Update TeamForge there first.",
           null, timestamp,
         ))] };
       }
@@ -826,7 +848,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    const activeStateError = activeStateNegotiationError(connection, message);
+    const activeStateError = activeStateNegotiationError(connection, message) ??
+      objectSettingsNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
@@ -955,6 +978,21 @@ export class SessionAuthority {
         message,
         "hierarchy_active_state_peer_unsupported",
         "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
+        existingHierarchyRecord,
+        timestamp,
+      )));
+      return { effects };
+    }
+    // An Editor without the capability would keep the old Tag, Layer or
+    // Static flags, so refuse a change it cannot apply instead of diverging.
+    const changesObjectSettings = message.kind === "set_object_settings" ||
+      (message.kind === "create_object" && hasNonDefaultObjectSettings(message));
+    if (changesObjectSettings && hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(
+        session,
+        message,
+        "hierarchy_object_settings_peer_unsupported",
+        "Another Editor in this Session cannot apply GameObject Tag, Layer or Static changes. Update TeamForge there first.",
         existingHierarchyRecord,
         timestamp,
       )));
