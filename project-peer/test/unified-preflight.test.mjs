@@ -631,13 +631,15 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
   await mkdir(path.join(project, "ProjectSettings"), { recursive: true });
   await writeFile(path.join(project, "ProjectSettings", "ProjectVersion.txt"),
     "m_EditorVersion: 6000.3.21f1\n");
-  const listener = net.createServer();
+  // Keep the assigned listener owned through all subprocess calls. Closing
+  // it early lets a concurrent test reuse the port and change the CLI's result.
+  const listener = net.createServer((socket) => socket.destroy());
   await new Promise((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(0, "127.0.0.1", resolve);
   });
   const { port } = listener.address();
-  await new Promise((resolve) => listener.close(resolve));
+  t.after(() => new Promise((resolve) => listener.close(resolve)));
   const script = fileURLToPath(new URL("../src/preflight-cli.mjs", import.meta.url));
   const invoke = () => {
     const execution = spawnSync(process.execPath, [
@@ -650,6 +652,13 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
     assert.ifError(execution.error);
     return { status: execution.status, result: JSON.parse(execution.stdout) };
   };
+  function expectOnlyOwnedPortFailure(status, result) {
+    assert.equal(status, 2, JSON.stringify(result.failures));
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.mutatesLocalState, false);
+    assert.deepEqual(result.failures.map(({ rawCode }) => rawCode), ["port_occupied_unverified"]);
+    assert.equal(result.checks.find(({ id }) => id === `port.127.0.0.1:${port}`).state, "occupied_unverified");
+  }
   async function expectPackageFailure(code, bom = false) {
     await assert.rejects(discoverProjectContent(project), { code });
     const { status, result } = invoke();
@@ -675,7 +684,7 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
   await expectPackageFailure("invalid_packages_manifest", true);
   await writeJson(path.join(project, "Packages", "manifest.json"), { dependencies: {} });
   const { status, result } = invoke();
-  assert.equal(status, 0, JSON.stringify(result.failures));
+  expectOnlyOwnedPortFailure(status, result);
   assert.equal(result.checks.find(({ id }) => id === "project.packages").status, "pass");
 
   // The quick-inspection boundary is inclusive and is not a publication limit.
@@ -689,7 +698,7 @@ test("preflight CLI catches missing or malformed Unity package metadata before H
   assert.equal(invoke().result.checks.find(({ id }) => id === "project.packages").status, "pass");
   await writeFile(lockPath, makeLock(limit + 1));
   const large = invoke();
-  assert.equal(large.status, 0, JSON.stringify(large.result.failures));
+  expectOnlyOwnedPortFailure(large.status, large.result);
   const check = large.result.checks.find(({ id }) => id === "project.packages");
   assert.equal(check.status, "not_requested");
   assert.equal(check.state, "shape_deferred");
