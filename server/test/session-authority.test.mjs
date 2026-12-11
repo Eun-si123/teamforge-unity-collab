@@ -430,7 +430,7 @@ test("a first Scene seed cannot publish inactive state to an already joined lega
   assert.equal(repeated.effects[0].message.idempotent, true);
 });
 
-test("Tag, Layer and Static flags are refused while an Editor that cannot apply them is joined (#1143)", () => {
+test("Only an in-Session Tag, Layer or Static change is refused while an Editor that cannot apply it is joined (#1143)", () => {
   const authority = createSessionAuthority(config);
   const capable = connection({ supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true });
   const activeOnly = connection({ connectionId: "active-only", userId: "active-only", supportsHierarchyActiveState: true });
@@ -451,13 +451,10 @@ test("Tag, Layer and Static flags are refused while an Editor that cannot apply 
     nowUnixMs: 3_000,
   });
 
-  const before = structuredClone(session);
-  const refusedSeed = seed("tagged", { tag: "MainCamera", layer: 0, staticFlags: 0 });
-  assert.deepEqual(effectMessages(refusedSeed), ["hierarchy_conflict"]);
-  assert.equal(refusedSeed.effects[0].message.reason, "hierarchy_object_settings_peer_unsupported");
-  assert.deepEqual(session, before, "the refused seed must not register the Scene");
-  assert.equal(seed("scene", { tag: "Untagged", layer: 0, staticFlags: 0 }).effects[0].message.type, "hierarchy_seed_accepted",
-    "default settings look the same in an Editor that cannot track them");
+  // Saved Scene values are in every Editor's copy of the Project already.
+  assert.equal(seed("scene", { tag: "MainCamera", layer: 4, staticFlags: 1 }).effects[0].message.type, "hierarchy_seed_accepted");
+  const seeded = session.hierarchyObjects.get(JSON.stringify(["scene", "global-root"]));
+  assert.deepEqual([seeded.tag, seeded.layer, seeded.staticFlags, seeded.objectSettingsChanged], ["MainCamera", 4, 1, undefined]);
 
   const notNegotiated = operation("legacy-set", "set_object_settings",
     { objectId: "global-root", tag: "Player", layer: 0, staticFlags: 0 }, activeOnly);
@@ -466,19 +463,19 @@ test("Tag, Layer and Static flags are refused while an Editor that cannot apply 
     { objectId: "global-root", tag: "Player", layer: 8, staticFlags: 1 });
   assert.deepEqual(effectMessages(refused), ["hierarchy_conflict"]);
   assert.equal(refused.effects[0].message.reason, "hierarchy_object_settings_peer_unsupported");
-  const create = (operationId, settings) => operation(operationId, "create_object", {
-    objectId: `tf:${operationId.padStart(32, "0")}`, name: "Created", parentObjectId: "", siblingIndex: 0,
-    ...transformState(), ...settings });
-  assert.equal(create("1", { tag: "Untagged", layer: 2, staticFlags: 0 }).effects[0].message.reason,
-    "hierarchy_object_settings_peer_unsupported");
-  assert.equal(create("2", { tag: "Untagged", layer: 0, staticFlags: 0 }).effects.at(-1).message.type, "hierarchy_applied",
-    "an ordinary default object can still be created");
+  assert.equal(session.hierarchyObjects.get(JSON.stringify(["scene", "global-root"])).tag, "MainCamera");
+
+  // Unity gives a new child its parent's layer in every Editor, so a create is kept.
+  const created = operation("create-on-layer", "create_object", {
+    objectId: `tf:${"1".padStart(32, "0")}`, name: "Created", parentObjectId: "", siblingIndex: 1,
+    ...transformState(), tag: "Untagged", layer: 4, staticFlags: 0 });
+  assert.equal(created.effects.at(-1).message.type, "hierarchy_applied");
 
   authority.dispatch({ type: "remove_presence", connection: activeOnly, nowUnixMs: 4_000 });
   const applied = operation("set-after-update", "set_object_settings",
     { objectId: "global-root", tag: "Player", layer: 8, staticFlags: 1 });
   const changed = applied.effects.at(-1).message.changedObjects.find((row) => row.objectId === "global-root");
-  assert.deepEqual([changed.tag, changed.layer, changed.staticFlags], ["Player", 8, 1]);
+  assert.deepEqual([changed.tag, changed.layer, changed.staticFlags, changed.objectSettingsChanged], ["Player", 8, 1, true]);
 });
 
 test("Session Authority preserves exact Hierarchy revision and non-resurrectable tombstones", () => {

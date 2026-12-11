@@ -32,7 +32,7 @@ import {
   effectiveSnapshotBudget,
   inboundMessageBudget,
 } from "./policy-profile.mjs";
-import { hasNonDefaultObjectSettings } from "./hierarchy-model.mjs";
+import { hasSessionObjectSettingsChange } from "./hierarchy-model.mjs";
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import {
@@ -1043,10 +1043,10 @@ export function createTeamForgeServer(options = {}) {
         }
         if (wantsHierarchySync && !wantsHierarchyObjectSettings &&
             Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
-              ?.hierarchyObjects.values() ?? []).some(hasNonDefaultObjectSettings)) {
-          // Same boundary for a non-default Tag, Layer or Static flag.
+              ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+          // Same boundary for a Tag, Layer or Static change made in this Session.
           closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
-            "This Session shares GameObject Tag, Layer or Static flags. Update TeamForge to join Hierarchy Sync.", message.requestId);
+            "This Session changed GameObject Tag, Layer or Static flags. Update TeamForge to join Hierarchy Sync.", message.requestId);
           return;
         }
 

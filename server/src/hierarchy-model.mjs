@@ -57,9 +57,14 @@ export function objectSettingsOf(source) {
   return isHierarchyObjectSettings(source)
     ? {tag: source.tag, layer: source.layer, staticFlags: source.staticFlags} : {};
 }
-export function hasNonDefaultObjectSettings(source) {
-  return isHierarchyObjectSettings(source) &&
-    (source.tag !== "Untagged" || source.layer !== 0 || source.staticFlags !== 0);
+// Saved Scene values are already in every Editor's copy of the Project, and a
+// new object uses Unity's own creation rules there. Only a change made during
+// the Session (set_object_settings) is something an older Editor cannot apply.
+export function hasSessionObjectSettingsChange(source) {
+  return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
+}
+function objectSettingsChangeOf(source) {
+  return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
 }
 export function carriesHierarchyObjectSettings(message) {
   return tracksObjectSettings(message) ||
@@ -119,6 +124,7 @@ function cloneRecord(record) {
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
     ...(isHierarchyActiveState(record.activeState) ? {activeState:record.activeState} : {}),
     ...objectSettingsOf(record),
+    ...objectSettingsChangeOf(record),
   };
 }
 
@@ -499,7 +505,8 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
-        ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)))
+        ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
+        (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
@@ -908,7 +915,7 @@ export function prepareHierarchyOperation(
       changedKeys.add(key);
       break;
     case "set_object_settings":
-      Object.assign(existing, objectSettingsOf(message));
+      Object.assign(existing, objectSettingsOf(message), {objectSettingsChanged: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;

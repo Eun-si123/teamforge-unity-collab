@@ -22,7 +22,6 @@ import {
   isPrimitiveTemplate,
   carriesHierarchyActiveState,
   carriesHierarchyObjectSettings,
-  hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
 import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 import {
@@ -804,14 +803,6 @@ export class SessionAuthority {
           null, timestamp,
         ))] };
       }
-      if (message.objects.some(hasNonDefaultObjectSettings) &&
-          hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
-        return { effects: [send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_object_settings_peer_unsupported",
-          "Another Editor in this Session cannot apply GameObject Tag, Layer or Static flags. Update TeamForge there first.",
-          null, timestamp,
-        ))] };
-      }
       session.hierarchyObjects = prepared.nextObjects;
     }
     session.hierarchySceneIds.add(message.sceneId.trim());
@@ -985,9 +976,9 @@ export class SessionAuthority {
     }
     // An Editor without the capability would keep the old Tag, Layer or
     // Static flags, so refuse a change it cannot apply instead of diverging.
-    const changesObjectSettings = message.kind === "set_object_settings" ||
-      (message.kind === "create_object" && hasNonDefaultObjectSettings(message));
-    if (changesObjectSettings && hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
+    // Seeds and creates carry values that Editor already has or reproduces.
+    if (message.kind === "set_object_settings" &&
+        hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
         message,

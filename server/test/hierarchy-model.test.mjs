@@ -533,7 +533,10 @@ test("GameObject Tag, Layer and Static flags are tracked only when reported and 
   const restoredCreated = restored.hierarchyObjects.get(JSON.stringify(["scene-ops", createdMessage.objectId]));
   assert.deepEqual([restoredCreated.tag, restoredCreated.layer, restoredCreated.staticFlags], ["EditorOnly", 3, 127]);
   assert.equal(Object.hasOwn(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "legacy-untracked"])), "tag"), false);
-  for (const damage of [{ layer: 32 }, { tag: undefined }, { staticFlags: "1" }]) {
+  assert.equal(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "global-a"])).objectSettingsChanged, true,
+    "an in-Session change stays marked through recovery, so an older Editor is still refused afterwards");
+  assert.equal(Object.hasOwn(restoredCreated, "objectSettingsChanged"), false, "a create is not an in-Session change");
+  for (const damage of [{ layer: 32 }, { tag: undefined }, { staticFlags: "1" }, { objectSettingsChanged: false }]) {
     const corrupt = structuredClone(snapshot);
     Object.assign(corrupt.objects.find((item) => item.objectId === "global-a"), damage);
     assert.throws(() => restoreHierarchyCheckpoint(corrupt, state.revision, wideConfig), /invalid object record/, JSON.stringify(damage));
