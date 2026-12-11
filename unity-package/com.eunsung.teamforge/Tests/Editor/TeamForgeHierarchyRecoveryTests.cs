@@ -220,7 +220,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void PrefabInstanceRecoveryIsRefusedEvenWhenItsExactLiveIdentityIsKnown()
+        public void RejectedRenameOfASavedPrefabInstanceRestoresItsSharedName()
         {
             var prefabPath = $"Assets/__TeamForgeHierarchyRecoveryTests/{Guid.NewGuid():N}.prefab";
             try
@@ -232,22 +232,241 @@ namespace EunSung.TeamForge.Tests
                     var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.Target.scene);
                     Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
                     var state = scenario.RegisterExtraObject(instance);
-                    instance.name = "Unapproved Prefab rename";
+                    instance.name = "Rejected Prefab rename";
                     scenario.SetPending("rename_object", state.ObjectId);
                     scenario.MakeUnrelatedEdit();
                     scenario.RejectPending(false);
-                    Assert.That(instance.name, Is.EqualTo("Unapproved Prefab rename"));
-                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(instance.name, Is.EqualTo(state.Name),
+                        "A Prefab instance's name is an ordinary override, so a rejected rename restores the shared one.");
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
                     scenario.AssertUnrelatedEditPreserved();
                 }
             }
             finally
             {
-                AssetDatabase.DeleteAsset(prefabPath);
-                const string folder = "Assets/__TeamForgeHierarchyRecoveryTests";
-                if (AssetDatabase.IsValidFolder(folder) && AssetDatabase.FindAssets(string.Empty, new[] { folder }).Length == 0)
-                    AssetDatabase.DeleteAsset(folder);
+                DeletePrefabFixture(prefabPath);
             }
+        }
+
+        [Test]
+        public void OnlyTheOutermostRootOfASavedPrefabInstanceMayChangePlace()
+        {
+            var prefabPath = $"Assets/__TeamForgeHierarchyRecoveryTests/{Guid.NewGuid():N}.prefab";
+            try
+            {
+                using (var scenario = new RecoveryScene())
+                {
+                    var child = new GameObject("Prefab Child");
+                    child.transform.SetParent(scenario.Parent.transform, false);
+                    var asset = PrefabUtility.SaveAsPrefabAsset(scenario.Parent, prefabPath);
+                    Assert.That(asset, Is.Not.Null);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.Target.scene);
+                    var inner = instance.transform.GetChild(0).gameObject;
+                    Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
+
+                    Assert.That(TeamForgeHierarchySyncService.HasPrefabDefinedPlacement(instance), Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.HasPrefabDefinedPlacement(inner), Is.True);
+                    Assert.That(TeamForgeHierarchySyncService.HasPrefabDefinedPlacement(scenario.Target), Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.IsPrefabModeObject(instance), Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.IsPrefabModeObject(inner), Is.False);
+
+                    var instanceState = scenario.RegisterExtraObject(instance);
+                    var innerState = scenario.RegisterExtraObject(inner);
+                    innerState.ParentObjectId = instanceState.ObjectId;
+                    innerState.SiblingIndex = 0;
+                    var objects = new Dictionary<string, GameObject>(StringComparer.Ordinal)
+                    {
+                        [scenario.SceneId + "\n" + instanceState.ObjectId] = instance,
+                        [scenario.SceneId + "\n" + innerState.ObjectId] = inner,
+                    };
+                    Assert.That(ValidateEditableTarget(objects, instanceState, true, out _), Is.True,
+                        "The instance root can be moved, reordered or deleted like any object.");
+                    Assert.That(ValidateEditableTarget(objects, innerState, false, out _), Is.True,
+                        "Any object in the instance can take a name, active state or settings override.");
+                    Assert.That(ValidateEditableTarget(objects, innerState, true, out var placementError), Is.False);
+                    Assert.That(placementError, Does.Contain("Prefab"));
+                }
+            }
+            finally
+            {
+                DeletePrefabFixture(prefabPath);
+            }
+        }
+
+        [Test]
+        public void RemoteRenameInsideAPrefabInstanceIsRecordedButARemoteReparentIsRefused()
+        {
+            var prefabPath = $"Assets/__TeamForgeHierarchyRecoveryTests/{Guid.NewGuid():N}.prefab";
+            try
+            {
+                using (var scenario = new RecoveryScene())
+                {
+                    var child = new GameObject("Prefab Child");
+                    child.transform.SetParent(scenario.Parent.transform, false);
+                    var asset = PrefabUtility.SaveAsPrefabAsset(scenario.Parent, prefabPath);
+                    Assert.That(asset, Is.Not.Null);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.Target.scene);
+                    var inner = instance.transform.GetChild(0).gameObject;
+                    Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
+                    var instanceState = scenario.RegisterExtraObject(instance);
+                    var renamed = scenario.RegisterExtraObject(inner).Clone();
+                    renamed.ParentObjectId = instanceState.ObjectId;
+                    renamed.SiblingIndex = 0;
+                    renamed.Name = "Shared inner name";
+
+                    Assert.That(EnsureAndApplyObject(renamed, out var applyError), Is.True, applyError);
+                    Assert.That(inner.name, Is.EqualTo("Shared inner name"));
+                    var source = PrefabUtility.GetCorrespondingObjectFromSource(inner);
+                    Assert.That(Array.Exists(PrefabUtility.GetPropertyModifications(instance), modification =>
+                        modification.target == source && modification.propertyPath == "m_Name" &&
+                        modification.value == "Shared inner name"), Is.True,
+                        "The remote name must be saved as a Prefab override, not lost on the next Prefab refresh.");
+
+                    var moved = renamed.Clone();
+                    moved.ParentObjectId = scenario.TargetId;
+                    Assert.That(EnsureAndApplyObject(moved, out var moveError), Is.False);
+                    Assert.That(moveError, Does.Contain("Prefab"));
+                    Assert.That(inner.transform.parent, Is.SameAs(instance.transform));
+                }
+            }
+            finally
+            {
+                DeletePrefabFixture(prefabPath);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CatchUpDeletionOfAWholeSavedPrefabInstanceWorksInEitherOrder(bool innerFirst)
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var rows = new[] { Tombstone(scenario, instance), Tombstone(scenario, inner) };
+                if (innerFirst) Array.Reverse(rows);
+                Assert.That(ApplyTombstones(rows, out var error), Is.True, error);
+                Assert.That(instance == null, Is.True, "The whole instance is removed once, from its root.");
+                Assert.That(inner == null, Is.True);
+            });
+        }
+
+        [Test]
+        public void CatchUpDeletionOfOnlyAnObjectInsideAPrefabInstanceIsRefusedBeforeAnythingIsRemoved()
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var plain = new GameObject("Plain deletion");
+                SceneManager.MoveGameObjectToScene(plain, scenario.Target.scene);
+                Assert.That(ApplyTombstones(new[] { Tombstone(scenario, plain), Tombstone(scenario, inner) }, out var error), Is.False);
+                Assert.That(error, Does.Contain("Prefab instance"));
+                Assert.That(plain != null && inner != null && instance != null, Is.True,
+                    "A refused deletion must not leave the Scene half applied.");
+            });
+        }
+
+        [Test]
+        public void NativeDeletionCheckAcceptsOnlyAWholeCoveredPrefabInstance()
+        {
+            WithSavedPrefabInstance((scenario, instance, inner) =>
+            {
+                var ids = new HashSet<string>(StringComparer.Ordinal) { CollaborativeId(instance), CollaborativeId(inner) };
+                Assert.That(ValidateNativeDeletion(instance, ids, out var wholeError), Is.True, wholeError);
+                Assert.That(ValidateNativeDeletion(inner, ids, out var coveredError), Is.True, coveredError);
+                Assert.That(ValidateNativeDeletion(inner, new HashSet<string>(StringComparer.Ordinal) { CollaborativeId(inner) },
+                    out var innerOnlyError), Is.False);
+                Assert.That(innerOnlyError, Does.Contain("Prefab instance"));
+
+                var localAddition = new GameObject("Local addition");
+                localAddition.transform.SetParent(instance.transform, false);
+                Assert.That(ValidateNativeDeletion(instance, ids, out var localError), Is.False,
+                    "An object added only locally under the instance is not part of the shared deletion.");
+                Assert.That(localError, Does.Contain("outside the committed subtree"));
+            });
+        }
+
+        private static void WithSavedPrefabInstance(Action<RecoveryScene, GameObject, GameObject> body)
+        {
+            var prefabPath = $"Assets/__TeamForgeHierarchyRecoveryTests/{Guid.NewGuid():N}.prefab";
+            try
+            {
+                using (var scenario = new RecoveryScene())
+                {
+                    var child = new GameObject("Prefab Child");
+                    child.transform.SetParent(scenario.Parent.transform, false);
+                    var asset = PrefabUtility.SaveAsPrefabAsset(scenario.Parent, prefabPath);
+                    Assert.That(asset, Is.Not.Null);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.Target.scene);
+                    var inner = instance.transform.GetChild(0).gameObject;
+                    Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
+                    body(scenario, instance, inner);
+                }
+            }
+            finally
+            {
+                DeletePrefabFixture(prefabPath);
+            }
+        }
+
+        private static string CollaborativeId(GameObject target)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id), Is.True);
+            return id;
+        }
+
+        private static TeamForgeHierarchyTombstoneRecord Tombstone(RecoveryScene scenario, GameObject target) =>
+            new TeamForgeHierarchyTombstoneRecord
+            {
+                sceneId = scenario.SceneId, objectId = CollaborativeId(target), deletedRevision = 2,
+                deletedByUserId = "fixture-remote", serverTimestampUnixMs = 1,
+            };
+
+        private static bool ApplyTombstones(TeamForgeHierarchyTombstoneRecord[] rows, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("TryApplyAuthoritativeTombstones", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { rows, null };
+            bool result;
+            using (TeamForgeRemoteApplyScope.Enter()) result = (bool)method.Invoke(null, args);
+            error = (string)args[1];
+            return result;
+        }
+
+        private static bool ValidateNativeDeletion(GameObject owner, HashSet<string> ids, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("ValidateNativeDeletion", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { owner, ids, null };
+            var result = (bool)method.Invoke(null, args);
+            error = (string)args[2];
+            return result;
+        }
+
+        private static bool ValidateEditableTarget(Dictionary<string, GameObject> objects, TeamForgeHierarchyState state,
+            bool changesPlacement, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("ValidateEditableTarget", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { objects, state, changesPlacement, null };
+            var result = (bool)method.Invoke(null, args);
+            error = (string)args[3];
+            return result;
+        }
+
+        private static bool EnsureAndApplyObject(TeamForgeHierarchyState state, out string error)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod("EnsureAndApplyObject", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(method, Is.Not.Null);
+            var args = new object[] { state, null, null, false };
+            var result = (bool)method.Invoke(null, args);
+            error = (string)args[2];
+            return result;
+        }
+
+        private static void DeletePrefabFixture(string prefabPath)
+        {
+            AssetDatabase.DeleteAsset(prefabPath);
+            const string folder = "Assets/__TeamForgeHierarchyRecoveryTests";
+            if (AssetDatabase.IsValidFolder(folder) && AssetDatabase.FindAssets(string.Empty, new[] { folder }).Length == 0)
+                AssetDatabase.DeleteAsset(folder);
         }
 
         [TestCase("delete_object")]

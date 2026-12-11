@@ -293,7 +293,7 @@ namespace EunSung.TeamForge
             var original = group[previousIndex];
             if (TryRenameTarget(original, out _) && TryFindPlacementParent(sceneId, parentId, out _, out _)) return false;
             if (!TeamForgeObjectIdentity.TryResolveGameObject(original.ObjectId, out var target) || target == null || target.scene != scene ||
-                IsUnsafePrefabContext(target) || ParentLockedByOther(sceneId, original.ObjectId) || ParentLockedByOther(sceneId, parentId)) return false;
+                HasPrefabDefinedPlacement(target) || ParentLockedByOther(sceneId, original.ObjectId) || ParentLockedByOther(sceneId, parentId)) return false;
             var desired = original.Clone();
             desired.SiblingIndex = desiredIndex;
             SendOperation(CreateOperation("reorder_sibling", desired, original));
