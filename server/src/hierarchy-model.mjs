@@ -680,7 +680,22 @@ function sceneFingerprint(records, sceneId) {
 // and each gets the same verdict as a full walk, so the first error found is
 // the same one.
 const ON_CURRENT_WALK = -1;
-const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling"]);
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling", "delete_object"]);
+
+// The depth a new object under parentObjectId would have, checked against the
+// limit with the same message as a full pass. Its parent chain is part of an
+// already checked graph, so the walk ends at a root.
+function newObjectDepthError(objects, sceneId, parentObjectId, maximumDepth) {
+  let depth = 0;
+  for (let cursor = parentObjectId; cursor;) {
+    depth += 1;
+    if (depth > maximumDepth) return "Hierarchy exceeds the configured maximum parent depth.";
+    const parent = objects.get(objectKey(sceneId, cursor));
+    if (!parent) return "Hierarchy references a missing parent.";
+    cursor = parent.parentObjectId;
+  }
+  return null;
+}
 function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
   const byId = new Map();
   for (const record of objects.values()) {
@@ -1086,13 +1101,19 @@ export function prepareHierarchyOperation(
   // A refusal from here on comes after the edit changed its copy of the
   // target, so it reports the committed row the client must restore.
   const committedObject = session.hierarchyObjects.get(key) ?? null;
-  // A rename, active state, settings or sibling move keeps every object and
-  // parent link of the current Hierarchy, whose graph was checked when it was
-  // seeded, restored or edited. Only edits that add, remove or re-link an
-  // object can make it invalid, so only those pay for a pass over the Scene.
-  const graphError = KEEPS_PARENT_GRAPH.has(message.kind)
-    ? null
-    : validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
+  // The current Hierarchy's graph was checked when it was seeded, restored
+  // or edited, so an edit can only break it through the links it changes.
+  // A rename, active state, settings or sibling move changes none. A delete
+  // removes an object with every descendant, so no remaining object points at
+  // a removed one. A new object has no children and its parent exists, so
+  // only its own depth can exceed the limit. Only a reparent, which moves a
+  // whole subtree, pays for a pass over the Scene.
+  let graphError = null;
+  if (message.kind === "create_object") {
+    graphError = newObjectDepthError(nextObjects, sceneId, message.parentObjectId.trim(), config.maxHierarchyDepth);
+  } else if (!KEEPS_PARENT_GRAPH.has(message.kind)) {
+    graphError = validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
+  }
   if (graphError) {
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
