@@ -7,6 +7,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { ChunkStore } from "../src/content-store.mjs";
+import { sha256 } from "../src/hash.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { recoverDetachedSavedWork } from "../src/detached-saved-work-recovery.mjs";
@@ -65,7 +67,16 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "prefab-overrides" ? {
+      ...(semantic === "prefab-dependencies" ? {
+        "Assets/HostSource.prefab":prefabSource(), "Assets/HostSource.prefab.meta":meta("8"),
+        "Assets/GuestSource.prefab":prefabSource(), "Assets/GuestSource.prefab.meta":meta("9"),
+        "Assets/GuestInstance.unity":prefabRoom(), "Assets/GuestInstance.unity.meta":meta("4"),
+        "Assets/HostInstance.unity":prefabRoom("0","0","9".repeat(32)), "Assets/HostInstance.unity.meta":meta("5"),
+        "Assets/GuestVariant.prefab":prefabRoom("0","0","9".repeat(32)), "Assets/GuestVariant.prefab.meta":meta("7"),
+        "Assets/VariantInstance.unity":prefabRoom("0","0","7".repeat(32)), "Assets/VariantInstance.unity.meta":meta("6"),
+        "Assets/Stable.prefab":prefabSource(), "Assets/Stable.prefab.meta":meta("2"),
+        "Assets/Independent.unity":prefabRoom("0","0","2".repeat(32)), "Assets/Independent.unity.meta":meta("3"),
+      } : semantic === "prefab-overrides" ? {
         "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
         "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
         "Assets/Instance.unity":prefabRoom(), "Assets/Instance.unity.meta":meta("4"),
@@ -169,7 +180,15 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "prefab-overrides") {
+  if (semantic === "prefab-dependencies") {
+    await edit(source,"HostSource.prefab",prefabSource().replace("m_Name: Child","m_Name: Host Child"));
+    await edit(old.activePath,"GuestInstance.unity",prefabRoom("3","0"));
+    await edit(old.activePath,"GuestSource.prefab",prefabSource().replace("m_Name: Child","m_Name: Guest Child"));
+    await edit(source,"HostInstance.unity",prefabRoom("0","4","9".repeat(32)));
+    await edit(old.activePath,"GuestVariant.prefab",prefabRoom("5","0","9".repeat(32)));
+    await edit(old.activePath,"VariantInstance.unity",prefabRoom("6","0","7".repeat(32)));
+    await edit(old.activePath,"Independent.unity",prefabRoom("7","0","2".repeat(32)));
+  } else if (semantic === "prefab-overrides") {
     await edit(old.activePath,"Instance.unity",prefabRoom("3","0"));
     await edit(source,"Instance.unity",prefabRoom("0","4"));
     await edit(old.activePath,"InvalidBinding.unity",invalidPrefabBinding("3","0"));
@@ -683,12 +702,74 @@ test("actual recovery combines Scene and variant Prefab overrides only against a
   assert.deepEqual(report.semanticReview.merged.map(row=>[row.path,row.kind]),[
     ["Assets/Instance.unity","prefab_overrides"],["Assets/Variant.prefab","prefab_overrides"]]);
   assert.deepEqual(report.semanticReview.unresolved,[
-    {path:"Assets/ChangedSource.unity",reason:"prefab_override_conflict"},
     {path:"Assets/InvalidBinding.unity",reason:"prefab_override_conflict"}]);
+  assert.ok(report.conflicts.some(row=>row.path==="Assets/ChangedSource.unity"&&row.reason==="prefab_dependency_conflict"));
   assert.equal(await readFile(path.join(candidate,"InvalidBinding.unity"),"utf8"),invalidPrefabBinding("0","4"));
   assert.equal(await readFile(path.join(unmerged,"InvalidBinding.unity"),"utf8"),invalidPrefabBinding("3","0"));
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/InvalidBinding.unity"),"utf8"),invalidPrefabBinding("3","0"));
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("3","0"));
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("0","4"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("cross-file Prefab source conflicts preserve both directions and propagate through changed direct dependencies",async t=>{
+  const d=await fixture(t,false,false,"prefab-dependencies");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const candidate=path.join(frame.result.output,"candidate/Assets");
+  const unmerged=path.join(frame.result.output,"unmerged-local/Assets");
+  const report=JSON.parse(await readFile(path.join(frame.result.output,"recovery-review.json"),"utf8"));
+  const expected=new Map([
+    ["GuestInstance.unity",[prefabRoom(),prefabRoom("3","0"),"4"]],
+    ["GuestSource.prefab",[prefabSource(),prefabSource().replace("m_Name: Child","m_Name: Guest Child"),"9"]],
+    ["GuestVariant.prefab",[prefabRoom("0","0","9".repeat(32)),prefabRoom("5","0","9".repeat(32)),"7"]],
+    ["VariantInstance.unity",[prefabRoom("0","0","7".repeat(32)),prefabRoom("6","0","7".repeat(32)),"6"]],
+  ]);
+  for(const [name,[host,local,guid]] of expected) {
+    assert.equal(await readFile(path.join(candidate,name),"utf8"),host);
+    assert.equal(await readFile(path.join(unmerged,name),"utf8"),local);
+    assert.equal(await readFile(path.join(unmerged,name+".meta"),"utf8"),meta(guid));
+    assert.equal(await readFile(path.join(d.old.activePath,"Assets",name),"utf8"),local);
+  }
+  assert.equal(report.prefabDependencyReview.blockedAssetUnits,4);
+  assert.ok(report.prefabDependencyReview.divergentSources>=3);
+  assert.deepEqual(new Set(report.conflicts.filter(row=>row.reason==="prefab_dependency_conflict").map(row=>row.path)),new Set([
+    "Assets/GuestInstance.unity","Assets/GuestSource.prefab","Assets/GuestVariant.prefab","Assets/VariantInstance.unity"]));
+  assert.equal(await readFile(path.join(candidate,"HostSource.prefab"),"utf8"),prefabSource().replace("m_Name: Child","m_Name: Host Child"));
+  assert.equal(await readFile(path.join(candidate,"HostInstance.unity"),"utf8"),prefabRoom("0","4","9".repeat(32)));
+  assert.equal(await readFile(path.join(candidate,"Independent.unity"),"utf8"),prefabRoom("7","0","2".repeat(32)));
+  assert.ok(report.applied.some(row=>row.path==="Assets/Independent.unity"));
+  assert.deepEqual(new Set(report.prefabDependencyReview.samples.map(row=>row.reason)),new Set([
+    "host_prefab_source_changed","guest_prefab_source_changed","guest_prefab_source_withheld"]));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("cancellation after captured Prefab dependency bytes are read removes only incomplete staging and permits retry",async t=>{
+  const d=await fixture(t,false,false,"prefab-dependencies");
+  const sentinel=path.join(d.outputParent,"Existing-recovery.txt");
+  await writeFile(sentinel,"keep");
+  const controller=new AbortController();
+  const hash=sha256(Buffer.from(prefabRoom("3","0")));
+  const original=ChunkStore.prototype.read;
+  let reached=false;
+  const mock=t.mock.method(ChunkStore.prototype,"read",async function(...args){
+    const bytes=await original.apply(this,args);
+    if(args[0]===hash&&this.root.endsWith("temporary-chunks")) {
+      reached=true;
+      controller.abort();
+    }
+    return bytes;
+  });
+  await assert.rejects(recoverDetachedSavedWork({...d.args,signal:controller.signal}),{code:"download_cancelled"});
+  assert.equal(reached,true);
+  assert.deepEqual(await readdir(d.outputParent),["Existing-recovery.txt"]);
+  assert.equal(await readFile(sentinel,"utf8"),"keep");
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/GuestInstance.unity"),"utf8"),prefabRoom("3","0"));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/HostInstance.unity"),"utf8"),prefabRoom("0","4","9".repeat(32)));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  mock.mock.restore();
+  const result=await recoverDetachedSavedWork(d.args);
+  assert.equal(result.state,"unvalidated_recovery_candidate");
+  assert.equal(await readFile(sentinel,"utf8"),"keep");
 });

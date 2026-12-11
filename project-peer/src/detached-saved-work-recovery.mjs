@@ -12,6 +12,7 @@ import { ManagedProjectStore, materializeProjectFiles } from "./managed-project.
 import { assertPortableSourceTree, buildManifest, validateManifest } from "./manifest.mjs";
 import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
+import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
@@ -32,7 +33,7 @@ function ancestors(value) {
   return result;
 }
 
-function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
+function draftFiles(baseManifest, localManifest, hostManifest, identityReview, dependencyConflicts) {
   const base = byPath(baseManifest), local = byPath(localManifest), host = byPath(hostManifest);
   const localChanges = changedPaths(base, local);
   const hostChanges = changedPaths(base, host);
@@ -90,7 +91,7 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
     for (const duplicate of duplicateAssetGuids(snapshots[name].identities))
       for (const file of duplicate.paths) duplicateUnits.add(rootOf(unit(file)));
   }
-  const conflictingUnits = new Set();
+  const conflictingUnits = new Set(dependencyConflicts.keys());
   for (const name of localChanges) {
     const key = unit(name);
     if (!bytesEqual(local.get(name), host.get(name)) &&
@@ -99,6 +100,7 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
       conflictingUnits.add(key);
     }
   }
+  const dependencyRoots = new Set([...dependencyConflicts.keys()].map(rootOf));
   const conflictRoots = new Set([...conflictingUnits].map(rootOf));
   for (const related of groups.values()) {
     if (conflictRoots.has(rootOf(related[0])))
@@ -116,7 +118,8 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
     }
     if (conflictingUnits.has(key) || conflictAncestors.has(key) ||
         ancestors(key).some(parent => conflictingUnits.has(parent))) {
-      conflicts.push({ path: name, localDeleted: !local.has(name) });
+      conflicts.push({ path: name, localDeleted: !local.has(name),
+        ...(dependencyRoots.has(rootOf(key)) ? {reason:"prefab_dependency_conflict"} : {}) });
       // Preserve the local asset/.meta pair even when only one changed.
       for (const companion of [name, name.endsWith(".meta") ? name.slice(0, -5) : name + ".meta"]) {
         if (local.has(companion)) recovery.set(companion, local.get(companion));
@@ -137,7 +140,7 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
     const metadata = base.get(meta);
     return /^Assets\/.*\.(?:unity|prefab)$/iu.test(name) && b && l && h && metadata &&
       bytesEqual(metadata, local.get(meta)) && bytesEqual(metadata, host.get(meta)) &&
-      snapshots.base.identities.has(meta) && !duplicateUnits.has(rootOf(key)) &&
+      snapshots.base.identities.has(meta) && !duplicateUnits.has(rootOf(key)) && !dependencyRoots.has(rootOf(key)) &&
       (groups.get(rootOf(key))?.length ?? 0) === 1 && !conflictAncestors.has(key) &&
       !ancestors(key).some(parent => conflictingUnits.has(parent) || hostUnits.has(parent)) &&
       !hostAncestors.has(key) &&
@@ -406,7 +409,11 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     const identityReview = await inspectRecoveryAssetIdentities({
       host: current.manifest, local, base: previous.manifest,
     }, combinedStore, signal);
-    const plan = draftFiles(previous.manifest, local, current.manifest, identityReview);
+    const dependencyReview = await inspectPrefabDependencyConflicts({
+      base:previous.manifest,local,host:current.manifest,snapshots:identityReview.snapshots,
+      readFile:file=>readMergeInput(file,combinedStore,signal),signal,
+    });
+    const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview.blocked);
     const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
     rejectProjectIdentity(plan.files);
     rejectProjectIdentity(plan.recovery);
@@ -444,7 +451,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentRevision: current.baselineRevision, currentManifestHash: current.manifestHash,
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
-      guidReview, semanticReview, referenceReview,
+      guidReview, semanticReview, referenceReview, prefabDependencyReview:dependencyReview.report,
       // GUID coverage, text merge and offline reference findings are partial
       // evidence, not complete dependency resolution, import, compile or activation.
       requiresUnityReview: true,

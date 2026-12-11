@@ -145,6 +145,24 @@ component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
 serialization are also retained separately. The current in-memory merge
 budget is 32 MiB per input; larger files remain recoverable as conflicts.
+Before file-level changes are applied, a direct Prefab dependency review also
+compares source GUIDs, source paths, payload hashes and metadata hashes across
+the three snapshots. A changed Guest Scene/Prefab that references a divergent
+Host-changed source is retained as a conflict, even when Host did not edit the
+Scene. Conversely, Guest source changes are withheld if a changed Host
+Scene/Prefab expects a different source. Withheld sources propagate to other
+changed Guest direct dependents, including changed variants; the candidate
+retains the signed Host versions and the Guest asset/metadata copies remain
+in unmerged-local (Guest deletions are recorded). Unrelated changes and
+matching source versions still apply. This is intentionally conservative:
+a source rename or unrelated edit in a dependent file can require review.
+The report includes a separate direct dependency review with blocked units,
+source paths, reason, bounded samples and coverage. It scans changed canonical
+text Scenes/Prefabs in Assets and embedded Packages, not unchanged transitive
+dependency chains, arbitrary override-target GUIDs, binary data or unknown
+package sources. Unavailable, oversized and partial scans are recorded rather
+than asserted clean. It does not rewrite the source or activate a candidate.
+
 A separate PrefabInstance override merge handles modern v2/v3 property
 override lists in Scenes and containing Prefab/Variant files. It resolves
 the source GUID against exactly one ordinary, unchanged source Prefab in
