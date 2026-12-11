@@ -457,9 +457,11 @@ test("WP6 direct YAML parser reaches each byte and structure guard from a valid 
     "Scene content is not strict UTF-8 text.");
   denied({ sceneBytes: Buffer.concat([colliderScene, Buffer.from([0])]) },
     "Scene YAML contains unsupported binary control characters.");
-  denied({ sceneBytes: Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
-    "\n".repeat(131_073)) },
-  "Scene text exceeds the maximum YAML line count.");
+  // A Scene made of nothing but newlines, filling the whole byte budget, is
+  // read line by line and refused for holding no Unity document.
+  const header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  denied({ sceneBytes: Buffer.from(header + "\n".repeat(16 * 1024 * 1024 - header.length)) },
+    "Scene has an invalid final YAML document.");
 });
 
 // The admission policy is an internal local test choice, not a remotely

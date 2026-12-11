@@ -20,19 +20,21 @@ namespace EunSung.TeamForge.Tests
     {
         private const BindingFlags StaticFields = BindingFlags.Static | BindingFlags.NonPublic;
 
-        [TestCase("", "component_join_source_mismatch")]
-        [TestCase("", "component_signed_source_unavailable")]
-        [TestCase("11111111-1111-4111-8111-111111111111", "component_property_stale_revision")]
-        [TestCase("11111111-1111-4111-8111-111111111111", "component_admission_busy")]
-        [TestCase("11111111-1111-4111-8111-111111111111", "component_snapshot_size_limit")]
-        [TestCase("11111111-1111-4111-8111-111111111111", "component_owner_missing")]
-        public void JoinOrSnapshotRefusalPausesWithoutAnUnboundedResnapshotLoop(string previousEpoch, string error)
+        // A raced join (another admission in flight, or a moved revision) is
+        // retried separately below; a refused first admission returns to the
+        // unjoined state. Every other refusal still pauses for an explicit retry.
+        [TestCase("11111111-1111-4111-8111-111111111111", "component_snapshot_size_limit", true)]
+        [TestCase("11111111-1111-4111-8111-111111111111", "component_owner_missing", true)]
+        [TestCase("11111111-1111-4111-8111-111111111111", "component_join_source_mismatch", true)]
+        [TestCase("11111111-1111-4111-8111-111111111111", "component_property_stale_revision", false)]
+        [TestCase("11111111-1111-4111-8111-111111111111", "component_admission_busy", false)]
+        public void JoinOrSnapshotRefusalPausesWithoutAnUnboundedResnapshotLoop(string previousEpoch, string error, bool awaitingJoin)
         {
             using (var scenario = new RequestScenario())
             {
                 scenario.Set("_epoch", previousEpoch);
                 scenario.Set("_snapshotRequest", "join-or-snapshot-current");
-                scenario.Set("_awaitingJoinSnapshot", true);
+                scenario.Set("_awaitingJoinSnapshot", awaitingJoin);
                 scenario.Set("_rejoinRequested", true);
                 scenario.Set("_requestDeadline", EditorApplication.timeSinceStartup + 15);
                 scenario.Reject(new TeamForgeComponentMessage
@@ -49,6 +51,93 @@ namespace EunSung.TeamForge.Tests
                     "A refused join/snapshot must not produce a new recovery request on every Editor frame.");
                 Assert.That(scenario.Get<string>("_epoch"), Is.EqualTo(previousEpoch),
                     "A refusal must be handled before a missing or new response epoch can retire useful local state.");
+            }
+        }
+
+        [TestCase("component_property_stale_revision")]
+        [TestCase("component_admission_busy")]
+        public void RacedJoinRefusalRetriesWithBackoffAndPausesAfterItsBound(string error)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                scenario.Set("_epoch", "11111111-1111-4111-8111-111111111111");
+                scenario.Set("_joinRetries", 0); scenario.Set("_nextJoinAttempt", 0d);
+                for (var attempt = 1; attempt <= 6; attempt++)
+                {
+                    var requestId = "join-" + attempt;
+                    scenario.Set("_rejoinRequested", false);
+                    scenario.Set("_snapshotRequest", requestId);
+                    scenario.Set("_awaitingJoinSnapshot", true);
+                    scenario.Set("_requestDeadline", EditorApplication.timeSinceStartup + 15);
+                    scenario.Reject(new TeamForgeComponentMessage
+                    {
+                        requestId = requestId, sceneId = scenario.Before.SceneId,
+                        epoch = string.Empty, error = error, reason = "Another shared change raced this join.",
+                    });
+                    if (attempt == 6) break;
+                    Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.False);
+                    Assert.That(scenario.Get<bool>("_rejoinRequested"), Is.True);
+                    Assert.That(scenario.Get<string>("_snapshotRequest"), Is.Empty);
+                    Assert.That(scenario.Get<int>("_joinRetries"), Is.EqualTo(attempt));
+                    Assert.That(scenario.Get<double>("_nextJoinAttempt"), Is.GreaterThan(EditorApplication.timeSinceStartup),
+                        "A raced join waits before it is sent again.");
+                    for (var index = 0; index < 6; index++) scenario.Update();
+                    Assert.That(scenario.Transport.Messages, Is.Empty,
+                        "A raced join must not be re-sent on every Editor frame.");
+                }
+                scenario.AssertPaused();
+                Assert.That(TeamForgeColliderSyncService.Status, Does.Contain(error));
+                for (var index = 0; index < 6; index++) scenario.Update();
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
+        [TestCase("component_join_source_mismatch")]
+        [TestCase("component_signed_source_unavailable")]
+        public void RefusedFirstAdmissionReturnsToUnjoinedSoOrdinaryEditsContinue(string error)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var sceneId = scenario.Before.SceneId;
+                scenario.FirstJoinInFlight();
+                scenario.Reject(new TeamForgeComponentMessage
+                {
+                    requestId = "first-join", sceneId = sceneId, epoch = string.Empty, error = error, reason = "Not admitted.",
+                });
+
+                // IsSceneEditReady gates a Scene only for a known Collider source.
+                Assert.That(TeamForgeColliderSyncService.SceneId, Is.Empty);
+                Assert.That(scenario.Get<TeamForgeComponentSource>("_source"), Is.Null,
+                    "The server never admitted this Scene, so a refused join must not hold ordinary edits.");
+                Assert.That(scenario.Authoritative, Is.Empty);
+                Assert.That(scenario.Get<string>("_snapshotRequest"), Is.Empty);
+                Assert.That(scenario.Get<bool>("_awaitingJoinSnapshot"), Is.False);
+                Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.False);
+                Assert.That(TeamForgeColliderSyncService.Status, Does.Contain(error));
+                for (var index = 0; index < 6; index++) scenario.Update();
+                Assert.That(scenario.Transport.Messages, Is.Empty,
+                    "A refused admission is retried only after a save, reopen, reconnect or another Editor's admission.");
+            }
+        }
+
+        [Test]
+        public void RefusedFirstAdmissionWithLocalColliderWorkKeepsThePausedRecovery()
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var sceneId = scenario.Before.SceneId;
+                scenario.FirstJoinInFlight();
+                var local = scenario.Before.WithValue(new Vector3(1f, 2f, 3f));
+                scenario.Recovery.Add(local.Key, local);
+                scenario.Reject(new TeamForgeComponentMessage
+                {
+                    requestId = "first-join", sceneId = sceneId, epoch = string.Empty,
+                    error = "component_signed_source_unavailable", reason = "Not admitted.",
+                });
+
+                scenario.AssertPaused();
+                Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(sceneId));
+                Assert.That(scenario.Recovery.ContainsKey(local.Key), Is.True);
             }
         }
 
@@ -419,6 +508,15 @@ namespace EunSung.TeamForge.Tests
             internal T Get<T>(string name) => (T)RequiredField(name).GetValue(null);
             internal void Set(string name, object value) => RequiredField(name).SetValue(null, value);
             internal void Reject(TeamForgeComponentMessage message) => Invoke("HandleRejection", message);
+            internal void FirstJoinInFlight()
+            {
+                // Keep the isolated project/session ids: the checkpoint path is
+                // derived from them and must never name the developer's Project.
+                Set("_source", new TeamForgeComponentSource { projectUuid = "315b1ce0-5da1-4336-83ba-8ad070f38231" });
+                Set("_epoch", string.Empty); Set("_structureVersion", 0);
+                Set("_snapshotRequest", "first-join"); Set("_awaitingJoinSnapshot", true);
+                Set("_requestDeadline", EditorApplication.timeSinceStartup + 15);
+            }
             internal void Update() => Invoke("Update");
             internal void Tick(double now) => Invoke("TickPendingRequest", now);
             internal void EnteringPlayMode() => Invoke("OnPlayModeStateChanged", PlayModeStateChange.ExitingEditMode);

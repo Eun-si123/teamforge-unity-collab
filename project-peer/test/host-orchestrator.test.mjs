@@ -1320,7 +1320,7 @@ test("packaged Host enables M1-M4 by default and follows the Host Editor's capab
       TEAMFORGE_DURABLE_SESSION_DB: database,
     });
 
-    // A Project outside the built-in render pipeline offers no primitives, so
+    // A Project whose pipeline has no default 3D material offers no primitives, so
     // its own Coordinator must not require them.
     const noPrimitives = await hostCoordinatorEnvironment({ managedRoot, primitiveTemplateSync: false }, {});
     assert.equal(noPrimitives.variables.TEAMFORGE_COMPONENT_STRUCTURE_SYNC, "1");
