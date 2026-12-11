@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeUnityText } from "../src/recovery-unity-text-merge.mjs";
 
-import { unityText } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
 
 test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
@@ -10,7 +10,7 @@ test("Unity document IDs and independent object properties / vector coordinates 
   assert.equal(result.state, "merged");
   assert.equal(result.bytes.toString(), unityText("3","4","Guest","0"));
 });
-test("same property conflict, rotation components, hierarchy edits and object deletion remain unresolved", () => {
+test("same property conflict, rotation components, hierarchy edits and incomplete object deletion remain unresolved", () => {
   const base = unityText();
   assert.equal(merge(base, unityText("1"), unityText("2")).state, "property_conflict");
   const rotate = (x,y) => base.replace("x: 0, y: 0, z: 0, w: 1", "x: " + x + ", y: " + y + ", z: 0, w: 1");
@@ -34,4 +34,115 @@ test("preserves Host CRLF and BOM; rejects binary and unsupported header", () =>
   assert.equal(result.bytes.toString(), "\uFEFF" + unityText("3","4").replaceAll("\n","\r\n"));
   assert.equal(mergeUnityText(Buffer.from([255]),Buffer.from(unityText()),Buffer.from(host)).state,"unsupported_text");
   assert.equal(merge("not YAML",unityText(),host).state,"unsupported_text");
+});
+
+test("custom numeric maps are atomic even when their shapes resemble vectors", () => {
+  const base = unityText() + "--- !u!114 &42\nMonoBehaviour:\n  m_GameObject: {fileID: 9223372036854775807}\n  angleBounds: {x: 0, y: 10, z: 0}\n  m_LocalPosition: {x: 0, y: 10, z: 0}\n";
+  for (const key of ["angleBounds", "m_LocalPosition"]) {
+    const local = base.replace(key + ": {x: 0, y: 10", key + ": {x: 0, y: 3");
+    const host = base.replace(key + ": {x: 0, y: 10", key + ": {x: 8, y: 10");
+    assert.equal(merge(base, local, host).state, "property_conflict");
+  }
+  const local = base.replace("angleBounds: {x: 0, y: 10", "angleBounds: {x: 0, y: 3");
+  const host = base.replace("m_Name: Cube", "m_Name: Host");
+  assert.equal(merge(base, local, host).bytes.toString(), local.replace("m_Name: Cube", "m_Name: Host"));
+});
+
+test("one-side root insertion and independent surviving-object edits retain the new graph and exact ordering", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const structure = sceneGraphText([a,c,b],["11","31","21"]);
+  const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
+  const expected = sceneGraphText([objectText("10","11","Edited A"),c,b],["11","31","21"]);
+  for (const inputs of [[base,structure,edit],[base,edit,structure]]) {
+    const result = merge(...inputs);
+    assert.equal(result.state,"merged");
+    assert.equal(result.bytes.toString(),expected);
+    assert.equal(result.kind,"object_membership");
+  }
+});
+
+test("one-side child creation and component creation preserve reciprocal parent and owner links", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const c = objectText("30","31","Child",{parent:"11",components:["32"]});
+  const collider = "--- !u!65 &32\nBoxCollider:\n  m_GameObject: {fileID: 30}\n  m_Size: {x: 1, y: 1, z: 1}\n";
+  const parent = objectText("10","11","A",{children:["31"]});
+  const structure = sceneGraphText([parent,c,collider,b],["11","21"]);
+  const editedB = objectText("20","21","Edited B");
+  const edit = sceneGraphText([a,editedB],["11","21"]);
+  const result = merge(base,structure,edit);
+  assert.equal(result.state,"merged");
+  assert.equal(result.bytes.toString(),sceneGraphText([parent,c,collider,editedB],["11","21"]));
+  assert.equal(merge(base,structure.replace("m_GameObject: {fileID: 30}\n  m_Size","m_GameObject: {fileID: 20}\n  m_Size"),edit).state,"structural_conflict");
+  assert.equal(merge(base,structure.replace("m_Father: {fileID: 11}","m_Father: {fileID: 21}"),edit).state,"structural_conflict");
+});
+
+test("one-side deletion combines unrelated edits but rejects delete/edit and newly dangling references", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const deletion = sceneGraphText([a],["11"]);
+  const editedA = objectText("10","11","Edited A");
+  const edit = sceneGraphText([editedA,b],["11","21"]);
+  assert.equal(merge(base, deletion,edit).bytes.toString(),sceneGraphText([editedA],["11"]));
+  const editedB = sceneGraphText([a,objectText("20","21","Edited B")],["11","21"]);
+  assert.equal(merge(base,deletion,editedB).state,"structural_conflict");
+  const newRef = sceneGraphText([a,b],["11","21"]).replace("  m_Name: A","  target: {fileID: 0}\n  m_Name: A");
+  const deletionWithRef = sceneGraphText([a],["11"]).replace("  m_Name: A","  target: {fileID: 0}\n  m_Name: A");
+  const editRef = newRef.replace("target: {fileID: 0}","target: {fileID: 21}");
+  assert.equal(merge(newRef,deletionWithRef,editRef).state,"structural_conflict");
+  const externalRef = newRef.replace("target: {fileID: 0}","target: {fileID: 21, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}");
+  assert.equal(merge(newRef,deletionWithRef,externalRef).state,"merged");
+});
+
+test("structural graph refuses competing membership, reordered existing roots, cycles and edits to an affected parent", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const structure = sceneGraphText([a,b,c],["11","21","31"]);
+  const bothStructure = sceneGraphText([a,objectText("40","41","D"),b],["11","41","21"]);
+  const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
+  assert.equal(merge(base,structure,bothStructure).state,"structural_conflict");
+  assert.equal(merge(base,sceneGraphText([a,b,c],["21","11","31"]),edit).state,"structural_conflict");
+  const cycle = sceneGraphText([objectText("10","11","A",{parent:"31",children:["31"]}),b,
+    objectText("30","31","C",{parent:"11",children:["11"]})],["21"]);
+  assert.equal(merge(base,cycle,edit).state,"structural_conflict");
+  const child = sceneGraphText([objectText("10","11","A",{children:["31"]}),b,objectText("30","31","C",{parent:"11"})],["11","21"]);
+  const movedParent = sceneGraphText([objectText("10","11","A",{position:"5"}),b],["11","21"]);
+  assert.equal(merge(base,child,movedParent).state,"structural_conflict");
+});
+
+test("structural merges do not guess noncanonical reference encodings or stripped Prefab ownership", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const deletion = sceneGraphText([a],["11"]);
+  const baseWithList = base.replace("m_Name: A", "targets: []\n  m_Name: A");
+  const deletionWithList = deletion.replace("m_Name: A", "targets: []\n  m_Name: A");
+  const edited = baseWithList.replace("targets: []", "targets: [{fileID: 21}]");
+  assert.equal(merge(baseWithList,deletionWithList,edited).state,"structural_conflict");
+  const stripped = base.replace("--- !u!4 &21","--- !u!4 &21 stripped");
+  assert.equal(merge(stripped,deletion,stripped.replace("m_Name: A","m_Name: Edited")).state,"structural_conflict");
+});
+
+test("ordinary Prefab component addition and child deletion preserve unrelated property edits without SceneRoots", () => {
+  const root = objectText("10","11","Root",{children:["21"]});
+  const child = objectText("20","21","Child",{parent:"11"});
+  const wrap = docs => "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+docs.join("");
+  const base = wrap([root,child]);
+  const collider = "--- !u!65 &32\nBoxCollider:\n  m_GameObject: {fileID: 10}\n  m_Size: {x: 1, y: 1, z: 1}\n";
+  const attached = objectText("10","11","Root",{children:["21"],components:["32"]});
+  const structure = wrap([attached,child,collider]);
+  const renamedChild = objectText("20","21","Edited Child",{parent:"11"});
+  assert.equal(merge(base,structure,wrap([root,renamedChild])).bytes.toString(),wrap([attached,renamedChild,collider]));
+  const removed = objectText("10","11","Root");
+  const moved = objectText("10","11","Root",{children:["21"],position:"5"});
+  // Both edits affect the same Transform document.
+  assert.equal(merge(base,wrap([removed]),wrap([moved,child])).state,"structural_conflict");
+  const renamed = objectText("10","11","Renamed",{children:["21"]});
+  assert.equal(merge(base,wrap([removed]),wrap([renamed,child])).bytes.toString(),wrap([objectText("10","11","Renamed")]));
 });

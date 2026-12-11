@@ -103,17 +103,27 @@ using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/
 For Scene and Prefab files changed on both sides at the same uniquely identified
 asset path with unchanged metadata, recovery also attempts a source-preserving
 three-way content merge. Independent canonical Unity serialized object properties
-and numeric vector/color components can be combined using the exact original
-signed bytes. Document identity, large fileIDs and untouched property text stay
-intact. Same-property conflicts, differing hierarchy/binding changes, competing
-metadata changes, missing historical bytes and unsupported serialization are
-retained separately. The current in-memory merge budget is 32 MiB per input;
-larger files remain recoverable as conflicts, not silently skipped or lost.
-The report records merged paths and reasons for unresolved attempted merges;
-the Launcher shows the text-merge count independently of whole-file changes.
+can be combined using the exact original signed bytes. Axis-level combination
+is limited to built-in Transform position/scale; custom numeric maps and
+quaternions remain whole values, even if their keys look like a vector.
+Document identity, large fileIDs and untouched property text stay intact.
+If one side adds or removes ordinary GameObjects or components and the other
+side edits independent surviving properties, recovery preserves the structural
+side's ordering and checks recognized local fileIDs, reciprocal component
+ownership, parent/child links, cycles and SceneRoots membership. Unknown
+reference encodings, stripped/PrefabInstance structure, competing membership
+changes, edits to deleted objects, or conflicting hierarchy/binding changes
+remain separate conflicts rather than guessed merges.
+Competing metadata changes, missing historical bytes and unsupported
+serialization are also retained separately. The current in-memory merge
+budget is 32 MiB per input; larger files remain recoverable as conflicts.
+The report distinguishes property and object-membership merges and records
+reasons for unresolved attempts; the Launcher shows the text-merge count
+independently of whole-file changes.
 This implementation is not UnityYAMLMerge and does not establish that Unity can
-import the result. Structural addition/deletion, more complex serialized
-properties, reference validation and actual Editor verification remain open.
+import the result. Two-sided structural changes, complex serialized properties,
+external asset/fileID dependency validation and actual Editor verification
+remain open.
 Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)
 for semantic merging; native tool integration/verification remains a follow-up.
 

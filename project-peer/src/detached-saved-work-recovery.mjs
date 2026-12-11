@@ -195,7 +195,7 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
     replacements.set(entry.name, { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks });
     recovered.add(entry.name);
     recovered.add(entry.name + ".meta");
-    merged.push({ path: entry.name, method: "unity_text_three_way", requiresUnityReview: true });
+    merged.push({ path: entry.name, method: "unity_text_three_way", kind: result.kind, requiresUnityReview: true });
   }
   plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
   plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));

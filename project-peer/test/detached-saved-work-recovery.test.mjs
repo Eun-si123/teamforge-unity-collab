@@ -16,7 +16,11 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
+
+const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
+const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
+const removedGraph = () => sceneGraphText([objectText("10","11","A")],["11"]);
 
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
@@ -40,7 +44,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic ? {
+      ...(semantic === "structural" ? {
+        "Assets/AddedObject.unity": originalGraph(), "Assets/AddedObject.unity.meta": meta("4"),
+        "Assets/DeletedObject.unity": originalGraph(), "Assets/DeletedObject.unity.meta": meta("5"),
+        "Assets/DeletedEdited.unity": originalGraph(), "Assets/DeletedEdited.unity.meta": meta("6"),
+      } : semantic ? {
         "Assets/Room.unity": unityText(), "Assets/Room.unity.meta": meta("4"),
         "Assets/Prop.prefab": unityText(), "Assets/Prop.prefab.meta": meta("5"),
         "Assets/Clash.unity": unityText(), "Assets/Clash.unity.meta": meta("6"),
@@ -121,7 +129,14 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic) {
+  if (semantic === "structural") {
+    await edit(old.activePath, "AddedObject.unity", newGraph());
+    await edit(source, "AddedObject.unity", originalGraph().replace("m_Name: B","m_Name: Host B"));
+    await edit(source, "DeletedObject.unity", removedGraph());
+    await edit(old.activePath, "DeletedObject.unity", originalGraph().replace("m_Name: A","m_Name: Guest A"));
+    await edit(source, "DeletedEdited.unity", removedGraph());
+    await edit(old.activePath, "DeletedEdited.unity", originalGraph().replace("m_Name: B","m_Name: Guest B"));
+  } else if (semantic) {
     await edit(old.activePath, "Room.unity", unityText("3", "0", "Guest"));
     await edit(source, "Room.unity", unityText("0", "4", "Cube", "0"));
     await edit(old.activePath, "Prop.prefab", unityText("1"));
@@ -446,5 +461,26 @@ test("missing signed base bytes keep Scene edits separate rather than making a t
     .map(path => ({path, reason:"merge_input_unavailable"})));
   assert.equal(await readFile(path.join(result.output,"candidate/Assets/Room.unity"),"utf8"), unityText("0","4","Cube","0"));
   assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Room.unity"),"utf8"), unityText("3","0","Guest"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("actual recovery materializes independent object membership changes, keeps edited deletions separate", async t => {
+  const d = await fixture(t,false,false,"structural");
+  const bridge = openRecoveryBridge(t);
+  const result = await bridge.send(recoveryFrame(d));
+  assert.equal(result.event,"complete",JSON.stringify(result));
+  assert.equal(result.result.semanticMerged,2);
+  const candidate = path.join(result.result.output,"candidate/Assets");
+  const unmerged = path.join(result.result.output,"unmerged-local/Assets");
+  assert.equal(await readFile(path.join(candidate,"AddedObject.unity"),"utf8"),newGraph().replace("m_Name: B","m_Name: Host B"));
+  assert.equal(await readFile(path.join(candidate,"DeletedObject.unity"),"utf8"),removedGraph().replace("m_Name: A","m_Name: Guest A"));
+  assert.equal(await readFile(path.join(candidate,"DeletedEdited.unity"),"utf8"),removedGraph());
+  assert.equal(await readFile(path.join(unmerged,"DeletedEdited.unity"),"utf8"),originalGraph().replace("m_Name: B","m_Name: Guest B"));
+  const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(row => [row.path,row.kind]),[
+    ["Assets/AddedObject.unity","object_membership"],["Assets/DeletedObject.unity","object_membership"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/DeletedEdited.unity",reason:"structural_conflict"}]);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/AddedObject.unity"),"utf8"),newGraph());
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/DeletedObject.unity"),"utf8"),removedGraph());
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
