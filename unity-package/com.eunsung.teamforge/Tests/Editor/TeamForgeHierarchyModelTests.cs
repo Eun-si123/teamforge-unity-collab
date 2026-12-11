@@ -247,6 +247,48 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HierarchyWireCarriesNegotiatedValuesAndKeepsTheLegacyShapeOtherwise()
+        {
+            var operation = new HierarchyOperationMessage
+            {
+                type = "hierarchy_operation", protocolVersion = 1, kind = "create_object", name = "Tracked",
+                activeState = TeamForgeHierarchyState.Inactive, tag = "EditorOnly", layer = 5, staticFlags = 4,
+            };
+            var restored = JsonUtility.FromJson<HierarchyOperationMessage>(TeamForgePrimitiveHierarchyWire.SerializeOperation(operation));
+            Assert.That(restored.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+            Assert.That(restored.tag, Is.EqualTo("EditorOnly"));
+            Assert.That(restored.layer, Is.EqualTo(5));
+            Assert.That(restored.staticFlags, Is.EqualTo(4));
+
+            operation.activeState = null;
+            operation.tag = null;
+            var legacy = TeamForgePrimitiveHierarchyWire.SerializeOperation(operation);
+            Assert.That(legacy, Does.Not.Contain("activeState").And.Not.Contain("\"tag\"").And.Not.Contain("staticFlags"));
+
+            var tracked = State("scene-a", "tf:0123456789abcdef0123456789abcdef", "Tracked", string.Empty, 0);
+            tracked.ActiveState = TeamForgeHierarchyState.Inactive;
+            tracked.Tag = "EditorOnly";
+            tracked.Layer = 5;
+            var untracked = State("scene-a", "tf:fedcba9876543210fedcba9876543210", "Untracked", string.Empty, 1);
+            var seed = new HierarchySeedMessage
+            {
+                type = "hierarchy_seed", protocolVersion = 1, sceneId = "scene-a",
+                objects = new[] { tracked.ToRecord(), untracked.ToRecord() },
+            };
+            Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out var seedJson), Is.True);
+            var rows = JsonUtility.FromJson<HierarchySeedMessage>(seedJson).objects;
+            Assert.That(rows[0].activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+            Assert.That(rows[0].tag, Is.EqualTo("EditorOnly"));
+            Assert.That(rows[0].layer, Is.EqualTo(5));
+            Assert.That(rows[1].activeState, Is.Empty, "an untracked row stays untracked");
+            Assert.That(rows[1].tag, Is.Empty);
+
+            seed.objects = new[] { untracked.ToRecord() };
+            Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out seedJson), Is.True);
+            Assert.That(seedJson, Does.Not.Contain("activeState").And.Not.Contain("\"tag\""));
+        }
+
+        [Test]
         public void HierarchyObjectSettingsApplyOnlyTagsThisProjectDefines()
         {
             var target = new GameObject("Settings target");
