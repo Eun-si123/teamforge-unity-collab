@@ -136,6 +136,18 @@ function canonical(value, maximumBytes) {
   return chunks.join('');
 }
 
+// The checkpoint a result carries is the caller's own copy, parsed from the
+// stored canonical JSON only when first read.
+function withCheckpoint(result, json) {
+  const own = value => Object.defineProperty(result, 'checkpoint',
+    { value, writable: true, enumerable: true, configurable: true });
+  return Object.defineProperty(result, 'checkpoint', {
+    enumerable: true, configurable: true,
+    get() { const value = JSON.parse(json); own(value); return value; },
+    set(value) { own(value); },
+  });
+}
+
 function digest(kind, metadata, json) {
   return createHash('sha256').update(`teamforge-durable-${kind}-v1\n`)
     .update(canonical(metadata, 128 * 1024)).update('\n').update(json).digest('hex');
@@ -289,7 +301,6 @@ export function openDurableSessionStore(options = {}) {
       integer(row.revision, 'stored revision');
       if (typeof row.checkpoint_json !== 'string' || row.bytes > maxCheckpointBytes)
         refuse('INTEGRITY_ERROR', 'Stored checkpoint exceeds its byte limit.');
-      const checkpoint = JSON.parse(row.checkpoint_json);
       // Still read SQLite; reuse verification only for the exact canonical bytes
       // and all receipt fields of a commit completed by this store instance.
       const matches = (receipt) => receipt &&
@@ -298,10 +309,16 @@ export function openDurableSessionStore(options = {}) {
         row.revision === receipt.revision && row.checksum === receipt.checksum &&
         row.checkpoint_json === receipt.json;
       const sameReceipt = matches(lastCheckpoint) || matches(priorCheckpoint);
-      if (!sameReceipt && (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
-          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum))
+      const result = { scope, epoch: row.epoch, revision: row.revision, checksum: row.checksum };
+      // A receipt's bytes are this store's own canonical JSON, so they parse.
+      // Commit and receipt lookups read only the revision and epoch; parsing a
+      // large Scene's checkpoint there cost about 10 ms per edit (#1143).
+      if (sameReceipt) return withCheckpoint(result, row.checkpoint_json);
+      const checkpoint = JSON.parse(row.checkpoint_json);
+      if (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
+          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum)
         refuse('INTEGRITY_ERROR', 'Stored checkpoint checksum validation failed.');
-      return { scope, epoch: row.epoch, revision: row.revision, checkpoint, checksum: row.checksum };
+      return { ...result, checkpoint };
     } catch (error) {
       if (error instanceof DurableSessionStoreError && error.code === 'INTEGRITY_ERROR') throw error;
       throw new DurableSessionStoreError('INTEGRITY_ERROR', 'Stored checkpoint is malformed.', error);
@@ -459,7 +476,7 @@ export function openDurableSessionStore(options = {}) {
           priorCheckpoint = other && bytes + other.bytes <= maxCheckpointBytes ? other : undefined;
           lastCheckpoint = bytes <= maxCheckpointBytes
             ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
-          return { scope, epoch, revision, checkpoint: JSON.parse(checkpointJson), checksum, replayed: false };
+          return withCheckpoint({ scope, epoch, revision, checksum, replayed: false }, checkpointJson);
         } catch (error) {
           if (transaction) {
             try { db.exec('ROLLBACK;'); }
