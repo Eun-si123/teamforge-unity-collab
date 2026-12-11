@@ -14,9 +14,8 @@ namespace EunSung.TeamForge
         // Same as the transport's received-message limit: a full 512-Collider
         // snapshot from a real Scene is larger than 512 KiB (#1143).
         private const int MaximumBytes = 1024 * 1024;
-        // 512 Box/Sphere Colliders. A Scene of only CapsuleColliders (5 rows
-        // each) reaches this at 307; raising it is open work on #1151.
-        private const int MaximumProperties = 1536;
+        // Keep the typed contract's row ceiling separate from the transport byte limit.
+        private const int MaximumProperties = TeamForgeColliderContract.MaximumProperties;
         [Serializable] private sealed class StringValue { public string value; }
 
         internal static string Serialize(TeamForgeColliderProperty row, bool includeSceneId)
