@@ -57,6 +57,7 @@ function fixture(initialDesktop, navHeight = 0, stickyToc = false) {
   }
   const header = { getBoundingClientRect: () => ({height: navHeight}) };
   let observe;
+  const observedBoxes = [];
   const nav = disclosure('site-menu');
   const toc = disclosure('doc-toc');
   const language = disclosure('locale-menu');
@@ -64,13 +65,16 @@ function fixture(initialDesktop, navHeight = 0, stickyToc = false) {
   const panels = [nav, toc, language, content];
   runInNewContext(source, {
     document: doc,
-    ResizeObserver: class { constructor(callback) { observe = callback; } observe() {} },
+    ResizeObserver: class {
+      constructor(callback) { observe = callback; }
+      observe(_target, options) { observedBoxes.push(options?.box); }
+    },
     window: { addEventListener() {} },
     matchMedia: () => desktop,
     getComputedStyle: () => ({ position: stickyToc ? 'sticky' : 'static' }),
   });
   return {
-    nav, toc, language, content, heading, css,
+    nav, toc, language, content, heading, css, observedBoxes,
     resizeHeader(height) { navHeight = height; observe(); },
     clickToc(overrides = {}, hash = '#' + encodeURIComponent('빠른-시작')) {
       const link = { hash };
@@ -196,6 +200,7 @@ test('mobile contents leave a missing or malformed target to native navigation',
 
 test('document anchor padding follows actual sticky navigation height independent of TOC position', () => {
   const page = fixture(false, 106.2);
+  assert.deepEqual(page.observedBoxes, ['border-box', 'border-box']);
   assert.equal(page.css.get('--teamforge-doc-header-height'), '107px');
   page.resizeHeader(59);
   assert.equal(page.css.get('--teamforge-doc-header-height'), '59px');

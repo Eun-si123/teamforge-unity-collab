@@ -55,8 +55,8 @@
     window.addEventListener('resize', syncTocOffset, {passive: true});
     if (nav && typeof ResizeObserver === 'function') {
       const resize = new ResizeObserver(syncTocOffset);
-      resize.observe(nav);
-      resize.observe(toc);
+      resize.observe(nav, {box: 'border-box'});
+      resize.observe(toc, {box: 'border-box'});
     }
     toc.addEventListener('click', event => {
       if (desktop.matches || event.defaultPrevented || event.button !== 0 ||
