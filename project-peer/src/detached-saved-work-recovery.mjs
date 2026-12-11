@@ -2,7 +2,7 @@
 import { lstat, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sha256 } from "./hash.mjs";
-import { mergeUnityText, UNITY_TEXT_MERGE_BYTES } from "./recovery-unity-text-merge.mjs";
+import { indexPlainPrefabSource, mergeUnityText, UNITY_TEXT_MERGE_BYTES } from "./recovery-unity-text-merge.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
@@ -146,7 +146,26 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
     ...(name.toLowerCase().endsWith(".unity") ? { sceneGuid: snapshots.base.identities.get(name + ".meta") } : {}) }));
   const files = [...candidate.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   assertPortableSourceTree(files);
-  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates };
+  // A source used to classify instance overrides must be uniquely identified
+  // and unchanged in all three snapshots AND the proposed output. A source
+  // which is itself a merge candidate cannot provide this evidence.
+  const stablePrefabSources = new Map();
+  const indexed = Object.fromEntries(Object.entries(snapshots).map(([name,snapshot])=>{
+    const map=new Map();
+    for(const [meta,guid] of snapshot.identities) {
+      if (!map.has(guid)) map.set(guid,[]);
+      map.get(guid).push(meta);
+    }
+    return [name,map];
+  }));
+  for(const [guid,metas] of indexed.base) {
+    if(metas.length!==1 || !/\.prefab\.meta$/iu.test(metas[0])) continue;
+    const meta=metas[0], name=meta.slice(0,-5), file=base.get(name);
+    if(!file || ![indexed.local,indexed.host].every(map=>map.get(guid)?.length===1&&map.get(guid)[0]===meta) ||
+        ![local,host,candidate].every(map=>bytesEqual(file,map.get(name))&&bytesEqual(base.get(meta),map.get(meta)))) continue;
+    stablePrefabSources.set(guid,file);
+  }
+  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources };
 }
 
 async function readMergeInput(file, store, signal) {
@@ -194,6 +213,7 @@ async function hasOtherSceneGuidReference(manifest, scenePath, guid, store, sign
 async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal, localManifest) {
   const merged = [], unresolved = [];
   const replacements = new Map(), recovered = new Set();
+  const prefabCache = new Map();
   for (const entry of plan.mergeCandidates) {
     throwIfDownloadCancelled(signal);
     let inputs;
@@ -208,8 +228,43 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       unresolved.push({ path: entry.name, reason: "merge_input_unavailable" });
       continue;
     }
+    const prefabSources = new Map();
+    let sourceEntries=0;
+    if (inputs.every(Boolean)) {
+      const guids = new Set();
+      for (const bytes of inputs) {
+        for (const match of bytes.toString("utf8").matchAll(/^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}\r?$/gmu))
+          guids.add(match[1].toLowerCase());
+      }
+      for (const guid of guids) {
+        throwIfDownloadCancelled(signal);
+        const file = plan.stablePrefabSources.get(guid);
+        if (!file) continue;
+        if (!prefabCache.has(guid)) {
+          // Cache bounded source schemas, not full Prefab bytes.
+          let schema=null;
+          try {
+            const bytes=await readMergeInput(file,store,signal);
+            if(bytes) schema=indexPlainPrefabSource(bytes);
+          } catch(error) {
+            if(error.code!=="chunk_unavailable"&&error.code!=="invalid_stored_chunk") throw error;
+          }
+          if(prefabCache.size<128 && (!schema||schema.size<=4096)) prefabCache.set(guid,schema);
+          if(schema && sourceEntries+schema.size<=100000) {
+            sourceEntries+=schema.size;
+            prefabSources.set(guid,schema);
+          }
+        } else {
+          const schema=prefabCache.get(guid);
+          if(schema && sourceEntries+schema.size<=100000) {
+            sourceEntries+=schema.size;
+            prefabSources.set(guid,schema);
+          }
+        }
+      }
+    }
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;

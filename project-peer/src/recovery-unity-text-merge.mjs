@@ -1,3 +1,4 @@
+import { mergePrefabOverrides } from "./recovery-prefab-overrides.mjs";
 // Source-preserving three-way merge for canonical Unity serialized text.
 // No YAML reserialization (large fileIDs and unknown properties stay exact).
 // This is a recovery candidate, not UnityYAMLMerge or an import validator.
@@ -508,7 +509,16 @@ function mergeStructural(base, local, host) {
   return graph(result) ? result : null;
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid } = {}) {
+// The direct source must be an ordinary, validated, non-instance graph.
+export function indexPlainPrefabSource(bytes) {
+  const parsed = parse(bytes);
+  if (!parsed || !graph(parsed.docs)) return null;
+  if (parsed.docs.some(isSceneRoots) || parsed.docs.filter(doc=>isTransform(doc) &&
+      reference(fields(doc),"m_Father")==="0").length!==1) return null;
+  return new Map(parsed.docs.map(doc=>[doc.id,isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque"]));
+}
+
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
   const parsed = [baseBytes, localBytes, hostBytes].map(parse);
   if (parsed.some(p => !p)) return { state: "unsupported_text" };
   const [base, originalLocal, host] = parsed;
@@ -517,7 +527,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid } =
   const {local,remappedFileIds} = remapped;
   const matches = other => other.docs.length === base.docs.length &&
     other.docs.every((d,i) => sameIdentity(d,base.docs[i]));
-  let docs;
+  let docs, prefabOverrideMerged = false;
   const membershipChange = !matches(local) || !matches(host);
   const hierarchyFields = doc => {
     const keys = isTransform(doc) ? ["m_Father","m_Children","m_RootOrder"] : isSceneRoots(doc) ? ["m_Roots"] : [];
@@ -533,8 +543,36 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid } =
     if (!docs) return { state: "structural_conflict" };
   } else {
     docs = [];
+    const localIds = new Set(base.docs.map(objectId));
     for (let i = 0; i < base.docs.length; i++) {
-      const text = mergeDocument(base.docs[i],local.docs[i],host.docs[i]);
+      const b=base.docs[i], l=local.docs[i], h=host.docs[i];
+      let text;
+      if (classId(b)==="1001" && b.lines[0]==="PrefabInstance:" &&
+          (b.text!==l.text || b.text!==h.text) && l.text!==h.text) {
+        // A stripped placeholder links a source object to its instance.
+        // Keep the bindings unchanged and validate those belonging to this
+        // direct, verified source. Nested source GUIDs need Editor resolution.
+        const source = fields(b)?.get("m_SourcePrefab")?.match(
+          /^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
+        const guid = source?.[1].toLowerCase();
+        const schema = prefabSources.get(guid);
+        if (!schema || base.docs.some((doc,j)=>{
+          if (!doc.header.endsWith(" stripped")) return false;
+          if (doc.text!==local.docs[j].text||doc.text!==host.docs[j].text) return true;
+          const values=fields(doc);
+          if (!values) return true;
+          const instance=reference(values,"m_PrefabInstance");
+          if (!instance || instance==="0" || !localIds.has(instance)) return true;
+          if (instance!==b.id) return false;
+          const corresponding=values.get("m_CorrespondingSourceObject")?.match(
+            /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
+          return !corresponding || corresponding[2].toLowerCase()!==guid ||
+            !schema.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0";
+        })) return {state:"prefab_override_conflict"};
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
+        if (text===null) return {state:"prefab_override_conflict"};
+        prefabOverrideMerged=true;
+      } else text=mergeDocument(b,l,h);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }
@@ -542,6 +580,6 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid } =
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
   const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + output.join("\n").replaceAll("\n",host.eol) + host.eol);
-  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : "properties",
+  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : prefabOverrideMerged ? "prefab_overrides" : "properties",
     ...(remappedFileIds.length ? {remappedFileIds} : {}) } : { state: "merge_budget" };
 }

@@ -145,7 +145,28 @@ component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
 serialization are also retained separately. The current in-memory merge
 budget is 32 MiB per input; larger files remain recoverable as conflicts.
-The report distinguishes property, hierarchy and object-membership merges and records
+A separate PrefabInstance override merge handles modern v2/v3 property
+override lists in Scenes and containing Prefab/Variant files. It resolves
+the source GUID against exactly one ordinary, unchanged source Prefab in
+the base, Guest, Host and candidate, reads the source object classes and
+fileIDs, and compares overrides by source target ID and propertyPath.
+Independent known Transform position/scale axes, GameObject names and
+active flags, one-sided changes, and additions/reverts of compatible
+override rows can be combined. Coupled rotation/Euler groups, differing
+unknown fields on the same object, duplicate rows, invalid target IDs,
+changed stripped bindings, changed source Prefabs, unresolved nested source
+GUIDs, structural overrides (added/removed GameObjects or Components) and
+noncanonical serialization remain conflicts. Existing row order is preserved
+on one-sided changes; concurrent compatible additions retain Host order
+then Guest-only rows. Original property/reference text is not reserialized.
+Source schema lookup is bounded to 100,000 indexed objects per merge and a
+bounded reusable cache; unavailable schemas retain conflicts. This is not
+Editor verification of overrides, nested variants, or imported fileIDs.
+See Unity's [Prefab YAML serialization example](https://docs.unity.com/ja-jp/engine/6000.3/manual/working-with-scenes/text-scene-format/yaml-prefab-example)
+and [PrefabUtility.SetPropertyModifications](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/prefabutility/setpropertymodifications).
+
+The report distinguishes property, hierarchy, object-membership and Prefab
+override merges and records
 reasons for unresolved attempts; the Launcher shows the text-merge count
 independently of whole-file changes.
 This implementation is not UnityYAMLMerge and does not establish that Unity can
