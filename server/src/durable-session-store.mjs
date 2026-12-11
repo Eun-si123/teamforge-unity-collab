@@ -51,7 +51,13 @@ function scopeArgs(scope) {
 
 // Do not call toJSON or access getters supplied by application or network state.
 // This format is deliberately narrower than JSON.stringify's coercion rules.
+// Every value costs at least two bytes of JSON with its separator, so the byte
+// limit already bounds the work; the node limit only adds a floor for small
+// budgets. A fixed 250,000 refused a large Scene's checkpoint far below its
+// byte limit (8,000 objects with 4,000 of them moved), and a refused
+// checkpoint stops realtime editing for the whole Session (#1143).
 function canonical(value, maximumBytes) {
+  const maximumNodes = Math.max(250_000, Math.ceil(maximumBytes / 2));
   let bytes = 0;
   let nodes = 0;
   const chunks = [];
@@ -65,7 +71,7 @@ function canonical(value, maximumBytes) {
     chunks.push(text);
   }
   function visit(item, depth) {
-    if (++nodes > 250_000 || depth > 64)
+    if (++nodes > maximumNodes || depth > 64)
       refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
     if (typeof item === 'string') {
       if (item.length > maximumBytes - bytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
@@ -128,6 +134,38 @@ function canonical(value, maximumBytes) {
   }
   visit(value, 0);
   return chunks.join('');
+}
+
+// The checkpoint a result carries is the caller's own copy, parsed from the
+// stored canonical JSON only when first read.
+function withCheckpoint(result, json) {
+  let value;
+  let materialized = false;
+  // Freezing a public receipt before its first read must not make that read fail.
+  const current = () => Object.getOwnPropertyDescriptor(result, 'checkpoint');
+  const own = next => Object.defineProperty(result, 'checkpoint',
+    { value: next, writable: true, enumerable: true, configurable: true });
+  return Object.defineProperty(result, 'checkpoint', {
+    enumerable: true, configurable: true,
+    get() {
+      if (!materialized) {
+        value = JSON.parse(json);
+        json = undefined;
+        materialized = true;
+      }
+      if (current().configurable) own(value);
+      return value;
+    },
+    set(next) {
+      if (current().configurable) own(next);
+      else {
+        if (Object.isFrozen(result)) throw new TypeError('Cannot assign a frozen checkpoint.');
+        value = next;
+        json = undefined;
+        materialized = true;
+      }
+    },
+  });
 }
 
 function digest(kind, metadata, json) {
@@ -283,7 +321,6 @@ export function openDurableSessionStore(options = {}) {
       integer(row.revision, 'stored revision');
       if (typeof row.checkpoint_json !== 'string' || row.bytes > maxCheckpointBytes)
         refuse('INTEGRITY_ERROR', 'Stored checkpoint exceeds its byte limit.');
-      const checkpoint = JSON.parse(row.checkpoint_json);
       // Still read SQLite; reuse verification only for the exact canonical bytes
       // and all receipt fields of a commit completed by this store instance.
       const matches = (receipt) => receipt &&
@@ -292,10 +329,16 @@ export function openDurableSessionStore(options = {}) {
         row.revision === receipt.revision && row.checksum === receipt.checksum &&
         row.checkpoint_json === receipt.json;
       const sameReceipt = matches(lastCheckpoint) || matches(priorCheckpoint);
-      if (!sameReceipt && (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
-          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum))
+      const result = { scope, epoch: row.epoch, revision: row.revision, checksum: row.checksum };
+      // A receipt's bytes are this store's own canonical JSON, so they parse.
+      // Commit and receipt lookups read only the revision and epoch; parsing a
+      // large Scene's checkpoint there cost about 10 ms per edit (#1143).
+      if (sameReceipt) return withCheckpoint(result, row.checkpoint_json);
+      const checkpoint = JSON.parse(row.checkpoint_json);
+      if (canonical(checkpoint, maxCheckpointBytes) !== row.checkpoint_json ||
+          checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum)
         refuse('INTEGRITY_ERROR', 'Stored checkpoint checksum validation failed.');
-      return { scope, epoch: row.epoch, revision: row.revision, checkpoint, checksum: row.checksum };
+      return { ...result, checkpoint };
     } catch (error) {
       if (error instanceof DurableSessionStoreError && error.code === 'INTEGRITY_ERROR') throw error;
       throw new DurableSessionStoreError('INTEGRITY_ERROR', 'Stored checkpoint is malformed.', error);
@@ -453,7 +496,7 @@ export function openDurableSessionStore(options = {}) {
           priorCheckpoint = other && bytes + other.bytes <= maxCheckpointBytes ? other : undefined;
           lastCheckpoint = bytes <= maxCheckpointBytes
             ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
-          return { scope, epoch, revision, checkpoint: JSON.parse(checkpointJson), checksum, replayed: false };
+          return withCheckpoint({ scope, epoch, revision, checksum, replayed: false }, checkpointJson);
         } catch (error) {
           if (transaction) {
             try { db.exec('ROLLBACK;'); }
