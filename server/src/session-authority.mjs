@@ -20,6 +20,7 @@ import {
   validateHierarchyOperation,
   validateHierarchySeed,
   isPrimitiveTemplate,
+  carriesHierarchyActiveState,
 } from "./hierarchy-model.mjs";
 import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 import {
@@ -336,6 +337,16 @@ function registerRecentOperation(session, operationId, fingerprint, applied, max
   }
 }
 
+function activeStateNegotiationError(connection, message) {
+  return carriesHierarchyActiveState(message) && !connection.supportsHierarchyActiveState
+    ? send(connection.connectionId, errorMessage(
+      "hierarchy_active_state_not_negotiated",
+      "GameObject active state requires the negotiated Hierarchy active-state capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function hierarchyTargetCompatibilityError(session, connection, sceneId, objectId) {
   if (session.componentPropertySceneId === sceneId &&
       (!connection.supportsComponentPropertySync ||
@@ -578,6 +589,7 @@ export class SessionAuthority {
       supportsComponentPropertySync: connection.supportsComponentPropertySync === true,
       supportsComponentStructureSync: connection.supportsComponentStructureSync === true,
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
+      supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       presence: initialPresence(connection, timestamp),
     };
     session.members.set(connection.userId, record);
@@ -731,6 +743,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
+    const activeStateError = activeStateNegotiationError(connection, message);
+    if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
         "hierarchy_identity_mismatch",
@@ -795,6 +809,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
+    const activeStateError = activeStateNegotiationError(connection, message);
+    if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
     const reviewedSibling = reviewedRecovery && message.kind === "reorder_sibling";
@@ -912,6 +928,22 @@ export class SessionAuthority {
         )));
         return { effects };
       }
+    }
+    // An Editor without the capability would keep showing the old active
+    // checkbox, so refuse a change it cannot apply instead of diverging.
+    if ((message.kind === "set_active_state" || message.activeState === "inactive") &&
+        Array.from(session.members.values()).some(member =>
+          member.connectionId !== connection.connectionId && member.supportsHierarchySync &&
+          !member.supportsHierarchyActiveState)) {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(
+        session,
+        message,
+        "hierarchy_active_state_peer_unsupported",
+        "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
+        existingHierarchyRecord,
+        timestamp,
+      )));
+      return { effects };
     }
     const prepared = prepareHierarchyOperation(
       session,
