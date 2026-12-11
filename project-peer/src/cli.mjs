@@ -315,7 +315,8 @@ Commands:
   owner-key backup --project-id NAME --output FILE
   init-owner --output FILE                         (advanced)
   recover-saved-work --project-uuid UUID --previous-revision NUMBER
-    --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent PATH (advanced local draft)
+    --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent PATH
+    [--take-guest TOKEN[,TOKEN]] (advanced local draft; explicit whole-Scene choices)
 
 Connection and transfer options:
   --managed-root PATH  --realtime-path PATH  --auth-token TOKEN
@@ -424,6 +425,7 @@ async function main() {
       previousManifestHash: required(options, "previous-manifest-hash"),
       previousDescriptorHash: required(options, "previous-descriptor-hash"),
       outputParent: required(options, "output-parent"),
+      takeGuestTokens: options["take-guest"] === undefined ? [] : required(options,"take-guest").split(","),
     }));
     return;
   }

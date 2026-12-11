@@ -109,6 +109,27 @@ import/compile validity. The CLI summary
 includes GUID coverage and duplicate counts; inspect the detailed report before
 using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/Manual/AssetMetadata.html).
 
+For unresolved same-path Scene conflicts with unchanged unique metadata and
+no grouped path or detected Prefab dependency conflict, the report and
+review guide can offer an explicit whole-Scene Guest selection token. After
+comparing both versions, repeat the same advanced recovery command with
+`--take-guest TOKEN[,TOKEN]` (up to 64 distinct tokens). Recovery reconstructs
+a new detached draft from the exact signed revisions and a fresh capture of
+the retained saved project, not from the mutable old report or draft. The
+tokens bind the entire captured Guest manifest, both signed descriptors and
+the exact Scene/meta content; any change in those inputs invalidates them.
+Each run starts from the original snapshots; include all earlier selected
+tokens again to retain those choices. The selected Guest Scene replaces
+the Host Scene only in the new candidate;
+the original signed Host Scene and metadata are copied to `replaced-host/`,
+the Guest review copy remains in `unmerged-local/`, and the reference audit
+runs on the selected result. The earlier draft and both original Projects
+remain unchanged. Selection is explicit whole-file replacement, not a
+property merge or proof of reference validity. Up to 200 eligible offers are
+recorded, with omissions counted. Rename, metadata, deletion, Prefab and
+dependency-group conflicts still need separate review. This advanced CLI
+does not change the Launcher or authorize activation/rejoin.
+
 For Scene and Prefab files changed on both sides at the same uniquely identified
 asset path with unchanged metadata, recovery also attempts a source-preserving
 three-way content merge. Independent canonical Unity serialized object properties

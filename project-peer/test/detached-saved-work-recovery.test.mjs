@@ -1023,3 +1023,91 @@ test("detached candidate and conflict copy reuse actual verified bytes and retai
   assert.deepEqual(await readFile(conflict),bytes);
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
+
+test("explicit whole-Scene choice rebuilds a new detached draft and preserves exact signed Host and Guest copies",async t=>{
+  const d=await fixture(t,false,false,true);
+  const initial=await recoverDetachedSavedWork(d.args);
+  const reportPath=path.join(initial.output,"recovery-review.json");
+  const originalReport=await readFile(reportPath);
+  const report=JSON.parse(originalReport);
+  assert.equal(report.sceneChoiceReview.eligible,1);
+  const [choice]=report.sceneChoiceReview.offers;
+  assert.equal(choice.path,"Assets/Clash.unity");
+  assert.equal(choice.guestHash,sha256(Buffer.from(unityText("1"))));
+  assert.equal(choice.hostHash,sha256(Buffer.from(unityText("2"))));
+  assert.match(await readFile(path.join(initial.output,"recovery-review.txt"),"utf8"),new RegExp("Take Guest token: "+choice.token));
+  const {stdout}=await run(process.execPath,[cli,"recover-saved-work","--managed-root",d.managedRoot,
+    "--project-uuid",d.projectUuid,"--previous-revision","1","--previous-manifest-hash",d.previousManifestHash,
+    "--previous-descriptor-hash",d.previousDescriptorHash,"--output-parent",d.outputParent,"--take-guest",choice.token]);
+  const result=JSON.parse(stdout);
+  assert.equal(result.selectedGuestScenes,1);
+  assert.notEqual(result.output,initial.output);
+  const read=(root,dir,file)=>readFile(path.join(root,dir,"Assets",file),"utf8");
+  assert.equal(await read(result.output,"candidate","Clash.unity"),unityText("1"));
+  assert.equal(await read(result.output,"candidate","Clash.unity.meta"),meta("6"));
+  assert.equal(await read(result.output,"replaced-host","Clash.unity"),unityText("2"));
+  assert.equal(await read(result.output,"replaced-host","Clash.unity.meta"),meta("6"));
+  assert.equal(await read(result.output,"unmerged-local","Clash.unity"),unityText("1"));
+  assert.equal(await read(initial.output,"candidate","Clash.unity"),unityText("2"));
+  assert.equal(await read(result.output,"candidate","Prop.prefab"),unityText("1","2"));
+  assert.deepEqual(await readFile(reportPath),originalReport);
+  const resolved=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.equal(resolved.sceneChoiceReview.selected[0].choice,"take_guest_whole_scene");
+  assert.deepEqual(resolved.sceneChoiceReview.offers,[]);
+  assert.ok(!resolved.conflicts.some(row=>row.path==="Assets/Clash.unity"));
+  assert.ok(resolved.conflicts.some(row=>row.path==="Assets/MetaChanged.prefab"));
+  assert.match(await readFile(path.join(result.output,"recovery-review.txt"),"utf8"),/exact Host file and .meta in replaced-host/);
+  await assert.rejects(access(path.join(result.output,"candidate/ProjectSettings/TeamForgeProject.json")),{code:"ENOENT"});
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Clash.unity"),"utf8"),unityText("1"));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Clash.unity"),"utf8"),unityText("2"));
+});
+
+test("stale or invalid Scene selections cannot materialize a draft or partially apply a batch",async t=>{
+  const d=await fixture(t,false,false,true);
+  const initial=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(initial.output,"recovery-review.json"),"utf8"));
+  const token=report.sceneChoiceReview.offers[0].token;
+  const unchanged=await readdir(d.outputParent);
+  for(const [tokens,code] of [
+    [[token,token],"invalid_recovery_choice"],
+    [[token,"not-a-token"],"invalid_recovery_choice"],
+    [[token,"f".repeat(64)],"stale_recovery_choice"],
+    [[...Array.from({length:65},(_,i)=>i.toString(16).padStart(64,"0"))],"invalid_recovery_choice"],
+  ]) {
+    await assert.rejects(recoverDetachedSavedWork({...d.args,takeGuestTokens:tokens}),{code});
+    assert.deepEqual(await readdir(d.outputParent),unchanged);
+  }
+  await writeFile(path.join(d.old.activePath,"Assets/Local.mat"),"new unrelated saved edit");
+  await assert.rejects(recoverDetachedSavedWork({...d.args,takeGuestTokens:[token]}),{code:"stale_recovery_choice"});
+  assert.deepEqual(await readdir(d.outputParent),unchanged);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  const refreshed=await recoverDetachedSavedWork(d.args);
+  const fresh=JSON.parse(await readFile(path.join(refreshed.output,"recovery-review.json"),"utf8"));
+  assert.notEqual(fresh.sceneChoiceReview.offers[0].token,token);
+});
+
+test("dependency-withheld Scene changes are not offered as independently selectable choices",async t=>{
+  const d=await fixture(t,false,false,"prefab-dependencies");
+  const result=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.ok(report.prefabDependencyReview.blockedAssetUnits>0);
+  assert.equal(report.sceneChoiceReview.eligible,0);
+  assert.deepEqual(report.sceneChoiceReview.offers,[]);
+});
+
+test("selecting a Guest Scene reruns the reference audit on its actual final bytes",async t=>{
+  const d=await fixture(t,false,false,true);
+  const guest=unityText("1").replace("  m_Name: Cube","  m_Name: Cube\n  broken: {fileID: 999999}");
+  await writeFile(path.join(d.old.activePath,"Assets/Clash.unity"),guest);
+  const first=await recoverDetachedSavedWork(d.args);
+  const before=JSON.parse(await readFile(path.join(first.output,"recovery-review.json"),"utf8"));
+  const token=before.sceneChoiceReview.offers.find(row=>row.path==="Assets/Clash.unity").token;
+  assert.ok(!before.referenceReview.issueSamples.some(row=>row.source==="Assets/Clash.unity"));
+  const second=await recoverDetachedSavedWork({...d.args,takeGuestTokens:[token]});
+  const after=JSON.parse(await readFile(path.join(second.output,"recovery-review.json"),"utf8"));
+  assert.equal(await readFile(path.join(second.output,"candidate/Assets/Clash.unity"),"utf8"),guest);
+  assert.ok(after.referenceReview.issueSamples.some(row=>row.source==="Assets/Clash.unity"&&
+    row.fileId==="999999"&&row.status==="localAnchorAbsent"));
+  assert.equal(after.requiresUnityReview,true);
+});

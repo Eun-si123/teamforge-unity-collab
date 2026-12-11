@@ -14,6 +14,7 @@ import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
 import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies.mjs";
 import { createRecoveryMaterializationReader } from "./recovery-materialization-reader.mjs";
+import { applyRecoverySceneChoices } from "./recovery-scene-choices.mjs";
 import { createRecoveryReviewGuide } from "./recovery-review-guide.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
@@ -397,7 +398,8 @@ export async function validateRetainedRecoveryRevision({ managed, current, previ
 }
 
 export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previousRevision,
-  previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust, expectedCurrentDescriptorHash }) {
+  previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust, expectedCurrentDescriptorHash,
+  takeGuestTokens = [] }) {
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase() ||
       !Number.isSafeInteger(previousRevision) || previousRevision < 1 ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? "")) {
@@ -406,6 +408,10 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
   if (typeof managedRoot !== "string" || !managedRoot.trim() ||
       typeof outputParent !== "string" || !outputParent.trim())
     fail("invalid_recovery_destination", "Managed root and recovery destination are required.");
+  if (!Array.isArray(takeGuestTokens) || takeGuestTokens.length > 64 ||
+      takeGuestTokens.some(token=>typeof token!=="string"||!SHA256_PATTERN.test(token)) ||
+      new Set(takeGuestTokens).size!==takeGuestTokens.length)
+    fail("invalid_recovery_choice", "Supply at most 64 distinct recovery selection tokens.");
   throwIfDownloadCancelled(signal);
   const root = path.resolve(managedRoot);
   const storeRoot = path.join(root, projectUuid, "metadata");
@@ -494,8 +500,16 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     });
     const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview, signal);
     const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
+    // Explicit whole-Scene choices use fresh evidence, not paths or files
+    // from a mutable previous report/draft. Eligible means the original
+    // same-path merge contract held; a choice does not prove Unity validity.
+    const selectionReview = applyRecoverySceneChoices(plan, semanticReview, {
+      previousDescriptorHash, currentDescriptorHash:current.descriptorHash,
+      localManifestHash:local.manifestHash, takeGuestTokens, signal,
+    });
     rejectProjectIdentity(plan.files);
     rejectProjectIdentity(plan.recovery);
+    rejectProjectIdentity(selectionReview.replacedHost);
     const candidateIdentities = new Map(), candidateUnidentified = [];
     for (const file of plan.files) {
       if (!isAssetMetadata(file)) continue;
@@ -515,12 +529,14 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
       inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
     const materializationReader = createRecoveryMaterializationReader(combinedStore,
-      [...plan.files,...plan.recovery],signal);
+      [...plan.files,...plan.recovery,...selectionReview.replacedHost],signal);
     try {
       await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, materializationReader, signal);
       if (plan.recovery.length) {
         await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, materializationReader, signal);
       }
+      if (selectionReview.replacedHost.length)
+        await materializeProjectFiles(path.join(output,"replaced-host"),{files:selectionReview.replacedHost},materializationReader,signal);
     } finally {
       materializationReader.clear();
     }
@@ -538,6 +554,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
       guidReview, semanticReview, referenceReview, prefabDependencyReview:dependencyReview.report, captureStorage,
       materializationReads:materializationReader.metrics,
+      sceneChoiceReview:selectionReview.report,
       // GUID coverage, text merge and offline reference findings are partial
       // evidence, not complete dependency resolution, import, compile or activation.
       requiresUnityReview: true,
@@ -559,6 +576,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
       reviewGuideAvailable: true,
+      selectedGuestScenes:selectionReview.report.selected.length,
       semanticMerged: semanticReview.merged.length,
       remappedScenes: semanticReview.merged.filter(row => row.remappedFileIds?.length).length,
       referenceReview: {scanned:referenceReview.coverage.scanned,partial:referenceReview.coverage.partial,

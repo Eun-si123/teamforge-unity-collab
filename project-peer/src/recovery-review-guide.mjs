@@ -95,6 +95,16 @@ export function createRecoveryReviewGuide(report, plan, signal) {
     shownGroups++;
   }
   if(shownGroups<groups.size) {truncated=true;add((groups.size-shownGroups)+" additional groups not shown.");}
+  if (report.sceneChoiceReview) {
+    section("EXPLICIT WHOLE-SCENE CHOICES — new draft only",report.sceneChoiceReview.offers,row=>
+      "  "+quote(row.path)+" ["+row.reason+"]\n  Take Guest token: "+row.token);
+    if(report.sceneChoiceReview.omitted) add("  Additional eligible choices not offered: "+report.sceneChoiceReview.omitted);
+    add("Advanced CLI: repeat recovery with --take-guest TOKEN[,TOKEN] after comparing the exact files.");
+    add("Include all previously selected tokens again if you want to retain their choices in the new draft.");
+    add("This replaces whole Scenes only in a new detached draft; it does not merge properties or join a session.");
+    section("SELECTED GUEST SCENES — review again",report.sceneChoiceReview.selected,row=>
+      "  "+quote(row.path)+" — Guest selected; exact Host file and .meta in replaced-host/.");
+  }
   section("TEXT MERGES — inspect before use",report.semanticReview.merged,row=>
     "  "+quote(row.path)+" ["+row.kind+"]"+(row.remappedFileIds?.length?
       " — "+row.remappedFileIds.length+" ID remaps; original Guest review copy retained. See JSON mappings.":""));
