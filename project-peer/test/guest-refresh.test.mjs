@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
@@ -715,6 +717,62 @@ test("replacement Publisher approval cannot change the old pin when activation a
     managedRoot: fixture.managedRoot, stateRoot: fixture.stateRoot,
   });
   assert.equal(inspected.trustedPublisherFingerprint, originalPin.pin.publisherKeyId);
+});
+
+test("cancel during saved-work discovery stops the scan and a fresh review can be accepted", { timeout: 10_000 }, async (t) => {
+  const fixture = await updateFixture(t);
+  const assets = path.join(fixture.first.result.activePath, "Assets");
+  const first = path.join(assets, "A-empty-local.txt");
+  const next = path.join(assets, "B-empty-local.txt");
+  await writeFile(first, "");
+  await writeFile(next, "");
+  const orchestrator = new TeamForgeGuestOrchestrator({
+    coordinatorFactory: fixture.secondSession.coordinatorFactory,
+  });
+  t.after(() => orchestrator.cancel());
+  const events = [];
+  trustDecision(orchestrator, events);
+  const options = {
+    invite: JSON.stringify(fixture.secondSession.bootstrapInvite),
+    managedRoot: fixture.managedRoot, stateRoot: fixture.stateRoot,
+    reviewProjectUpdate: true,
+  };
+  let cancellation;
+  let continued = false;
+  const original = fs.lstat;
+  fs.lstat = async (file, ...args) => {
+    const info = await original(file, ...args);
+    // Managed-pointer validation uses number stats; the saved-work scan uses bigint.
+    if (file === first && args[0]?.bigint && !cancellation) cancellation = orchestrator.cancel();
+    if (file === next && args[0]?.bigint && cancellation) continued = true;
+    return info;
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(orchestrator.start(options), { code: "guest_cancelled" });
+  } finally {
+    fs.lstat = original;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(cancellation, { accepted: true, state: "Cancelling" });
+  assert.equal(continued, false, "no more saved files may be inspected after cancellation");
+  assert.equal(events.some(event => event.event === "project_update_review"), false);
+  await assertNoUpdateWrites(fixture);
+
+  const approve = (event) => {
+    if (event.event === "project_update_review") {
+      assert.equal(event.savedWork.state, "compared");
+      orchestrator.reviewProjectUpdate({ challengeId: event.challengeId, approved: true });
+    }
+  };
+  orchestrator.on("guestEvent", approve);
+  try {
+    const result = await orchestrator.start(options);
+    assert.equal(result.baselineRevision, 2);
+    assert.equal(await readFile(next, "utf8"), "", "prior saved work remains in the earlier Project");
+  } finally {
+    orchestrator.off("guestEvent", approve);
+  }
 });
 
 test("cancelling during revision review invalidates the challenge before any Project update writes", { timeout: 10_000 }, async (t) => {
