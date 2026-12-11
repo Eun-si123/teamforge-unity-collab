@@ -139,12 +139,32 @@ function canonical(value, maximumBytes) {
 // The checkpoint a result carries is the caller's own copy, parsed from the
 // stored canonical JSON only when first read.
 function withCheckpoint(result, json) {
-  const own = value => Object.defineProperty(result, 'checkpoint',
-    { value, writable: true, enumerable: true, configurable: true });
+  let value;
+  let materialized = false;
+  // Freezing a public receipt before its first read must not make that read fail.
+  const current = () => Object.getOwnPropertyDescriptor(result, 'checkpoint');
+  const own = next => Object.defineProperty(result, 'checkpoint',
+    { value: next, writable: true, enumerable: true, configurable: true });
   return Object.defineProperty(result, 'checkpoint', {
     enumerable: true, configurable: true,
-    get() { const value = JSON.parse(json); own(value); return value; },
-    set(value) { own(value); },
+    get() {
+      if (!materialized) {
+        value = JSON.parse(json);
+        json = undefined;
+        materialized = true;
+      }
+      if (current().configurable) own(value);
+      return value;
+    },
+    set(next) {
+      if (current().configurable) own(next);
+      else {
+        if (Object.isFrozen(result)) throw new TypeError('Cannot assign a frozen checkpoint.');
+        value = next;
+        json = undefined;
+        materialized = true;
+      }
+    },
   });
 }
 
