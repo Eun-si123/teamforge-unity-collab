@@ -13,6 +13,7 @@ import { assertPortableSourceTree, buildManifest, validateManifest } from "./man
 import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
 import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies.mjs";
+import { createRecoveryMaterializationReader } from "./recovery-materialization-reader.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
@@ -511,9 +512,15 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     };
     const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
       inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
-    await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, combinedStore, signal);
-    if (plan.recovery.length) {
-      await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, combinedStore, signal);
+    const materializationReader = createRecoveryMaterializationReader(combinedStore,
+      [...plan.files,...plan.recovery],signal);
+    try {
+      await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, materializationReader, signal);
+      if (plan.recovery.length) {
+        await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, materializationReader, signal);
+      }
+    } finally {
+      materializationReader.clear();
     }
     throwIfDownloadCancelled(signal);
     const latest = await managed.validatedCurrent();
@@ -528,6 +535,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
       guidReview, semanticReview, referenceReview, prefabDependencyReview:dependencyReview.report, captureStorage,
+      materializationReads:materializationReader.metrics,
       // GUID coverage, text merge and offline reference findings are partial
       // evidence, not complete dependency resolution, import, compile or activation.
       requiresUnityReview: true,

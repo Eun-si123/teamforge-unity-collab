@@ -909,10 +909,19 @@ test("recovery reuses verified current signed chunks and stages duplicate new co
     writes.set(result,bytes.length);
     return result;
   });
+  const read=ChunkStore.prototype.read;
+  let reads=0,readBytes=0;
+  const readMock=t.mock.method(ChunkStore.prototype,"read",async function(...args){
+    const bytes=await read.apply(this,args);
+    reads++;
+    readBytes+=bytes.length;
+    return bytes;
+  });
   const start=performance.now();
   const result=await recoverDetachedSavedWork(d.args);
   const elapsed=performance.now()-start;
   mock.mock.restore();
+  readMock.mock.restore();
   const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
   const stagedUniqueBytes=[...writes.values()].reduce((a,b)=>a+b,0);
   for(const name of ["LargeA.bin","LargeB.bin","LocalLarge.bin"]){
@@ -922,7 +931,11 @@ test("recovery reuses verified current signed chunks and stages duplicate new co
   assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Conflict.prefab"),"utf8"),"local prefab");
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   await assert.rejects(access(path.join(result.output,"temporary-chunks")),{code:"ENOENT"});
-  console.log("capture-storage measurement",JSON.stringify({calls,logicalBytes,stagedUniqueBytes,elapsedMs:Math.round(elapsed)}));
+  console.log("capture-storage measurement",JSON.stringify({calls,logicalBytes,stagedUniqueBytes,reads,readBytes,elapsedMs:Math.round(elapsed)}));
+  assert.ok(report.materializationReads.reusedBytes>=3*1024*1024);
+  assert.ok(report.materializationReads.reusedReads>=3);
+  assert.ok(report.materializationReads.peakRetainedBytes<=16*1024*1024);
+  assert.ok(report.materializationReads.peakRetainedChunks<=128);
   assert.ok(report.captureStorage.reusedSignedBytes>=2*1024*1024);
   assert.ok(report.captureStorage.duplicateBytes>=3*1024*1024);
   assert.equal(report.captureStorage.stagedBytes,stagedUniqueBytes);
@@ -977,4 +990,25 @@ for (const damage of ["missing","corrupt"]) test("a borrowed required chunk beco
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   const retry=await recoverDetachedSavedWork(d.args);
   assert.equal(retry.state,"unvalidated_recovery_candidate");
+});
+
+test("detached candidate and conflict copy reuse actual verified bytes and retain independent output files",async t=>{
+  const d=await fixture(t,false,false,"capture-storage");
+  const local=path.join(d.old.activePath,"Assets/LocalLarge.bin");
+  const conflict=path.join(d.old.activePath,"Assets/Conflict.prefab");
+  const bytes=await readFile(local);
+  await writeFile(conflict,bytes);
+  const result=await recoverDetachedSavedWork(d.args);
+  const candidate=path.join(result.output,"candidate/Assets/LocalLarge.bin");
+  const separate=path.join(result.output,"unmerged-local/Assets/Conflict.prefab");
+  assert.deepEqual(await readFile(candidate),bytes);
+  assert.deepEqual(await readFile(separate),bytes);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.ok(report.materializationReads.reusedBytes>=5*1024*1024);
+  // Neither output is linked to the other or the original.
+  await writeFile(candidate,"changed recovery draft");
+  assert.deepEqual(await readFile(separate),bytes);
+  assert.deepEqual(await readFile(local),bytes);
+  assert.deepEqual(await readFile(conflict),bytes);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

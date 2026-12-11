@@ -279,8 +279,24 @@ on the current cache remaining available through recovery.
 The report's captureStorage counts unique staged and reused signed chunks
 and their logical byte sizes, plus repeated chunk occurrences and byte sizes.
 These are capture-phase counters, not physical disk allocation, total
-recovery space, or subsequent semantic-merge output bytes. An interrupted
-folder without a complete recovery-review.json is not a completed result. Normal automatic revision switching, Unity Editor integration,
+recovery space, or subsequent semantic-merge output bytes.
+
+Final candidate and conflict-file materialization uses a separate,
+operation-local sequential reader. It retains only actual size/hash-verified
+chunk bytes with future uses in the two output manifests, up to 16 MiB of
+retained payload and 128 entries. Unique chunks stream without occupying
+the cache; the last use releases an entry, and least-recently-used entries
+are evicted when necessary. Every uncached read still uses the normal
+verified ChunkStore, and every reconstructed file still receives its full
+size and SHA256 check. A retained verified buffer remains valid even if the
+underlying cache file later changes; an evicted or never-read chunk must be
+verified on disk. Analysis and capture do not share this cache, and no
+output files are hardlinked. The report's materializationReads records
+store reads and logical bytes, reused reads/bytes, retained payload peaks,
+and evictions. It does not measure physical I/O or total process memory.
+
+An interrupted folder without a complete recovery-review.json is not a
+completed result. Normal automatic revision switching, Unity Editor integration,
 semantic merge and reference validation remain open under #645.
 
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
