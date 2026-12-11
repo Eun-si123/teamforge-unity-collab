@@ -154,6 +154,8 @@ namespace EunSung.TeamForge
         public static bool HierarchyRenameRecoveryAvailable { get; private set; }
         public static bool HierarchyReparentRecoveryAvailable { get; private set; }
         public static bool HierarchySiblingRecoveryAvailable { get; private set; }
+        public static bool HierarchyActiveStateAvailable { get; private set; }
+        public static bool HierarchyObjectSettingsAvailable { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -166,9 +168,9 @@ namespace EunSung.TeamForge
 
         // The capabilities this Editor offers in Hello, and the ones its owned
         // Host Coordinator must enable: a Coordinator that requires shared
-        // primitives refuses an Editor that cannot offer them. A Project outside
-        // the built-in render pipeline therefore omits primitives instead of
-        // failing every connection.
+        // primitives refuses an Editor that cannot offer them. A Project whose
+        // custom render pipeline defines no default 3D material therefore omits
+        // primitives instead of failing every connection.
         internal static void ResolveComponentOffers(out bool property, out bool structure, out bool primitive)
         {
             property = ComponentPropertySyncOptIn;
@@ -627,6 +629,8 @@ namespace EunSung.TeamForge
                 ((acknowledgement.hierarchyRenameRecoveryEnabled || acknowledgement.hierarchyReparentRecoveryEnabled ||
                   acknowledgement.hierarchySiblingRecoveryEnabled) &&
                  (!acknowledgement.durableSessionRecoveryEnabled || !acknowledgement.hierarchySyncEnabled || !acknowledgement.projectTransferEnabled)) ||
+                (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
                 (acknowledgement.hierarchySyncEnabled &&
                  (!acknowledgement.presenceEnabled || !acknowledgement.transformSyncEnabled)) ||
@@ -655,6 +659,8 @@ namespace EunSung.TeamForge
             HierarchyRenameRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchyRenameRecoveryEnabled;
             HierarchyReparentRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchyReparentRecoveryEnabled;
             HierarchySiblingRecoveryAvailable = DurableSessionRecoveryAvailable && acknowledgement.hierarchySiblingRecoveryEnabled;
+            HierarchyActiveStateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.hierarchyActiveStateEnabled;
+            HierarchyObjectSettingsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.hierarchyObjectSettingsEnabled;
             AuthorityEpoch = DurableSessionRecoveryAvailable ? acknowledgement.authorityEpoch : string.Empty;
             DurableSessionId = DurableSessionRecoveryAvailable ? acknowledgement.durableSessionId : string.Empty;
             TeamForgeColliderSyncService.ObserveDurableAuthority(AuthorityEpoch, DurableSessionId);
@@ -945,6 +951,8 @@ namespace EunSung.TeamForge
             HierarchyRenameRecoveryAvailable = false;
             HierarchyReparentRecoveryAvailable = false;
             HierarchySiblingRecoveryAvailable = false;
+            HierarchyActiveStateAvailable = false;
+            HierarchyObjectSettingsAvailable = false;
             AuthorityEpoch = string.Empty;
             DurableSessionId = string.Empty;
             _durableSessionRecoveryOffered = false;

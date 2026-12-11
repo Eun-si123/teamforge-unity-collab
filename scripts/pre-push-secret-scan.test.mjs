@@ -292,7 +292,17 @@ test("scanner findings, scanner absence and full-scan override keep fail-closed 
   assert.match(finding.stdout, /finding: redacted/);
 
   resetLog(fixture);
-  const absent = runHook(fixture, updates, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+  // Start the chosen POSIX shell with its normal environment, then hide the
+  // installed scanner only inside this test process. A developer's PATH must
+  // not determine whether the missing-scanner branch is exercised.
+  const noScannerBin = join(fixture.root, "no-scanner-bin");
+  mkdirSync(noScannerBin);
+  const absent = spawnSync("sh", ["-c", 'PATH=$(cd "$1" && pwd -P) || exit 3; export PATH; . "$2"', "test", noScannerBin, hookPath], {
+    cwd: fixture.repo,
+    encoding: "utf8",
+    input: updates,
+    env: fixture.env,
+  });
   assert.equal(absent.status, 1);
   assert.match(absent.stderr, /Gitleaks is required by this opt-in pre-push hook/);
   assert.equal(calls(fixture).length, 0);

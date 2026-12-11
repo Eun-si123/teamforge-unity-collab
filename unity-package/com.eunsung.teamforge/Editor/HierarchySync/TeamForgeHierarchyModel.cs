@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
 
 namespace EunSung.TeamForge
@@ -11,6 +13,12 @@ namespace EunSung.TeamForge
         public string Name = string.Empty;
         public string ParentObjectId = string.Empty;
         public string PrimitiveTemplate = string.Empty;
+        // GameObject.activeSelf as "active"/"inactive"; empty means not tracked.
+        public string ActiveState = string.Empty;
+        // GameObject tag, layer and StaticEditorFlags; an empty Tag means not tracked.
+        public string Tag = string.Empty;
+        public int Layer;
+        public int StaticFlags;
         public int SiblingIndex;
         public TeamForgeTransformState Transform = new TeamForgeTransformState();
         public long CreatedRevision;
@@ -25,6 +33,10 @@ namespace EunSung.TeamForge
                 Name = Name,
                 ParentObjectId = ParentObjectId,
                 PrimitiveTemplate = PrimitiveTemplate,
+                ActiveState = ActiveState,
+                Tag = Tag,
+                Layer = Layer,
+                StaticFlags = StaticFlags,
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
                 CreatedRevision = CreatedRevision,
@@ -42,6 +54,10 @@ namespace EunSung.TeamForge
                 name = Name,
                 parentObjectId = ParentObjectId,
                 primitiveTemplate = PrimitiveTemplate,
+                activeState = ActiveState,
+                tag = Tag,
+                layer = Layer,
+                staticFlags = StaticFlags,
                 siblingIndex = SiblingIndex,
                 localPosition = transform.PositionDto(),
                 localRotation = transform.RotationDto(),
@@ -61,6 +77,8 @@ namespace EunSung.TeamForge
                 !ValidTextOrEmpty(record.parentObjectId, 512) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplateOrEmpty(record.primitiveTemplate) ||
                 (!string.IsNullOrEmpty(record.primitiveTemplate) && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                !IsActiveStateOrEmpty(record.activeState) ||
+                (!string.IsNullOrEmpty(record.tag) && !IsObjectSettings(record.tag, record.layer, record.staticFlags)) ||
                 record.siblingIndex < 0 ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
@@ -87,6 +105,10 @@ namespace EunSung.TeamForge
                 Name = record.name,
                 ParentObjectId = record.parentObjectId?.Trim() ?? string.Empty,
                 PrimitiveTemplate = record.primitiveTemplate ?? string.Empty,
+                ActiveState = record.activeState ?? string.Empty,
+                Tag = record.tag ?? string.Empty,
+                Layer = string.IsNullOrEmpty(record.tag) ? 0 : record.layer,
+                StaticFlags = string.IsNullOrEmpty(record.tag) ? 0 : record.staticFlags,
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
                 CreatedRevision = record.createdRevision,
@@ -103,6 +125,70 @@ namespace EunSung.TeamForge
                    string.Equals(ParentObjectId, other.ParentObjectId, StringComparison.Ordinal) &&
                    string.Equals(PrimitiveTemplate, other.PrimitiveTemplate, StringComparison.Ordinal) &&
                    SiblingIndex == other.SiblingIndex;
+        }
+
+        public const string Active = "active";
+        public const string Inactive = "inactive";
+
+        public static string ActiveStateOf(GameObject target) => target.activeSelf ? Active : Inactive;
+
+        public static bool IsActiveStateOrEmpty(string value) =>
+            string.IsNullOrEmpty(value) || value == Active || value == Inactive;
+
+        // False for an untracked state: nothing to apply or compare.
+        public static bool TryGetActiveSelf(string activeState, out bool activeSelf)
+        {
+            activeSelf = activeState == Active;
+            return activeState == Active || activeState == Inactive;
+        }
+
+        public const string DefaultTag = "Untagged";
+        public bool TracksObjectSettings => !string.IsNullOrEmpty(Tag);
+
+        public static bool IsObjectSettings(string tag, int layer, int staticFlags) =>
+            ValidText(tag, 128) && tag == tag.Trim() && layer >= 0 && layer <= 31 && staticFlags >= 0;
+
+        public void CaptureObjectSettings(GameObject target)
+        {
+            Tag = target.tag;
+            Layer = target.layer;
+            StaticFlags = StaticFlagsOf(target);
+        }
+
+        public static int StaticFlagsOf(GameObject target) => (int)GameObjectUtility.GetStaticEditorFlags(target);
+
+        // One array per call; pass it to ObjectSettingsDiffer for many objects.
+        public static HashSet<string> DefinedTags() => new HashSet<string>(InternalEditorUtility.tags, StringComparer.Ordinal);
+
+        // False for an untracked state. CompareTag avoids allocating each
+        // object's tag string; it is only used for a tag this Project defines.
+        public bool ObjectSettingsDiffer(GameObject target, HashSet<string> definedTags = null)
+        {
+            if (!TracksObjectSettings) return false;
+            if (target.layer != Layer || StaticFlagsOf(target) != StaticFlags) return true;
+            return definedTags != null && definedTags.Contains(Tag) ? !target.CompareTag(Tag) : target.tag != Tag;
+        }
+
+        // Unity refuses an undefined tag. A Project whose Tag Manager lacks it
+        // must receive the updated Project instead of guessing another tag.
+        public bool CanApplyObjectSettings(out string error)
+        {
+            if (!TracksObjectSettings || Array.IndexOf(InternalEditorUtility.tags, Tag) >= 0)
+            {
+                error = string.Empty;
+                return true;
+            }
+            error = $"Tag '{Tag}' is not defined in this Project's Tag Manager. Receive the updated Project, then reconnect.";
+            return false;
+        }
+
+        public void ApplyObjectSettings(GameObject target)
+        {
+            if (!TracksObjectSettings) return;
+            if (target.tag != Tag) target.tag = Tag;
+            if (target.layer != Layer) target.layer = Layer;
+            if (StaticFlagsOf(target) != StaticFlags)
+                GameObjectUtility.SetStaticEditorFlags(target, (StaticEditorFlags)StaticFlags);
         }
 
         private static bool ValidName(string value, int maximumLength)
@@ -175,6 +261,11 @@ namespace EunSung.TeamForge
             state = null;
             return false;
         }
+
+        // Allocation-free lookup for the frequent property-change pre-check.
+        // The stored instance; callers must only read it.
+        internal bool TryPeekByKey(string key, out TeamForgeHierarchyState state) =>
+            _objects.TryGetValue(key ?? string.Empty, out state) && state != null;
 
         public bool Contains(string sceneId, string objectId)
         {

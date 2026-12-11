@@ -201,9 +201,26 @@ Hierarchy Sync는 저장된 깨끗한 Scene에서 초기 authoritative seed를 �
 | `tombstones` | object array | 삭제된 identity records |
 | `serverTimestampUnixMs` | integer | Server snapshot 시각 |
 
-Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다.
+Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 협상된 Session에서는 optional `activeState`와 `tag`/`layer`/`staticFlags`도 가질 수 있다(아래 GameObject active state, GameObject Tag·Layer·Static 참고). 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다.
 
 `hierarchy_seed`는 `userId`, `sceneId`, `baseRevision`, clean saved Object records를 포함한다. 초기 clean seed의 Object ID는 logical `tf:` ID가 아니어야 한다. 같은 의미의 seed 재전송은 idempotent하게 처리되며, authoritative state와 다른 seed는 fail-closed conflict다.
+
+### 큰 Hierarchy 조각 전송 (#1143)
+
+Hello의 optional `supportsMessageParts: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `messagePartsEnabled`로 답한다. 켜지면 `maxAssembledMessageBytes`(기본 4 MiB, `TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES`, 16 KiB~16 MiB)도 함께 알린다. 이 값이 한 메시지 Hierarchy 예산보다 크지 않은 서버는 `messagePartsEnabled: false`로 답한다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
+
+한 메시지 예산을 넘는 `hierarchy_snapshot`(Server→Client)과 `hierarchy_seed`(Client→Server)는 원래 메시지의 JSON 텍스트를 잘라 연속된 `message_part` 메시지로 보낸다.
+
+| 필드 | 형식 | 설명 |
+| --- | --- | --- |
+| `transferId` | 32 lowercase hex | 한 전송의 식별자 |
+| `partIndex` | integer | 0부터 시작, `partCount` 미만 |
+| `partCount` | integer | 2~1,024 |
+| `text` | non-empty string | 원래 JSON 텍스트의 이 조각. 서로게이트 쌍을 가르지 않는다 |
+
+받는 쪽은 조각을 순서대로 모아 하나의 JSON으로 파싱한 뒤 원래 메시지와 똑같이 처리한다. 그래서 Scene은 전부 적용되거나 전혀 적용되지 않는다. 한 연결에는 한 번에 한 전송만 있고, `partIndex` 0은 끝나지 않은 이전 전송을 버린다. 순서가 어긋나거나 다른 전송의 조각, 예산을 넘는 크기, 조각으로 보낼 수 없는 메시지 type(Server가 받는 쪽은 `hierarchy_seed`만 허용)은 protocol error(`invalid_message_part`, `invalid_envelope`)로 연결을 닫는다. 협상하지 않은 연결의 `message_part`는 `message_parts_not_negotiated`로 닫는다. Server는 한 Snapshot의 조각을 다른 메시지 없이 연달아 보낸다. 각 조각은 그 연결의 `maxOutboundMessageBytes`(Server→Client) 또는 `maxInboundMessageBytes`(Client→Server) 안에 들어간다.
+
+Session의 Hierarchy 예산은 그 Session의 모든 Hierarchy Client가 조각 전송을 협상했을 때만 `maxAssembledMessageBytes`이고, 아니면 한 메시지 예산이다. 구버전 Client가 있는 동안 그보다 큰 seed·operation은 `hierarchy_snapshot_size_limit`으로 거부되고, 한 메시지보다 큰 Hierarchy를 가진 Session에 들어오는 구버전 Client는 `hierarchy_snapshot_too_large` 오류 뒤 1009로 닫힌다.
 
 ## Phase 4 Hierarchy Operations
 
@@ -215,7 +232,19 @@ Client `hierarchy_operation`은 다음 공통 필드를 가진다.
 - `sceneId` / `objectId`
 - `baseRevision`
 
-Operation kind는 `create_object`, `delete_object`, `rename_object`, `reparent_object`, `reorder_sibling`이다. Create/reparent는 authoritative local Transform을 함께 보낸다.
+Operation kind는 `create_object`, `delete_object`, `rename_object`, `reparent_object`, `reorder_sibling`, `set_active_state`, `set_object_settings`이다. Create/reparent는 authoritative local Transform을 함께 보낸다.
+
+### GameObject active state (#1143)
+
+Hello의 optional `supportsHierarchyActiveState: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `hierarchyActiveStateEnabled: true`로 확인된다. 협상된 Client만 seed record, `create_object`, `set_active_state`에 `activeState`(`"active"` 또는 `"inactive"`, GameObject `activeSelf`)를 보낼 수 있고, 협상하지 않은 Connection이 보내면 `hierarchy_active_state_not_negotiated` error로 거부된다. 빈 문자열은 값이 없는 것으로 취급한다.
+
+Object record의 `activeState`가 없으면 "추적하지 않음"이며 active로 해석하지 않는다. 구버전 Editor의 seed가 다른 Editor의 비활성 Object를 켜지 않게 하기 위한 경계다. `set_active_state`와 `activeState: "inactive"`인 `create_object`는 같은 Session에 이 capability가 없는 Hierarchy Client가 있으면 `hierarchy_active_state_peer_unsupported` conflict로 거부된다. 다른 Hierarchy 편집은 기존 `activeState`를 유지하며, durable checkpoint 복구도 같은 값을 검증해 복원한다.
+
+### GameObject Tag·Layer·Static (#1143)
+
+Hello의 optional `supportsHierarchyObjectSettings: true`는 Hierarchy Sync가 협상된 Connection에서 `hello_ack`의 `hierarchyObjectSettingsEnabled: true`로 확인된다. 협상된 Client만 seed record, `create_object`, `set_object_settings`에 `tag`(Tag Manager 이름, 앞뒤 공백 없음, 최대 128자), `layer`(0–31), `staticFlags`(0 이상의 `StaticEditorFlags` 비트값)를 함께 보낼 수 있다. 협상하지 않은 Connection이 보내면 `hierarchy_object_settings_not_negotiated` error로 거부된다. `set_object_settings`는 세 값을 모두 요구하고, 다른 operation kind는 이 값을 가질 수 없다.
+
+`tag`가 없거나 빈 문자열이면 세 값 모두 "추적하지 않음"이다. JsonUtility는 int를 항상 0으로 쓰므로, 구버전 record를 Untagged/Default/비 Static으로 덮어쓰지 않기 위한 경계다. 저장된 Scene의 값은 모든 Editor의 Project 사본에 이미 있으므로 seed는 이 capability가 없는 Hierarchy Client가 있어도 받아들인다. 그런 Client는 새 Object를 Unity 기본값(Untagged, layer 0, 비 Static)으로 만들기 때문에, Session 중의 변경인 `set_object_settings`와 기본값이 아닌 값을 가진 `create_object`는 그런 Client가 있으면 `hierarchy_object_settings_peer_unsupported` conflict로 거부된다. 받아들여진 두 경우는 record에 `objectSettingsChanged: true`로 표시되고, 기본값으로 만든 Object는 표시하지 않는다. 표시된 record가 있는 Session에는 이 capability가 없는 Hierarchy Client의 hello가 `hierarchy_object_settings_upgrade_required` protocol error로 거부된다. 다른 Hierarchy 편집은 기존 값을 유지하며, durable checkpoint 복구도 같은 값과 표시를 검증해 복원한다. 받는 Editor의 Tag Manager에 없는 tag는 다른 tag로 바꾸지 않고, Object를 바꾸기 전에 적용을 거부한다.
 
 Hierarchy operation은 Transform과 달리 **정확한** `baseRevision == serverRevision`을 요구한다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
 
@@ -249,7 +278,7 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 - Server 최대 **수신** 메시지 크기 기본값: `maxMessageBytes`와 같고(`TEAMFORGE_MAX_INBOUND_MESSAGE_BYTES`), 최대 16 MiB까지 따로 올릴 수 있다. Editor가 한 번에 보내는 큰 Scene Seed를 받기 위한 값이며 Unity 수신 상한과는 무관하다(#658).
 - Unity Client 최대 수신 안전 한도: 1 MiB. 이 한도를 넘는 메시지는 Transport가 수신 바이트 수와 함께 Fault를 낸다.
 - Server Transform Snapshot 기본 상한: 900 KiB(`TEAMFORGE_MAX_SNAPSHOT_BYTES`)
-- Server Hierarchy 기본 상한: 2,048 objects, 4,096 tombstones, 1 MiB snapshot(`TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES`), depth 256, name 128 characters
+- Server Hierarchy 기본 상한: 8,192 objects, 16,384 tombstones, 한 메시지 1 MiB snapshot(`TEAMFORGE_MAX_HIERARCHY_SNAPSHOT_BYTES`), 조각 전송을 협상한 Session은 4 MiB(`TEAMFORGE_MAX_HIERARCHY_ASSEMBLED_BYTES`), depth 256, name 128 characters
 - Snapshot 예산과 `maxMessageBytes`는 같은 WebSocket 메시지 한 건을 재는 값이므로, 실제 적용되는 상한은 둘 중 작은 값이다. 예산이 더 큰 설정은 거부되지 않고 기동 시 경고하며, 그 Operation은 작은 상한으로 거부된다(#658).
 - Hello에는 선택 필드 `maxReceivedMessageBytes`(1024~16,777,216)를 실을 수 있다. 서버는 이 연결로 보내는 한 건의 메시지를 `min(maxMessageBytes, 선언값)`으로 제한하고, 넘는 메시지는 보내지 않고 `outbound_message_budget_exceeded` 오류 뒤 1009로 닫는다. 선언이 없으면 Unity Editor 상한 1 MiB를 적용한다. Hello Ack은 `maxInboundMessageBytes`, `maxOutboundMessageBytes`, `maxHierarchySnapshotBytes`, `maxSnapshotBytes`(모두 실제 적용값)를 함께 알린다.
 - Server 연결별 메시지 빈도 기본값: 초당 60개, 설정 가능

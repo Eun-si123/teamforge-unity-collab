@@ -31,6 +31,7 @@ namespace EunSung.TeamForge
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
+        private static bool _activeStateCheckScheduled;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
@@ -192,6 +193,14 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeChildrenOrder:
                         _scanScheduled = true;
                         return;
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        // The active checkbox, Tag, Layer and Static flags raise no
+                        // Hierarchy event. Property edits are frequent, so Update
+                        // first compares only those values.
+                        if (TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                            TeamForgeConnectionService.HierarchyObjectSettingsAvailable)
+                            _activeStateCheckScheduled = true;
+                        break;
                 }
             }
         }
@@ -272,6 +281,11 @@ namespace EunSung.TeamForge
             {
                 return;
             }
+            if (_activeStateCheckScheduled)
+            {
+                _activeStateCheckScheduled = false;
+                if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
+            }
             if (!_scanScheduled)
             {
                 return;
@@ -279,6 +293,22 @@ namespace EunSung.TeamForge
 
             _scanScheduled = false;
             ProcessOneLocalDifference();
+        }
+
+        private static bool LocalObjectFlagsDiffer()
+        {
+            var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
+            var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
+                ? TeamForgeHierarchyState.DefinedTags() : null;
+            foreach (var pair in LocalObjectByKey)
+            {
+                if (pair.Value == null || !Authoritative.TryPeekByKey(pair.Key, out var state)) continue;
+                if (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
+                    pair.Value.activeSelf != activeSelf)
+                    return true;
+                if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
+            }
+            return false;
         }
 
         private static void OnHierarchyMessageReceived(string messageType, string json)
@@ -527,7 +557,8 @@ namespace EunSung.TeamForge
                 {
                     // A locally created native primitive is already present
                     // when its server-side create is approved. Validate the
-                    // *complete* root membership/order plus its exact before
+                    // *complete* sibling group (Scene root or its shared
+                    // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
                     var canApply = IsPendingNativeCreationReceipt(message)
@@ -917,6 +948,44 @@ namespace EunSung.TeamForge
 
                 foreach (var currentState in current)
                 {
+                    if (!TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                        !previousById.TryGetValue(currentState.ObjectId, out var previousState) ||
+                        string.IsNullOrEmpty(previousState.ActiveState) ||
+                        string.IsNullOrEmpty(currentState.ActiveState) ||
+                        currentState.ActiveState == previousState.ActiveState)
+                    {
+                        continue;
+                    }
+                    if (!ValidateEditableTarget(currentObjects, currentState, out var activeEditError))
+                    {
+                        RevertUnsafeLocalChange(activeEditError, currentState.SceneId, currentState.ObjectId);
+                        return;
+                    }
+                    SendOperation(CreateOperation("set_active_state", currentState, previousState));
+                    return;
+                }
+
+                foreach (var currentState in current)
+                {
+                    if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                        !previousById.TryGetValue(currentState.ObjectId, out var previousState) ||
+                        !previousState.TracksObjectSettings || !currentState.TracksObjectSettings ||
+                        (currentState.Tag == previousState.Tag && currentState.Layer == previousState.Layer &&
+                         currentState.StaticFlags == previousState.StaticFlags))
+                    {
+                        continue;
+                    }
+                    if (!ValidateEditableTarget(currentObjects, currentState, out var settingsEditError))
+                    {
+                        RevertUnsafeLocalChange(settingsEditError, currentState.SceneId, currentState.ObjectId);
+                        return;
+                    }
+                    SendOperation(CreateOperation("set_object_settings", currentState, previousState));
+                    return;
+                }
+
+                foreach (var currentState in current)
+                {
                     if (!previousById.TryGetValue(currentState.ObjectId, out var previousState))
                     {
                         continue;
@@ -979,6 +1048,20 @@ namespace EunSung.TeamForge
                 parentObjectId = current?.ParentObjectId ?? string.Empty,
                 siblingIndex = current?.SiblingIndex ?? 0,
             };
+            if (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                (kind == "set_active_state" || kind == "create_object"))
+            {
+                // A shared primitive is created from a default, active Unity object.
+                message.activeState = string.IsNullOrEmpty(current?.ActiveState)
+                    ? TeamForgeHierarchyState.Active : current.ActiveState;
+            }
+            if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && current != null && current.TracksObjectSettings &&
+                (kind == "set_object_settings" || kind == "create_object"))
+            {
+                message.tag = current.Tag;
+                message.layer = current.Layer;
+                message.staticFlags = current.StaticFlags;
+            }
             if (kind == "create_object" || kind == "reparent_object")
             {
                 var transform = current.Transform;
@@ -1096,7 +1179,10 @@ namespace EunSung.TeamForge
                     var kind = (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
                                target.transform.parent != ResolveParent(state)
                         ? "reparent_object"
-                        : target.name != state.Name ? "rename_object" : "reorder_sibling";
+                        : target.name != state.Name ? "rename_object"
+                        : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
+                          target.activeSelf != authoritativeActive ? "set_active_state"
+                        : state.ObjectSettingsDiffer(target) ? "set_object_settings" : "reorder_sibling";
                     if (!TryRestoreRejectedTarget(sceneId, objectId, kind, out var error))
                     {
                         PauseHierarchyRecovery(reason + " " + error);
@@ -1145,11 +1231,35 @@ namespace EunSung.TeamForge
         private static bool TryRestoreRejectedTarget(string sceneId, string objectId, string kind, out string error)
         {
             error = "Exact live target recovery is unavailable; no arbitrary Undo or object reconstruction was attempted.";
-            if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling") return false;
+            if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling" &&
+                kind != "set_active_state" && kind != "set_object_settings") return false;
             if (!Authoritative.TryGet(sceneId, objectId, out var state) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
                 !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId ||
                 IsUnsafePrefabContext(target)) return false;
+
+            if (kind == "set_active_state")
+            {
+                if (!TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf)) return false;
+                Undo.ClearUndo(target);
+                target.SetActive(activeSelf);
+                if (PrefabUtility.IsPartOfPrefabInstance(target))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+                EditorSceneManager.MarkSceneDirty(target.scene);
+                error = string.Empty;
+                return true;
+            }
+
+            if (kind == "set_object_settings")
+            {
+                if (!state.TracksObjectSettings || !state.CanApplyObjectSettings(out error)) return false;
+                Undo.ClearUndo(target);
+                state.ApplyObjectSettings(target);
+                if (PrefabUtility.IsPartOfPrefabInstance(target))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+                EditorSceneManager.MarkSceneDirty(target.scene);
+                return true;
+            }
 
             var parent = ResolveParent(state);
             if (kind != "rename_object")
@@ -1297,7 +1407,11 @@ namespace EunSung.TeamForge
                     Transform = TeamForgeTransformState.Capture(gameObject.transform),
                     CreatedRevision = 0,
                     HierarchyRevision = Authority.SessionRevision,
+                    // Report it only when negotiated; the server refuses it otherwise.
+                    ActiveState = TeamForgeConnectionService.HierarchyActiveStateAvailable
+                        ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
+                if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
@@ -1557,6 +1671,10 @@ namespace EunSung.TeamForge
                     savedSiblingGroups.Add(state.ParentObjectId, IsSavedSiblingDraft(scene, state, states));
                 if ((target.name != state.Name && !IsSavedRename(state, target)) ||
                     localParentId != state.ParentObjectId ||
+                    (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                     TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
+                     target.activeSelf != authoritativeActive) ||
+                    (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target)) ||
                     (siblingChanged && !savedSiblingGroups[state.ParentObjectId]) ||
                     currentTransform == null ||
                     !currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()))
@@ -1749,6 +1867,8 @@ namespace EunSung.TeamForge
                     error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally; refusing to fabricate a GlobalObjectId.";
                     return false;
                 }
+                if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && !state.CanApplyObjectSettings(out error))
+                    return false;
                 if (string.IsNullOrEmpty(state.PrimitiveTemplate))
                 {
                     target = new GameObject(state.Name);
@@ -1762,6 +1882,7 @@ namespace EunSung.TeamForge
                 {
                     return false;
                 }
+                else target.layer = TeamForgePrimitiveTemplateRuntime.CreationLayer(parentTransform);
                 SceneManager.MoveGameObjectToScene(target, scene);
                 TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                 EditorSceneManager.MarkSceneDirty(scene);
@@ -1776,7 +1897,14 @@ namespace EunSung.TeamForge
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
             var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
-            var changed = nameChanged || parentChanged || siblingChanged || transformChanged;
+            var desiredActive = target.activeSelf;
+            var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                                TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&
+                                target.activeSelf != desiredActive;
+            var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
+            // Refuse before changing anything else, so no partial object is left.
+            if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
+            var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (!changed)
             {
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -1787,7 +1915,7 @@ namespace EunSung.TeamForge
             }
 
             if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && exists && siblingChanged &&
-                !nameChanged && !parentChanged && !transformChanged && capturedTransform != null)
+                !nameChanged && !parentChanged && !transformChanged && !activeChanged && !settingsChanged && capturedTransform != null)
             {
                 target.transform.SetSiblingIndex(state.SiblingIndex);
                 EditorSceneManager.MarkSceneDirty(scene);
@@ -1822,10 +1950,22 @@ namespace EunSung.TeamForge
             {
                 target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
             }
+            if (activeChanged)
+            {
+                target.SetActive(desiredActive);
+            }
             if (PrefabUtility.IsPartOfPrefabInstance(target) &&
                 (parentChanged || siblingChanged || transformChanged))
             {
                 PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
+            }
+            if (settingsChanged)
+            {
+                state.ApplyObjectSettings(target);
+            }
+            if ((activeChanged || settingsChanged) && PrefabUtility.IsPartOfPrefabInstance(target))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(target);
             }
             EditorSceneManager.MarkSceneDirty(scene);
             if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))

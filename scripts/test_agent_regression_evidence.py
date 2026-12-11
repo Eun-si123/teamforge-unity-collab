@@ -176,6 +176,10 @@ class AgentRegressionEvidenceTests(unittest.TestCase):
         self.assertFalse(receipt["checkoutMatchesSelection"])
         self.assertEqual(receipt["tests"], [])
 
+    def test_workflow_pins_checkout_to_the_commit_it_uses_for_pr_selection(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/agent-feature-contract.yml").read_text()
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
+
     def test_real_git_checkout_accepts_head_or_exact_pr_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
             def git(*args):
@@ -194,6 +198,10 @@ class AgentRegressionEvidenceTests(unittest.TestCase):
             updated_base = resolve_commit("HEAD", tmp)
             git("merge", "--no-ff", "feature", "-m", "PR merge")
             merge = resolve_commit("HEAD", tmp)
+            # After a queued PR's base advances, the immutable PR head is
+            # still valid for the original event; the newer merge is not.
+            git("switch", "--detach", head)
+            self.assertTrue(checkout_matches(base, head, resolve_commit("HEAD", tmp), tmp))
             self.assertTrue(checkout_matches(updated_base, head, head, tmp))
             self.assertTrue(checkout_matches(updated_base, head, merge, tmp))
             self.assertFalse(checkout_matches(base, head, merge, tmp))

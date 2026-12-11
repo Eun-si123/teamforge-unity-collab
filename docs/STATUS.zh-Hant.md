@@ -1,6 +1,8 @@
 # TeamForge 目前狀態
 
-> 2026-12-10 原始碼更新（不是新發行版）：M1–M5 整合候選 #620 與 #817 均未合併即關閉（2026-12-05、2026-12-08），因此 main 中沒有執行中的 M4→M5 切換；持久化的 M4 Session 仍會拒絕已變更的 Baseline。自 #1124（2026-12-10 合併）起，main 中封裝的 Unity Host 流程預設啟用 M1–M4，並在發布已變更的 Baseline 時將先前的 Session 儲存移入封存而不刪除任何內容；r11 不含此變更，目前也還沒有兩台 Unity Editor 或實體電腦的驗證。自 r11（2026-11-21）以來沒有新套件，自 r10（2026-11-04）以來也沒有在兩台實體 Windows 電腦上測試。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
+> 2026-12-11 原始碼更新（不是新發行版）：#1153 在各 Editor 之間共享 GameObject 的啟用核取方塊，並在持久復原時保留；#1155 會拒絕無法表示未啟用物件的舊版 Hierarchy Editor。藉由 #1154 與 #1157，含最多 512 個 Box/SphereCollider 的真實已儲存 Scene 可以加入 Collider 協作；先前約 250 個 Collider 或約 1,200 個算繪物件就會被拒絕。#1156 讓一個 Session 可共享約 1,500 個（原為 512 個）不同物件的移動，並將持久檢查點上限提高到 8 MiB。由於 Hierarchy 同步在一個 Session 中最多容納 2,048 個 GameObject，超過此數的 Scene 仍無法加入 Collider 協作。依據僅為 Node 測試與單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
+
+> 2026-12-10 原始碼更新（不是新發行版）：M1–M5 整合候選 #620 與 #817 均未合併即關閉（2026-12-05、2026-12-08），因此 main 中沒有執行中的 M4→M5 切換；正在執行持久化 M4 Session 的 Coordinator 仍會拒絕在該工作階段中直接變更 Baseline。自 #1124（2026-12-10 合併）起，main 中封裝的 Unity Host 流程預設啟用 M1–M4，並在發布已變更的 Baseline 時將先前的 Session 儲存移入封存而不刪除任何內容；r11 不含此變更，目前也還沒有兩台 Unity Editor 或實體電腦的驗證。自 r11（2026-11-21）以來沒有新套件，自 r10（2026-11-04）以來也沒有在兩台實體 Windows 電腦上測試。#1144 擴充了這個預設啟用的流程：共享 Cube/Sphere 的建立現在也支援 URP 與 HDRP 專案；在共享父物件下建立的 Cube/Sphere 也會共享，並沿用父物件的圖層；Collider 數值上限提高到 ±100,000；開啟已儲存 Scene 的 Editor 連線後會自動加入 Collider 協作。修改過材質或 Collider 的副本在其他 Editor 中仍顯示為空物件，其他基本形狀、Prefab 與多 Scene 編輯尚不支援。依據僅為單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
 > 2026-11-26 原始碼更新（不是新發行版）：Transform 鎖重新取得修正 #643、實機證據驗證強化 #617 與 #618 已合併至 main。r11 包含 M1–M4（含選用 SQLite 復原），且已通過精確 ZIP 自動驗證；r10 維持不變。新功能的兩台實體 Windows Editor、已安裝 ZIP 身分及長時間負載驗證仍未執行。M5 已部分實作：Host 已儲存變更預覽 #586 與簽署的 Guest 更新審查 #578。整合 #620 仍為未合併草稿；運作中的 M4→M5 轉換與任意 Prefab 即時同步尚未完成。以下舊文是附日期的翻譯快照，以本更新為準。狀態仍為 FIELD BLOCKED。 [STATUS.md](STATUS.md)
 

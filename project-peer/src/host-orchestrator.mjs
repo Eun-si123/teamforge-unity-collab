@@ -16,6 +16,7 @@ import {
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
+import { assertUnityProjectDescriptorUnchanged } from "./unity-project-descriptor.mjs";
 import { hasMalformedNumericIpv4Host } from "./url-policy.mjs";
 import { readSignedSceneMetaGuid } from "./wp6-signed-scene-source.mjs";
 
@@ -311,6 +312,8 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     fingerprint,
     launch,
     mode,
+    // Only this reviewed no-content-change publication needs the CLI opt-in.
+    forceNoOpPublish: forceNewRevision && !review.firstPublish && !hasChanges,
   };
 }
 
@@ -518,6 +521,9 @@ export class TeamForgeHostOrchestrator {
     // attempt cannot produce a review. A busy/still-owned request is not admitted.
     this.plans.clear();
     try {
+      if (typeof forceNewRevision !== "boolean") {
+        throw new TeamForgePeerError("invalid_cli_option", "forceNewRevision must be a boolean.");
+      }
       const preflight = await this.inspect({ launchSettingsPath });
       if (preflight.state !== "idle") {
         return Object.freeze({ ...preflight, operationId, operation: "planHost" });
@@ -598,9 +604,17 @@ export class TeamForgeHostOrchestrator {
         componentStructureSync,
         primitiveTemplateSync,
       });
-      archivedSessions = plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase
-        ? await archiveHostDurableSessions(plan.launch.managedRoot)
-        : null;
+      if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
+        // Check the bounded reviewed descriptor before moving the live store.
+        // The publishing child still checks the complete review, including assets.
+        const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
+        await assertUnityProjectDescriptorUnchanged({
+          projectRoot: sourceProjectRoot,
+          explicitPath: sourceDescriptorState.destination,
+          expectedDigest: sourceDescriptorState.digest,
+        });
+        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot);
+      }
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
@@ -643,6 +657,7 @@ export class TeamForgeHostOrchestrator {
           this.lifecycle.ensurePublishingSeed({
             arguments: [
               "publish",
+              ...(plan.forceNoOpPublish ? ["--force-new-revision"] : []),
               "--launch-settings", plan.launch.filePath,
               "--server", controlAddress,
               "--host", endpoint.host,

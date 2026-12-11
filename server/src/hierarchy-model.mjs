@@ -4,7 +4,7 @@ import {
   validateTextOrEmpty,
   validateVector3,
 } from "./protocol.mjs";
-import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
+import { hierarchyBudgetRefusal, hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -12,7 +12,69 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "rename_object",
   "reparent_object",
   "reorder_sibling",
+  "set_active_state",
+  "set_object_settings",
 ]);
+
+// A GameObject's own active checkbox (activeSelf). Records carry it only when
+// a capable Editor reported it; an absent value means "not tracked", never
+// "active", so an older Editor's seed cannot switch objects on elsewhere.
+export const HIERARCHY_ACTIVE_STATES = Object.freeze(["active", "inactive"]);
+export function isHierarchyActiveState(value) {
+  return typeof value === "string" && HIERARCHY_ACTIVE_STATES.includes(value);
+}
+function validateOptionalActiveState(value, name) {
+  return value === undefined || value === null || value === "" || isHierarchyActiveState(value)
+    ? null : `${name} must be active or inactive when present.`;
+}
+export function carriesHierarchyActiveState(message) {
+  return isHierarchyActiveState(message?.activeState) ||
+    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+}
+
+// A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
+// carries all three only when a capable Editor reported them; a missing tag
+// means "not tracked", never Untagged/Default/not static, so an older Editor's
+// seed cannot reset them elsewhere. Layer and flags are ignored while the tag
+// is absent because Unity's JsonUtility always writes integer fields.
+export const HIERARCHY_MAX_TAG_LENGTH = 128;
+const MAX_STATIC_FLAGS = 0x7fffffff;
+function tracksObjectSettings(source) {
+  return typeof source?.tag === "string" && source.tag !== "";
+}
+export function isHierarchyObjectSettings(source) {
+  return tracksObjectSettings(source) &&
+    validateText(source.tag, "tag", HIERARCHY_MAX_TAG_LENGTH) === null && source.tag === source.tag.trim() &&
+    Number.isSafeInteger(source.layer) && source.layer >= 0 && source.layer <= 31 &&
+    Number.isSafeInteger(source.staticFlags) && source.staticFlags >= 0 && source.staticFlags <= MAX_STATIC_FLAGS;
+}
+function validateOptionalObjectSettings(source, prefix) {
+  if (source?.tag === undefined || source.tag === null || source.tag === "") return null;
+  return isHierarchyObjectSettings(source) ? null :
+    `${prefix}tag, layer and staticFlags must be a canonical tag, a layer from 0 to 31 and non-negative static flags.`;
+}
+export function objectSettingsOf(source) {
+  return isHierarchyObjectSettings(source)
+    ? {tag: source.tag, layer: source.layer, staticFlags: source.staticFlags} : {};
+}
+// Saved Scene values are already in every Editor's copy of the Project. A
+// change made during the Session (set_object_settings), or a new object
+// published with values other than Unity's defaults, is something an older
+// Editor cannot apply: its create path builds the object with the defaults.
+export function hasNonDefaultObjectSettings(source) {
+  return isHierarchyObjectSettings(source) &&
+    (source.tag !== "Untagged" || source.layer !== 0 || source.staticFlags !== 0);
+}
+export function hasSessionObjectSettingsChange(source) {
+  return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
+}
+function objectSettingsChangeOf(source) {
+  return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
+}
+export function carriesHierarchyObjectSettings(message) {
+  return tracksObjectSettings(message) ||
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
+}
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
 export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
@@ -65,6 +127,9 @@ function cloneRecord(record) {
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
+    ...(isHierarchyActiveState(record.activeState) ? {activeState:record.activeState} : {}),
+    ...objectSettingsOf(record),
+    ...objectSettingsChangeOf(record),
   };
 }
 
@@ -201,6 +266,8 @@ export function validateHierarchySeed(message, config) {
       validateText(record.objectId, `${prefix}.objectId`, 512) ??
       validateHierarchyName(record.name, `${prefix}.name`, config.maxHierarchyNameLength) ??
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
+      validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
+      validateOptionalObjectSettings(record, `${prefix}.`) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -263,6 +330,13 @@ export function validateHierarchyOperation(message, config) {
   if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
       (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
     return "primitiveTemplate must be cube-v1 or sphere-v1 on a create_object only.";
+  if (validateOptionalActiveState(message.activeState, "activeState") ||
+      (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
+    return "activeState must be active or inactive, on a create_object or set_active_state only.";
+  const settingsError = validateOptionalObjectSettings(message, "");
+  if (settingsError) return settingsError;
+  if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
+    return "tag, layer and staticFlags are allowed on a create_object or set_object_settings only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
       (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
        validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))
@@ -306,6 +380,10 @@ export function validateHierarchyOperation(message, config) {
     }
     case "delete_object":
       return null;
+    case "set_active_state":
+      return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
+    case "set_object_settings":
+      return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -332,6 +410,8 @@ export function hierarchyOperationFingerprint(message) {
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
+    ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+    ...objectSettingsOf(message),
   });
 }
 
@@ -428,7 +508,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         validateTransformFields(row, "object") || !Number.isSafeInteger(row.siblingIndex) || row.siblingIndex < 0 ||
         !Number.isSafeInteger(row.createdRevision) || row.createdRevision < 0 ||
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
-        (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))))
+        (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
+        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
+        ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
+        (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
@@ -459,10 +542,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
 
   const result = {hierarchySceneIds, hierarchyObjects, hierarchyTombstones};
   const storedBytes = hierarchySnapshotByteLength({...result, revision});
-  if (storedBytes > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))
+  if (storedBytes > hierarchySnapshotBudget(config))
     throw new Error("Stored Hierarchy cannot fit the configured recovery response budget: " +
       `it needs a ${storedBytes}-byte snapshot message, above the ` +
-      `${effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes")}-byte effective limit.`);
+      `${hierarchySnapshotBudget(config)}-byte effective limit.`);
   return result;
 }
 
@@ -480,6 +563,8 @@ function normalizedSeedObjects(message) {
       localScale: copyVector3(source.localScale),
       createdRevision: 0,
       hierarchyRevision: message.baseRevision,
+      ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
+      ...objectSettingsOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -598,11 +683,11 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchyObjects: nextObjects,
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), hierarchySnapshotBudget(config, session))) {
     return {
       error: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("The Hierarchy seed",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
+      reason: hierarchyBudgetRefusal("The Hierarchy seed",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, session),
     };
   }
   return { nextObjects, idempotent: false, reconciledCount };
@@ -749,6 +834,9 @@ export function prepareHierarchyOperation(
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
+        ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+        ...objectSettingsOf(message),
+        ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
       };
       nextObjects.set(key, record);
       changedKeys.add(key);
@@ -827,6 +915,16 @@ export function prepareHierarchyOperation(
       transformState = cloneRecord(existing);
       break;
     }
+    case "set_active_state":
+      existing.activeState = message.activeState;
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    case "set_object_settings":
+      Object.assign(existing, objectSettingsOf(message), {objectSettingsChanged: true});
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
     case "reorder_sibling": {
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&
           (message.siblingIndex === existing.siblingIndex ||
@@ -861,11 +959,11 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), hierarchySnapshotBudget(config, session))) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("This edit",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
+      reason: hierarchyBudgetRefusal("This edit",
+        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, session),
       authoritativeObject: existing,
     };
   }

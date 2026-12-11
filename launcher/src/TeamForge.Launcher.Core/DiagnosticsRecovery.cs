@@ -94,6 +94,12 @@ public static class RecoveryUx
                 message = "Check that the Host collaboration is running and reachable, then retry.";
                 actions.Add(RecoveryActionKind.Retry);
                 break;
+            case "baseline_unavailable":
+                title = "The Host Project is not ready to receive";
+                message = "Ask the Host to publish the Project if it has not been shared, or keep a verified source online, then retry.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "invite_conflict":
             case "untrusted_owner":
             case "guest_trust_project_conflict":

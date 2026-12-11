@@ -21,7 +21,8 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
-import { effectiveSnapshotBudget } from "./policy-profile.mjs";
+import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
+import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_LEDGERS = 128;
@@ -100,18 +101,7 @@ function sourcePin(coordinator, connection) {
     manifestHash: b.manifestHash, descriptorHash: b.descriptorHash, ownerKeyId: project.ownerKeyId });
 }
 function samePin(a, b) { return b && Object.keys(a).every(k => a[k] === b[k]); }
-function propertyPolicy() {
-  return { maxProperties: 1536, allowedProperties: new Map([
-    ["UnityEngine.BoxCollider", new Map([
-      ["m_IsTrigger", {kind:"boolean"}], ["m_Center", {kind:"vector3",maximumAbsolute:100}],
-      ["m_Size", {kind:"vector3",maximumAbsolute:100}],
-    ])],
-    ["UnityEngine.SphereCollider", new Map([
-      ["m_IsTrigger", {kind:"boolean"}], ["m_Center", {kind:"vector3",maximumAbsolute:100}],
-      ["m_Radius", {kind:"float",minimum:0,maximum:100}],
-    ])],
-  ]) };
-}
+const propertyPolicy = colliderPropertyPolicy;
 function canonicalIdentities(records) {
   return JSON.stringify([...records].sort((a,b)=>a.componentId.localeCompare(b.componentId))
     .map(x=>[x.objectId,x.componentId,x.typeName]));
@@ -462,12 +452,10 @@ export class ComponentCollaboration {
     const invalid = validateComponentPropertyCandidate(intent,{allowLogicalComponentId:this.enableStructure});
     const expectedInvalid = validateComponentPropertyCandidate({...intent,value:message.expectedValue},{allowLogicalComponentId:this.enableStructure});
     if (invalid || expectedInvalid) return denied("component_operation_invalid", invalid ?? expectedInvalid);
-    const rangeValid = value => {
-      if (message.valueKind === "boolean") return true;
-      const minimum = ["m_Size","m_Radius"].includes(message.propertyPath) ? 0 : -100;
-      const axes = message.valueKind === "vector3" ? [value.x,value.y,value.z] : [value];
-      return axes.every(axis=>axis>=minimum && axis<=100);
-    };
+    // Unknown paths and kind mismatches keep their own downstream rejection.
+    const entry = colliderProperty(message.typeName, message.propertyPath);
+    const rangeValid = value => entry?.kind !== message.valueKind ||
+      colliderValueInRange(message.typeName, message.propertyPath, message.valueKind, value);
     if (!rangeValid(message.value) || !rangeValid(message.expectedValue))
       return denied("component_property_range_exceeded", "Raw Collider values must be within their exact property bounds.");
     message = {...message,value:canonicalValue(message.valueKind,message.value),
@@ -577,7 +565,9 @@ export class ComponentCollaboration {
     const hierarchyView = hierarchySnapshotMessage({...session,hierarchyObjects:prepared.nextObjects,
       hierarchyTombstones:prepared.nextTombstones,revision:prepared.serverRevision},"\uffff".repeat(128),Number.MAX_SAFE_INTEGER);
     const hierarchyResult = {...applied,componentTopologyChanged:true,requestId:"\uffff".repeat(128),serverTimestampUnixMs:Number.MAX_SAFE_INTEGER};
-    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > Math.min(this.maximumBytes,effectiveSnapshotBudget(this.authority.config,"maxHierarchySnapshotBytes")) ||
+    // The recovery view is a Hierarchy snapshot, so it has the Session's
+    // Hierarchy budget (sent in parts when every Editor can take them).
+    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > hierarchySnapshotBudget(this.authority.config,session) ||
         Buffer.byteLength(JSON.stringify(hierarchyResult)) > this.maximumBytes)
       return denied("primitive_hierarchy_snapshot_size_limit","The complete primitive Hierarchy result/recovery view exceeds its message budget.");
     const topology = Object.freeze({...snapshot,type:"component_topology_changed",requestId:""});

@@ -8,6 +8,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const runner = fileURLToPath(new URL("./test-lab.mjs", import.meta.url));
 
+test("checked-in field plan keeps clean Windows Launcher and two-PC acceptance separate and unverified", () => {
+  const plan = spawnSync(process.execPath, [runner, "plan", "field"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /^1\. \[manual\] clean-windows-portable-launcher: docs\/STATUS\.md$/mu);
+  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/STATUS\.md$/mu);
+
+  const doctor = spawnSync(process.execPath, [runner, "doctor", "field", "--json"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(doctor.status, 2, doctor.stderr);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.status, "incomplete");
+  assert.equal(report.testsExecuted, false);
+  assert.deepEqual(report.external.map(({ id, kind, status }) => [id, kind, status]), [
+    ["clean-windows-portable-launcher", "manual", "not-run"],
+    ["physical-field-run", "manual", "not-run"],
+  ]);
+});
+
 // A Test Lab runner can exit before Windows releases a terminated descendant's
 // working-directory or output handles. Node's native rmSync maxRetries does not
 // reliably retry this root-level EPERM/EBUSY, so retry those errors explicitly.
@@ -1009,6 +1026,37 @@ test("Test Lab batch fail-fast receipt attributes failure only to scenarios shar
   assert.equal(result.summary.steps[1].exitCode, 7);
   assert.deepEqual(result.summary.steps[1].requestedBy, ["boom", "shared"]);
   assert.deepEqual(result.logs.map((log) => log.trim()), ["expected failure"]);
+});
+
+test("Test Lab preserves outstanding manual and external evidence after a command failure", () => {
+  const manual = { id: "clean-windows", kind: "manual", reference: "field-evidence.md", reason: "Use the exact Release ZIP." };
+  const external = { id: "physical-editors", kind: "external", reference: "field-evidence.md", reason: "Run on two physical Editors." };
+  const scenarios = {
+    release: batchScenario("release", [
+      batchCommand("verify", "process.exit(7)"),
+      manual,
+      batchCommand("later", "require('node:fs').writeFileSync('started', '')"),
+    ]),
+    field: batchScenario("field", [external]),
+  };
+  for (const flags of [[], ["--keep-going"]]) {
+    const result = executeFixture(scenarios, "run", ["release", "field", ...flags], {
+      onResult: (_, root) => assert.equal(existsSync(path.join(root, "started")), false),
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.summary.scenarios, [
+      { id: "release", status: "failed" }, { id: "field", status: "incomplete" },
+    ]);
+    for (const step of [manual, external]) {
+      const saved = result.summary.steps.find(({ id }) => id === step.id);
+      assert.deepEqual(
+        { status: saved.status, reference: saved.reference, reason: saved.reason },
+        { status: "not-run", reference: step.reference, reason: step.reason },
+      );
+      assert.ok(result.stdout.includes(step.reason), result.stdout);
+    }
+    assert.equal(result.summary.steps.find(({ id }) => id === "later").status, "not-run");
+  }
 });
 
 test("Test Lab keep-going runs independent steps but propagates failed prerequisites across shared steps", () => {

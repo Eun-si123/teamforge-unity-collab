@@ -512,13 +512,23 @@ test("M1 conditional Undo preserves unrelated peer edits; malformed numeric and 
     { propertyPath: "m_Size", valueKind: "vector3", value: null, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { propertyPath: "m_Size", valueKind: "vector3", value: { x: -1, y: 1, z: 1 }, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { propertyPath: "m_Center", valueKind: "vector3", value: { x: 1, y: 2, z: 3, w: 4 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
-    { propertyPath: "m_Center", valueKind: "vector3", value: { x: 101, y: 0, z: 0 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
+    { propertyPath: "m_Center", valueKind: "vector3", value: { x: 100_001, y: 0, z: 0 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
+    { propertyPath: "m_Size", valueKind: "vector3", value: { x: 1, y: 100_000.5, z: 1 }, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { componentId: gid(999) },
     { propertyPath: "m_Script" },
   ]) assertRejected(await a.request(f.set(afterUndo, invalid)));
   const finalState = await f.snapshot(a, initial);
   assert.equal(finalState.serverRevision, undo.serverRevision);
   assert.deepEqual(finalState.properties, afterUndo.properties);
+  // An ordinary large level Collider (a 500-unit floor) is a normal edit.
+  const sizeRow = finalState.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_Size");
+  const floor = await a.request(f.set(finalState, {
+    propertyPath: "m_Size", valueKind: "vector3", value: { x: 500, y: 1, z: 100_000 },
+    expectedRevision: sizeRow.serverRevision, expectedValue: sizeRow.value,
+  }));
+  assert.equal(floor.type, "component_property_applied", JSON.stringify(floor));
+  assert.deepEqual((await f.snapshot(a, initial)).properties.find(row =>
+    row.componentId === gid(20) && row.propertyPath === "m_Size").value, { x: 500, y: 1, z: 100_000 });
 });
 
 test("M1 Unity float32 values survive differently formatted numeric before-images and replay", async t => {
@@ -632,7 +642,8 @@ test("M1 refuses Collider owner deletion and raw values that float32 rounding wo
   assert.equal(deletion.type,"hierarchy_conflict");
   assert.equal(deletion.reason,"component_structure_sync_required");
   for (const [propertyPath,value,valueKind,expectedValue] of [
-    ["m_Center",{x:100.000001,y:0,z:0},"vector3",{x:0,y:0,z:0}],
+    // float32 rounds 100000.001 to exactly 100000; the raw value must still fail.
+    ["m_Center",{x:100_000.001,y:0,z:0},"vector3",{x:0,y:0,z:0}],
     ["m_Size",{x:-1e-50,y:2,z:3},"vector3",{x:1,y:2,z:3}],
   ]) {
     assertRejected(await a.request(f.set(initial,{propertyPath,value,valueKind,expectedValue})),/range/);

@@ -7,6 +7,55 @@ using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
+    // Tools.hidden is Editor-wide. Only restore it when TeamForge itself
+    // changed the value, and never erase a preexisting hidden preference.
+    internal sealed class TeamForgeNativeHandleVisibilityLease
+    {
+        private bool _scopeEnded;
+
+        internal bool OwnsHiddenState { get; private set; }
+
+        internal void Refresh(bool showForeignLock, bool interactionIdle)
+        {
+            if (_scopeEnded)
+            {
+                return;
+            }
+            if (!showForeignLock)
+            {
+                Restore();
+                return;
+            }
+            if (OwnsHiddenState || Tools.hidden || !interactionIdle)
+            {
+                return;
+            }
+            Tools.hidden = true;
+            OwnsHiddenState = true;
+        }
+
+        internal void EndScope()
+        {
+            _scopeEnded = true;
+            Restore();
+        }
+
+        internal void Restore()
+        {
+            if (!OwnsHiddenState)
+            {
+                return;
+            }
+            // Do not overwrite an explicit change made while the lease was
+            // active if the native handles are already visible.
+            if (Tools.hidden)
+            {
+                Tools.hidden = false;
+            }
+            OwnsHiddenState = false;
+        }
+    }
+
     [InitializeOnLoad]
     public static partial class TeamForgeTransformSyncService
     {
@@ -14,6 +63,8 @@ namespace EunSung.TeamForge
         private const int MaximumPendingLocalOperations = 64;
         private const double IdentityValidationIntervalSeconds = 0.5;
         private const string BaselineSessionStateKey = "EunSung.TeamForge.TransformBaseline.v1";
+        private static readonly TeamForgeNativeHandleVisibilityLease NativeHandleVisibility =
+            new TeamForgeNativeHandleVisibilityLease();
 
         private static readonly HashSet<string> AppliedOperationIds =
             new HashSet<string>(StringComparer.Ordinal);
@@ -87,7 +138,11 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
+            // End the Editor-wide UI lease first. Recovery can publish a
+            // synchronous state change while a foreign lock is still visible.
+            AssemblyReloadEvents.beforeAssemblyReload += NativeHandleVisibility.EndScope;
             AssemblyReloadEvents.beforeAssemblyReload += BeforeTransformAssemblyReload;
+            EditorApplication.quitting += NativeHandleVisibility.EndScope;
             EditorApplication.quitting += PreserveRecoveryBeforeEndingScope;
             SceneView.duringSceneGui += OnSceneGUI;
             EditorApplication.update += Update;
@@ -98,10 +153,15 @@ namespace EunSung.TeamForge
         public static TeamForgeLockRegistry Locks => Authority.Locks;
         public static long CurrentRevision => Authority.SessionRevision;
         public static int SnapshotConflictCount { get; private set; }
-        public static string SelectedObjectId => _selectedObjectId;
-        public static string SelectedLockStatus => _selectedLockStatus;
-        public static bool SelectedObjectBlocked => _syncBlocked;
-        internal static GameObject TrackedObject => _selectedObject;
+        // These describe the active selection, even while a handler works on
+        // another selected object.
+        public static string SelectedObjectId =>
+            ReferenceEquals(_focus, PrimaryTarget) ? _selectedObjectId : PrimaryTarget.ObjectId;
+        public static string SelectedLockStatus => ComposeSelectionStatus();
+        public static bool SelectedObjectBlocked =>
+            ReferenceEquals(_focus, PrimaryTarget) ? _syncBlocked : PrimaryTarget.SyncBlocked;
+        internal static GameObject TrackedObject =>
+            ReferenceEquals(_focus, PrimaryTarget) ? _selectedObject : PrimaryTarget.Object;
         internal static TeamForgeObjectBaselineRegistry SelectionBaseline => Baseline;
 
         internal static void ObserveAuthoritativeRevision(long revision)
@@ -114,16 +174,22 @@ namespace EunSung.TeamForge
             string sceneId,
             IEnumerable<string> deletedObjectIds)
         {
-            TeamForgeHierarchyState selectedAuthoritativeState = null;
             var activeSelection = Selection.activeGameObject;
-            var activeObjectId = string.Empty;
-            var activeSceneId = string.Empty;
-            var canMatchActiveSelection =
-                _selectedObject == null &&
-                activeSelection != null &&
-                Selection.gameObjects != null &&
-                Selection.gameObjects.Length == 1 &&
-                TryGetSceneId(activeSelection, out activeSceneId);
+            // Selected objects that are not tracked yet: a fresh create or
+            // duplicate awaiting acceptance, or a selection made before the
+            // Hierarchy snapshot. Accepting one of them starts its tracking.
+            // Each candidate's identity is resolved once here; a changed state
+            // is then compared by key and confirmed against the updated baseline.
+            var untrackedSelection = new List<(GameObject Target, string SceneId, string ObjectId)>();
+            foreach (var selected in UntrackedSelectedObjects())
+            {
+                if (TryGetSceneId(selected, out var selectedSceneId) &&
+                    TeamForgeObjectIdentity.TryGetCanonicalObjectId(selected, null, out var selectedObjectId))
+                {
+                    untrackedSelection.Add((selected, selectedSceneId, selectedObjectId));
+                }
+            }
+            var acceptedSelection = new List<KeyValuePair<GameObject, TeamForgeHierarchyState>>();
 
             if (changedObjects != null)
             {
@@ -136,20 +202,31 @@ namespace EunSung.TeamForge
                     Baseline.Upsert(state.SceneId, state.ObjectId, state.ParentObjectId);
                     ObserveRecoveryHierarchy(state);
                     HierarchyBlockedKeys.Remove(ObjectKey(state.SceneId, state.ObjectId));
-                    if (state.SceneId == _selectedSceneId && state.ObjectId == _selectedObjectId)
+                    var trackedState = TargetFor(state.SceneId, state.ObjectId);
+                    if (trackedState != null)
                     {
-                        _selectedParentObjectId = state.ParentObjectId;
-                        RestoreTransformConflictBlock();
+                        using (FocusOn(trackedState))
+                        {
+                            _selectedParentObjectId = state.ParentObjectId;
+                            RestoreTransformConflictBlock();
+                        }
                     }
-                    else if (canMatchActiveSelection &&
-                             state.SceneId == activeSceneId &&
-                             Baseline.TryGetCanonicalObjectId(
-                                 activeSceneId,
-                                 activeSelection,
-                                 out activeObjectId) &&
-                             MatchesAuthoritativeSelection(activeSceneId, activeObjectId, state))
+                    else
                     {
-                        selectedAuthoritativeState = state;
+                        for (var index = 0; index < untrackedSelection.Count; index++)
+                        {
+                            var candidate = untrackedSelection[index];
+                            if (state.SceneId == candidate.SceneId &&
+                                state.ObjectId == candidate.ObjectId &&
+                                Baseline.TryGetCanonicalObjectId(candidate.SceneId, candidate.Target, out var candidateObjectId) &&
+                                MatchesAuthoritativeSelection(candidate.SceneId, candidateObjectId, state))
+                            {
+                                acceptedSelection.Add(
+                                    new KeyValuePair<GameObject, TeamForgeHierarchyState>(candidate.Target, state));
+                                untrackedSelection.RemoveAt(index);
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -170,28 +247,11 @@ namespace EunSung.TeamForge
             // A freshly-created object is selected by Unity before its create_object operation
             // is acknowledged. The initial selection callback therefore sees no Transform
             // baseline entry and intentionally refuses to track it. Once Hierarchy authority
-            // accepts that same object, retry selection tracking immediately. If the user
-            // moved it while create_object was in flight, retain the server-approved create
-            // transform as the last confirmed value so the post-lock delta is sent instead
-            // of being silently adopted as a new local baseline.
-            if (selectedAuthoritativeState != null &&
-                _selectedObject == null &&
-                Selection.activeGameObject == activeSelection)
+            // accepts that same object, retry tracking it immediately (each selected object
+            // of a multi-selection the same way).
+            if (acceptedSelection.Count > 0 && Selection.activeGameObject == activeSelection)
             {
-                BeginTrackingSelection(_wasConnected);
-                if (_selectedObject == activeSelection && selectedAuthoritativeState.Transform != null)
-                {
-                    var authoritativeTransform = selectedAuthoritativeState.Transform.Clone();
-                    var currentTransform = TeamForgeTransformState.Capture(activeSelection.transform);
-                    if (currentTransform != null &&
-                        !authoritativeTransform.ApproximatelyEquals(currentTransform))
-                    {
-                        _lastObservedState = authoritativeTransform.Clone();
-                        _lastConfirmedState = authoritativeTransform.Clone();
-                        _stateAtLockRequest = authoritativeTransform.Clone();
-                        _dirty = true;
-                    }
-                }
+                TrackAcceptedSelection(acceptedSelection);
             }
         }
 
@@ -202,22 +262,25 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (_selectedObject != null &&
-                _selectedSceneId == sceneId &&
-                _selectedObjectId == objectId &&
-                Baseline.TryGetCanonicalParentObjectId(
-                    sceneId,
-                    _selectedObject,
-                    out var trackedParentObjectId) &&
-                Baseline.MatchesParent(sceneId, objectId, trackedParentObjectId))
+            using (FocusOn(TargetFor(sceneId, objectId)))
             {
-                HierarchyBlockedKeys.Remove(ObjectKey(sceneId, objectId));
-                _selectedParentObjectId = trackedParentObjectId;
-                RestoreTransformConflictBlock();
-                _nextIdentityValidationAt = 0;
-                ValidateTrackedTargetOrSuspend();
-                ClearHierarchyRecovery(sceneId, objectId);
-                return;
+                if (_selectedObject != null &&
+                    _selectedSceneId == sceneId &&
+                    _selectedObjectId == objectId &&
+                    Baseline.TryGetCanonicalParentObjectId(
+                        sceneId,
+                        _selectedObject,
+                        out var trackedParentObjectId) &&
+                    Baseline.MatchesParent(sceneId, objectId, trackedParentObjectId))
+                {
+                    HierarchyBlockedKeys.Remove(ObjectKey(sceneId, objectId));
+                    _selectedParentObjectId = trackedParentObjectId;
+                    RestoreTransformConflictBlock();
+                    _nextIdentityValidationAt = 0;
+                    ValidateTrackedTargetOrSuspend();
+                    ClearHierarchyRecovery(sceneId, objectId);
+                    return;
+                }
             }
 
             var activeSelection = Selection.activeGameObject;
@@ -242,12 +305,16 @@ namespace EunSung.TeamForge
 
         internal static void ConfirmHierarchyRecoveryTransform(string sceneId, string objectId, TeamForgeTransformState state)
         {
-            if (_selectedObject != null && _selectedSceneId == sceneId && _selectedObjectId == objectId)
+            var tracked = TargetFor(sceneId, objectId);
+            if (tracked != null)
             {
-                _lastConfirmedState = state.Clone();
-                _lastObservedState = state.Clone();
-                _stateAtLockRequest = state.Clone();
-                _dirty = false;
+                using (FocusOn(tracked))
+                {
+                    _lastConfirmedState = state.Clone();
+                    _lastObservedState = state.Clone();
+                    _stateAtLockRequest = state.Clone();
+                    _dirty = false;
+                }
             }
             if (_hierarchyRecoverySceneId == sceneId && _hierarchyRecoveryObjectId == objectId)
             {
@@ -255,19 +322,36 @@ namespace EunSung.TeamForge
                 _hierarchyRecoveryObservedState = state.Clone();
                 _hierarchyRecoveryLockRequestState = state.Clone();
             }
+            ConfirmSecondaryHierarchyRecoveryPose(sceneId, objectId, state);
         }
 
         public static bool TryGetSelectedLock(out TeamForgeLockRecord lockState)
         {
-            return Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out lockState);
+            using (FocusOn(PrimaryTarget))
+            {
+                return Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out lockState);
+            }
         }
 
         public static bool RequestSelectedLock()
         {
-            return SendLockRequest(false);
+            using (FocusOn(PrimaryTarget))
+            {
+                // An explicit request is the user's retry after a lock-limit refusal.
+                _lockLimitRefused = false;
+                return SendLockRequest(false);
+            }
         }
 
         public static bool ReleaseSelectedLock()
+        {
+            using (FocusOn(PrimaryTarget))
+            {
+                return ReleaseFocusedLock();
+            }
+        }
+
+        private static bool ReleaseFocusedLock()
         {
             if (_selectedObject == null ||
                 string.IsNullOrWhiteSpace(_selectedObjectId) ||
@@ -332,7 +416,7 @@ namespace EunSung.TeamForge
             else if (!connected && wasConnected)
             {
                 ClearHierarchyRecovery();
-                ResetSelectionTracking();
+                ResetAllSelectionTracking();
                 AppliedOperationIds.Clear();
                 AppliedOperationOrder.Clear();
                 PendingLocalOperations.Clear();
@@ -354,6 +438,7 @@ namespace EunSung.TeamForge
                 SetStatus("Server does not support Transform Sync.");
             }
 
+            RefreshNativeHandleVisibility();
             RaiseChanged();
         }
 
@@ -379,9 +464,15 @@ namespace EunSung.TeamForge
 
             FinishTrackingSelection();
             BeginTrackingSelection(!suppressAutomaticLock);
+            RefreshNativeHandleVisibility();
         }
 
         private static void OnHierarchyChanged()
+        {
+            ForEachTrackedTarget(ValidateTrackedTargetAfterHierarchyChange);
+        }
+
+        private static void ValidateTrackedTargetAfterHierarchyChange()
         {
             _nextIdentityValidationAt = 0;
             if (_selectedObject == null || IsHierarchyReconciliationInProgress())
@@ -393,6 +484,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneGUI(SceneView sceneView)
         {
+            RefreshNativeHandleVisibility();
             if (sceneView == null ||
                 Event.current == null || Event.current.type != EventType.Repaint ||
                 sceneView.position.width < 180f || sceneView.position.height < 110f ||
@@ -476,6 +568,33 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        private static void RefreshNativeHandleVisibility()
+        {
+            // This suppresses only Unity's built-in Move/Rotate/Scale handles;
+            // Inspector, scripts and custom Editor handles remain protected by
+            // the existing server authority and reactive Transform recovery.
+            // Notifications from a secondary target can arrive synchronously
+            // while it is in focus; the Editor-wide flag still belongs to the
+            // active selection rather than to that transient focus.
+            var primaryFocused = ReferenceEquals(_focus, PrimaryTarget);
+            var target = primaryFocused ? _selectedObject : PrimaryTarget.Object;
+            var sceneId = primaryFocused ? _selectedSceneId : PrimaryTarget.SceneId;
+            var objectId = primaryFocused ? _selectedObjectId : PrimaryTarget.ObjectId;
+            var shouldHide = _wasConnected &&
+                             Authority.IsConnected &&
+                             Authority.TransformSyncAvailable &&
+                             !EditorApplication.isPlayingOrWillChangePlaymode &&
+                             target != null &&
+                             Selection.activeGameObject == target &&
+                             !string.IsNullOrWhiteSpace(sceneId) &&
+                             !string.IsNullOrWhiteSpace(objectId) &&
+                             Authority.Locks.TryGet(sceneId, objectId, out var owner) &&
+                             TryGetForeignLockOwnerLabel(owner, Authority.ConnectionId, out _) &&
+                             // The lease is Editor-wide, so count all selected objects.
+                             Selection.count == 1;
+            NativeHandleVisibility.Refresh(shouldHide, GUIUtility.hotControl == 0);
+        }
+
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
             if (!Baseline.RegisterCleanScene(scene, out var error) && _wasConnected)
@@ -498,14 +617,15 @@ namespace EunSung.TeamForge
             InitialSnapshotLocalDirtyScenes.Add(scene);
         }
 
-        private static void BeginTrackingSelection(bool requestImmediately)
+        private static void BeginTrackingTarget(GameObject selected, bool requestImmediately)
         {
             ResetSelectionTracking();
-            var selected = Selection.activeGameObject;
             var resolution = ResolveTransformSelectionIdentity(selected);
             if (!resolution.CanTrack)
             {
-                if (TryResumeHierarchyRecovery(selected))
+                if (ReferenceEquals(_focus, PrimaryTarget)
+                        ? TryResumeHierarchyRecovery(selected)
+                        : TryResumeSecondaryHierarchyRecovery(selected))
                 {
                     return;
                 }
@@ -553,7 +673,7 @@ namespace EunSung.TeamForge
             {
                 return SelectionResolution(null, TeamForgeTransformSelectionRejection.NoSelection);
             }
-            if (Selection.gameObjects == null || Selection.gameObjects.Length != 1)
+            if (Selection.gameObjects != null && Selection.gameObjects.Length > MaximumTrackedSelection)
             {
                 return SelectionResolution(selected, TeamForgeTransformSelectionRejection.MultipleSelection);
             }
@@ -673,7 +793,9 @@ namespace EunSung.TeamForge
                     SetStatus("No GameObject selected.");
                     break;
                 case TeamForgeTransformSelectionRejection.MultipleSelection:
-                    SetStatus("Transform Sync requires exactly one selected GameObject.");
+                    SetStatus(
+                        $"Transform Sync shares at most {MaximumTrackedSelection} selected GameObjects at once; " +
+                        $"{Selection.gameObjects?.Length ?? 0} are selected. Moves of this selection are not shared.");
                     break;
                 case TeamForgeTransformSelectionRejection.PrefabStage:
                     SetStatus("Prefab Mode is outside the Phase 2 Transform Sync scope.");
@@ -706,11 +828,18 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void FinishTrackingSelection(bool sendFinalTransform = true)
+        private static void FinishTrackingTarget(bool sendFinalTransform)
         {
             PreserveCurrentRecoveryIntent(false);
             RestoreForeignLockedSelectionBeforeReset();
-            PreserveHierarchyRecovery();
+            if (ReferenceEquals(_focus, PrimaryTarget))
+            {
+                PreserveHierarchyRecovery();
+            }
+            else if (_selectedObject != null && IsHierarchyReconciliationInProgress())
+            {
+                PreserveSecondaryHierarchyRecovery();
+            }
             if (_selectedObject != null && _selectedLockGranted)
             {
                 if (sendFinalTransform)
@@ -770,6 +899,7 @@ namespace EunSung.TeamForge
 
         private static void ClearHierarchyRecovery(string sceneId = null, string objectId = null)
         {
+            ClearSecondaryHierarchyRecoveries(sceneId, objectId);
             if (!string.IsNullOrWhiteSpace(sceneId) &&
                 (_hierarchyRecoverySceneId != sceneId || _hierarchyRecoveryObjectId != objectId))
             {
@@ -816,6 +946,7 @@ namespace EunSung.TeamForge
 
         private static void ResetSelectionTracking()
         {
+            NativeHandleVisibility.Restore();
             _selectedObject = null;
             _selectedSceneId = string.Empty;
             _selectedObjectId = string.Empty;
@@ -829,6 +960,7 @@ namespace EunSung.TeamForge
             _dirty = false;
             _awaitingColliderScene = false;
             _syncBlocked = false;
+            _lockLimitRefused = false;
             _nextTransformSendAt = 0;
             _nextLockRenewalAt = 0;
             _selectedLockExpiresAt = 0;
@@ -866,7 +998,7 @@ namespace EunSung.TeamForge
         {
             if (_selectedObject == null ||
                 string.IsNullOrWhiteSpace(_selectedObjectId) ||
-                _syncBlocked || SelectedHasProtectedConflict() ||
+                _syncBlocked || SelectedHasProtectedConflict() || _lockLimitRefused ||
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 IsHierarchyReconciliationInProgress())
@@ -958,6 +1090,18 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            // The visibility lease is Editor-wide. Refresh once even when no
+            // Transform target remains, before visiting per-object state.
+            RefreshNativeHandleVisibility();
+            if (!_wasConnected || TrackedSelectionCount == 0)
+            {
+                return;
+            }
+            ForEachTrackedTarget(UpdateTrackedTarget);
+        }
+
+        private static void UpdateTrackedTarget()
+        {
             if (!_wasConnected ||
                 _selectedObject == null ||
                 EditorApplication.isPlayingOrWillChangePlaymode ||
@@ -1016,6 +1160,15 @@ namespace EunSung.TeamForge
                 {
                     TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);
                     SetStatus($"Edit reverted: locked by {existingLock.ownerDisplayName}.");
+                    return;
+                }
+
+                if (_lockLimitRefused)
+                {
+                    // Without a lock this edit can never be shared; keep the
+                    // Scene equal to the confirmed pose instead of diverging.
+                    TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);
+                    SetStatus("Edit reverted: the server's lock limit was reached. Select fewer objects, then retry.");
                     return;
                 }
 
@@ -1122,8 +1275,7 @@ namespace EunSung.TeamForge
 
             _lastObservedState = current;
             _dirty = false;
-            _nextTransformSendAt =
-                now + 1.0 / TeamForgeConnectionService.ResolvedProfile.Connection.TransformUpdatesPerSecond;
+            _nextTransformSendAt = now + SharedTransformSendInterval();
             SetStatus("Transform pending — awaiting Coordinator acceptance.");
             return true;
         }
@@ -1131,19 +1283,22 @@ namespace EunSung.TeamForge
         private static UndoPropertyModification[] OnPostprocessModifications(
             UndoPropertyModification[] modifications)
         {
-            if (TeamForgeRemoteApplyScope.IsActive || _selectedObject == null || modifications == null)
+            if (TeamForgeRemoteApplyScope.IsActive || modifications == null)
             {
                 return modifications;
             }
 
-            var selectedTransform = _selectedObject.transform;
-            foreach (var modification in modifications)
+            foreach (var tracked in TrackedTargetSnapshot())
             {
-                var target = modification.currentValue?.target;
-                if (target == selectedTransform || target == _selectedObject)
+                var trackedTransform = tracked.Object.transform;
+                foreach (var modification in modifications)
                 {
-                    _dirty = true;
-                    break;
+                    var target = modification.currentValue?.target;
+                    if (target == trackedTransform || target == tracked.Object)
+                    {
+                        using (FocusOn(tracked)) _dirty = true;
+                        break;
+                    }
                 }
             }
             return modifications;
@@ -1151,9 +1306,9 @@ namespace EunSung.TeamForge
 
         private static void OnUndoRedo()
         {
-            if (!TeamForgeRemoteApplyScope.IsActive && _selectedObject != null)
+            if (!TeamForgeRemoteApplyScope.IsActive)
             {
-                _dirty = true;
+                ForEachTrackedTarget(() => _dirty = true);
             }
         }
 
@@ -1172,20 +1327,40 @@ namespace EunSung.TeamForge
                     HandleTransformSnapshot(json);
                     break;
                 case "transform_applied":
-                    HandleTransformApplied(TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json));
+                {
+                    var applied = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
+                    using (FocusOn(TargetFor(applied?.sceneId, applied?.objectId)))
+                        HandleTransformApplied(applied);
                     break;
+                }
                 case "lock_granted":
-                    HandleLockGranted(TeamForgeProtocol.Deserialize<LockStateMessage>(json));
+                {
+                    var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json);
+                    using (FocusOn(TargetFor(granted?.lockState?.sceneId, granted?.lockState?.objectId)))
+                        HandleLockGranted(granted);
                     break;
+                }
                 case "lock_state_changed":
-                    HandleLockChanged(TeamForgeProtocol.Deserialize<LockStateMessage>(json));
+                {
+                    var changed = TeamForgeProtocol.Deserialize<LockStateMessage>(json);
+                    using (FocusOn(TargetFor(changed?.lockState?.sceneId, changed?.lockState?.objectId)))
+                        HandleLockChanged(changed);
                     break;
+                }
                 case "lock_denied":
-                    HandleLockDenied(TeamForgeProtocol.Deserialize<LockDeniedMessage>(json));
+                {
+                    var denied = TeamForgeProtocol.Deserialize<LockDeniedMessage>(json);
+                    using (FocusOn(TargetFor(denied?.lockState?.sceneId, denied?.lockState?.objectId)))
+                        HandleLockDenied(denied);
                     break;
+                }
                 case "lock_released":
-                    HandleLockReleased(TeamForgeProtocol.Deserialize<LockReleasedMessage>(json));
+                {
+                    var released = TeamForgeProtocol.Deserialize<LockReleasedMessage>(json);
+                    using (FocusOn(TargetFor(released?.sceneId, released?.objectId)))
+                        HandleLockReleased(released);
                     break;
+                }
             }
         }
 
@@ -1196,6 +1371,17 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            var target = PendingOperationByRequestId.TryGetValue(message.requestId, out var pendingTarget)
+                ? TargetFor(pendingTarget.SceneId, pendingTarget.ObjectId)
+                : TargetForLockRequest(message.requestId);
+            using (FocusOn(target))
+            {
+                HandleTransformProtocolError(message);
+            }
+        }
+
+        private static void HandleTransformProtocolError(ProtocolErrorMessage message)
+        {
             if (PendingOperationByRequestId.TryGetValue(message.requestId, out var pending))
             {
                 MarkRejectedRecovery(pending);
@@ -1273,6 +1459,13 @@ namespace EunSung.TeamForge
                     _selectedLockExpiresAt = 0; _nextLockRenewalAt = 0;
                     if (_lastConfirmedState != null) _lastObservedState = _lastConfirmedState.Clone();
                     SetStatus("Collider Scene admission is required before the selected object's lock can be reacquired.");
+                }
+                else if (message.code == "connection_lock_limit" || message.code == "session_lock_limit")
+                {
+                    // Retrying every frame would only hit the same limit and the
+                    // message-rate limit. Stop until the selection changes.
+                    _lockLimitRefused = true;
+                    SetStatus($"Lock request rejected ({message.code}); this object's edits are not shared.");
                 }
                 else SetStatus($"Lock request rejected ({message.code}).");
             }
@@ -1358,16 +1551,23 @@ namespace EunSung.TeamForge
                 {
                     ProtectedConflictKeys.Add(objectKey);
                     SnapshotConflictCount += 1;
-                    if (item.Message.sceneId == _selectedSceneId &&
-                        item.Message.objectId == _selectedObjectId)
+                    var blockedTarget = TargetFor(item.Message.sceneId, item.Message.objectId);
+                    if (blockedTarget != null)
                     {
-                        _syncBlocked = true;
+                        using (FocusOn(blockedTarget)) _syncBlocked = true;
                     }
                 }
             }
 
             _recoverySnapshotReady = true;
-            RefreshSelectedLockFromRegistry(snapshot.serverTimestampUnixMs);
+            if (TrackedSelectionCount == 0)
+            {
+                RefreshSelectedLockFromRegistry(snapshot.serverTimestampUnixMs);
+            }
+            else
+            {
+                ForEachTrackedTarget(() => RefreshSelectedLockFromRegistry(snapshot.serverTimestampUnixMs));
+            }
             TeamForgeDiagnostics.Info(
                 $"Transform snapshot applied at revision {Authority.SessionRevision} " +
                 $"({validated.Count} object state(s), {snapshot.locks.Length} lock(s), " +
@@ -1647,11 +1847,15 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            if (target == _selectedObject)
+            var trackedTarget = TargetFor(target);
+            if (trackedTarget != null)
             {
-                _lastObservedState = state.Clone();
-                _lastConfirmedState = state.Clone();
-                _dirty = false;
+                using (FocusOn(trackedTarget))
+                {
+                    _lastObservedState = state.Clone();
+                    _lastConfirmedState = state.Clone();
+                    _dirty = false;
+                }
             }
             SceneView.RepaintAll();
             return true;
@@ -1981,7 +2185,7 @@ namespace EunSung.TeamForge
             }
 
             var objectName = _selectedObject.name;
-            FinishTrackingSelection(false);
+            FinishTrackingTarget(false);
             SetStatus(
                 "Hierarchy or Scene ownership changed; Phase 2 did not send the local Transform. " +
                 "Synchronize the Hierarchy outside this session and reload the Scene.");
@@ -2185,6 +2389,7 @@ namespace EunSung.TeamForge
 
         private static void RaiseChanged()
         {
+            RefreshNativeHandleVisibility();
             Changed?.Invoke();
         }
 
