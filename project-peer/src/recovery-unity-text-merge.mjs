@@ -549,6 +549,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
   } else {
     docs = [];
     const localIds = new Set(base.docs.map(objectId));
+    const prefabIds = new Set(base.docs.filter(doc=>classId(doc)==="1001" && doc.lines[0]==="PrefabInstance:").map(objectId));
     for (let i = 0; i < base.docs.length; i++) {
       const b=base.docs[i], l=local.docs[i], h=host.docs[i];
       let text;
@@ -567,12 +568,16 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
           const values=fields(doc);
           if (!values) return true;
           const instance=reference(values,"m_PrefabInstance");
-          if (!instance || instance==="0" || !localIds.has(instance)) return true;
+          if (!prefabIds.has(instance)) return true;
           if (instance!==b.id) return false;
           const corresponding=values.get("m_CorrespondingSourceObject")?.match(
             /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
+          // Only these exact classes are represented in the direct-source index.
+          // Two opaque records need not represent the same native/script type.
+          const expected = isGameObject(doc) ? "GameObject" :
+            classId(doc)==="4" && isTransform(doc) ? "Transform" : null;
           return !corresponding || corresponding[2].toLowerCase()!==guid ||
-            !schema.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0";
+            !expected || schema.get(corresponding[1])!==expected || reference(values,"m_PrefabAsset")!=="0";
         })) return {state:"prefab_override_conflict"};
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
         if (text===null) return {state:"prefab_override_conflict"};
