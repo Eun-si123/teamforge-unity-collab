@@ -21,12 +21,15 @@ internal static class SavedWorkRecoveryResultTests
             SavedWorkRecoveryResult Decode() => SavedWorkRecoveryResult.FromBridgeResult(
                 JsonSerializer.SerializeToElement(payload), root);
             var result = Decode();
-            if (result.SemanticMerged is not null || result.RemappedScenes is not null || result.DirectoryPath != output || result.Applied != 4 || result.Conflicts != 2 ||
+            if (result.SemanticMerged is not null || result.RemappedScenes is not null || result.ReferenceReview is not null || result.DirectoryPath != output || result.Applied != 4 || result.Conflicts != 2 ||
                 result.CurrentRevision != 2 || result.CheckedMetadata != 10 || result.UnidentifiedMetadata != 1)
                 throw new Exception("The actual detached result must preserve its path and counts.");
             payload["semanticMerged"] = 2;
             payload["remappedScenes"] = 1;
             if (Decode().SemanticMerged != 2 || Decode().RemappedScenes != 1) throw new Exception("Semantic merge count must remain distinct from whole-file changes.");
+            payload["referenceReview"] = new { scanned = 2, partial = 1, outsideFormat = 6, metadataExcluded = 4, skipped = 1, potentialIssues = 3, unverified = 5 };
+            if (Decode().ReferenceReview != new SavedWorkReferenceSummary(2, 1, 6, 4, 1, 3, 5))
+                throw new Exception("Offline reference counts must be distinct from merge conflicts.");
             foreach (var (key, invalid) in new (string Key, object? Value)[]
             {
                 ("state", "Complete"),
@@ -38,6 +41,10 @@ internal static class SavedWorkRecoveryResultTests
                 ("conflicts", "2"),
                 ("semanticMerged", -1),
                 ("semanticMerged", "2"),
+                ("referenceReview", "unknown"),
+                ("referenceReview", new { scanned = 2 }),
+                ("referenceReview", new { scanned = 2, partial = 0, outsideFormat = 0, metadataExcluded = 0, skipped = 0, potentialIssues = -1, unverified = 0 }),
+                ("referenceReview", new { scanned = 0, partial = 0, outsideFormat = 0, metadataExcluded = 0, skipped = 0, potentialIssues = 1, unverified = 0 }),
                 ("remappedScenes", -1),
                 ("remappedScenes", 3),
                 ("remappedScenes", "1"),

@@ -12,6 +12,7 @@ import { ManagedProjectStore, materializeProjectFiles } from "./managed-project.
 import { assertPortableSourceTree, buildManifest, validateManifest } from "./manifest.mjs";
 import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
+import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
 // Byte-level comparison, deliberately not a semantic Unity merge. Keep an
@@ -370,6 +371,8 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
         duplicateGuids: duplicateAssetGuids(snapshot.identities),
       }])),
     };
+    const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
+      inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
     await materializeProjectFiles(path.join(output, "candidate"), { files: plan.files }, combinedStore, signal);
     if (plan.recovery.length) {
       await materializeProjectFiles(path.join(output, "unmerged-local"), { files: plan.recovery }, localStore, signal);
@@ -386,9 +389,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentRevision: current.baselineRevision, currentManifestHash: current.manifestHash,
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
-      guidReview, semanticReview,
-      // Canonical GUID coverage and text property merging are partial evidence, not complete semantic merge,
-      // dependency/fileID validation, import, compile, launch or activation.
+      guidReview, semanticReview, referenceReview,
+      // GUID coverage, text merge and offline reference findings are partial
+      // evidence, not complete dependency resolution, import, compile or activation.
       requiresUnityReview: true,
       // Current Active may contain edits too. The draft uses its signed
       // manifest, not its mutable saved files; both original folders remain.
@@ -405,6 +408,10 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
       semanticMerged: semanticReview.merged.length,
       remappedScenes: semanticReview.merged.filter(row => row.remappedFileIds?.length).length,
+      referenceReview: {scanned:referenceReview.coverage.scanned,partial:referenceReview.coverage.partial,
+        outsideFormat:referenceReview.coverage.outside_format,metadataExcluded:referenceReview.coverage.metadata_excluded,
+        skipped:referenceReview.coverage.unsupported_text+referenceReview.coverage.file_budget+referenceReview.coverage.index_budget,
+        potentialIssues:referenceReview.potentialIssues,unverified:referenceReview.unverified},
       guidReview: { checkedMetadata: guidReview.checkedMetadata,
         unidentifiedMetadata: guidReview.unidentifiedMetadata.length, duplicateGuids: guidReview.duplicateGuids.length } };
   } catch (error) {

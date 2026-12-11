@@ -22,6 +22,16 @@ const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
 const removedGraph = () => sceneGraphText([objectText("10","11","A")],["11"]);
 
+const referenceScene = (changed = false, enabled = "1") => unityText("0","0","Cube",enabled).replace("  m_Name: Cube",
+  ["gone","present","missingId","package","imported"].map((key,i) => {
+    const values = ["{fileID: 9223372036854775807, guid: "+"1".repeat(32)+", type: 2}",
+      "{fileID: 9223372036854775807, guid: "+"2".repeat(32)+", type: 2}",
+      "{fileID: 99, guid: "+"2".repeat(32)+", type: 2}",
+      "{fileID: 11500000, guid: "+"3".repeat(32)+", type: 3}",
+      "{fileID: 100100000, guid: "+"2".repeat(32)+", type: 3}"];
+    return "  "+key+": "+(changed?values[i]:"{fileID: 0}");
+  }).join("\n")+"\n  m_Name: Cube");
+
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const run = promisify(execFile);
@@ -44,7 +54,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "hierarchy" ? {
+      ...(semantic === "references" ? {
+        "Assets/Review.unity": referenceScene(), "Assets/Review.unity.meta": meta("4"),
+        "Assets/Gone.asset": unityText(), "Assets/Gone.asset.meta": meta("1"),
+        "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
+      } : semantic === "hierarchy" ? {
         "Assets/Reparent.unity": originalGraph(), "Assets/Reparent.unity.meta": meta("4"),
         "Assets/Reorder.unity": originalGraph(), "Assets/Reorder.unity.meta": meta("5"),
         "Assets/ParentConflict.unity": originalGraph(), "Assets/ParentConflict.unity.meta": meta("6"),
@@ -137,7 +151,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "hierarchy") {
+  if (semantic === "references") {
+    await edit(old.activePath,"Review.unity",referenceScene(true));
+    await edit(source,"Review.unity",referenceScene(false,"0"));
+    await rm(path.join(source,"Assets/Gone.asset"));
+    await rm(path.join(source,"Assets/Gone.asset.meta"));
+  } else if (semantic === "hierarchy") {
     const a = objectText("10","11","A"), b = objectText("20","21","B");
     const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
       objectText("20","21","B",{parent:"11",position:"7"})],["11"]);
@@ -591,4 +610,28 @@ test("cross-file literal Scene GUID references prevent ID remap and retain origi
     assert.deepEqual(await readFile(path.join(result.output,"candidate/Assets/External.asset")),bytes);
     assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   }
+});
+
+test("recovery checks references against final merged bytes, including assets deleted by Host", async t => {
+  const d=await fixture(t,false,false,"references");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const result=frame.result;
+  assert.equal(result.semanticMerged,1);
+  assert.equal(result.referenceReview.scanned,2);
+  assert.equal(result.referenceReview.potentialIssues,2);
+  assert.equal(result.referenceReview.unverified,2);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.referenceReview.issueSamples.map(row=>[row.source,row.status]),[
+    ["Assets/Review.unity","knownGuidNotIndexed"],["Assets/Review.unity","externalAnchorAbsent"]]);
+  assert.deepEqual(report.referenceReview.issueSamples[0].priorPaths,["Assets/Gone.asset"]);
+  assert.equal(report.referenceReview.counts.externalAnchorPresent,1);
+  assert.deepEqual(report.referenceReview.unverifiedSamples.map(row=>row.status),["unknownGuid","targetFileIdUnverified"]);
+  assert.equal(await readFile(path.join(result.output,"candidate/Assets/Review.unity"),"utf8"),referenceScene(true,"0"));
+  await assert.rejects(access(path.join(result.output,"candidate/Assets/Gone.asset")),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Gone.asset"),"utf8"),unityText());
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Review.unity"),"utf8"),referenceScene(true));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Review.unity"),"utf8"),referenceScene(false,"0"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
