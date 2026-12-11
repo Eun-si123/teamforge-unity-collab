@@ -21,9 +21,11 @@ internal static class SavedWorkRecoveryResultTests
             SavedWorkRecoveryResult Decode() => SavedWorkRecoveryResult.FromBridgeResult(
                 JsonSerializer.SerializeToElement(payload), root);
             var result = Decode();
-            if (result.DirectoryPath != output || result.Applied != 4 || result.Conflicts != 2 ||
+            if (result.SemanticMerged is not null || result.DirectoryPath != output || result.Applied != 4 || result.Conflicts != 2 ||
                 result.CurrentRevision != 2 || result.CheckedMetadata != 10 || result.UnidentifiedMetadata != 1)
                 throw new Exception("The actual detached result must preserve its path and counts.");
+            payload["semanticMerged"] = 2;
+            if (Decode().SemanticMerged != 2) throw new Exception("Semantic merge count must remain distinct from whole-file changes.");
             foreach (var (key, invalid) in new (string Key, object? Value)[]
             {
                 ("state", "Complete"),
@@ -33,6 +35,8 @@ internal static class SavedWorkRecoveryResultTests
                 ("currentRevision", 0),
                 ("applied", -1),
                 ("conflicts", "2"),
+                ("semanticMerged", -1),
+                ("semanticMerged", "2"),
                 ("alreadyEqual", 9_007_199_254_740_992L),
                 ("guidReview", new { checkedMetadata = 10, unidentifiedMetadata = 0 }),
                 ("guidReview", new { checkedMetadata = 10, unidentifiedMetadata = 0, duplicateGuids = -1 }),

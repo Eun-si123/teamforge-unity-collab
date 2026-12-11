@@ -1,6 +1,8 @@
 // A local draft, never an Active revision or a signed publication.
 import { lstat, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { sha256 } from "./hash.mjs";
+import { mergeUnityText, UNITY_TEXT_MERGE_BYTES } from "./recovery-unity-text-merge.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
@@ -125,9 +127,80 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
     else candidate.delete(name);
     applied.push({ path: name, localDeleted: !file });
   }
+  // Only attempt content merging for an unchanged, uniquely identified asset
+  // at the same path. Renames, metadata edits and related path conflicts
+  // remain grouped; a successful scalar merge must not split that group.
+  const mergeCandidates = conflicts.filter(({ path: name }) => {
+    const key = unit(name), meta = name + ".meta";
+    const b = base.get(name), l = local.get(name), h = host.get(name);
+    const metadata = base.get(meta);
+    return /^Assets\/.*\.(?:unity|prefab)$/iu.test(name) && b && l && h && metadata &&
+      bytesEqual(metadata, local.get(meta)) && bytesEqual(metadata, host.get(meta)) &&
+      snapshots.base.identities.has(meta) && !duplicateUnits.has(rootOf(key)) &&
+      (groups.get(rootOf(key))?.length ?? 0) === 1 && !conflictAncestors.has(key) &&
+      !ancestors(key).some(parent => conflictingUnits.has(parent) || hostUnits.has(parent)) &&
+      !hostAncestors.has(key) &&
+      !bytesEqual(b,h) && !bytesEqual(b,l);
+  }).map(({path: name}) => ({ name, base: base.get(name), local: local.get(name), host: host.get(name) }));
   const files = [...candidate.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   assertPortableSourceTree(files);
-  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts };
+  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates };
+}
+
+async function readMergeInput(file, store, signal) {
+  if (file.size > UNITY_TEXT_MERGE_BYTES) return null;
+  const bytes = Buffer.alloc(file.size);
+  let offset = 0;
+  for (const chunk of file.chunks) {
+    throwIfDownloadCancelled(signal);
+    const part = await store.read(chunk.hash, chunk.size);
+    part.copy(bytes, offset);
+    offset += part.length;
+  }
+  if (offset !== file.size || sha256(bytes) !== file.fileHash)
+    fail("file_verification_failed", "A semantic recovery input did not match its manifest.");
+  return bytes;
+}
+
+async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal) {
+  const merged = [], unresolved = [];
+  const replacements = new Map(), recovered = new Set();
+  for (const entry of plan.mergeCandidates) {
+    throwIfDownloadCancelled(signal);
+    let inputs;
+    try {
+      inputs = [];
+      for (const file of [entry.base, entry.local, entry.host]) inputs.push(await readMergeInput(file, store, signal));
+    }
+    catch (error) {
+      // Old chunks can be pruned. Do not mistake absent base bytes for a
+      // successful merge; other paths can still be recovered.
+      if (error.code !== "chunk_unavailable" && error.code !== "invalid_stored_chunk") throw error;
+      unresolved.push({ path: entry.name, reason: "merge_input_unavailable" });
+      continue;
+    }
+    const result = inputs.some(b => b === null) ? { state: "merge_budget" } : mergeUnityText(...inputs);
+    if (result.state !== "merged") {
+      unresolved.push({ path: entry.name, reason: result.state });
+      continue;
+    }
+    const chunks = [];
+    for (let offset = 0; offset < result.bytes.length; offset += chunkSize) {
+      throwIfDownloadCancelled(signal);
+      const bytes = result.bytes.subarray(offset, offset + chunkSize);
+      const hash = await localStore.put(bytes);
+      captured.add(hash);
+      chunks.push({ hash, size: bytes.length, offset });
+    }
+    replacements.set(entry.name, { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks });
+    recovered.add(entry.name);
+    recovered.add(entry.name + ".meta");
+    merged.push({ path: entry.name, method: "unity_text_three_way", requiresUnityReview: true });
+  }
+  plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
+  plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));
+  plan.recovery = plan.recovery.filter(file => !recovered.has(file.path));
+  return { merged, unresolved };
 }
 
 function rejectProjectIdentity(files) {
@@ -238,6 +311,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       host: current.manifest, local, base: previous.manifest,
     }, combinedStore, signal);
     const plan = draftFiles(previous.manifest, local, current.manifest, identityReview);
+    const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal);
     rejectProjectIdentity(plan.files);
     rejectProjectIdentity(plan.recovery);
     const candidateIdentities = new Map(), candidateUnidentified = [];
@@ -272,8 +346,8 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       currentRevision: current.baselineRevision, currentManifestHash: current.manifestHash,
       currentDescriptorHash: current.descriptorHash,
       applied: plan.applied, alreadyEqual: plan.alreadyEqual, conflicts: plan.conflicts,
-      guidReview,
-      // Canonical GUID coverage is partial evidence, not a semantic merge,
+      guidReview, semanticReview,
+      // Canonical GUID coverage and text property merging are partial evidence, not complete semantic merge,
       // dependency/fileID validation, import, compile, launch or activation.
       requiresUnityReview: true,
       // Current Active may contain edits too. The draft uses its signed
@@ -289,6 +363,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
+      semanticMerged: semanticReview.merged.length,
       guidReview: { checkedMetadata: guidReview.checkedMetadata,
         unidentifiedMetadata: guidReview.unidentifiedMetadata.length, duplicateGuids: guidReview.duplicateGuids.length } };
   } catch (error) {

@@ -100,6 +100,23 @@ packages, fileIDs, references or Unity import/compile behavior. The CLI summary
 includes GUID coverage and duplicate counts; inspect the detailed report before
 using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/Manual/AssetMetadata.html).
 
+For Scene and Prefab files changed on both sides at the same uniquely identified
+asset path with unchanged metadata, recovery also attempts a source-preserving
+three-way content merge. Independent canonical Unity serialized object properties
+and numeric vector/color components can be combined using the exact original
+signed bytes. Document identity, large fileIDs and untouched property text stay
+intact. Same-property conflicts, differing hierarchy/binding changes, competing
+metadata changes, missing historical bytes and unsupported serialization are
+retained separately. The current in-memory merge budget is 32 MiB per input;
+larger files remain recoverable as conflicts, not silently skipped or lost.
+The report records merged paths and reasons for unresolved attempted merges;
+the Launcher shows the text-merge count independently of whole-file changes.
+This implementation is not UnityYAMLMerge and does not establish that Unity can
+import the result. Structural addition/deletion, more complex serialized
+properties, reference validation and actual Editor verification remain open.
+Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)
+for semantic merging; native tool integration/verification remains a follow-up.
+
 Both original Project folders and the managed Active pointer remain unchanged.
 The candidate has no signed TeamForge Project identity and is **not** an Active
 revision, a publication or a verified semantic Unity merge. Edits saved in the

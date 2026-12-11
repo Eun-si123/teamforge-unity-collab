@@ -8,6 +8,9 @@ public sealed record SavedWorkRecoveryResult(
     string DirectoryPath, long CurrentRevision, long Applied, long AlreadyEqual,
     long Conflicts, long CheckedMetadata, long UnidentifiedMetadata, long DuplicateGuids)
 {
+    // Null denotes older runtimes without content-level merge evidence.
+    public long? SemanticMerged { get; init; }
+
     public static SavedWorkRecoveryResult FromBridgeResult(JsonElement message, string outputParent)
     {
         if (message.ValueKind != JsonValueKind.Object ||
@@ -27,7 +30,8 @@ public sealed record SavedWorkRecoveryResult(
             throw new InvalidDataException("Recovery must return a new child of the selected directory.");
         var result = new SavedWorkRecoveryResult(directory, ReadCount(message, "currentRevision", 1),
             ReadCount(message, "applied"), ReadCount(message, "alreadyEqual"), ReadCount(message, "conflicts"),
-            ReadCount(guids, "checkedMetadata"), ReadCount(guids, "unidentifiedMetadata"), ReadCount(guids, "duplicateGuids"));
+            ReadCount(guids, "checkedMetadata"), ReadCount(guids, "unidentifiedMetadata"), ReadCount(guids, "duplicateGuids"))
+        { SemanticMerged = message.TryGetProperty("semanticMerged", out _) ? ReadCount(message, "semanticMerged") : null };
         result.ValidateFolder();
         return result;
     }

@@ -16,10 +16,12 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
+import { unityText } from "./recovery-unity-text-fixture.mjs";
+
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const run = promisify(execFile);
-async function fixture(t, extra = false, guidCases = false) {
+async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const root = await temporaryRoot("teamforge-detached-recovery-");
   t.after(() => cleanup(root));
   const source = path.join(root, "Host");
@@ -38,6 +40,12 @@ async function fixture(t, extra = false, guidCases = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
+      ...(semantic ? {
+        "Assets/Room.unity": unityText(), "Assets/Room.unity.meta": meta("4"),
+        "Assets/Prop.prefab": unityText(), "Assets/Prop.prefab.meta": meta("5"),
+        "Assets/Clash.unity": unityText(), "Assets/Clash.unity.meta": meta("6"),
+        "Assets/MetaChanged.prefab": unityText(), "Assets/MetaChanged.prefab.meta": meta("7"),
+      } : {}),
       ...(extra ? {
         "Assets/Moved.mat": "original moved",
         "Assets/Moved.mat.meta": meta("e"),
@@ -112,6 +120,17 @@ async function fixture(t, extra = false, guidCases = false) {
       await edit(source, "HostDuplicate.mat", "host duplicate");
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
+  }
+  if (semantic) {
+    await edit(old.activePath, "Room.unity", unityText("3", "0", "Guest"));
+    await edit(source, "Room.unity", unityText("0", "4", "Cube", "0"));
+    await edit(old.activePath, "Prop.prefab", unityText("1"));
+    await edit(source, "Prop.prefab", unityText("0", "2"));
+    await edit(old.activePath, "Clash.unity", unityText("1"));
+    await edit(source, "Clash.unity", unityText("2"));
+    await edit(old.activePath, "MetaChanged.prefab", unityText("1"));
+    await edit(old.activePath, "MetaChanged.prefab.meta", meta("8"));
+    await edit(source, "MetaChanged.prefab", unityText("0", "2"));
   }
   const second = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture",
     projectUuid, baselineRevision: 2 });
@@ -390,4 +409,42 @@ test("revision discovery respects stored trust and cancellation without changing
   assert.deepEqual(result.result, { state: "recovery_revision_list", revisions: [], unavailable: 1, omitted: 0 });
   assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
   assert.deepEqual(await readdir(d.outputParent), []);
+});
+
+test("real Guest bridge recovery merges independent Scene and Prefab edits into actual files, preserves conflicts and original projects", { timeout: 10000 }, async t => {
+  const d = await fixture(t, false, false, true);
+  const bridge = openRecoveryBridge(t);
+  const result = await bridge.send(recoveryFrame(d));
+  assert.equal(result.event, "complete", JSON.stringify(result));
+  assert.equal(result.result.semanticMerged, 2);
+  const candidate = path.join(result.result.output, "candidate/Assets");
+  const unmerged = path.join(result.result.output, "unmerged-local/Assets");
+  assert.equal(await readFile(path.join(candidate, "Room.unity"), "utf8"), unityText("3","4","Guest","0"));
+  assert.equal(await readFile(path.join(candidate, "Prop.prefab"), "utf8"), unityText("1","2"));
+  assert.equal(await readFile(path.join(candidate, "Clash.unity"), "utf8"), unityText("2"));
+  assert.equal(await readFile(path.join(unmerged, "Clash.unity"), "utf8"), unityText("1"));
+  assert.equal(await readFile(path.join(candidate, "MetaChanged.prefab"), "utf8"), unityText("0","2"));
+  assert.equal(await readFile(path.join(unmerged, "MetaChanged.prefab.meta"), "utf8"), meta("8"));
+  await assert.rejects(access(path.join(unmerged,"Room.unity")), {code:"ENOENT"});
+  const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(row => row.path), ["Assets/Prop.prefab","Assets/Room.unity"]);
+  assert.deepEqual(report.semanticReview.unresolved, [{path:"Assets/Clash.unity",reason:"property_conflict"}]);
+  assert.equal(report.requiresUnityReview, true);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Room.unity"),"utf8"), unityText("3","0","Guest"));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Room.unity"),"utf8"), unityText("0","4","Cube","0"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("missing signed base bytes keep Scene edits separate rather than making a two-way guess", async t => {
+  const d = await fixture(t, false, false, true);
+  const baseFile = d.first.manifest.files.find(file => file.path === "Assets/Room.unity");
+  for (const chunk of baseFile.chunks) await rm(d.first.store.pathForHash(chunk.hash));
+  const result = await recoverDetachedSavedWork(d.args);
+  assert.equal(result.semanticMerged, 0);
+  const report = JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.unresolved, ["Assets/Clash.unity","Assets/Prop.prefab","Assets/Room.unity"]
+    .map(path => ({path, reason:"merge_input_unavailable"})));
+  assert.equal(await readFile(path.join(result.output,"candidate/Assets/Room.unity"),"utf8"), unityText("0","4","Cube","0"));
+  assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Room.unity"),"utf8"), unityText("3","0","Guest"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
