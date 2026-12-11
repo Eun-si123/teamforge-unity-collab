@@ -99,7 +99,7 @@ test("one-side deletion combines unrelated edits but rejects delete/edit and new
   assert.equal(merge(newRef,deletionWithRef,externalRef).state,"merged");
 });
 
-test("structural graph refuses competing membership, reordered existing roots, cycles and edits to an affected parent", () => {
+test("structural graph merges independent membership but refuses reordered existing roots, cycles and edits to an affected parent", () => {
   const a = objectText("10","11","A");
   const b = objectText("20","21","B");
   const c = objectText("30","31","C");
@@ -107,7 +107,8 @@ test("structural graph refuses competing membership, reordered existing roots, c
   const structure = sceneGraphText([a,b,c],["11","21","31"]);
   const bothStructure = sceneGraphText([a,objectText("40","41","D"),b],["11","41","21"]);
   const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
-  assert.equal(merge(base,structure,bothStructure).state,"structural_conflict");
+  assert.equal(merge(base,structure,bothStructure).bytes.toString(),
+    sceneGraphText([a,objectText("40","41","D"),b,c],["11","41","21","31"]));
   assert.equal(merge(base,sceneGraphText([a,b,c],["21","11","31"]),edit).state,"structural_conflict");
   const cycle = sceneGraphText([objectText("10","11","A",{parent:"31",children:["31"]}),b,
     objectText("30","31","C",{parent:"11",children:["11"]})],["21"]);
@@ -145,4 +146,60 @@ test("ordinary Prefab component addition and child deletion preserve unrelated p
   assert.equal(merge(base,wrap([removed]),wrap([moved,child])).state,"structural_conflict");
   const renamed = objectText("10","11","Renamed",{children:["21"]});
   assert.equal(merge(base,wrap([removed]),wrap([renamed,child])).bytes.toString(),wrap([objectText("10","11","Renamed")]));
+});
+
+test("custom scalar fields with coupled invariants do not auto-compose", () => {
+  const base = unityText() + "--- !u!114 &42\nMonoBehaviour:\n  minAngle: 0\n  maxAngle: 10\n";
+  const local = base.replace("maxAngle: 10","maxAngle: 3");
+  const host = base.replace("minAngle: 0","minAngle: 8");
+  assert.equal(merge(base,local,host).state,"property_conflict");
+  assert.equal(merge(base,local,base.replace("m_Name: Cube","m_Name: Host")).bytes.toString(),
+    local.replace("m_Name: Cube","m_Name: Host"));
+});
+
+test("simultaneous insertions in the same gap retain Host order then Guest order, including child lists", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const d = objectText("40","41","D");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const local = sceneGraphText([a,c,b],["11","31","21"]);
+  const host = sceneGraphText([a,d,b],["11","41","21"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([a,d,c,b],["11","41","31","21"]));
+  const childC = objectText("30","31","C",{parent:"11"});
+  const childD = objectText("40","41","D",{parent:"11"});
+  const parentC = objectText("10","11","A",{children:["31"]});
+  const parentD = objectText("10","11","A",{children:["41"]});
+  const parentBoth = objectText("10","11","A",{children:["41","31"]});
+  assert.equal(merge(base,sceneGraphText([parentC,childC,b],["11","21"]),
+    sceneGraphText([parentD,childD,b],["11","21"])).bytes.toString(),
+    sceneGraphText([parentBoth,childD,childC,b],["11","21"]));
+});
+
+test("independent deletions, common deletion, and concurrent add/delete combine without resurrecting IDs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const local = sceneGraphText([a,c],["11","31"]), host = sceneGraphText([b,c],["21","31"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([c],["31"]));
+  assert.equal(merge(base,local,local).bytes.toString(),local);
+  assert.equal(merge(base,local,sceneGraphText([a,b,d,c],["11","21","41","31"])).bytes.toString(),
+    sceneGraphText([a,d,c],["11","41","31"]));
+});
+
+test("simultaneous allocation of identical fileIDs is not collapsed; shared-list component additions stay explicit", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const c = objectText("30","31","C");
+  const d = objectText("30","31","D");
+  assert.equal(merge(base,sceneGraphText([a,b,c],["11","21","31"]),
+    sceneGraphText([a,b,d],["11","21","31"])).state,"structural_conflict");
+  const collider = (id,owner) => "--- !u!65 &"+id+"\nBoxCollider:\n  m_GameObject: {fileID: "+owner+"}\n";
+  const local = sceneGraphText([objectText("10","11","A",{components:["32"]}),collider("32","10"),b],["11","21"]);
+  const host = sceneGraphText([a,objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{components:["32"]}),collider("32","10"),
+    objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]));
+  const sameOwner = sceneGraphText([objectText("10","11","A",{components:["42"]}),collider("42","10"),b],["11","21"]);
+  assert.equal(merge(base,local,sameOwner).state,"structural_conflict");
 });

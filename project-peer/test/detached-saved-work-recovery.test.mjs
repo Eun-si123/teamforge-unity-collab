@@ -44,7 +44,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "structural" ? {
+      ...(semantic === "both-structural" ? {
+        "Assets/BothAdded.unity": originalGraph(), "Assets/BothAdded.unity.meta": meta("4"),
+        "Assets/BothDeleted.unity": sceneGraphText([objectText("10","11","A"),objectText("20","21","B"),objectText("30","31","C")],["11","21","31"]), "Assets/BothDeleted.unity.meta": meta("5"),
+        "Assets/Collision.unity": originalGraph(), "Assets/Collision.unity.meta": meta("6"),
+      } : semantic === "structural" ? {
         "Assets/AddedObject.unity": originalGraph(), "Assets/AddedObject.unity.meta": meta("4"),
         "Assets/DeletedObject.unity": originalGraph(), "Assets/DeletedObject.unity.meta": meta("5"),
         "Assets/DeletedEdited.unity": originalGraph(), "Assets/DeletedEdited.unity.meta": meta("6"),
@@ -129,7 +133,16 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "structural") {
+  if (semantic === "both-structural") {
+    const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+    const d = objectText("40","41","D");
+    await edit(old.activePath,"BothAdded.unity",newGraph());
+    await edit(source,"BothAdded.unity",sceneGraphText([a,d,b],["11","41","21"]));
+    await edit(old.activePath,"BothDeleted.unity",sceneGraphText([a,c],["11","31"]));
+    await edit(source,"BothDeleted.unity",sceneGraphText([b,c],["21","31"]));
+    await edit(old.activePath,"Collision.unity",newGraph());
+    await edit(source,"Collision.unity",newGraph().replace("m_Name: C","m_Name: Other C"));
+  } else if (semantic === "structural") {
     await edit(old.activePath, "AddedObject.unity", newGraph());
     await edit(source, "AddedObject.unity", originalGraph().replace("m_Name: B","m_Name: Host B"));
     await edit(source, "DeletedObject.unity", removedGraph());
@@ -482,5 +495,29 @@ test("actual recovery materializes independent object membership changes, keeps 
   assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/DeletedEdited.unity",reason:"structural_conflict"}]);
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/AddedObject.unity"),"utf8"),newGraph());
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/DeletedObject.unity"),"utf8"),removedGraph());
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("actual detached recovery combines both-sided membership changes and preserves ID collisions", async t => {
+  const d = await fixture(t,false,false,"both-structural");
+  const bridge = openRecoveryBridge(t);
+  const result = await bridge.send(recoveryFrame(d));
+  assert.equal(result.event,"complete",JSON.stringify(result));
+  assert.equal(result.result.semanticMerged,2);
+  const candidate = path.join(result.result.output,"candidate/Assets");
+  const unmerged = path.join(result.result.output,"unmerged-local/Assets");
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const other = objectText("40","41","D");
+  assert.equal(await readFile(path.join(candidate,"BothAdded.unity"),"utf8"),
+    sceneGraphText([a,other,c,b],["11","41","31","21"]));
+  assert.equal(await readFile(path.join(candidate,"BothDeleted.unity"),"utf8"),sceneGraphText([c],["31"]));
+  assert.equal(await readFile(path.join(candidate,"Collision.unity"),"utf8"),newGraph().replace("m_Name: C","m_Name: Other C"));
+  assert.equal(await readFile(path.join(unmerged,"Collision.unity"),"utf8"),newGraph());
+  const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(row => [row.path,row.kind]),[
+    ["Assets/BothAdded.unity","object_membership"],["Assets/BothDeleted.unity","object_membership"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Collision.unity",reason:"structural_conflict"}]);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/BothAdded.unity"),"utf8"),newGraph());
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/BothDeleted.unity"),"utf8"),sceneGraphText([b,c],["21","31"]));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

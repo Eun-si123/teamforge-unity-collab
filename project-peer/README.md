@@ -107,13 +107,19 @@ can be combined using the exact original signed bytes. Axis-level combination
 is limited to built-in Transform position/scale; custom numeric maps and
 quaternions remain whole values, even if their keys look like a vector.
 Document identity, large fileIDs and untouched property text stay intact.
-If one side adds or removes ordinary GameObjects or components and the other
-side edits independent surviving properties, recovery preserves the structural
-side's ordering and checks recognized local fileIDs, reciprocal component
-ownership, parent/child links, cycles and SceneRoots membership. Unknown
-reference encodings, stripped/PrefabInstance structure, competing membership
-changes, edits to deleted objects, or conflicting hierarchy/binding changes
-remain separate conflicts rather than guessed merges.
+Both sides may add or remove ordinary GameObjects or components, while
+independent surviving properties are merged. Existing members retain their
+relative order; new members are inserted before the next surviving original
+member or at the end. In the same insertion gap, Host additions precede Guest
+additions, with each side's relative order preserved. The graph checks
+recognized local fileIDs, reciprocal component ownership, parent/child links,
+cycles and SceneRoots membership. Concurrent ID allocation, delete-versus-edit,
+two-sided additions to the same Component list, edits to an affected structure
+document, reparent/reorder, unknown reference encodings and stripped/PrefabInstance
+structure remain explicit conflicts. Different edits within an unknown
+component document are atomic, even when they change separate scalar fields:
+a schema is required to establish that they are independent. One-sided
+component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
 serialization are also retained separately. The current in-memory merge
 budget is 32 MiB per input; larger files remain recoverable as conflicts.
@@ -121,7 +127,7 @@ The report distinguishes property and object-membership merges and records
 reasons for unresolved attempts; the Launcher shows the text-merge count
 independently of whole-file changes.
 This implementation is not UnityYAMLMerge and does not establish that Unity can
-import the result. Two-sided structural changes, complex serialized properties,
+import the result. Reparenting/reordering, shared Component-list additions, complex serialized properties,
 external asset/fileID dependency validation and actual Editor verification
 remain open.
 Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)

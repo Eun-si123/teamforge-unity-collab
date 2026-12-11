@@ -104,6 +104,11 @@ function mergeDocument(base, local, host) {
   if (maps.some(m => !m)) return null;
   const keys = [...maps[0].keys()];
   if (maps.some(m => [...m.keys()].join("\0") !== keys.join("\0"))) return null;
+  // Unknown component schemas can couple even separate scalar fields.
+  // Preserve a one-sided whole-document change; do not compose two
+  // different edits without a known schema.
+  if (!isGameObject(base) && !isTransform(base) && local.text !== base.text && host.text !== base.text)
+    return null;
   const merged = [base.lines[0]];
   for (const key of keys) {
     const [b,l,h] = maps.map(m => m.get(key));
@@ -232,60 +237,124 @@ function structuralListKey(doc, key) {
     (isTransform(doc) && key === "m_Children") || (isSceneRoots(doc) && key === "m_Roots");
 }
 
-function mergeStructuralSide(base, structure, edit) {
-  const baseIds = base.docs.map(objectId), structureIds = structure.docs.map(objectId);
-  const b = graph(base.docs), s = graph(structure.docs), e = graph(edit.docs);
-  if (!b || !s || !e || !sameOrder(baseIds, edit.docs.map(objectId))) return null;
-  if (!sameOrder(baseIds.filter(id => s.has(id)), structureIds.filter(id => b.has(id)))) return null;
-  const added = new Set(structureIds.filter(id => !b.has(id)));
-  const deleted = new Set(baseIds.filter(id => !s.has(id)));
-  if (!added.size && !deleted.size) return null;
-  // Membership changes are limited to ordinary GameObjects and their
-  // attached components. No scene settings, reparent/reorder, or instance
-  // graph rewrite is implied.
-  for (const [ids, nodes] of [[added,s],[deleted,b]]) {
-    for (const id of ids) {
-      const {doc, values} = nodes.get(id);
-      if (!isGameObject(doc) && !reference(values, "m_GameObject")) return null;
-      for (const key of ["m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset"])
-        if (values.has(key) && reference(values, key) !== "0") return null;
+// Preserve surviving base order. New IDs are placed before the next
+// surviving base ID (or at the end); simultaneous insertions in the same
+// gap use Host order followed by Guest order. No reorder is inferred.
+function mergeMembershipOrder(base, local, host, retained) {
+  const baseSet = new Set(base);
+  const survivors = base.filter(id => retained.has(id));
+  const survivingSet = new Set(survivors);
+  const buckets = new Map();
+  for (const side of [host,local]) {
+    const projected = side.filter(id => baseSet.has(id) && survivingSet.has(id));
+    if (!sameOrder(projected,survivors)) return null;
+    let gap = 0;
+    for (const id of side) {
+      if (survivingSet.has(id)) { gap++; continue; }
+      if (baseSet.has(id) || !retained.has(id)) continue;
+      if (!buckets.has(gap)) buckets.set(gap,[]);
+      buckets.get(gap).push(id);
     }
-  }
-  for (const id of baseIds) {
-    if (!sameIdentity(b.get(id).doc, e.get(id).doc)) return null;
-    if (deleted.has(id) && !sameDocument(b.get(id).doc,e.get(id).doc)) return null;
   }
   const result = [];
-  for (const id of structureIds) {
-    const node = s.get(id);
-    if (added.has(id)) { result.push(node.doc); continue; }
-    const original = b.get(id), other = e.get(id);
-    if (!sameIdentity(original.doc,node.doc)) return null;
+  for (let i = 0; i <= survivors.length; i++) {
+    for (const id of buckets.get(i) ?? []) result.push(id);
+    if (i < survivors.length) result.push(survivors[i]);
+  }
+  return result.length === retained.size && new Set(result).size === result.length ? result : null;
+}
+
+function renderReferences(key, refs) {
+  if (!refs.length) return "  " + key + ": []";
+  return "  " + key + ":\n" + refs.map(id => key === "m_Component" ?
+    "  - component: {fileID: " + id + "}" : "  - {fileID: " + id + "}").join("\n");
+}
+
+function mergeStructural(base, local, host) {
+  const b = graph(base.docs), l = graph(local.docs), h = graph(host.docs);
+  if (!b || !l || !h) return null;
+  const baseIds = base.docs.map(objectId), localIds = local.docs.map(objectId), hostIds = host.docs.map(objectId);
+  const added = new Set(), deleted = new Set(), retained = new Set();
+  for (const [id, original] of b) {
+    const left = l.get(id), right = h.get(id);
+    if ((left && !sameIdentity(original.doc,left.doc)) || (right && !sameIdentity(original.doc,right.doc))) return null;
+    if (!left || !right) {
+      // Delete versus edit is a conflict, including changed references.
+      const other = left ?? right;
+      if (other && !sameDocument(original.doc,other.doc)) return null;
+      deleted.add(id);
+    } else retained.add(id);
+  }
+  for (const side of [l,h]) {
+    for (const id of side.keys()) {
+      if (b.has(id)) continue;
+      // The same newly allocated ID could be two different objects, even
+      // when their bytes happen to match. Do not collapse them.
+      if (added.has(id)) return null;
+      added.add(id);
+      retained.add(id);
+    }
+  }
+  if (!added.size && !deleted.size) return null;
+  for (const [ids,nodes] of [[added,null],[deleted,b]]) {
+    for (const id of ids) {
+      const {doc,values} = (nodes ?? (l.has(id) ? l : h)).get(id);
+      if (!isGameObject(doc) && !reference(values,"m_GameObject")) return null;
+      for (const key of ["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"])
+        if (values.has(key) && reference(values,key) !== "0") return null;
+    }
+  }
+  // Each input may insert/delete members, not reorder surviving members.
+  for (const side of [localIds,hostIds]) {
+    const present = new Set(side);
+    if (!sameOrder(baseIds.filter(id => present.has(id)),side.filter(id => b.has(id)))) return null;
+  }
+  const order = mergeMembershipOrder(baseIds,localIds,hostIds,retained);
+  if (!order) return null;
+  const result = [];
+  for (const id of order) {
+    if (added.has(id)) { result.push((l.get(id) ?? h.get(id)).doc); continue; }
+    const original = b.get(id), left = l.get(id), right = h.get(id);
     const keys = [...original.values.keys()];
-    if (!sameOrder(keys,[...node.values.keys()]) || !sameOrder(keys,[...other.values.keys()])) return null;
-    let membershipChange = false;
+    if (!sameOrder(keys,[...left.values.keys()]) || !sameOrder(keys,[...right.values.keys()])) return null;
+    const replacements = new Map();
     for (const key of keys) {
-      const before = original.values.get(key), next = node.values.get(key), edited = other.values.get(key);
-      // The property-edit side must not introduce its own hierarchy or
-      // ownership change, even if a different object was added/deleted.
-      if (structural.test(key) && edited !== before) return null;
-      if (before === next || !structural.test(key)) continue;
+      const before = original.values.get(key), lv = left.values.get(key), hv = right.values.get(key);
+      if (!structural.test(key) || (before === lv && before === hv)) continue;
       if (!structuralListKey(original.doc,key)) return null;
-      const beforeRefs = referenceList(original.values,key), afterRefs = referenceList(node.values,key);
-      if (!beforeRefs || !afterRefs ||
-          !sameOrder(beforeRefs.filter(ref => !deleted.has(ref)), afterRefs.filter(ref => !added.has(ref)))) return null;
-      membershipChange = true;
+      const refs = [original,left,right].map(node => referenceList(node.values,key));
+      if (refs.some(value => !value)) return null;
+      const [br,lr,hr] = refs;
+      const baseRefs = new Set(br);
+      // Membership changes may refer only to globally added/deleted IDs.
+      // Moving an existing member between lists needs a reparent contract.
+      for (const [side, nodes] of [[lr,l],[hr,h]]) {
+        const sideSet = new Set(side);
+        if (!sameOrder(br.filter(ref => sideSet.has(ref)),side.filter(ref => baseRefs.has(ref))) ||
+            br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
+            side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
+      }
+      const members = new Set([...lr,...hr].filter(ref => retained.has(ref)));
+      const merged = mergeMembershipOrder(br,lr,hr,members);
+      if (!merged) return null;
+      // Two additions to the same component list can have ordering and
+      // dependency constraints beyond fileIDs. Keep this case explicit.
+      if (key === "m_Component" && lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+      replacements.set(key,renderReferences(key,merged));
     }
-    // Keep the structural change atomic on the affected document, rather
-    // than combining edits to a parent/component list with other edits.
-    if (membershipChange) {
-      if (!sameDocument(original.doc,other.doc)) return null;
-      result.push(node.doc);
-      continue;
+    if (replacements.size) {
+      // Avoid merging parent transform/component-list changes with other
+      // properties on the same document. Distinct documents still merge.
+      for (const key of keys)
+        if (!replacements.has(key) && (original.values.get(key) !== left.values.get(key) ||
+            original.values.get(key) !== right.values.get(key))) return null;
+      const text = [original.doc.lines[0],...keys.map(key => replacements.get(key) ?? original.values.get(key))].join("\n");
+      result.push({...right.doc,text,lines:text.split("\n")});
+    } else {
+      const text = mergeDocument(original.doc,left.doc,right.doc);
+      if (text === null) return null;
+      result.push({...right.doc,text,lines:text.split("\n")});
     }
-    const text = mergeDocument(original.doc,other.doc,node.doc);
-    if (text === null) return null;
-    result.push({...node.doc, text, lines: text.split("\n")});
   }
   return graph(result) ? result : null;
 }
@@ -299,10 +368,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes) {
   let docs;
   const structuralChange = !matches(local) || !matches(host);
   if (structuralChange) {
-    // Preserve the exact order of the structural side. If both sides
-    // changed membership, leave the originals for native/explicit merge.
-    docs = matches(local) ? mergeStructuralSide(base,host,local) :
-      matches(host) ? mergeStructuralSide(base,local,host) : null;
+    docs = mergeStructural(base,local,host);
     if (!docs) return { state: "structural_conflict" };
   } else {
     docs = [];
