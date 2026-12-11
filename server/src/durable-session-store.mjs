@@ -56,23 +56,34 @@ function canonical(value, maximumBytes) {
   let nodes = 0;
   const chunks = [];
   const ancestors = new Set();
-  function append(text) {
-    bytes += Buffer.byteLength(text);
+  // Encoded object keys repeat across rows; encode and measure each once.
+  // The cache is bounded, and every cached key was also written once.
+  const encodedKeys = new Map();
+  function append(text, length) {
+    bytes += length;
     if (bytes > maximumBytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
     chunks.push(text);
   }
   function visit(item, depth) {
     if (++nodes > 250_000 || depth > 64)
       refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
-    if (typeof item === 'string' && item.length > maximumBytes - bytes)
-      refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
-    if (item === null || typeof item === 'boolean' || typeof item === 'string') {
-      append(JSON.stringify(item));
+    if (typeof item === 'string') {
+      if (item.length > maximumBytes - bytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
+      const text = JSON.stringify(item);
+      append(text, Buffer.byteLength(text));
+      return;
+    }
+    // These encodings are ASCII, so their length is their UTF-8 byte count.
+    if (item === null || typeof item === 'boolean') {
+      const text = item === null ? 'null' : item ? 'true' : 'false';
+      append(text, text.length);
       return;
     }
     if (typeof item === 'number') {
       if (!Number.isFinite(item)) refuse('INVALID_INPUT', 'Durable numbers must be finite.');
-      append(JSON.stringify(item));
+      // JSON.stringify of a finite number is its String form, -0 included.
+      const text = String(item);
+      append(text, text.length);
       return;
     }
     if (!item || typeof item !== 'object' || types.isProxy(item) || ancestors.has(item))
@@ -86,24 +97,33 @@ function canonical(value, maximumBytes) {
       refuse('INVALID_INPUT', 'Invalid durable object keys.');
     if (array && (item.length > 250_000 || keys.length !== item.length + 1))
       refuse('INVALID_INPUT', 'Durable arrays must be dense and contain no extra properties.');
-    const descriptors = Object.getOwnPropertyDescriptors(item);
-    const ordered = array ? Array.from({ length: item.length }, (_, index) => String(index)) : keys.sort();
+    if (!array) keys.sort();
+    const count = array ? item.length : keys.length;
     ancestors.add(item);
-    append(array ? '[' : '{');
-    for (let index = 0; index < ordered.length; index += 1) {
-      const key = ordered[index];
-      const descriptor = descriptors[key];
+    append(array ? '[' : '{', 1);
+    for (let index = 0; index < count; index += 1) {
+      const key = array ? String(index) : keys[index];
+      // One descriptor at a time: all of an object's at once costs several
+      // times more, and the key list above is already complete and checked.
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
       if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable)
         refuse('INVALID_INPUT', 'Durable data cannot contain accessors or hidden properties.');
-      if (index > 0) append(',');
+      if (index > 0) append(',', 1);
       if (!array) {
         if (key.length > maximumBytes - bytes)
           refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
-        append(JSON.stringify(key)); append(':');
+        let encoded = encodedKeys.get(key);
+        if (encoded === undefined) {
+          const text = JSON.stringify(key);
+          encoded = { text, bytes: Buffer.byteLength(text) };
+          if (encodedKeys.size < 4096) encodedKeys.set(key, encoded);
+        }
+        append(encoded.text, encoded.bytes);
+        append(':', 1);
       }
       visit(descriptor.value, depth + 1);
     }
-    append(array ? ']' : '}');
+    append(array ? ']' : '}', 1);
     ancestors.delete(item);
   }
   visit(value, 0);
