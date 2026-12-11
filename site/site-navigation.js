@@ -41,16 +41,23 @@
   if (toc) {
     const nav = document.querySelector('.site-nav');
     const syncTocOffset = () => {
-      if (desktop.matches || getComputedStyle(toc).position !== 'sticky') {
-        toc.style.removeProperty('top');
-        return;
-      }
       const navHeight = nav?.getBoundingClientRect().height;
-      if (navHeight) toc.style.top = `${Math.ceil(navHeight)}px`;
+      const css = document.documentElement.style;
+      const stickyToc = !desktop.matches && getComputedStyle(toc).position === 'sticky';
+      const tocHeight = stickyToc && !toc.open ? toc.getBoundingClientRect().height : 0;
+      if (navHeight) css.setProperty('--teamforge-doc-header-height', Math.ceil(navHeight + tocHeight) + 'px');
+      else css.removeProperty('--teamforge-doc-header-height');
+      if (navHeight && stickyToc) toc.style.top = Math.ceil(navHeight) + 'px';
+      else toc.style.removeProperty('top');
     };
     syncTocOffset();
     desktop.addEventListener('change', syncTocOffset);
     window.addEventListener('resize', syncTocOffset, {passive: true});
+    if (nav && typeof ResizeObserver === 'function') {
+      const resize = new ResizeObserver(syncTocOffset);
+      resize.observe(nav, {box: 'border-box'});
+      resize.observe(toc, {box: 'border-box'});
+    }
     toc.addEventListener('click', event => {
       if (desktop.matches || event.defaultPrevented || event.button !== 0 ||
           event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -67,6 +74,7 @@
       target.tabIndex = -1;
       target.focus({preventScroll: true});
       toc.open = false;
+      syncTocOffset();
       // Do not consume the click: the browser still updates history and scrolls.
     });
   }
