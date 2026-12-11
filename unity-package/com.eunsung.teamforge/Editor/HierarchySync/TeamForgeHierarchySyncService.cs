@@ -815,7 +815,7 @@ namespace EunSung.TeamForge
                     if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)))
                     {
                         RevertUnsafeLocalChange(
-                            "Prefab instance Hierarchy deletion is outside Phase 4 MVP scope.",
+                            "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
                             state.SceneId,
                             state.ObjectId);
                         return;
@@ -933,7 +933,7 @@ namespace EunSung.TeamForge
                             if (SendDurableLocalRename(currentState, previousState)) return;
                             continue;
                         }
-                        if (!ValidateEditableTarget(currentObjects, currentState, out var editError))
+                        if (!ValidateEditableTarget(currentObjects, currentState, false, out var editError))
                         {
                             RevertUnsafeLocalChange(
                                 editError,
@@ -956,7 +956,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (!ValidateEditableTarget(currentObjects, currentState, out var activeEditError))
+                    if (!ValidateEditableTarget(currentObjects, currentState, false, out var activeEditError))
                     {
                         RevertUnsafeLocalChange(activeEditError, currentState.SceneId, currentState.ObjectId);
                         return;
@@ -975,7 +975,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (!ValidateEditableTarget(currentObjects, currentState, out var settingsEditError))
+                    if (!ValidateEditableTarget(currentObjects, currentState, false, out var settingsEditError))
                     {
                         RevertUnsafeLocalChange(settingsEditError, currentState.SceneId, currentState.ObjectId);
                         return;
@@ -1110,6 +1110,7 @@ namespace EunSung.TeamForge
         private static bool ValidateEditableTarget(
             Dictionary<string, GameObject> currentObjects,
             TeamForgeHierarchyState state,
+            bool changesPlacement,
             out string error)
         {
             error = string.Empty;
@@ -1118,9 +1119,14 @@ namespace EunSung.TeamForge
                 error = "Hierarchy target is not loaded.";
                 return false;
             }
-            if (IsUnsafePrefabContext(target))
+            if (IsPrefabModeObject(target))
             {
-                error = "Prefab instance/Prefab Mode Hierarchy editing is outside Phase 4 MVP scope.";
+                error = PrefabModeRefusal;
+                return false;
+            }
+            if (changesPlacement && HasPrefabDefinedPlacement(target))
+            {
+                error = PrefabPlacementRefusal;
                 return false;
             }
             if (Authority.Locks.TryGet(state.SceneId, state.ObjectId, out var lockState) &&
@@ -1139,7 +1145,7 @@ namespace EunSung.TeamForge
         {
             // Target validation and parent ownership are separate refusal
             // conditions. A successful target check returns an empty error.
-            if (!ValidateEditableTarget(currentObjects, state, out var error))
+            if (!ValidateEditableTarget(currentObjects, state, true, out var error))
             {
                 RevertUnsafeLocalChange(error, state.SceneId, state.ObjectId);
                 return true;
@@ -1236,7 +1242,8 @@ namespace EunSung.TeamForge
             if (!Authoritative.TryGet(sceneId, objectId, out var state) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
                 !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId ||
-                IsUnsafePrefabContext(target)) return false;
+                IsPrefabModeObject(target) ||
+                ((kind == "reparent_object" || kind == "reorder_sibling") && HasPrefabDefinedPlacement(target))) return false;
 
             if (kind == "set_active_state")
             {
@@ -1279,6 +1286,7 @@ namespace EunSung.TeamForge
             {
                 Undo.ClearUndo(target);
                 target.name = state.Name;
+                RecordPrefabOverride(target, target);
             }
             else
             {
@@ -1292,6 +1300,7 @@ namespace EunSung.TeamForge
                     TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, state.Transform);
                 }
                 target.transform.SetSiblingIndex(state.SiblingIndex);
+                RecordPrefabOverride(target.transform, target);
             }
             EditorSceneManager.MarkSceneDirty(target.scene);
             error = string.Empty;
@@ -1415,7 +1424,7 @@ namespace EunSung.TeamForge
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
-                if (IsUnsafePrefabContext(gameObject))
+                if (HasPrefabDefinedPlacement(gameObject))
                 {
                     UnsafePrefabKeys.Add(key);
                 }
@@ -1695,20 +1704,91 @@ namespace EunSung.TeamForge
             out string error)
         {
             if (!ValidatePrimitiveTombstones(tombstones, out error)) return false;
+            var rows = new List<KeyValuePair<string, string>>();
             foreach (var tombstone in tombstones ?? Array.Empty<TeamForgeHierarchyTombstoneRecord>())
+                rows.Add(new KeyValuePair<string, string>(tombstone.sceneId, tombstone.objectId));
+            if (!TryDestroyDeletedObjects(rows,
+                    "Tombstone target Scene identity does not match the authoritative snapshot.",
+                    out var destroyedIds, out error)) return false;
+            foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
+            return true;
+        }
+
+        private const string InnerPrefabDeletionRefusal =
+            "A shared deletion targets an object inside a Prefab instance without its whole instance, which only the instance root can remove.";
+
+        // Destroys every loaded object that a deletion names. An object whose
+        // place comes from a Prefab instance cannot be destroyed on its own; it
+        // goes with a deleted ancestor that can, which must be in the same
+        // deletion. That holds whatever order the list is in (a live delete
+        // lists the root first, a snapshot may list it last), and a list that
+        // names such an object without that ancestor is refused before
+        // anything is destroyed.
+        private static bool TryDestroyDeletedObjects(
+            List<KeyValuePair<string, string>> sceneAndObjectIds,
+            string sceneMismatchError,
+            out List<string> destroyedIds,
+            out string error)
+        {
+            destroyedIds = new List<string>();
+            var targets = new List<GameObject>();
+            var named = new HashSet<GameObject>();
+            foreach (var row in sceneAndObjectIds)
             {
-                if (!TeamForgeObjectIdentity.TryResolveGameObject(tombstone.objectId, out var target))
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
+                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.Key)
                 {
-                    continue;
-                }
-                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != tombstone.sceneId)
-                {
-                    error = "Tombstone target Scene identity does not match the authoritative snapshot.";
+                    error = sceneMismatchError;
                     return false;
                 }
-                DestroyAuthoritativeTarget(target);
-                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(tombstone.objectId);
+                destroyedIds.Add(row.Value);
+                if (named.Add(target)) targets.Add(target);
             }
+            var removedWithAncestor = new HashSet<GameObject>();
+            foreach (var target in targets)
+            {
+                if (!HasPrefabDefinedPlacement(target)) continue;
+                var covered = false;
+                for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
+                    covered = named.Contains(ancestor.gameObject) && !HasPrefabDefinedPlacement(ancestor.gameObject);
+                if (!covered || IsPrefabModeObject(target))
+                {
+                    error = InnerPrefabDeletionRefusal;
+                    return false;
+                }
+                removedWithAncestor.Add(target);
+            }
+            // Deleting a plain parent also destroys its descendants. Preflight each
+            // outermost deleted subtree before changing any object, even when the
+            // frame has no component topology and the peer has no primitive support.
+            Dictionary<string, HashSet<string>> deletionIdsByScene = null;
+            foreach (var target in targets)
+            {
+                if (removedWithAncestor.Contains(target) ||
+                    (target.transform.childCount == 0 && !PrefabUtility.IsPartOfPrefabInstance(target))) continue;
+                var covered = false;
+                for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
+                    covered = named.Contains(ancestor.gameObject);
+                if (covered) continue; // Its outermost named ancestor validates the entire branch.
+                if (!TryGetSceneId(target.scene, out var sceneId))
+                {
+                    error = sceneMismatchError;
+                    return false;
+                }
+                if (deletionIdsByScene == null)
+                {
+                    deletionIdsByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                    foreach (var row in sceneAndObjectIds)
+                    {
+                        if (!deletionIdsByScene.TryGetValue(row.Key, out var ids))
+                            deletionIdsByScene.Add(row.Key, ids = new HashSet<string>(StringComparer.Ordinal));
+                        ids.Add(row.Value);
+                    }
+                }
+                if (!ValidateNativeDeletion(target, deletionIdsByScene[sceneId], out error)) return false;
+            }
+            foreach (var target in targets)
+                if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
             error = string.Empty;
             return true;
         }
@@ -1782,24 +1862,11 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
-                    {
-                        if (!TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var target))
-                        {
-                            continue;
-                        }
-                        if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != message.sceneId)
-                        {
-                            error = "Remote delete target changed Scene ownership locally.";
-                            return false;
-                        }
-                        if (IsUnsafePrefabContext(target))
-                        {
-                            error = "Remote Prefab instance hierarchy deletion was blocked by the Phase 4 safety policy.";
-                            return false;
-                        }
-                        DestroyAuthoritativeTarget(target);
-                    }
+                        deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
+                    if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
+                            out _, out error)) return false;
 
                     foreach (var state in changed)
                     {
@@ -1905,6 +1972,11 @@ namespace EunSung.TeamForge
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
+            if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
+            {
+                error = $"Authoritative placement of {ShortId(state.ObjectId)} would restructure a Prefab instance or Prefab Mode object.";
+                return false;
+            }
             if (!changed)
             {
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -1935,6 +2007,7 @@ namespace EunSung.TeamForge
             if (nameChanged)
             {
                 target.name = state.Name;
+                RecordPrefabOverride(target, target);
             }
             if (parentChanged)
             {
@@ -1985,7 +2058,7 @@ namespace EunSung.TeamForge
                 {
                     var key = Key(state.SceneId, state.ObjectId);
                     LocalObjectByKey[key] = target;
-                    if (IsUnsafePrefabContext(target))
+                    if (HasPrefabDefinedPlacement(target))
                     {
                         UnsafePrefabKeys.Add(key);
                     }
@@ -2070,6 +2143,35 @@ namespace EunSung.TeamForge
         {
             return target != null &&
                    (PrefabStageUtility.GetPrefabStage(target) != null || PrefabUtility.IsPartOfPrefabInstance(target));
+        }
+
+        // Prefab Mode edits the Prefab asset itself, which is not shared yet.
+        internal static bool IsPrefabModeObject(GameObject target)
+        {
+            return target != null && PrefabStageUtility.GetPrefabStage(target) != null;
+        }
+
+        // In a Scene, a saved Prefab instance is edited like any other object
+        // within Unity's own rules: every object in it can take a name, active
+        // state, Tag, Layer or Static override, but only the outermost instance
+        // root can be moved to another parent, reordered or deleted. The place
+        // of everything inside it comes from the Prefab asset, and Unity refuses
+        // to change it without unpacking the instance.
+        internal static bool HasPrefabDefinedPlacement(GameObject target)
+        {
+            return target != null && (IsPrefabModeObject(target) ||
+                (PrefabUtility.IsPartOfPrefabInstance(target) && !PrefabUtility.IsOutermostPrefabInstanceRoot(target)));
+        }
+
+        private const string PrefabModeRefusal =
+            "Edits in Prefab Mode change the Prefab asset, which TeamForge does not share yet. Edit the instance in the Scene instead.";
+        private const string PrefabPlacementRefusal =
+            "This object's place comes from its Prefab asset. Move, reorder or delete the whole Prefab instance from its root instead.";
+
+        private static void RecordPrefabOverride(UnityEngine.Object target, GameObject owner)
+        {
+            if (PrefabUtility.IsPartOfPrefabInstance(owner))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(target);
         }
 
         private static void ClearLocalUndo(GameObject target)

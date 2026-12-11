@@ -8,8 +8,8 @@ import {
 } from "./protocol.mjs";
 import {
   hierarchyOperationFingerprint,
-  hierarchyExceedsSnapshotAdmission,
   hierarchyRecordForTransform,
+  setHierarchyRecordTransform,
   snapshotAdmissionByteLength,
   hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
@@ -25,10 +25,10 @@ import {
   hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
 import {
-  effectiveSnapshotBudget,
   hierarchyBudgetRefusal,
   hierarchySnapshotBudget,
-  snapshotBudgetRefusal,
+  transformBudgetRefusal,
+  transformSnapshotBudget,
 } from "./policy-profile.mjs";
 import {
   commitComponentPropertyTransaction,
@@ -98,7 +98,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
     session.transforms.set(key, hierarchyRecordForTransform(row, row.operationId, row.userId,
       row.baseRevision, row.serverRevision, row.serverTimestampUnixMs));
   }
-  if (snapshotByteLength(session, Number.MAX_SAFE_INTEGER) > effectiveSnapshotBudget(config, "maxSnapshotBytes"))
+  if (snapshotByteLength(session, Number.MAX_SAFE_INTEGER) > transformSnapshotBudget(config))
     throw new Error("The stored Transform snapshot exceeds its recovery response budget.");
   return session;
 }
@@ -295,16 +295,49 @@ function lockReleasedMessage(lockState, reason, requestId, timestamp) {
   };
 }
 
-function transformSnapshotMessage(session, requestId, timestamp) {
+function transformSnapshotMessage(session, requestId, timestamp, transforms = Array.from(session.transforms.values())) {
   return {
     type: "transform_snapshot",
     protocolVersion: PROTOCOL_VERSION,
     requestId,
     serverRevision: session.revision,
-    transforms: Array.from(session.transforms.values()),
+    transforms,
     locks: Array.from(session.locks.values()),
     serverTimestampUnixMs: timestamp,
   };
+}
+
+// Every Transform update and lock grant checks that late joiners can still
+// receive the Transform snapshot. Serializing every retained row each time
+// made that check grow with the number of moved objects (#1143). A retained
+// row is never edited; each change stores a new row. Measure a row once and
+// freeze it, so an edit in place fails loudly instead of leaving a stale length.
+const retainedTransformRowBytes = new WeakMap();
+
+function retainedTransformRowByteLength(row) {
+  let bytes = retainedTransformRowBytes.get(row);
+  if (bytes === undefined) {
+    for (const value of Object.values(row)) {
+      if (value !== null && typeof value === "object") Object.freeze(value);
+    }
+    Object.freeze(row);
+    bytes = Buffer.byteLength(JSON.stringify(row));
+    retainedTransformRowBytes.set(row, bytes);
+  }
+  return bytes;
+}
+
+// Equals snapshotAdmissionByteLength(transformSnapshotMessage(session, ...)):
+// the rows replace the empty array "[]" in the envelope, joined by commas.
+export function transformSnapshotAdmissionByteLength(session) {
+  let rows = 0;
+  let rowBytes = 0;
+  for (const row of session.transforms.values()) {
+    rows += 1;
+    rowBytes += retainedTransformRowByteLength(row);
+  }
+  const envelopeBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, []));
+  return envelopeBytes + rowBytes + Math.max(0, rows - 1);
 }
 
 function snapshotByteLength(session, timestamp) {
@@ -665,12 +698,16 @@ export class SessionAuthority {
     }
     if (connection.supportsTransformSync) {
       effects.push(...this.#expireSessionLocks(session, timestamp));
+      // Like the Hierarchy above: in parts only when this Editor negotiated
+      // them, otherwise one message (#1143).
       effects.push(boundedSend(
         connection.connectionId,
         transformSnapshotMessage(session, requestId, timestamp),
-        effectiveSnapshotBudget(this.config, "maxSnapshotBytes"),
+        transformSnapshotBudget(this.config, session),
         "snapshot_too_large",
-        "The retained Transform snapshot exceeds this server's effective message budget.",
+        connection.supportsMessageParts === true
+          ? "The retained Transform snapshot exceeds this server's effective message budget."
+          : "This Session has more moved objects than fit one message. Update TeamForge to join it.",
       ));
     }
     return { effects, sessionKey: key };
@@ -1054,12 +1091,11 @@ export class SessionAuthority {
     if (nextRetainedTransform) {
       const transforms = new Map(session.transforms);
       transforms.set(objectKey, nextRetainedTransform);
-      const projected = transformSnapshotMessage({ ...session, transforms }, "", timestamp);
-      const projectedBytes = snapshotAdmissionByteLength(projected);
-      if (projectedBytes > effectiveSnapshotBudget(this.config, "maxSnapshotBytes")) {
+      const projectedBytes = transformSnapshotAdmissionByteLength({ ...session, transforms });
+      if (projectedBytes > transformSnapshotBudget(this.config, session)) {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "snapshot_size_limit",
-          snapshotBudgetRefusal("This edit", projectedBytes, this.config, "maxSnapshotBytes"),
+          transformBudgetRefusal("This edit", projectedBytes, this.config, session),
           existingHierarchyRecord, timestamp,
         )));
         return { effects };
@@ -1233,13 +1269,13 @@ export class SessionAuthority {
     };
     session.locks.set(objectKey, lockState);
     // Locks are part of the Transform snapshot every late joiner receives.
-    const lockSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
-    if (lockSnapshotBytes > effectiveSnapshotBudget(this.config, "maxSnapshotBytes")) {
+    const lockSnapshotBytes = transformSnapshotAdmissionByteLength(session);
+    if (lockSnapshotBytes > transformSnapshotBudget(this.config, session)) {
       if (existing) session.locks.set(objectKey, existing);
       else session.locks.delete(objectKey);
       effects.push(send(connection.connectionId, errorMessage(
         "snapshot_size_limit",
-        snapshotBudgetRefusal("Granting this lock", lockSnapshotBytes, this.config, "maxSnapshotBytes"),
+        transformBudgetRefusal("Granting this lock", lockSnapshotBytes, this.config, session),
         message.requestId,
       )));
       return { effects };
@@ -1452,29 +1488,30 @@ export class SessionAuthority {
       : null;
     session.transforms.set(objectKey, applied);
     if (hierarchyRecord) {
-      hierarchyRecord.localPosition = copyVector3(message.localPosition);
-      hierarchyRecord.localRotation = normalizedQuaternion(message.localRotation);
-      hierarchyRecord.localScale = copyVector3(message.localScale);
+      setHierarchyRecordTransform(session, hierarchyRecord, {
+        localPosition: copyVector3(message.localPosition),
+        localRotation: normalizedQuaternion(message.localRotation),
+        localScale: copyVector3(message.localScale),
+      });
     }
-    const transformSnapshotBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", timestamp));
-    const transformBudget = effectiveSnapshotBudget(this.config, "maxSnapshotBytes");
+    const transformSnapshotBytes = transformSnapshotAdmissionByteLength(session);
+    const transformBudget = transformSnapshotBudget(this.config, session);
     const hierarchyBudget = hierarchySnapshotBudget(this.config, session);
-    if (
-      transformSnapshotBytes > transformBudget ||
-      hierarchyExceedsSnapshotAdmission(session, hierarchyBudget)
-    ) {
+    const transformRefused = transformSnapshotBytes > transformBudget;
+    // Measure the proposed Hierarchy before any rollback, so a refusal names
+    // the size this move would need rather than the restored one.
+    const hierarchySnapshotBytes = transformRefused ? 0 : hierarchySnapshotAdmissionByteLength(session);
+    if (transformRefused || hierarchySnapshotBytes > hierarchyBudget) {
       if (currentObjectState) session.transforms.set(objectKey, currentObjectState);
       else session.transforms.delete(objectKey);
       if (hierarchyRecord && previousHierarchyTransform) {
-        hierarchyRecord.localPosition = previousHierarchyTransform.localPosition;
-        hierarchyRecord.localRotation = previousHierarchyTransform.localRotation;
-        hierarchyRecord.localScale = previousHierarchyTransform.localScale;
+        setHierarchyRecordTransform(session, hierarchyRecord, previousHierarchyTransform);
       }
       effects.push(send(connection.connectionId, errorMessage(
         "snapshot_size_limit",
-        transformSnapshotBytes > transformBudget
-          ? snapshotBudgetRefusal("This Transform", transformSnapshotBytes, this.config, "maxSnapshotBytes")
-          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotAdmissionByteLength(session), this.config, session),
+        transformRefused
+          ? transformBudgetRefusal("This Transform", transformSnapshotBytes, this.config, session)
+          : hierarchyBudgetRefusal("This Transform", hierarchySnapshotBytes, this.config, session),
         message.requestId,
       )));
       return { effects };

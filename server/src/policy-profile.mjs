@@ -38,22 +38,32 @@ export const SNAPSHOT_MESSAGE_BUDGETS = Object.freeze([
 export const MAX_INBOUND_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 // The largest Hierarchy snapshot or seed an Editor that negotiated message
-// parts can send or receive as consecutive frames (#1143). Older Editors keep
-// the single-message budget, so a Session only grows past it while every
-// Hierarchy Editor in it can take parts.
+// parts can send or receive as consecutive frames (#1143). The same assembled
+// budget bounds the late-join Transform snapshot sent in parts. Older Editors
+// keep the single-message budget, so a Session only grows past it while every
+// Editor in it that receives that snapshot can take parts.
 export const MAX_HIERARCHY_ASSEMBLED_BYTES = 16 * 1024 * 1024;
 
-// The Hierarchy budget for one Session: the assembled budget when every Editor
-// that receives Hierarchy snapshots there negotiated message parts, otherwise
-// the single-message budget. With no `session`, the largest budget any
-// Session may hold (used when restoring stored state).
-export function hierarchySnapshotBudget(config, session) {
-  const single = effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+// The budget of one late-join snapshot in one Session: the assembled budget
+// when every Editor there that receives it (`receives`) negotiated message
+// parts, otherwise the single-message budget `budgetName`. With no `session`,
+// the largest budget any Session may hold (used when restoring stored state).
+function partsAwareSnapshotBudget(config, session, budgetName, receives) {
+  const single = effectiveSnapshotBudget(config, budgetName);
   const assembled = config?.maxHierarchyAssembledBytes;
   if (!Number.isSafeInteger(assembled) || assembled <= single) return single;
   for (const member of session?.members?.values?.() ?? [])
-    if (member.supportsHierarchySync && !member.supportsMessageParts) return single;
+    if (member[receives] && !member.supportsMessageParts) return single;
   return assembled;
+}
+
+export function hierarchySnapshotBudget(config, session) {
+  return partsAwareSnapshotBudget(config, session, "maxHierarchySnapshotBytes", "supportsHierarchySync");
+}
+
+// The confirmed Transforms and locks a late Editor receives (#1143).
+export function transformSnapshotBudget(config, session) {
+  return partsAwareSnapshotBudget(config, session, "maxSnapshotBytes", "supportsTransformSync");
 }
 
 // A client may announce the receive budget it can actually handle in its Hello
@@ -97,19 +107,30 @@ export function snapshotBudgetRefusal(label, requiredBytes, config, budgetName) 
     `${UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES} bytes.`;
 }
 
-// The Hierarchy counterpart of snapshotBudgetRefusal(): says which budget
+// The parts-aware counterpart of snapshotBudgetRefusal(): says which budget
 // applied to this Session and, when an older Editor holds it to one message,
 // that updating that Editor lifts it (#1143).
-export function hierarchyBudgetRefusal(label, requiredBytes, config, session) {
-  const budget = hierarchySnapshotBudget(config, session);
-  const single = effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
-  if (budget > single)
-    return `${label} would need a ${requiredBytes}-byte Hierarchy snapshot, above this Session's ${budget}-byte ` +
+function partsAwareBudgetRefusal(label, requiredBytes, config, session, kind) {
+  const { budgetName, budget, noun, remedy } = kind === "transform"
+    ? { budgetName: "maxSnapshotBytes", budget: transformSnapshotBudget, noun: "Transform snapshot",
+        remedy: "An Editor in this Session cannot receive moved objects in parts; update TeamForge there to keep sharing moves in a larger Scene." }
+    : { budgetName: "maxHierarchySnapshotBytes", budget: hierarchySnapshotBudget, noun: "Hierarchy snapshot",
+        remedy: "An Editor in this Session cannot receive the Hierarchy in parts; update TeamForge there to share a larger Scene." };
+  const applied = budget(config, session);
+  const single = effectiveSnapshotBudget(config, budgetName);
+  if (applied > single)
+    return `${label} would need a ${requiredBytes}-byte ${noun}, above this Session's ${applied}-byte ` +
       "limit (maxHierarchyAssembledBytes).";
-  const refusal = snapshotBudgetRefusal(label, requiredBytes, config, "maxHierarchySnapshotBytes");
-  return hierarchySnapshotBudget(config) > single
-    ? `${refusal} An Editor in this Session cannot receive the Hierarchy in parts; update TeamForge there to share a larger Scene.`
-    : refusal;
+  const refusal = snapshotBudgetRefusal(label, requiredBytes, config, budgetName);
+  return budget(config) > single ? `${refusal} ${remedy}` : refusal;
+}
+
+export function hierarchyBudgetRefusal(label, requiredBytes, config, session) {
+  return partsAwareBudgetRefusal(label, requiredBytes, config, session, "hierarchy");
+}
+
+export function transformBudgetRefusal(label, requiredBytes, config, session) {
+  return partsAwareBudgetRefusal(label, requiredBytes, config, session, "transform");
 }
 
 export function assertEditorReceivableBudgets(config) {
@@ -163,10 +184,11 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   lockLeaseMilliseconds: 15_000,
   maxRecentOperations: 4_096,
   // One confirmed Transform row per object moved in the Session. The count
-  // matches maxHierarchyObjects; maxSnapshotBytes is what bounds the late-join
-  // transform_snapshot. At 512, the 513th different object anyone moved in a
-  // long Session was refused (#1143).
-  maxRetainedTransforms: 2_048,
+  // matches maxHierarchyObjects; snapshot bytes bound the late-join
+  // transform_snapshot: maxSnapshotBytes for older Editors, the assembled
+  // budget when every Editor takes parts. At 512, the 513th different object
+  // anyone moved in a long Session was refused (#1143).
+  maxRetainedTransforms: 8_192,
   // Hierarchy objects and tombstones are bounded by snapshot bytes as well;
   // these counts only stop a Session from growing without limit. A Scene of a
   // few thousand GameObjects fits once Editors exchange snapshots in parts

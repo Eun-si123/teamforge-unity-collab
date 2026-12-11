@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -33,6 +34,10 @@ namespace EunSung.TeamForge
         private static readonly IRealtimeTransportFactory TransportFactory = new WebSocketTransportFactory();
 
         private static IRealtimeTransport _transport;
+        private static long _maxInboundMessageBytes;
+        private static long _maxAssembledMessageBytes;
+        private static TeamForgeMessagePartAssembler _messageParts;
+        private static string _lastHierarchySizeWarning = string.Empty;
         private static int _connectionEpoch;
         private static int _reconnectAttempt;
         private static bool _connectionDesired;
@@ -156,6 +161,8 @@ namespace EunSung.TeamForge
         public static bool HierarchySiblingRecoveryAvailable { get; private set; }
         public static bool HierarchyActiveStateAvailable { get; private set; }
         public static bool HierarchyObjectSettingsAvailable { get; private set; }
+        // A Hierarchy larger than one message travels in parts (#1143).
+        public static bool MessagePartsAvailable { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -481,6 +488,11 @@ namespace EunSung.TeamForge
             }
 
             MessagesReceived += 1;
+            DispatchReceivedText(epoch, transport, text);
+        }
+
+        private static void DispatchReceivedText(int epoch, IRealtimeTransport transport, string text)
+        {
             if (!TeamForgeProtocol.TryReadEnvelope(text, out var envelope, out var error))
             {
                 HandleConnectionLoss(epoch, transport, error, false);
@@ -494,6 +506,10 @@ namespace EunSung.TeamForge
                     case "hello_ack":
                         HandleHelloAck(epoch, transport, text);
                         break;
+                    case TeamForgeMessageParts.PartType:
+                        // The joined message raises Changed when it is handled.
+                        HandleMessagePart(epoch, transport, text);
+                        return;
                     case "pong":
                         HandlePong(text);
                         break;
@@ -610,6 +626,34 @@ namespace EunSung.TeamForge
             RaiseChanged();
         }
 
+        // A Hierarchy or Transform snapshot larger than one message arrives as
+        // parts and is handled once whole, exactly as if it had come in one
+        // frame (#1143).
+        private static void HandleMessagePart(int epoch, IRealtimeTransport transport, string text)
+        {
+            if (State != TeamForgeConnectionState.Connected || !MessagePartsAvailable || _messageParts == null)
+            {
+                HandleConnectionLoss(epoch, transport,
+                    "Server sent a message in parts before the capability was negotiated.", false);
+                return;
+            }
+            if (!_messageParts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(text), out var complete, out var error))
+            {
+                HandleConnectionLoss(epoch, transport, error, false);
+                return;
+            }
+            if (complete == null) return;
+            if (!TeamForgeProtocol.TryReadEnvelope(complete, out var envelope, out error) ||
+                (envelope.type != "hierarchy_snapshot" && envelope.type != "transform_snapshot"))
+            {
+                HandleConnectionLoss(epoch, transport, string.IsNullOrEmpty(error)
+                    ? $"Server sent '{envelope?.type}' in parts; only a Hierarchy or Transform snapshot may arrive that way."
+                    : error, false);
+                return;
+            }
+            DispatchReceivedText(epoch, transport, complete);
+        }
+
         private static void HandleHelloAck(int epoch, IRealtimeTransport transport, string text)
         {
             var acknowledgement = TeamForgeProtocol.Deserialize<HelloAckMessage>(text);
@@ -648,7 +692,12 @@ namespace EunSung.TeamForge
                  (!TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentStructureSceneId) ||
                   acknowledgement.componentStructureSceneId != acknowledgement.componentPropertySceneId)) ||
                 (acknowledgement.componentRecoveryPreviewEnabled &&
-                 (!_componentPreviewOffered || !acknowledgement.hierarchySyncEnabled)))
+                 (!_componentPreviewOffered || !acknowledgement.hierarchySyncEnabled)) ||
+                acknowledgement.maxInboundMessageBytes < 0 ||
+                (acknowledgement.messagePartsEnabled &&
+                 (!acknowledgement.hierarchySyncEnabled || acknowledgement.maxAssembledMessageBytes < 16 * 1024 ||
+                  acknowledgement.maxAssembledMessageBytes > TeamForgeMessageParts.MaximumAssembledBytes)) ||
+                (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -669,6 +718,10 @@ namespace EunSung.TeamForge
             PresenceAvailable = acknowledgement.presenceEnabled;
             TransformSyncAvailable = acknowledgement.transformSyncEnabled;
             HierarchySyncAvailable = acknowledgement.hierarchySyncEnabled;
+            MessagePartsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.messagePartsEnabled;
+            _maxInboundMessageBytes = acknowledgement.maxInboundMessageBytes;
+            _maxAssembledMessageBytes = MessagePartsAvailable ? acknowledgement.maxAssembledMessageBytes : 0;
+            _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -953,6 +1006,10 @@ namespace EunSung.TeamForge
             HierarchySiblingRecoveryAvailable = false;
             HierarchyActiveStateAvailable = false;
             HierarchyObjectSettingsAvailable = false;
+            MessagePartsAvailable = false;
+            _maxInboundMessageBytes = 0;
+            _maxAssembledMessageBytes = 0;
+            _messageParts = null;
             AuthorityEpoch = string.Empty;
             DurableSessionId = string.Empty;
             _durableSessionRecoveryOffered = false;
@@ -1377,13 +1434,54 @@ namespace EunSung.TeamForge
         internal static bool SendHierarchyJson(string json, string operation)
         {
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
-                string.IsNullOrEmpty(json) || json.Length > 1024 * 1024 ||
+                string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 (envelope.type != "hierarchy_operation" && envelope.type != "hierarchy_seed")) return false;
+            // Only a seed may be larger than one message, and only to a server
+            // that takes it in parts; everything else keeps the one-frame limit.
+            var inParts = envelope.type == "hierarchy_seed" && MessagePartsAvailable &&
+                _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
+            if (json.Length > (inParts ? _maxAssembledMessageBytes : 1024 * 1024))
+            {
+                WarnHierarchyTooLarge(operation, json.Length, inParts ? _maxAssembledMessageBytes : 1024 * 1024);
+                return false;
+            }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            if (inParts)
+            {
+                var bytes = Encoding.UTF8.GetByteCount(prepared);
+                if (bytes > _maxAssembledMessageBytes)
+                {
+                    WarnHierarchyTooLarge(operation, bytes, _maxAssembledMessageBytes);
+                    return false;
+                }
+                if (bytes > _maxInboundMessageBytes)
+                {
+                    var parts = TeamForgeMessageParts.Split(prepared,
+                        (int)Math.Min(_maxInboundMessageBytes, int.MaxValue), TeamForgeMessageParts.NewTransferId());
+                    if (parts == null)
+                    {
+                        WarnHierarchyTooLarge(operation, bytes, _maxInboundMessageBytes);
+                        return false;
+                    }
+                    MessagesSent += 1;
+                    _ = ObservePartSendsAsync(_transport, _connectionEpoch, parts, operation);
+                    return true;
+                }
+            }
             MessagesSent += 1;
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
+        }
+
+        private static void WarnHierarchyTooLarge(string operation, long size, long limit)
+        {
+            var warning = $"{operation} was not sent: it is {size} bytes, above this connection's {limit}-byte limit." +
+                (MessagePartsAvailable ? string.Empty
+                    : " Update the TeamForge server to share a Hierarchy larger than one message.");
+            if (warning == _lastHierarchySizeWarning) return;
+            _lastHierarchySizeWarning = warning;
+            TeamForgeDiagnostics.Warning(warning);
         }
 
         public static bool TrySetComponentPropertySyncOptIn(bool enabled, out string error)
@@ -1487,6 +1585,34 @@ namespace EunSung.TeamForge
                         HandleConnectionLoss(epoch, transport, $"{operation} send failed: {exception.Message}", true);
                     }
                 });
+            }
+        }
+
+        // Parts go out one after another, so no other part of the same message
+        // can come between them. Other messages may; the server allows that.
+        private static async Task ObservePartSendsAsync(
+            IRealtimeTransport transport,
+            int epoch,
+            List<string> parts,
+            string operation)
+        {
+            foreach (var part in parts)
+            {
+                try
+                {
+                    await transport.SendTextAsync(part, CancellationToken.None);
+                }
+                catch (Exception exception)
+                {
+                    Enqueue(() =>
+                    {
+                        if (IsCurrent(epoch, transport))
+                        {
+                            HandleConnectionLoss(epoch, transport, $"{operation} send failed: {exception.Message}", true);
+                        }
+                    });
+                    return;
+                }
             }
         }
 
