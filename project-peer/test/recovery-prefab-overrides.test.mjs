@@ -109,3 +109,31 @@ test("ordinary parent placement is retained; missing reciprocal links and ancest
   assert.equal(merge(...versions.map(text=>placed(text,["101","201"],"201"))).state,"prefab_override_conflict");
   assert.equal(merge(...versions.map(text=>placed(text,["101"],"101"))).state,"prefab_override_conflict");
 });
+
+function manyInstances(count,xValue,yValue) {
+  const docs=[],roots=[];
+  for(let i=0;i<count;i++){
+    const id=100+2*i,placeholder=id+1;
+    const text=scene([x(xValue),y(yValue)]);
+    docs.push(text.slice(text.indexOf("--- !u!1001"),text.indexOf("--- !u!1660057539"))
+      .replaceAll("&100\n","&"+id+"\n").replaceAll("&101 stripped","&"+placeholder+" stripped")
+      .replaceAll("m_PrefabInstance: {fileID: 100}","m_PrefabInstance: {fileID: "+id+"}"));
+    roots.push("  - {fileID: "+placeholder+"}");
+  }
+  return "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+docs.join("")+
+    "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_Roots:\n"+roots.join("\n")+"\n";
+}
+
+test("many direct instances can share source IDs without sharing instance bindings",()=>{
+  const n=300;
+  const b=manyInstances(n,"0","0"),l=manyInstances(n,"3","0"),h=manyInstances(n,"0","4");
+  assert.equal(merge(b,l,h).bytes.toString(),manyInstances(n,"3","4"));
+  // Even an unrelated, unedited instance's invalid owner still blocks an
+  // override merge, preserving the previous global check.
+  const invalid=text=>text.replace("m_PrefabInstance: {fileID: 698}","m_PrefabInstance: {fileID: 999999}");
+  assert.equal(merge(invalid(b),invalid(l),invalid(h)).state,"prefab_override_conflict");
+  const firstEdited=b.replace("      value: 0","      value: 3");
+  const secondEdited=b.replace("      propertyPath: m_LocalPosition.y\n      value: 0","      propertyPath: m_LocalPosition.y\n      value: 4");
+  assert.equal(merge(invalid(b),invalid(firstEdited),invalid(secondEdited)).state,"prefab_override_conflict");
+  assert.equal(merge(b,l.replace("m_PrefabInstance: {fileID: 698}","m_PrefabInstance: {fileID: 696}"),h).state,"prefab_override_conflict");
+});

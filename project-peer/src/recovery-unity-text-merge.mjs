@@ -9,9 +9,31 @@ const number = "-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?";
 const flowNumber = new RegExp("^([A-Za-z_][A-Za-z0-9_]*): (" + number + ")$","u");
 
 export const UNITY_TEXT_MERGE_BYTES = 32 * 1024 * 1024;
+// Byte size alone does not bound allocations for millions of short lines
+// or document objects. Exceeding these limits retains the original conflict.
+export const UNITY_TEXT_MERGE_LINES = 1_000_000;
+export const UNITY_TEXT_MERGE_DOCUMENTS = 100_000;
+export const UNITY_TEXT_MERGE_LINE_LENGTH = 256 * 1024;
+const parseBudget = Symbol("parse_budget");
+
+function withinTextBudget(text,offset) {
+  // Check line and document counts before allocating per-line strings.
+  // This also bounds the largest regex inputs used later.
+  let count = 2, documents = 0;
+  for (let start = offset; start < text.length;) {
+    const end = text.indexOf("\n",start);
+    if (end < 0 || ++count > UNITY_TEXT_MERGE_LINES || end-start > UNITY_TEXT_MERGE_LINE_LENGTH)
+      return false;
+    if (text.startsWith("---",start) && ++documents > UNITY_TEXT_MERGE_DOCUMENTS)
+      return false;
+    start = end+1;
+  }
+  return true;
+}
 
 function parse(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length > UNITY_TEXT_MERGE_BYTES) return null;
+  if (!Buffer.isBuffer(bytes)) return null;
+  if (bytes.length > UNITY_TEXT_MERGE_BYTES) return parseBudget;
   let text;
   try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return null; }
@@ -20,14 +42,15 @@ function parse(bytes) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   if (eol === "\r\n") text = text.replaceAll("\r\n", "\n");
   if (/[\u0000-\u0009\u000b-\u001f\u007f]/u.test(text) || !text.endsWith("\n")) return null;
-  const lines = text.split("\n");
-  if (lines[0] !== "%YAML 1.1" || lines[1] !== "%TAG !u! tag:unity3d.com,2011:") return null;
-  lines.pop();
+  const prefix = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  if (!text.startsWith(prefix)) return null;
+  if (!withinTextBudget(text,prefix.length)) return parseBudget;
   const docs = [];
   const ids = new Set();
   let doc;
-  for (let i = 2; i < lines.length; i++) {
-    const line = lines[i];
+  for (let start = prefix.length; start < text.length;) {
+    const end = text.indexOf("\n",start), line = text.slice(start,end);
+    start = end+1;
     if (line.startsWith("---")) {
       const match = header.exec(line);
       if (!match || ids.has(match[2])) return null;
@@ -512,19 +535,26 @@ function mergeStructural(base, local, host) {
 // The direct source must be an ordinary, validated, non-instance graph.
 export function indexPlainPrefabSource(bytes) {
   const parsed = parse(bytes);
-  if (!parsed || !graph(parsed.docs)) return null;
-  if (parsed.docs.some(isSceneRoots) || parsed.docs.filter(doc=>isTransform(doc) &&
-      reference(fields(doc),"m_Father")==="0").length!==1) return null;
+  if (!parsed || parsed === parseBudget) return null;
+  const nodes = graph(parsed.docs);
+  if (!nodes) return null;
+  if (parsed.docs.some(isSceneRoots) || [...nodes.values()].filter(({doc,values})=>isTransform(doc) &&
+      reference(values,"m_Father")==="0").length!==1) return null;
   return new Map(parsed.docs.map(doc=>[doc.id,{
     kind:isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque",
     classId:classId(doc), type:doc.lines[0],
-    rootTransform:isTransform(doc)&&reference(fields(doc),"m_Father")==="0",
+    rootTransform:isTransform(doc)&&reference(nodes.get(doc.id).values,"m_Father")==="0",
   }]));
 }
 
 export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
-  const parsed = [baseBytes, localBytes, hostBytes].map(parse);
-  if (parsed.some(p => !p)) return { state: "unsupported_text" };
+  const parsed = [];
+  for (const bytes of [baseBytes,localBytes,hostBytes]) {
+    const value = parse(bytes);
+    if (value === parseBudget) return {state:"merge_budget"};
+    if (!value) return {state:"unsupported_text"};
+    parsed.push(value);
+  }
   const [base, originalLocal, host] = parsed;
   const remapped = remapSceneCollisions(base,originalLocal,host,sceneGuid);
   if (!remapped) return { state: "structural_conflict" };
@@ -539,8 +569,13 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
     const values = fields(doc);
     return values ? keys.map(key => values.get(key)).join("\0") : doc.text;
   };
-  const structuralChange = membershipChange || [local,host].some(side =>
-    side.docs.some((doc,i) => hierarchyFields(doc) !== hierarchyFields(base.docs[i])));
+  const structuralChange = membershipChange || base.docs.some((doc,i) => {
+    const left=local.docs[i],right=host.docs[i];
+    if (doc.text===left.text && doc.text===right.text) return false;
+    const original=hierarchyFields(doc);
+    return (doc.text!==left.text && hierarchyFields(left)!==original) ||
+      (doc.text!==right.text && hierarchyFields(right)!==original);
+  });
 
   if (structuralChange) {
     docs = mergeStructural(base,local,host);
@@ -549,6 +584,25 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
     docs = [];
     const localIds = new Set(base.docs.map(objectId));
     const localDocs = new Map(base.docs.map(doc=>[doc.id,doc]));
+    // Lazily index unchanged stripped bindings once for this merge. Keep
+    // the global rejection of changed or malformed owners even if the
+    // offending placeholder belongs to a different instance.
+    let bindings;
+    function indexBindings() {
+      const indexed=new Map();
+      for (let j=0;j<base.docs.length;j++) {
+        const doc=base.docs[j];
+        if (!doc.header.endsWith(" stripped")) continue;
+        if (doc.text!==local.docs[j].text||doc.text!==host.docs[j].text) return null;
+        const values=fields(doc);
+        if (!values) return null;
+        const instance=reference(values,"m_PrefabInstance"),owner=localDocs.get(instance);
+        if (!owner || classId(owner)!=="1001" || owner.lines[0]!=="PrefabInstance:") return null;
+        if (!indexed.has(instance)) indexed.set(instance,[]);
+        indexed.get(instance).push({doc,values});
+      }
+      return indexed;
+    }
     for (let i = 0; i < base.docs.length; i++) {
       const b=base.docs[i], l=local.docs[i], h=host.docs[i];
       let text;
@@ -557,11 +611,12 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
         // A stripped placeholder links a source object to its instance.
         // Keep the bindings unchanged and validate those belonging to this
         // direct, verified source. Nested source GUIDs need Editor resolution.
-        const source = fields(b)?.get("m_SourcePrefab")?.match(
+        const baseFields = fields(b);
+        const source = baseFields?.get("m_SourcePrefab")?.match(
           /^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
         const guid = source?.[1].toLowerCase();
         const schema = prefabSources.get(guid);
-        const parent = fields(b)?.get("m_Modification")?.match(
+        const parent = baseFields?.get("m_Modification")?.match(
           /^    m_TransformParent: \{fileID: (0|-?[1-9][0-9]*)\}$/mu)?.[1];
         // A direct placement can refer to an ordinary Transform. A stripped
         // parent belongs to another instance graph and is not validated here.
@@ -570,25 +625,19 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
           return {state:"prefab_override_conflict"};
         const boundSourceIds = new Set();
         let rootPlaceholder = null;
-        if (!schema || base.docs.some((doc,j)=>{
-          if (!doc.header.endsWith(" stripped")) return false;
-          if (doc.text!==local.docs[j].text||doc.text!==host.docs[j].text) return true;
-          const values=fields(doc);
-          if (!values) return true;
-          const instance=reference(values,"m_PrefabInstance");
-          const instanceDoc=localDocs.get(instance);
-          if (!instanceDoc || classId(instanceDoc)!=="1001" || instanceDoc.lines[0]!=="PrefabInstance:") return true;
-          if (instance!==b.id) return false;
+        if (bindings===undefined) bindings=indexBindings();
+        if (!schema || !bindings) return {state:"prefab_override_conflict"};
+        for (const {doc,values} of bindings.get(b.id)??[]) {
           const corresponding=values.get("m_CorrespondingSourceObject")?.match(
             /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
           const sourceObject=corresponding && schema.get(corresponding[1]);
           if (!sourceObject || corresponding[2].toLowerCase()!==guid ||
               sourceObject.classId!==classId(doc) || sourceObject.type!==doc.lines[0] ||
-              boundSourceIds.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0") return true;
+              boundSourceIds.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0")
+            return {state:"prefab_override_conflict"};
           boundSourceIds.add(corresponding[1]);
           if (sourceObject.rootTransform) rootPlaceholder=doc.id;
-          return false;
-        })) return {state:"prefab_override_conflict"};
+        }
         if (parent!=="0") {
           // Parent/child reciprocity and an acyclic ordinary ancestor chain
           // are needed to establish the direct placement. Stripped ancestors
@@ -619,7 +668,9 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
   }
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
-  const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + output.join("\n").replaceAll("\n",host.eol) + host.eol);
+  const normalized = output.join("\n")+"\n";
+  if (!withinTextBudget(normalized,output[0].length+output[1].length+2)) return {state:"merge_budget"};
+  const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + normalized.replaceAll("\n",host.eol));
   return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : prefabOverrideMerged ? "prefab_overrides" : "properties",
     ...(remappedFileIds.length ? {remappedFileIds} : {}) } : { state: "merge_budget" };
 }

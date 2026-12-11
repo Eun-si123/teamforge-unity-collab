@@ -877,3 +877,18 @@ test("folder metadata conflict withholds dependent Guest changes through an unch
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Models/Source.prefab"),"utf8"),guestSource);
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Models.meta"),"utf8"),meta("2")+"folderAsset: yes\n");
 });
+
+test("over-budget Unity text preserves exact Guest files and continues independent recovery",async t=>{
+  const d=await fixture(t,false,false,true);
+  const text=unityText("3","0","Guest").replace("m_Name: Guest","m_Name: "+"x".repeat(256*1024));
+  await writeFile(path.join(d.old.activePath,"Assets/Room.unity"),text);
+  const result=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.ok(report.semanticReview.unresolved.some(row=>row.path==="Assets/Room.unity"&&row.reason==="merge_budget"));
+  assert.equal(await readFile(path.join(result.output,"candidate/Assets/Room.unity"),"utf8"),unityText("0","4","Cube","0"));
+  assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Room.unity"),"utf8"),text);
+  assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Room.unity.meta"),"utf8"),meta("4"));
+  assert.equal(await readFile(path.join(result.output,"candidate/Assets/Prop.prefab"),"utf8"),unityText("1","2"));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Room.unity"),"utf8"),text);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});

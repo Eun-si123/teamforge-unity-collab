@@ -143,8 +143,13 @@ component document are atomic, even when they change separate scalar fields:
 a schema is required to establish that they are independent. One-sided
 component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
-serialization are also retained separately. The current in-memory merge
-budget is 32 MiB per input; larger files remain recoverable as conflicts.
+serialization are also retained separately. The current in-memory merge budget is 32 MiB, 1,000,000
+lines (including the two header lines), 100,000 document objects, and
+256 Ki UTF-16 code units per line, per input and output. Oversized text
+remains recoverable as a conflict rather than allocating unbounded line
+arrays. These are conservative engineering bounds, not calibrated Unity
+project size limits. Stripped instance bindings are indexed once per merge
+rather than rescanning all scene documents for each changed instance.
 Before file-level changes are applied, a Prefab dependency review compares
 source GUIDs, paths, payload and metadata hashes across the three snapshots.
 A changed Guest Scene/Prefab referencing a divergent Host-changed source is
@@ -204,6 +209,15 @@ bounded reusable cache; unavailable schemas retain conflicts. This is not
 Editor verification of overrides, nested variants, or imported fileIDs.
 See Unity's [Prefab YAML serialization example](https://docs.unity.com/ja-jp/engine/6000.3/manual/working-with-scenes/text-scene-format/yaml-prefab-example)
 and [PrefabUtility.SetPropertyModifications](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/prefabutility/setpropertymodifications).
+
+For a reproducible synthetic merge benchmark (with exact expected output
+assertions), run
+`node --expose-gc project-peer/scripts/benchmark-recovery-merge.mjs instances 1000`
+from the repository root; use `objects 10000` for a mostly unchanged ordinary
+Scene. An optional third argument selects an older checkout for comparison.
+The script reports the median of three measured runs after one warm-up and
+peak process RSS. It does not benchmark disk transfer, Unity import or whole
+project recovery.
 
 The report distinguishes property, hierarchy, object-membership and Prefab
 override merges and records

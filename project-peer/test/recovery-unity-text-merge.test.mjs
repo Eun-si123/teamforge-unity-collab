@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeUnityText } from "../src/recovery-unity-text-merge.mjs";
+import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
 
 import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
@@ -346,4 +346,27 @@ test("remap declines uncertain shared creations, self-GUID pointers, ambiguous t
   assert.equal(remap(base,unknown,host).state,"structural_conflict");
   const withoutRoots = text => text.slice(0,text.indexOf("--- !u!1660057539"));
   assert.equal(remap(withoutRoots(base),withoutRoots(local),withoutRoots(host)).state,"structural_conflict");
+});
+
+test("canonical text parsing limits allocation amplification and preserves within-budget bytes",()=>{
+  const base=unityText();
+  const withLine=n=>base.replace("  m_Name: Cube","  m_Name: "+"x".repeat(n-"  m_Name: ".length));
+  const accepted=withLine(UNITY_TEXT_MERGE_LINE_LENGTH);
+  assert.equal(merge(accepted,accepted,accepted).bytes.toString(),accepted);
+  const long=withLine(UNITY_TEXT_MERGE_LINE_LENGTH+1);
+  assert.equal(merge(base,long,base).state,"merge_budget");
+  const excessiveLines=base+"\n".repeat(UNITY_TEXT_MERGE_LINES);
+  assert.equal(merge(excessiveLines,base,base).state,"merge_budget");
+  const excessiveDocs="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+
+    Array.from({length:UNITY_TEXT_MERGE_DOCUMENTS+1},(_,i)=>"--- !u!1 &"+(i+1)+"\nGameObject:\n").join("");
+  assert.equal(merge(base,base,excessiveDocs).state,"merge_budget");
+  assert.equal(indexPlainPrefabSource(Buffer.from(excessiveDocs)),null);
+});
+
+test("a combined output that exceeds the line budget remains an unresolved merge",()=>{
+  const base=unityText(), digits="1".repeat(Math.floor(UNITY_TEXT_MERGE_LINE_LENGTH/2));
+  const local=unityText(digits,"0"),host=unityText("0",digits);
+  assert.equal(merge(base,local,base).state,"merged");
+  assert.equal(merge(base,base,host).state,"merged");
+  assert.equal(merge(base,local,host).state,"merge_budget");
 });
