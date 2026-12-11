@@ -1044,9 +1044,9 @@ export function createTeamForgeServer(options = {}) {
         if (wantsHierarchySync && !wantsHierarchyObjectSettings &&
             Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
               ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
-          // Same boundary for a Tag, Layer or Static change made in this Session.
+          // Same boundary for Tag, Layer or Static values shared in this Session.
           closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
-            "This Session changed GameObject Tag, Layer or Static flags. Update TeamForge to join Hierarchy Sync.", message.requestId);
+            "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
           return;
         }
 

@@ -535,12 +535,18 @@ test("GameObject Tag, Layer and Static flags are tracked only when reported and 
   assert.equal(Object.hasOwn(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "legacy-untracked"])), "tag"), false);
   assert.equal(restored.hierarchyObjects.get(JSON.stringify(["scene-ops", "global-a"])).objectSettingsChanged, true,
     "an in-Session change stays marked through recovery, so an older Editor is still refused afterwards");
-  assert.equal(Object.hasOwn(restoredCreated, "objectSettingsChanged"), false, "a create is not an in-Session change");
+  assert.equal(restoredCreated.objectSettingsChanged, true,
+    "a new object published with values other than the defaults is marked, because an older Editor creates it with the defaults");
   for (const damage of [{ layer: 32 }, { tag: undefined }, { staticFlags: "1" }, { objectSettingsChanged: false }]) {
     const corrupt = structuredClone(snapshot);
     Object.assign(corrupt.objects.find((item) => item.objectId === "global-a"), damage);
     assert.throws(() => restoreHierarchyCheckpoint(corrupt, state.revision, wideConfig), /invalid object record/, JSON.stringify(damage));
   }
+  const plainMessage = operation("create_object", { baseRevision: 3, objectId: `tf:${"2".padStart(32, "0")}`,
+    ...settings("Untagged", 0, 0) });
+  commitPrepared(state, prepareHierarchyOperation(state, plainMessage, { userId: "editor-a" }, wideConfig, false));
+  assert.equal(Object.hasOwn(state.hierarchyObjects.get(JSON.stringify(["scene-ops", plainMessage.objectId])), "objectSettingsChanged"),
+    false, "a new object on the defaults needs no mark");
 });
 
 test("delete removes a full logical subtree, tombstones every ID, and prevents resurrection", () => {

@@ -22,6 +22,7 @@ import {
   isPrimitiveTemplate,
   carriesHierarchyActiveState,
   carriesHierarchyObjectSettings,
+  hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
 import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
 import {
@@ -975,9 +976,11 @@ export class SessionAuthority {
       return { effects };
     }
     // An Editor without the capability would keep the old Tag, Layer or
-    // Static flags, so refuse a change it cannot apply instead of diverging.
-    // Seeds and creates carry values that Editor already has or reproduces.
-    if (message.kind === "set_object_settings" &&
+    // Static flags, or build a new object with Unity's defaults, so refuse
+    // what it cannot apply instead of diverging. Saved Scene seeds and new
+    // objects on the defaults are values that Editor already has.
+    if ((message.kind === "set_object_settings" ||
+         (message.kind === "create_object" && hasNonDefaultObjectSettings(message))) &&
         hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,

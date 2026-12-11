@@ -57,9 +57,14 @@ export function objectSettingsOf(source) {
   return isHierarchyObjectSettings(source)
     ? {tag: source.tag, layer: source.layer, staticFlags: source.staticFlags} : {};
 }
-// Saved Scene values are already in every Editor's copy of the Project, and a
-// new object uses Unity's own creation rules there. Only a change made during
-// the Session (set_object_settings) is something an older Editor cannot apply.
+// Saved Scene values are already in every Editor's copy of the Project. A
+// change made during the Session (set_object_settings), or a new object
+// published with values other than Unity's defaults, is something an older
+// Editor cannot apply: its create path builds the object with the defaults.
+export function hasNonDefaultObjectSettings(source) {
+  return isHierarchyObjectSettings(source) &&
+    (source.tag !== "Untagged" || source.layer !== 0 || source.staticFlags !== 0);
+}
 export function hasSessionObjectSettingsChange(source) {
   return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
 }
@@ -831,6 +836,7 @@ export function prepareHierarchyOperation(
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
         ...objectSettingsOf(message),
+        ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
       };
       nextObjects.set(key, record);
       changedKeys.add(key);
