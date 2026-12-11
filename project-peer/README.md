@@ -95,8 +95,8 @@ metadata chunks, with exact .meta hashes as a fallback. This relates moved
 assets even when importer settings change and keeps detected duplicate GUID
 changes out of the candidate. The report lists recognized, unidentified and
 duplicate identities in included metadata, including duplicates already present
-in the signed Host revision. It does not verify missing metadata, external
-packages, fileIDs, references or Unity import/compile behavior. The CLI summary
+in the signed Host revision. It does not establish complete metadata, package, fileID, reference or Unity
+import/compile validity. The CLI summary
 includes GUID coverage and duplicate counts; inspect the detailed report before
 using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/Manual/AssetMetadata.html).
 
@@ -145,7 +145,28 @@ component changes and identical changes still work.
 Competing metadata changes, missing historical bytes and unsupported
 serialization are also retained separately. The current in-memory merge
 budget is 32 MiB per input; larger files remain recoverable as conflicts.
-The report distinguishes property, hierarchy and object-membership merges and records
+A separate PrefabInstance override merge handles modern v2/v3 property
+override lists in Scenes and containing Prefab/Variant files. It resolves
+the source GUID against exactly one ordinary, unchanged source Prefab in
+the base, Guest, Host and candidate, reads the source object classes and
+fileIDs, and compares overrides by source target ID and propertyPath.
+Independent known Transform position/scale axes, GameObject names and
+active flags, one-sided changes, and additions/reverts of compatible
+override rows can be combined. Coupled rotation/Euler groups, differing
+unknown fields on the same object, duplicate rows, invalid target IDs,
+changed stripped bindings, changed source Prefabs, unresolved nested source
+GUIDs, structural overrides (added/removed GameObjects or Components) and
+noncanonical serialization remain conflicts. Existing row order is preserved
+on one-sided changes; concurrent compatible additions retain Host order
+then Guest-only rows. Original property/reference text is not reserialized.
+Source schema lookup is bounded to 100,000 indexed objects per merge and a
+bounded reusable cache; unavailable schemas retain conflicts. This is not
+Editor verification of overrides, nested variants, or imported fileIDs.
+See Unity's [Prefab YAML serialization example](https://docs.unity.com/ja-jp/engine/6000.3/manual/working-with-scenes/text-scene-format/yaml-prefab-example)
+and [PrefabUtility.SetPropertyModifications](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/prefabutility/setpropertymodifications).
+
+The report distinguishes property, hierarchy, object-membership and Prefab
+override merges and records
 reasons for unresolved attempts; the Launcher shows the text-merge count
 independently of whole-file changes.
 This implementation is not UnityYAMLMerge and does not establish that Unity can
@@ -154,6 +175,32 @@ external asset/fileID dependency validation and actual Editor verification
 remain open.
 Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)
 for semantic merging; native tool integration/verification remains a follow-up.
+
+The final candidate also receives an **offline reference review** before
+materialization. It reads the verified staged/signed bytes of included
+Assets, embedded Packages and ProjectSettings and recognizes canonical
+Unity multi-document text PPtrs. It indexes document fileIDs and known
+metadata GUIDs, reports absent local anchors, absent source-asset (type 2)
+anchors, duplicate target GUIDs and previously known GUIDs no longer indexed
+in the candidate. Reports include source path, object ID, line, target ID/GUID
+and known prior paths where available. Missing-from-index is not a proof
+that Unity cannot resolve an asset. Imported artifact IDs (including Prefab
+main asset IDs), unknown/registry package GUIDs, built-in/non-asset references
+and other non-text targets remain unverified, not incorrectly labelled
+confirmed broken. No dependency is silently restored or rewritten.
+
+The Launcher shows possible issues, unverified reference occurrences and
+coverage counts separately from merge conflicts. JSON includes exact counts
+within recognized coverage and up to 200 issue samples and 200 unverified
+samples (built-ins are counted, not sampled). The scanner records partial
+encodings, unsupported files and budget omissions; noncanonical text/binary
+files and importer metadata are not fully inspected. Current review budgets
+are 32 MiB per text file, 256 KiB per line and 500,000 combined indexed
+document IDs/recognized references. This is a textual preflight, not a
+YAML AST, full dependency graph or Unity AssetDatabase validation. In
+particular, zero findings does not prove reference validity. See Unity's
+[GUID and local file identifier API](https://docs.unity3d.com/ScriptReference/AssetDatabase.TryGetGUIDAndLocalFileIdentifier.html)
+and [direct reference documentation](https://docs.unity.com/en-us/engine/6000.6/manual/assets-and-media/assets-managing-runtime/assets-direct-reference).
 
 Both original Project folders and the managed Active pointer remain unchanged.
 The candidate has no signed TeamForge Project identity and is **not** an Active

@@ -11,6 +11,7 @@ public sealed record SavedWorkRecoveryResult(
     // Null denotes older runtimes without content-level merge evidence.
     public long? SemanticMerged { get; init; }
     public long? RemappedScenes { get; init; }
+    public SavedWorkReferenceSummary? ReferenceReview { get; init; }
 
     public static SavedWorkRecoveryResult FromBridgeResult(JsonElement message, string outputParent)
     {
@@ -35,6 +36,7 @@ public sealed record SavedWorkRecoveryResult(
         {
             SemanticMerged = message.TryGetProperty("semanticMerged", out _) ? ReadCount(message, "semanticMerged") : null,
             RemappedScenes = message.TryGetProperty("remappedScenes", out _) ? ReadCount(message, "remappedScenes") : null,
+            ReferenceReview = message.TryGetProperty("referenceReview", out var review) ? ReadReferenceReview(review) : null,
         };
         if (result.RemappedScenes is long remapped && (result.SemanticMerged is not long merged || remapped > merged))
             throw new InvalidDataException("The recovery result contains inconsistent Scene remap counts.");
@@ -53,6 +55,18 @@ public sealed record SavedWorkRecoveryResult(
             throw new InvalidDataException("The detached recovery candidate is unavailable or has an Active identity.");
     }
 
+    private static SavedWorkReferenceSummary ReadReferenceReview(JsonElement review)
+    {
+        if (review.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The reference review is invalid.");
+        var summary = new SavedWorkReferenceSummary(
+            ReadCount(review, "scanned"), ReadCount(review, "partial"), ReadCount(review, "outsideFormat"), ReadCount(review, "metadataExcluded"),
+            ReadCount(review, "skipped"), ReadCount(review, "potentialIssues"), ReadCount(review, "unverified"));
+        if (summary.Scanned == 0 && summary.Partial == 0 && (summary.PotentialIssues > 0 || summary.Unverified > 0))
+            throw new InvalidDataException("Reference findings require scanned text.");
+        return summary;
+    }
+
     private static long ReadCount(JsonElement source, string key, long minimum = 0)
     {
         if (!source.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.Number ||
@@ -61,3 +75,7 @@ public sealed record SavedWorkRecoveryResult(
         return result;
     }
 }
+
+
+public sealed record SavedWorkReferenceSummary(long Scanned, long Partial, long OutsideFormat, long MetadataExcluded,
+    long Skipped, long PotentialIssues, long Unverified);

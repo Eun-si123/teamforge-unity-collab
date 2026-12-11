@@ -142,10 +142,14 @@ public partial class MainWindow
                     ? "\nReview the ID mapping and original Guest copies: distinct-object intent and external references are not fully verified."
                     : "")
                 : "\nScene ID collision proposal count unavailable";
+            var referenceSummary = result.ReferenceReview is { } refs
+                ? $"\nOffline reference review: {refs.PotentialIssues:N0} possible issues, {refs.Unverified:N0} unverified references.\n" +
+                  $"Text files scanned: {refs.Scanned:N0}; partial: {refs.Partial:N0}; outside format: {refs.OutsideFormat:N0}; skipped: {refs.Skipped:N0}. Importer metadata not scanned: {refs.MetadataExcluded:N0}. See recovery-review.json."
+                : "\nOffline reference review unavailable";
             StatusText.Text = $"Recovery draft created: {result.Applied:N0} file changes applied, {(result.SemanticMerged?.ToString("N0") ?? "unknown")} text merges, {result.Conflicts:N0} conflicting paths preserved. Review before using it.";
             AppendDiagnostic("saved_work_recovery_candidate_created");
             var answer = MessageBox.Show(this,
-                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}{remapSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review.\n\nOpen the recovery folder?\n{result.DirectoryPath}",
+                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}{remapSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}{referenceSummary}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review.\n\nOpen the recovery folder?\n{result.DirectoryPath}",
                 "Recovery draft created", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (answer == MessageBoxResult.Yes && IsCurrentUnityOperation(operation))
             {

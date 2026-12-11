@@ -16,11 +16,30 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
 const removedGraph = () => sceneGraphText([objectText("10","11","A")],["11"]);
+
+const referenceScene = (changed = false, enabled = "1") => unityText("0","0","Cube",enabled).replace("  m_Name: Cube",
+  ["gone","present","missingId","package","imported"].map((key,i) => {
+    const values = ["{fileID: 9223372036854775807, guid: "+"1".repeat(32)+", type: 2}",
+      "{fileID: 9223372036854775807, guid: "+"2".repeat(32)+", type: 2}",
+      "{fileID: 99, guid: "+"2".repeat(32)+", type: 2}",
+      "{fileID: 11500000, guid: "+"3".repeat(32)+", type: 3}",
+      "{fileID: 100100000, guid: "+"2".repeat(32)+", type: 3}"];
+    return "  "+key+": "+(changed?values[i]:"{fileID: 0}");
+  }).join("\n")+"\n  m_Name: Cube");
+
+const prefabRoom = (x="0",y="0",guid=prefabGuid) => instanceScene([
+  overrideRow("11","m_LocalPosition.x",x,"{fileID: 0}",guid),
+  overrideRow("11","m_LocalPosition.y",y,"{fileID: 0}",guid),
+],{guid});
+const prefabVariant = (x="0",y="0") => {
+  const text=prefabRoom(x,y);
+  return text.slice(0,text.indexOf("--- !u!1660057539"));
+};
 
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
@@ -44,7 +63,17 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       "Assets/Removed.txt": "remove this",
       "Assets/Equal.txt": "old",
       "Assets/Host.txt": "old host",
-      ...(semantic === "hierarchy" ? {
+      ...(semantic === "prefab-overrides" ? {
+        "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
+        "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
+        "Assets/Instance.unity":prefabRoom(), "Assets/Instance.unity.meta":meta("4"),
+        "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
+        "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
+      } : semantic === "references" ? {
+        "Assets/Review.unity": referenceScene(), "Assets/Review.unity.meta": meta("4"),
+        "Assets/Gone.asset": unityText(), "Assets/Gone.asset.meta": meta("1"),
+        "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
+      } : semantic === "hierarchy" ? {
         "Assets/Reparent.unity": originalGraph(), "Assets/Reparent.unity.meta": meta("4"),
         "Assets/Reorder.unity": originalGraph(), "Assets/Reorder.unity.meta": meta("5"),
         "Assets/ParentConflict.unity": originalGraph(), "Assets/ParentConflict.unity.meta": meta("6"),
@@ -137,7 +166,20 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
       await edit(source, "HostDuplicate.mat.meta", meta("b") + "NativeFormatImporter:\n  userData: duplicate\n");
     }
   }
-  if (semantic === "hierarchy") {
+  if (semantic === "prefab-overrides") {
+    await edit(old.activePath,"Instance.unity",prefabRoom("3","0"));
+    await edit(source,"Instance.unity",prefabRoom("0","4"));
+    await edit(old.activePath,"Variant.prefab",prefabVariant("5","0"));
+    await edit(source,"Variant.prefab",prefabVariant("0","6"));
+    await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
+    await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
+    await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
+  } else if (semantic === "references") {
+    await edit(old.activePath,"Review.unity",referenceScene(true));
+    await edit(source,"Review.unity",referenceScene(false,"0"));
+    await rm(path.join(source,"Assets/Gone.asset"));
+    await rm(path.join(source,"Assets/Gone.asset.meta"));
+  } else if (semantic === "hierarchy") {
     const a = objectText("10","11","A"), b = objectText("20","21","B");
     const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
       objectText("20","21","B",{parent:"11",position:"7"})],["11"]);
@@ -591,4 +633,52 @@ test("cross-file literal Scene GUID references prevent ID remap and retain origi
     assert.deepEqual(await readFile(path.join(result.output,"candidate/Assets/External.asset")),bytes);
     assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   }
+});
+
+test("recovery checks references against final merged bytes, including assets deleted by Host", async t => {
+  const d=await fixture(t,false,false,"references");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const result=frame.result;
+  assert.equal(result.semanticMerged,1);
+  assert.equal(result.referenceReview.scanned,2);
+  assert.equal(result.referenceReview.potentialIssues,2);
+  assert.equal(result.referenceReview.unverified,2);
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.referenceReview.issueSamples.map(row=>[row.source,row.status]),[
+    ["Assets/Review.unity","knownGuidNotIndexed"],["Assets/Review.unity","externalAnchorAbsent"]]);
+  assert.deepEqual(report.referenceReview.issueSamples[0].priorPaths,["Assets/Gone.asset"]);
+  assert.equal(report.referenceReview.counts.externalAnchorPresent,1);
+  assert.deepEqual(report.referenceReview.unverifiedSamples.map(row=>row.status),["unknownGuid","targetFileIdUnverified"]);
+  assert.equal(await readFile(path.join(result.output,"candidate/Assets/Review.unity"),"utf8"),referenceScene(true,"0"));
+  await assert.rejects(access(path.join(result.output,"candidate/Assets/Gone.asset")),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Gone.asset"),"utf8"),unityText());
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Review.unity"),"utf8"),referenceScene(true));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Review.unity"),"utf8"),referenceScene(false,"0"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("actual recovery combines Scene and variant Prefab overrides only against an unchanged verified source",async t=>{
+  const d=await fixture(t,false,false,"prefab-overrides");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const result=frame.result;
+  assert.equal(result.semanticMerged,2);
+  const candidate=path.join(result.output,"candidate/Assets");
+  const unmerged=path.join(result.output,"unmerged-local/Assets");
+  assert.equal(await readFile(path.join(candidate,"Instance.unity"),"utf8"),prefabRoom("3","4"));
+  assert.equal(await readFile(path.join(candidate,"Variant.prefab"),"utf8"),prefabVariant("5","6"));
+  assert.equal(await readFile(path.join(candidate,"Source.prefab"),"utf8"),prefabSource());
+  assert.equal(await readFile(path.join(candidate,"Changing.prefab"),"utf8"),prefabSource().replace("m_Name: Child","m_Name: Renamed"));
+  assert.equal(await readFile(path.join(candidate,"ChangedSource.unity"),"utf8"),prefabRoom("0","4","9".repeat(32)));
+  assert.equal(await readFile(path.join(unmerged,"ChangedSource.unity"),"utf8"),prefabRoom("3","0","9".repeat(32)));
+  const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(row=>[row.path,row.kind]),[
+    ["Assets/Instance.unity","prefab_overrides"],["Assets/Variant.prefab","prefab_overrides"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/ChangedSource.unity",reason:"prefab_override_conflict"}]);
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("3","0"));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("0","4"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
