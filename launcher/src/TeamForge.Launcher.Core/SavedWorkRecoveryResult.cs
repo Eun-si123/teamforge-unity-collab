@@ -10,6 +10,7 @@ public sealed record SavedWorkRecoveryResult(
 {
     // Null denotes older runtimes without content-level merge evidence.
     public long? SemanticMerged { get; init; }
+    public long? RemappedScenes { get; init; }
 
     public static SavedWorkRecoveryResult FromBridgeResult(JsonElement message, string outputParent)
     {
@@ -31,7 +32,12 @@ public sealed record SavedWorkRecoveryResult(
         var result = new SavedWorkRecoveryResult(directory, ReadCount(message, "currentRevision", 1),
             ReadCount(message, "applied"), ReadCount(message, "alreadyEqual"), ReadCount(message, "conflicts"),
             ReadCount(guids, "checkedMetadata"), ReadCount(guids, "unidentifiedMetadata"), ReadCount(guids, "duplicateGuids"))
-        { SemanticMerged = message.TryGetProperty("semanticMerged", out _) ? ReadCount(message, "semanticMerged") : null };
+        {
+            SemanticMerged = message.TryGetProperty("semanticMerged", out _) ? ReadCount(message, "semanticMerged") : null,
+            RemappedScenes = message.TryGetProperty("remappedScenes", out _) ? ReadCount(message, "remappedScenes") : null,
+        };
+        if (result.RemappedScenes is long remapped && (result.SemanticMerged is not long merged || remapped > merged))
+            throw new InvalidDataException("The recovery result contains inconsistent Scene remap counts.");
         result.ValidateFolder();
         return result;
     }

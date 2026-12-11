@@ -137,10 +137,15 @@ public partial class MainWindow
             UpdateSavedWorkRecoveryActions();
             var result = SavedWorkRecoveryResult.FromBridgeResult(message, outputParent);
             var mergedSummary = result.SemanticMerged is long merged ? $"\nScene/Prefab text merges: {merged:N0}" : "\nScene/Prefab text merge count unavailable";
+            var remapSummary = result.RemappedScenes is long remapped
+                ? $"\nScene ID collision proposals: {remapped:N0}" + (remapped > 0
+                    ? "\nReview the ID mapping and original Guest copies: distinct-object intent and external references are not fully verified."
+                    : "")
+                : "\nScene ID collision proposal count unavailable";
             StatusText.Text = $"Recovery draft created: {result.Applied:N0} file changes applied, {(result.SemanticMerged?.ToString("N0") ?? "unknown")} text merges, {result.Conflicts:N0} conflicting paths preserved. Review before using it.";
             AppendDiagnostic("saved_work_recovery_candidate_created");
             var answer = MessageBox.Show(this,
-                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review.\n\nOpen the recovery folder?\n{result.DirectoryPath}",
+                $"Draft based on revision {result.CurrentRevision:N0}.\n\nApplied paths: {result.Applied:N0}{mergedSummary}{remapSummary}\nAlready equal: {result.AlreadyEqual:N0}\nConflicting paths: {result.Conflicts:N0}\nMetadata IDs checked: {result.CheckedMetadata:N0}\nUnidentified metadata: {result.UnidentifiedMetadata:N0}\nDuplicate GUID groups: {result.DuplicateGuids:N0}\n\nBoth originals remain. This draft requires Unity reference/import and code trust review.\n\nOpen the recovery folder?\n{result.DirectoryPath}",
                 "Recovery draft created", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (answer == MessageBoxResult.Yes && IsCurrentUnityOperation(operation))
             {

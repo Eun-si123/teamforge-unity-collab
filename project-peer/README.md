@@ -113,7 +113,7 @@ relative order; new members are inserted before the next surviving original
 member or at the end. In the same insertion gap, Host additions precede Guest
 additions, with each side's relative order preserved. The graph checks
 recognized local fileIDs, reciprocal component ownership, parent/child links,
-cycles and SceneRoots membership. Concurrent ID allocation, delete-versus-edit,
+cycles and SceneRoots membership. Delete-versus-edit,
 two-sided additions to the same Component list, incompatible edits to an affected
 structure document, unknown reference encodings and stripped/PrefabInstance
 structure remain explicit conflicts. Ordinary reparenting and root/child sibling
@@ -124,7 +124,21 @@ orders and ambiguous insertion anchors remain conflicts. A one-sided or matching
 reorder is preserved. Concurrent independent moves can combine, including
 different children moved under the same parent. Scenes use explicit SceneRoots;
 legacy multi-root graphs without it and changed legacy m_RootOrder fields
-remain unresolved. Different edits within an unknown
+remain unresolved. In ordinary Scenes with explicit SceneRoots, differing
+newly allocated colliding IDs can also produce a **review-only collision
+proposal**. Host IDs remain fixed; colliding new Guest IDs receive unused
+signed-64-bit IDs (stored as exact strings), and recognized local PPtrs,
+component ownership and hierarchy links are rewritten together. The report
+lists each old/new ID and keeps the original Guest Scene and .meta in
+unmerged-local even when the proposal was materialized. The Launcher separately
+counts these proposals. Shared-creation intent cannot be established from
+fileIDs: identical colliding documents, unknown encodings, Prefab ID collisions
+and self-GUID references to colliding IDs remain conflicts. Before accepting a
+proposal, recovery streams other included captured Guest files and looks for
+literal Scene GUIDs in ASCII, UTF-16 or raw bytes. A match retains the conflict;
+this is a conservative screen, not full external/binary dependency resolution.
+Review possible duplicated objects and references before using the draft.
+Different edits within an unknown
 component document are atomic, even when they change separate scalar fields:
 a schema is required to establish that they are independent. One-sided
 component changes and identical changes still work.

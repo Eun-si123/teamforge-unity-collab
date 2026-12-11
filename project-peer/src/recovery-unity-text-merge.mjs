@@ -173,12 +173,12 @@ function graph(docs) {
     // Recognized local PPtrs must resolve. External guid/type PPtrs use a
     // different form and cannot be checked against the file's own IDs.
     for (const line of doc.lines.slice(1)) {
-      const match = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]*)\}$/u.exec(line);
-      if (match && match[1] !== "0" && !nodes.has(match[1])) return null;
+      const match = localPointer.exec(line);
+      if (match && match[2] !== "0" && !nodes.has(match[2])) return null;
       // Do not silently ignore an unknown reference encoding (including
       // inline sequences). External canonical PPtrs are not local IDs.
       if (!match && /\bfileID\s*:/u.test(line) &&
-          !/^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (?:0|-?[1-9][0-9]*), guid: [0-9a-fA-F]{32}, type: [0-9]+\}$/u.test(line))
+          !externalPointer.test(line))
         return null;
     }
     if (isGameObject(doc)) {
@@ -230,6 +230,73 @@ function graph(docs) {
   if (sceneRoots !== null && (sceneRoots.length !== roots.length ||
       sceneRoots.some(id => parents.get(id) !== "0"))) return null;
   return nodes;
+}
+
+// Unity fileIDs are signed 64-bit values. Never pass them through Number.
+const maxFileId = 9223372036854775807n;
+const minFileId = -9223372036854775808n;
+const localPointer = /^( +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: )(0|-?[1-9][0-9]*)(\})$/u;
+const externalPointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: [0-9]+\}$/u;
+
+function remapSceneCollisions(base, local, host, sceneGuid) {
+  const baseIds = new Set(base.docs.map(objectId));
+  const hostDocs = new Map(host.docs.map(doc => [doc.id,doc]));
+  const collisions = local.docs.filter(doc => !baseIds.has(doc.id) && hostDocs.has(doc.id));
+  if (!collisions.length) return {local, remappedFileIds: []};
+  if (typeof sceneGuid !== "string" || !/^[0-9a-f]{32}$/u.test(sceneGuid) ||
+      ![base,local,host].every(side => side.docs.some(isSceneRoots) && graph(side.docs))) return null;
+  // Without provenance the same newly allocated object could be a shared
+  // creation, not two independent ones. Only propose a split if at least
+  // one colliding document differs; the caller preserves the original
+  // Guest file and reports the mapping as requiring human/Unity review.
+  if (collisions.every(doc => sameDocument(doc,hostDocs.get(doc.id)))) return null;
+  const used = new Set([...base.docs,...local.docs,...host.docs].map(objectId));
+  for (const id of used) {
+    if (id.length > 20) return null;
+    const numeric = BigInt(id);
+    if (numeric < minFileId || numeric > maxFileId) return null;
+  }
+  let next = maxFileId - 1n;
+  const mapping = new Map();
+  for (const doc of collisions) {
+    // Only ordinary owned objects/components may be reassigned.
+    const values = fields(doc);
+    if (!isGameObject(doc) && !reference(values,"m_GameObject")) return null;
+    while (used.has(next.toString())) next--;
+    const id = next.toString();
+    mapping.set(doc.id,id);
+    used.add(id);
+    next--;
+  }
+  const docs = [];
+  for (const doc of local.docs) {
+    let changedReference = false;
+    const lines = [];
+    for (const line of doc.lines) {
+      const match = localPointer.exec(line);
+      if (match && mapping.has(match[2])) {
+        changedReference = true;
+        lines.push(match[1] + mapping.get(match[2]) + match[3]);
+        continue;
+      }
+      const external = externalPointer.exec(line);
+      if (external && mapping.has(external[1]) && external[2].toLowerCase() === sceneGuid) return null;
+      lines.push(line);
+    }
+    // Never rewrite a PPtr-shaped line that might instead be the contents
+    // of a multiline scalar. The ordinary graph check is not a YAML AST.
+    if (changedReference && doc.lines.some(line => {
+      if (/:\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line) ||
+          /^\s*-\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line)) return true;
+      const quote = /(?:^ *- |: )(["'].*)$/u.exec(line);
+      return quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1]));
+    })) return null;
+    const id = mapping.get(doc.id) ?? doc.id;
+    docs.push({...doc,id,header:doc.header.replace(/&-?[1-9][0-9]*(?= |$)/u,"&"+id),
+      lines,text:lines.join("\n")});
+  }
+  if (!graph(docs)) return null;
+  return {local:{...local,docs},remappedFileIds:[...mapping].map(([previous,replacement]) => ({previous,replacement}))};
 }
 
 function structuralListKey(doc, key) {
@@ -441,10 +508,13 @@ function mergeStructural(base, local, host) {
   return graph(result) ? result : null;
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes) {
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid } = {}) {
   const parsed = [baseBytes, localBytes, hostBytes].map(parse);
   if (parsed.some(p => !p)) return { state: "unsupported_text" };
-  const [base, local, host] = parsed;
+  const [base, originalLocal, host] = parsed;
+  const remapped = remapSceneCollisions(base,originalLocal,host,sceneGuid);
+  if (!remapped) return { state: "structural_conflict" };
+  const {local,remappedFileIds} = remapped;
   const matches = other => other.docs.length === base.docs.length &&
     other.docs.every((d,i) => sameIdentity(d,base.docs[i]));
   let docs;
@@ -472,5 +542,6 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes) {
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
   const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + output.join("\n").replaceAll("\n",host.eol) + host.eol);
-  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : "properties" } : { state: "merge_budget" };
+  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : "properties",
+    ...(remappedFileIds.length ? {remappedFileIds} : {}) } : { state: "merge_budget" };
 }

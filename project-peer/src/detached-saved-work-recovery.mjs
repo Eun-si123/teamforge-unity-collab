@@ -141,7 +141,8 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview) {
       !ancestors(key).some(parent => conflictingUnits.has(parent) || hostUnits.has(parent)) &&
       !hostAncestors.has(key) &&
       !bytesEqual(b,h) && !bytesEqual(b,l);
-  }).map(({path: name}) => ({ name, base: base.get(name), local: local.get(name), host: host.get(name) }));
+  }).map(({path: name}) => ({ name, base: base.get(name), local: local.get(name), host: host.get(name),
+    ...(name.toLowerCase().endsWith(".unity") ? { sceneGuid: snapshots.base.identities.get(name + ".meta") } : {}) }));
   const files = [...candidate.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   assertPortableSourceTree(files);
   return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates };
@@ -162,7 +163,34 @@ async function readMergeInput(file, store, signal) {
   return bytes;
 }
 
-async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal) {
+// A best-effort incoming-reference screen, not a full Unity dependency
+// resolver. Search the captured Guest snapshot (not mutable disk) for
+// literal scene GUIDs, including binary and UTF-16 representations. The
+// Host IDs do not change. Stream across chunk boundaries with cancellation.
+async function hasOtherSceneGuidReference(manifest, scenePath, guid, store, signal) {
+  const raw = Buffer.from(guid,"hex");
+  const rawReverse = Buffer.from(raw).reverse();
+  const utf16le = Buffer.from(guid,"utf16le").toString("latin1");
+  const utf16be = Buffer.from(guid,"utf16le").swap16().toString("latin1");
+  const visited = new Set();
+  for (const file of manifest.files) {
+    if (file.path === scenePath || file.path === scenePath + ".meta" || visited.has(file.fileHash)) continue;
+    visited.add(file.fileHash);
+    let carry = Buffer.alloc(0);
+    for (const chunk of file.chunks) {
+      throwIfDownloadCancelled(signal);
+      const bytes = await store.read(chunk.hash,chunk.size);
+      const joined = Buffer.concat([carry,bytes]);
+      const text = joined.toString("latin1").toLowerCase();
+      if (text.includes(guid) || text.includes(utf16le) || text.includes(utf16be) ||
+          joined.includes(raw) || joined.includes(rawReverse)) return true;
+      carry = joined.subarray(Math.max(0,joined.length-63));
+    }
+  }
+  return false;
+}
+
+async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal, localManifest) {
   const merged = [], unresolved = [];
   const replacements = new Map(), recovered = new Set();
   for (const entry of plan.mergeCandidates) {
@@ -179,9 +207,15 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       unresolved.push({ path: entry.name, reason: "merge_input_unavailable" });
       continue;
     }
-    const result = inputs.some(b => b === null) ? { state: "merge_budget" } : mergeUnityText(...inputs);
+    const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
+      continue;
+    }
+    if (result.remappedFileIds?.length &&
+        await hasOtherSceneGuidReference(localManifest,entry.name,entry.sceneGuid,localStore,signal)) {
+      unresolved.push({path:entry.name,reason:"external_scene_reference"});
       continue;
     }
     const chunks = [];
@@ -193,9 +227,15 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       chunks.push({ hash, size: bytes.length, offset });
     }
     replacements.set(entry.name, { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks });
-    recovered.add(entry.name);
-    recovered.add(entry.name + ".meta");
-    merged.push({ path: entry.name, method: "unity_text_three_way", kind: result.kind, requiresUnityReview: true });
+    // A collision split is a proposal, not proof that the two creations
+    // were intended as distinct objects. Retain its exact Guest review copy.
+    if (!result.remappedFileIds?.length) {
+      recovered.add(entry.name);
+      recovered.add(entry.name + ".meta");
+    }
+    merged.push({ path: entry.name, method: "unity_text_three_way", kind: result.kind, requiresUnityReview: true,
+      ...(result.remappedFileIds?.length ? {remappedFileIds:result.remappedFileIds,localReviewCopy:true,
+        identityIntentUnverified:true,externalReferenceScreen:"literal_scene_guid_in_captured_guest_files"} : {}) });
   }
   plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
   plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));
@@ -311,7 +351,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       host: current.manifest, local, base: previous.manifest,
     }, combinedStore, signal);
     const plan = draftFiles(previous.manifest, local, current.manifest, identityReview);
-    const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal);
+    const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
     rejectProjectIdentity(plan.files);
     rejectProjectIdentity(plan.recovery);
     const candidateIdentities = new Map(), candidateUnidentified = [];
@@ -364,6 +404,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
       semanticMerged: semanticReview.merged.length,
+      remappedScenes: semanticReview.merged.filter(row => row.remappedFileIds?.length).length,
       guidReview: { checkedMetadata: guidReview.checkedMetadata,
         unidentifiedMetadata: guidReview.unidentifiedMetadata.length, duplicateGuids: guidReview.duplicateGuids.length } };
   } catch (error) {

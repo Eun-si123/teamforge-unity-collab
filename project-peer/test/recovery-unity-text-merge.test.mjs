@@ -284,3 +284,66 @@ test("ordinary Prefab internal reparenting retains a single root and rejects inc
   assert.equal(merge(legacy,legacy.replace("m_RootOrder: 0","m_RootOrder: 1"),legacy.replace("m_Name: Root","m_Name: Renamed")).state,
     "structural_conflict");
 });
+
+const remap = (base,local,host) => mergeUnityText(...[base,local,host].map(t => Buffer.from(t)),{sceneGuid:"6".repeat(32)});
+
+test("Scene ID collision proposes distinct objects with exact 64-bit IDs and rewrites local PPtrs only", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const guest = objectText("30","31","Guest",{components:["32"]});
+  const host = objectText("30","31","Host",{components:["32"]});
+  const guestScript = "--- !u!114 &32\nMonoBehaviour:\n  m_GameObject: {fileID: 30}\n  target: {fileID: 31}\n  asset: {fileID: 31, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}\n  rawNumber: 31\n";
+  const hostScript = guestScript.replace("rawNumber: 31","rawNumber: 32");
+  const local = sceneGraphText([a,guest,guestScript,b],["11","31","21"])
+    .replace("m_Name: A","m_Name: A\n  target: {fileID: 30}");
+  // Add matching reference fields in base and Host, without changing their values.
+  const original = base.replace("m_Name: A","m_Name: A\n  target: {fileID: 0}");
+  const incoming = sceneGraphText([a,host,hostScript,b],["11","31","21"])
+    .replace("m_Name: A","m_Name: A\n  target: {fileID: 0}");
+  const result = remap(original,local,incoming);
+  assert.equal(result.state,"merged");
+  const [go,tr,component] = ["9223372036854775806","9223372036854775805","9223372036854775804"];
+  assert.deepEqual(result.remappedFileIds,[
+    {previous:"30",replacement:go},{previous:"31",replacement:tr},{previous:"32",replacement:component}]);
+  const expected = sceneGraphText([
+    a.replace("m_Name: A","m_Name: A\n  target: {fileID: "+go+"}"),
+    host,hostScript,objectText(go,tr,"Guest",{components:[component]}),
+    "--- !u!114 &"+component+"\nMonoBehaviour:\n  m_GameObject: {fileID: "+go+"}\n  target: {fileID: "+tr+"}\n  asset: {fileID: 31, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}\n  rawNumber: 31\n",b],["11","31",tr,"21"]);
+  assert.equal(result.bytes.toString(),expected);
+  assert.deepEqual(remap(original,local,incoming).bytes,result.bytes);
+});
+
+test("Scene remap rewrites child-parent links and skips already occupied large IDs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const high = objectText("9223372036854775806","9223372036854775805","Existing");
+  const base = sceneGraphText([a,b,high],["11","21","9223372036854775805"]);
+  const localParent = objectText("-30","-31","Local",{children:["41"]});
+  const child = objectText("40","41","Child",{parent:"-31"});
+  const hostParent = objectText("-30","-31","Host");
+  const local = sceneGraphText([a,b,high,localParent,child],["11","21","9223372036854775805","-31"]);
+  const host = sceneGraphText([a,b,high,hostParent],["11","21","9223372036854775805","-31"]);
+  const result = remap(base,local,host);
+  assert.equal(result.state,"merged");
+  const go="9223372036854775804", tr="9223372036854775803";
+  assert.deepEqual(result.remappedFileIds,[{previous:"-30",replacement:go},{previous:"-31",replacement:tr}]);
+  assert.equal(result.bytes.toString(),sceneGraphText([a,b,high,hostParent,
+    objectText(go,tr,"Local",{children:["41"]}),objectText("40","41","Child",{parent:tr})],
+    ["11","21","9223372036854775805","-31",tr]));
+});
+
+test("remap declines uncertain shared creations, self-GUID pointers, ambiguous text and Prefab graphs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const c = objectText("30","31","Guest"), d = objectText("30","31","Host");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const local = sceneGraphText([a,b,c],["11","21","31"]);
+  const host = sceneGraphText([a,b,d],["11","21","31"]);
+  assert.equal(remap(base,local,local.replace("m_Name: A","m_Name: Host A")).state,"structural_conflict");
+  const self = local.replace("m_Name: Guest","m_Name: Guest\n  external: {fileID: 31, guid: "+"6".repeat(32)+", type: 3}");
+  assert.equal(remap(base,self,host).state,"structural_conflict");
+  const quoted = local.replace("m_Name: Guest","m_Name: Guest\n  literal: |\n    target: {fileID: 31}");
+  assert.equal(remap(base,quoted,host).state,"structural_conflict");
+  const unknown = local.replace("m_Name: Guest","m_Name: Guest\n  target: [{fileID: 31}]");
+  assert.equal(remap(base,unknown,host).state,"structural_conflict");
+  const withoutRoots = text => text.slice(0,text.indexOf("--- !u!1660057539"));
+  assert.equal(remap(withoutRoots(base),withoutRoots(local),withoutRoots(host)).state,"structural_conflict");
+});

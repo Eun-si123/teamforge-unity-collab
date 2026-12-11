@@ -512,12 +512,13 @@ test("actual recovery materializes independent object membership changes, keeps 
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 
-test("actual detached recovery combines both-sided membership changes and preserves ID collisions", async t => {
+test("actual detached recovery combines both-sided membership changes and materializes ID collision proposals with original review copies", async t => {
   const d = await fixture(t,false,false,"both-structural");
   const bridge = openRecoveryBridge(t);
   const result = await bridge.send(recoveryFrame(d));
   assert.equal(result.event,"complete",JSON.stringify(result));
-  assert.equal(result.result.semanticMerged,2);
+  assert.equal(result.result.semanticMerged,3);
+  assert.equal(result.result.remappedScenes,1);
   const candidate = path.join(result.result.output,"candidate/Assets");
   const unmerged = path.join(result.result.output,"unmerged-local/Assets");
   const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
@@ -525,12 +526,21 @@ test("actual detached recovery combines both-sided membership changes and preser
   assert.equal(await readFile(path.join(candidate,"BothAdded.unity"),"utf8"),
     sceneGraphText([a,other,c,b],["11","41","31","21"]));
   assert.equal(await readFile(path.join(candidate,"BothDeleted.unity"),"utf8"),sceneGraphText([c],["31"]));
-  assert.equal(await readFile(path.join(candidate,"Collision.unity"),"utf8"),newGraph().replace("m_Name: C","m_Name: Other C"));
+  const guestGo="9223372036854775806", guestTransform="9223372036854775805";
+  assert.equal(await readFile(path.join(candidate,"Collision.unity"),"utf8"),sceneGraphText([
+    a,objectText("30","31","Other C"),objectText(guestGo,guestTransform,"C"),b],["11","31",guestTransform,"21"]));
   assert.equal(await readFile(path.join(unmerged,"Collision.unity"),"utf8"),newGraph());
   const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
   assert.deepEqual(report.semanticReview.merged.map(row => [row.path,row.kind]),[
-    ["Assets/BothAdded.unity","object_membership"],["Assets/BothDeleted.unity","object_membership"]]);
-  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Collision.unity",reason:"structural_conflict"}]);
+    ["Assets/BothAdded.unity","object_membership"],["Assets/BothDeleted.unity","object_membership"],["Assets/Collision.unity","object_membership"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[]);
+  const remap = report.semanticReview.merged[2];
+  assert.deepEqual(remap.remappedFileIds,[{previous:"30",replacement:guestGo},{previous:"31",replacement:guestTransform}]);
+  assert.equal(remap.localReviewCopy,true);
+  assert.equal(remap.identityIntentUnverified,true);
+  assert.equal(remap.externalReferenceScreen,"literal_scene_guid_in_captured_guest_files");
+  assert.equal(await readFile(path.join(unmerged,"Collision.unity.meta"),"utf8"),meta("6"));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Collision.unity"),"utf8"),newGraph());
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/BothAdded.unity"),"utf8"),newGraph());
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/BothDeleted.unity"),"utf8"),sceneGraphText([b,c],["21","31"]));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
@@ -559,4 +569,26 @@ test("actual recovery materializes reparented poses and sibling order while pres
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Reparent.unity"),"utf8"),moved);
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Reparent.unity"),"utf8"),originalGraph().replace("m_Name: A","m_Name: Host A"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("cross-file literal Scene GUID references prevent ID remap and retain original conflict files", async t => {
+  const d = await fixture(t,false,false,"both-structural");
+  const file = path.join(d.old.activePath,"Assets","External.asset");
+  for (const bytes of [
+    Buffer.from("external: {fileID: 31, guid: "+"6".repeat(32)+", type: 3}\n"),
+    Buffer.from("6".repeat(32),"utf16le"),
+    Buffer.from("6".repeat(32),"hex"),
+  ]) {
+    await writeFile(file,bytes);
+    const result = await recoverDetachedSavedWork(d.args);
+    assert.equal(result.semanticMerged,2);
+    assert.equal(result.remappedScenes,0);
+    const report = JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
+    assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Collision.unity",reason:"external_scene_reference"}]);
+    assert.equal(await readFile(path.join(result.output,"candidate/Assets/Collision.unity"),"utf8"),
+      newGraph().replace("m_Name: C","m_Name: Other C"));
+    assert.equal(await readFile(path.join(result.output,"unmerged-local/Assets/Collision.unity"),"utf8"),newGraph());
+    assert.deepEqual(await readFile(path.join(result.output,"candidate/Assets/External.asset")),bytes);
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
 });
