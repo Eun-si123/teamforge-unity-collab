@@ -36,6 +36,7 @@ function readInstance(text, sources, localIds) {
           !prop || !pathPattern.test(prop[1]) || !value || !ptr || !withinId(ptr[1])) return null;
       if (!ref[1].includes(",") && ptr[1] !== "0" && !localIds.has(ptr[1])) return null;
       const raw = value[1] ?? "";
+      if (ptr[1]!=="0" && raw!=="") return null;
       // Ambiguous multiline or collection scalar encodings aren't decoded.
       if (/^[|>{[]/u.test(raw) ||
           (raw.startsWith('"') && !/^"(?:[^"\\]|\\.)*"$/u.test(raw)) ||
@@ -43,7 +44,7 @@ function readInstance(text, sources, localIds) {
       const key = target[1] + "\0" + prop[1];
       if (rows.has(key)) return null;
       rows.set(key,{target:target[1],property:prop[1],value:raw,reference:ref[1],
-        raw:lines.slice(i,i+4).join("\n"),kind:schema.get(target[1])});
+        raw:lines.slice(i,i+4).join("\n"),kind:schema.get(target[1]).kind});
       i+=4;
     }
     if (!rows.size) return null;

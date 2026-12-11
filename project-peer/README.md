@@ -154,9 +154,13 @@ Independent known Transform position/scale axes, GameObject names and
 active flags, one-sided changes, and additions/reverts of compatible
 override rows can be combined. Coupled rotation/Euler groups, differing
 unknown fields on the same object, duplicate rows, invalid target IDs,
-changed stripped bindings, changed source Prefabs, unresolved nested source
+invalid or changed stripped bindings (including mismatched classes and
+duplicate source IDs), invalid parent links or ordinary ancestor cycles,
+ambiguous scalar/object-reference rows, changed source Prefabs, unresolved nested source
 GUIDs, structural overrides (added/removed GameObjects or Components) and
-noncanonical serialization remain conflicts. Existing row order is preserved
+noncanonical serialization remain conflicts. Nonzero direct instance parents
+must be ordinary Transforms with reciprocal root-placeholder links; stripped
+parents require nested-instance resolution and remain conflicts. Existing row order is preserved
 on one-sided changes; concurrent compatible additions retain Host order
 then Guest-only rows. Original property/reference text is not reserialized.
 Source schema lookup is bounded to 100,000 indexed objects per merge and a

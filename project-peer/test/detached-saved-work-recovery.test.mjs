@@ -36,6 +36,8 @@ const prefabRoom = (x="0",y="0",guid=prefabGuid) => instanceScene([
   overrideRow("11","m_LocalPosition.x",x,"{fileID: 0}",guid),
   overrideRow("11","m_LocalPosition.y",y,"{fileID: 0}",guid),
 ],{guid});
+const invalidPrefabBinding = (x="0",y="0") => prefabRoom(x,y).replace(
+  "m_CorrespondingSourceObject: {fileID: 11","m_CorrespondingSourceObject: {fileID: 10");
 const prefabVariant = (x="0",y="0") => {
   const text=prefabRoom(x,y);
   return text.slice(0,text.indexOf("--- !u!1660057539"));
@@ -67,6 +69,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
         "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
         "Assets/Instance.unity":prefabRoom(), "Assets/Instance.unity.meta":meta("4"),
+        "Assets/InvalidBinding.unity":invalidPrefabBinding(), "Assets/InvalidBinding.unity.meta":meta("7"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
         "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
       } : semantic === "references" ? {
@@ -169,6 +172,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   if (semantic === "prefab-overrides") {
     await edit(old.activePath,"Instance.unity",prefabRoom("3","0"));
     await edit(source,"Instance.unity",prefabRoom("0","4"));
+    await edit(old.activePath,"InvalidBinding.unity",invalidPrefabBinding("3","0"));
+    await edit(source,"InvalidBinding.unity",invalidPrefabBinding("0","4"));
     await edit(old.activePath,"Variant.prefab",prefabVariant("5","0"));
     await edit(source,"Variant.prefab",prefabVariant("0","6"));
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
@@ -677,7 +682,12 @@ test("actual recovery combines Scene and variant Prefab overrides only against a
   const report=JSON.parse(await readFile(path.join(result.output,"recovery-review.json"),"utf8"));
   assert.deepEqual(report.semanticReview.merged.map(row=>[row.path,row.kind]),[
     ["Assets/Instance.unity","prefab_overrides"],["Assets/Variant.prefab","prefab_overrides"]]);
-  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/ChangedSource.unity",reason:"prefab_override_conflict"}]);
+  assert.deepEqual(report.semanticReview.unresolved,[
+    {path:"Assets/ChangedSource.unity",reason:"prefab_override_conflict"},
+    {path:"Assets/InvalidBinding.unity",reason:"prefab_override_conflict"}]);
+  assert.equal(await readFile(path.join(candidate,"InvalidBinding.unity"),"utf8"),invalidPrefabBinding("0","4"));
+  assert.equal(await readFile(path.join(unmerged,"InvalidBinding.unity"),"utf8"),invalidPrefabBinding("3","0"));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/InvalidBinding.unity"),"utf8"),invalidPrefabBinding("3","0"));
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("3","0"));
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Instance.unity"),"utf8"),prefabRoom("0","4"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);

@@ -136,13 +136,13 @@ const sameDocument = (a,b) => a.header === b.header && a.text === b.text;
 const sameIdentity = (a,b) => a.header === b.header && a.lines[0] === b.lines[0];
 
 function reference(fields, key) {
-  const value = fields.get(key);
+  const value = fields?.get(key);
   const match = value && /^  [A-Za-z_][A-Za-z0-9_]*: \{fileID: (0|-?[1-9][0-9]*)\}$/u.exec(value);
   return match?.[1] ?? null;
 }
 
 function referenceList(fields, key) {
-  const value = fields.get(key);
+  const value = fields?.get(key);
   if (value === "  " + key + ": []") return [];
   if (!value) return null;
   const [first, ...lines] = value.split("\n");
@@ -515,7 +515,11 @@ export function indexPlainPrefabSource(bytes) {
   if (!parsed || !graph(parsed.docs)) return null;
   if (parsed.docs.some(isSceneRoots) || parsed.docs.filter(doc=>isTransform(doc) &&
       reference(fields(doc),"m_Father")==="0").length!==1) return null;
-  return new Map(parsed.docs.map(doc=>[doc.id,isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque"]));
+  return new Map(parsed.docs.map(doc=>[doc.id,{
+    kind:isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque",
+    classId:classId(doc), type:doc.lines[0],
+    rootTransform:isTransform(doc)&&reference(fields(doc),"m_Father")==="0",
+  }]));
 }
 
 export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
@@ -544,6 +548,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
   } else {
     docs = [];
     const localIds = new Set(base.docs.map(objectId));
+    const localDocs = new Map(base.docs.map(doc=>[doc.id,doc]));
     for (let i = 0; i < base.docs.length; i++) {
       const b=base.docs[i], l=local.docs[i], h=host.docs[i];
       let text;
@@ -556,19 +561,54 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
           /^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
         const guid = source?.[1].toLowerCase();
         const schema = prefabSources.get(guid);
+        const parent = fields(b)?.get("m_Modification")?.match(
+          /^    m_TransformParent: \{fileID: (0|-?[1-9][0-9]*)\}$/mu)?.[1];
+        // A direct placement can refer to an ordinary Transform. A stripped
+        // parent belongs to another instance graph and is not validated here.
+        if (!parent || (parent!=="0" && (!localDocs.has(parent) ||
+            !isTransform(localDocs.get(parent)) || localDocs.get(parent).header.endsWith(" stripped"))))
+          return {state:"prefab_override_conflict"};
+        const boundSourceIds = new Set();
+        let rootPlaceholder = null;
         if (!schema || base.docs.some((doc,j)=>{
           if (!doc.header.endsWith(" stripped")) return false;
           if (doc.text!==local.docs[j].text||doc.text!==host.docs[j].text) return true;
           const values=fields(doc);
           if (!values) return true;
           const instance=reference(values,"m_PrefabInstance");
-          if (!instance || instance==="0" || !localIds.has(instance)) return true;
+          const instanceDoc=localDocs.get(instance);
+          if (!instanceDoc || classId(instanceDoc)!=="1001" || instanceDoc.lines[0]!=="PrefabInstance:") return true;
           if (instance!==b.id) return false;
           const corresponding=values.get("m_CorrespondingSourceObject")?.match(
             /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
-          return !corresponding || corresponding[2].toLowerCase()!==guid ||
-            !schema.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0";
+          const sourceObject=corresponding && schema.get(corresponding[1]);
+          if (!sourceObject || corresponding[2].toLowerCase()!==guid ||
+              sourceObject.classId!==classId(doc) || sourceObject.type!==doc.lines[0] ||
+              boundSourceIds.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0") return true;
+          boundSourceIds.add(corresponding[1]);
+          if (sourceObject.rootTransform) rootPlaceholder=doc.id;
+          return false;
         })) return {state:"prefab_override_conflict"};
+        if (parent!=="0") {
+          // Parent/child reciprocity and an acyclic ordinary ancestor chain
+          // are needed to establish the direct placement. Stripped ancestors
+          // are nested placement, not within this contract.
+          if (!rootPlaceholder || !referenceList(fields(localDocs.get(parent)),"m_Children")?.includes(rootPlaceholder))
+            return {state:"prefab_override_conflict"};
+          const visited=new Set();
+          let ancestor=parent;
+          while (ancestor!=="0") {
+            const doc=localDocs.get(ancestor);
+            if (!doc || !isTransform(doc) || doc.header.endsWith(" stripped") || visited.has(ancestor))
+              return {state:"prefab_override_conflict"};
+            visited.add(ancestor);
+            const next=reference(fields(doc),"m_Father");
+            if (next===null || (next!=="0" &&
+                !referenceList(fields(localDocs.get(next) ?? {lines:[]}),"m_Children")?.includes(ancestor)))
+              return {state:"prefab_override_conflict"};
+            ancestor=next;
+          }
+        }
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { indexPlainPrefabSource, mergeUnityText } from "../src/recovery-unity-text-merge.mjs";
-import { prefabGuid, prefabSource, overrideRow as row, instanceScene as scene } from "./recovery-unity-text-fixture.mjs";
+import { prefabGuid, prefabSource, overrideRow as row, instanceScene as scene, objectText } from "./recovery-unity-text-fixture.mjs";
 
 const schema = indexPlainPrefabSource(Buffer.from(prefabSource()));
 const sources = new Map([[prefabGuid,schema]]);
@@ -10,8 +10,8 @@ const x = value => row("11","m_LocalPosition.x",value);
 const y = value => row("11","m_LocalPosition.y",value);
 
 test("real-format instance overrides combine independent axis edits and preserve stripped placeholders",()=>{
-  assert.equal(schema.get("11"),"Transform");
-  assert.equal(schema.get("12"),"opaque");
+  assert.equal(schema.get("11").kind,"Transform");
+  assert.equal(schema.get("12").kind,"opaque");
   const b=scene([x("0"),y("0")]),l=scene([x("3"),y("0")]),h=scene([x("0"),y("4")]);
   const result=merge(b,l,h);
   assert.equal(result.kind,"prefab_overrides");
@@ -67,4 +67,45 @@ test("one-sided opaque override additions retain their exact order alongside an 
   const local=base.replace(a+"\n"+b,a+"\n"+extra+"\n"+b);
   const host=base.replace("m_Name: Other","m_Name: Renamed");
   assert.equal(merge(base,local,host).bytes.toString(),local.replace("m_Name: Other","m_Name: Renamed"));
+});
+
+test("direct instance overrides reject a parent that is not a Transform or is its own stripped object",()=>{
+  const modify = (text,parent) => text.replace("m_TransformParent: {fileID: 0}","m_TransformParent: {fileID: "+parent+"}");
+  const versions = [scene([x("0"),y("0")]),scene([x("3"),y("0")]),scene([x("0"),y("4")])];
+  for(const id of ["100","101","9223372036854775807"])
+    assert.equal(merge(...versions.map(text=>modify(text,id))).state,"prefab_override_conflict",id);
+});
+
+test("stripped placeholder must correspond to the same serialized class and not duplicate a source binding",()=>{
+  const versions = [scene([x("0"),y("0")]),scene([x("3"),y("0")]),scene([x("0"),y("4")])];
+  const wrongClass = text=>text.replace("m_CorrespondingSourceObject: {fileID: 11","m_CorrespondingSourceObject: {fileID: 10");
+  assert.equal(merge(...versions.map(wrongClass)).state,"prefab_override_conflict");
+  const duplicate = text=>text.replace("--- !u!1660057539","--- !u!4 &102 stripped\nTransform:\n  m_CorrespondingSourceObject: {fileID: 11, guid: "+prefabGuid+", type: 3}\n  m_PrefabInstance: {fileID: 100}\n  m_PrefabAsset: {fileID: 0}\n--- !u!1660057539");
+  assert.equal(merge(...versions.map(duplicate)).state,"prefab_override_conflict");
+});
+
+test("object-reference overrides cannot also contain an independent nonempty scalar",()=>{
+  const invalid=row("12","target","3","{fileID: 101}");
+  const base=scene([x("0"),y("0")]).replace("--- !u!1660057539","--- !u!1 &99\nGameObject:\n  m_Name: Other\n--- !u!1660057539");
+  const local=base.replace(y("0"),y("0")+"\n"+invalid);
+  const host=base.replace("m_Name: Other","m_Name: Renamed");
+  assert.equal(merge(base,local,host).state,"prefab_override_conflict");
+  const valid=row("12","target","","{fileID: 101}");
+  assert.equal(merge(base,local.replace(invalid,valid),host).bytes.toString(),
+    local.replace(invalid,valid).replace("m_Name: Other","m_Name: Renamed"));
+});
+
+test("ordinary parent placement is retained; missing reciprocal links and ancestor cycles are not merged",()=>{
+  // Only change the SceneRoots occurrence, not the parent's child link.
+  const placed=(text,children=["101"],father="0")=>{
+    const root=text.lastIndexOf("  - {fileID: 101}");
+    const corrected=text.slice(0,root)+text.slice(root).replace("  - {fileID: 101}","  - {fileID: 201}");
+    return corrected.replace("m_TransformParent: {fileID: 0}","m_TransformParent: {fileID: 201}")
+      .replace("--- !u!1660057539",objectText("200","201","Container",{children,parent:father})+"--- !u!1660057539");
+  };
+  const versions=[scene([x("0"),y("0")]),scene([x("3"),y("0")]),scene([x("0"),y("4")])];
+  assert.equal(merge(...versions.map(text=>placed(text))).bytes.toString(),placed(scene([x("3"),y("4")])));
+  assert.equal(merge(...versions.map(text=>placed(text,[]))).state,"prefab_override_conflict");
+  assert.equal(merge(...versions.map(text=>placed(text,["101","201"],"201"))).state,"prefab_override_conflict");
+  assert.equal(merge(...versions.map(text=>placed(text,["101"],"101"))).state,"prefab_override_conflict");
 });
