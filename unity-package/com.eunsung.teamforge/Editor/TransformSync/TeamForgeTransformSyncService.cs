@@ -119,16 +119,22 @@ namespace EunSung.TeamForge
             string sceneId,
             IEnumerable<string> deletedObjectIds)
         {
-            TeamForgeHierarchyState selectedAuthoritativeState = null;
             var activeSelection = Selection.activeGameObject;
-            var activeObjectId = string.Empty;
-            var activeSceneId = string.Empty;
-            var canMatchActiveSelection =
-                _selectedObject == null &&
-                activeSelection != null &&
-                Selection.gameObjects != null &&
-                Selection.gameObjects.Length == 1 &&
-                TryGetSceneId(activeSelection, out activeSceneId);
+            // Selected objects that are not tracked yet: a fresh create or
+            // duplicate awaiting acceptance, or a selection made before the
+            // Hierarchy snapshot. Accepting one of them starts its tracking.
+            // Each candidate's identity is resolved once here; a changed state
+            // is then compared by key and confirmed against the updated baseline.
+            var untrackedSelection = new List<(GameObject Target, string SceneId, string ObjectId)>();
+            foreach (var selected in UntrackedSelectedObjects())
+            {
+                if (TryGetSceneId(selected, out var selectedSceneId) &&
+                    TeamForgeObjectIdentity.TryGetCanonicalObjectId(selected, null, out var selectedObjectId))
+                {
+                    untrackedSelection.Add((selected, selectedSceneId, selectedObjectId));
+                }
+            }
+            var acceptedSelection = new List<KeyValuePair<GameObject, TeamForgeHierarchyState>>();
 
             if (changedObjects != null)
             {
@@ -150,15 +156,22 @@ namespace EunSung.TeamForge
                             RestoreTransformConflictBlock();
                         }
                     }
-                    else if (canMatchActiveSelection &&
-                             state.SceneId == activeSceneId &&
-                             Baseline.TryGetCanonicalObjectId(
-                                 activeSceneId,
-                                 activeSelection,
-                                 out activeObjectId) &&
-                             MatchesAuthoritativeSelection(activeSceneId, activeObjectId, state))
+                    else
                     {
-                        selectedAuthoritativeState = state;
+                        for (var index = 0; index < untrackedSelection.Count; index++)
+                        {
+                            var candidate = untrackedSelection[index];
+                            if (state.SceneId == candidate.SceneId &&
+                                state.ObjectId == candidate.ObjectId &&
+                                Baseline.TryGetCanonicalObjectId(candidate.SceneId, candidate.Target, out var candidateObjectId) &&
+                                MatchesAuthoritativeSelection(candidate.SceneId, candidateObjectId, state))
+                            {
+                                acceptedSelection.Add(
+                                    new KeyValuePair<GameObject, TeamForgeHierarchyState>(candidate.Target, state));
+                                untrackedSelection.RemoveAt(index);
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -179,28 +192,11 @@ namespace EunSung.TeamForge
             // A freshly-created object is selected by Unity before its create_object operation
             // is acknowledged. The initial selection callback therefore sees no Transform
             // baseline entry and intentionally refuses to track it. Once Hierarchy authority
-            // accepts that same object, retry selection tracking immediately. If the user
-            // moved it while create_object was in flight, retain the server-approved create
-            // transform as the last confirmed value so the post-lock delta is sent instead
-            // of being silently adopted as a new local baseline.
-            if (selectedAuthoritativeState != null &&
-                _selectedObject == null &&
-                Selection.activeGameObject == activeSelection)
+            // accepts that same object, retry tracking it immediately (each selected object
+            // of a multi-selection the same way).
+            if (acceptedSelection.Count > 0 && Selection.activeGameObject == activeSelection)
             {
-                BeginTrackingSelection(_wasConnected);
-                if (_selectedObject == activeSelection && selectedAuthoritativeState.Transform != null)
-                {
-                    var authoritativeTransform = selectedAuthoritativeState.Transform.Clone();
-                    var currentTransform = TeamForgeTransformState.Capture(activeSelection.transform);
-                    if (currentTransform != null &&
-                        !authoritativeTransform.ApproximatelyEquals(currentTransform))
-                    {
-                        _lastObservedState = authoritativeTransform.Clone();
-                        _lastConfirmedState = authoritativeTransform.Clone();
-                        _stateAtLockRequest = authoritativeTransform.Clone();
-                        _dirty = true;
-                    }
-                }
+                TrackAcceptedSelection(acceptedSelection);
             }
         }
 

@@ -161,7 +161,9 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeTransformSyncService.SelectedLockStatus,
                     Is.EqualTo("Lock owned. · 2 of 2 selected objects shared, 1 locked"));
 
-                ((IList)Field<object>("UntrackedSelectionNotes")).Add("Unsaved: not in the clean Scene baseline");
+                ((IList)Field<object>("UntrackedSelectionNotes")).Add(
+                    new System.Collections.Generic.KeyValuePair<GameObject, string>(
+                        null, "Unsaved: not in the clean Scene baseline"));
                 Assert.That(
                     TeamForgeTransformSyncService.SelectedLockStatus,
                     Is.EqualTo(

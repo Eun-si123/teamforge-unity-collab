@@ -21,7 +21,11 @@ namespace EunSung.TeamForge
 
         private static readonly TrackedTransformTarget PrimaryTarget = new TrackedTransformTarget();
         private static readonly List<TrackedTransformTarget> SecondaryTargets = new List<TrackedTransformTarget>();
-        private static readonly List<string> UntrackedSelectionNotes = new List<string>();
+        // Selected objects that could not be tracked yet, with the reason
+        // shown in the selection summary. An object leaves this list when a
+        // later Hierarchy confirmation lets it be tracked.
+        private static readonly List<KeyValuePair<GameObject, string>> UntrackedSelectionNotes =
+            new List<KeyValuePair<GameObject, string>>();
         // The single preserved hierarchy-recovery slot belongs to the active
         // selection; other selected objects keep theirs here.
         private static readonly Dictionary<GameObject, TrackedTransformTarget> SecondaryHierarchyRecoveries =
@@ -65,22 +69,98 @@ namespace EunSung.TeamForge
                 foreach (var selected in selection)
                 {
                     if (selected == null || selected == active) continue;
-                    var target = new TrackedTransformTarget();
-                    SecondaryTargets.Add(target);
-                    string rejection;
-                    using (FocusOn(target))
-                    {
-                        BeginTrackingTarget(selected, requestImmediately);
-                        rejection = _selectedObject == null ? _selectedLockStatus : null;
-                    }
-                    if (rejection != null)
-                    {
-                        SecondaryTargets.Remove(target);
-                        UntrackedSelectionNotes.Add($"{selected.name}: {rejection}");
-                    }
+                    TrackSecondarySelection(selected, requestImmediately);
                 }
                 RaiseChanged();
             }
+        }
+
+        private static void TrackSecondarySelection(GameObject selected, bool requestImmediately)
+        {
+            UntrackedSelectionNotes.RemoveAll(note => note.Key == selected);
+            var target = new TrackedTransformTarget();
+            SecondaryTargets.Add(target);
+            string rejection;
+            using (FocusOn(target))
+            {
+                BeginTrackingTarget(selected, requestImmediately);
+                rejection = _selectedObject == null ? _selectedLockStatus : null;
+            }
+            if (rejection != null)
+            {
+                SecondaryTargets.Remove(target);
+                UntrackedSelectionNotes.Add(
+                    new KeyValuePair<GameObject, string>(selected, $"{selected.name}: {rejection}"));
+            }
+        }
+
+        // Unity selects a created or duplicated object before Hierarchy
+        // authority accepts it, and a selection made before the Hierarchy
+        // snapshot arrives has no baseline yet. Such selected objects are not
+        // tracked at selection time. Returns the selected objects that are
+        // currently untracked and could be tracked once accepted.
+        private static List<GameObject> UntrackedSelectedObjects()
+        {
+            var untracked = new List<GameObject>();
+            var selection = Selection.gameObjects;
+            var active = Selection.activeGameObject;
+            if (active == null || selection == null || selection.Length == 0 ||
+                selection.Length > MaximumTrackedSelection)
+            {
+                return untracked;
+            }
+            foreach (var selected in selection)
+            {
+                if (selected != null && TargetFor(selected) == null) untracked.Add(selected);
+            }
+            return untracked;
+        }
+
+        // Tracks the selected objects that Hierarchy authority has just
+        // accepted, without restarting objects that are already tracked, so
+        // their locks and pending moves are kept.
+        private static void TrackAcceptedSelection(
+            IList<KeyValuePair<GameObject, TeamForgeHierarchyState>> accepted)
+        {
+            var active = Selection.activeGameObject;
+            var multiple = Selection.gameObjects != null && Selection.gameObjects.Length > 1;
+            foreach (var pair in accepted)
+            {
+                var selected = pair.Key;
+                if (selected == null || TargetFor(selected) != null) continue;
+                if (selected == active)
+                {
+                    using (FocusOn(PrimaryTarget)) BeginTrackingTarget(selected, _wasConnected);
+                }
+                else if (multiple && !EditorApplication.isPlayingOrWillChangePlaymode)
+                {
+                    TrackSecondarySelection(selected, _wasConnected);
+                }
+            }
+
+            foreach (var pair in accepted)
+            {
+                var target = TargetFor(pair.Key);
+                if (target == null || pair.Value?.Transform == null) continue;
+                using (FocusOn(target))
+                {
+                    // If the user moved the object while its create_object was
+                    // in flight, keep the server-approved create transform as
+                    // the last confirmed value so the post-lock delta is sent
+                    // instead of being adopted as a new local baseline.
+                    var authoritativeTransform = pair.Value.Transform.Clone();
+                    var currentTransform = TeamForgeTransformState.Capture(pair.Key.transform);
+                    if (currentTransform != null &&
+                        !authoritativeTransform.ApproximatelyEquals(currentTransform))
+                    {
+                        _lastObservedState = authoritativeTransform.Clone();
+                        _lastConfirmedState = authoritativeTransform.Clone();
+                        _stateAtLockRequest = authoritativeTransform.Clone();
+                        _dirty = true;
+                    }
+                }
+            }
+            RaiseChanged();
         }
 
         private static void FinishTrackingSelection(bool sendFinalTransform = true)
@@ -268,7 +348,7 @@ namespace EunSung.TeamForge
             }
             if (attention == null && UntrackedSelectionNotes.Count > 0)
             {
-                attention = UntrackedSelectionNotes[0];
+                attention = UntrackedSelectionNotes[0].Value;
             }
 
             var summary = $"{tracked.Length} of {total} selected objects shared, {locked} locked";
