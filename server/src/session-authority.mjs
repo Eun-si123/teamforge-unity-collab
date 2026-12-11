@@ -347,6 +347,14 @@ function activeStateNegotiationError(connection, message) {
     : null;
 }
 
+function hasLegacyHierarchyPeer(session, connection) {
+  for (const member of session.members.values()) {
+    if (member.connectionId !== connection.connectionId &&
+        member.supportsHierarchySync && !member.supportsHierarchyActiveState) return true;
+  }
+  return false;
+}
+
 function hierarchyTargetCompatibilityError(session, connection, sceneId, objectId) {
   if (session.componentPropertySceneId === sceneId &&
       (!connection.supportsComponentPropertySync ||
@@ -773,6 +781,15 @@ export class SessionAuthority {
       ))] };
     }
     if (!prepared.idempotent) {
+      // A first seed can introduce inactive objects without a later toggle.
+      // Refuse before registering the Scene or broadcasting inconsistent state.
+      if (message.objects.some((row) => row.activeState === "inactive") && hasLegacyHierarchyPeer(session, connection)) {
+        return { effects: [send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_active_state_peer_unsupported",
+          "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
+          null, timestamp,
+        ))] };
+      }
       session.hierarchyObjects = prepared.nextObjects;
     }
     session.hierarchySceneIds.add(message.sceneId.trim());
@@ -932,9 +949,7 @@ export class SessionAuthority {
     // An Editor without the capability would keep showing the old active
     // checkbox, so refuse a change it cannot apply instead of diverging.
     if ((message.kind === "set_active_state" || message.activeState === "inactive") &&
-        Array.from(session.members.values()).some(member =>
-          member.connectionId !== connection.connectionId && member.supportsHierarchySync &&
-          !member.supportsHierarchyActiveState)) {
+        hasLegacyHierarchyPeer(session, connection)) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
         message,
