@@ -76,6 +76,8 @@ namespace EunSung.TeamForge
         public bool supportsHierarchySiblingRecovery = true;
         public bool supportsHierarchyActiveState = true;
         public bool supportsHierarchyObjectSettings = true;
+        // Receive a Hierarchy snapshot larger than one message in parts (#1143).
+        public bool supportsMessageParts = true;
         public string userName;
         public string projectId;
         public string sessionId;
@@ -141,6 +143,22 @@ namespace EunSung.TeamForge
         public bool projectTransferEnabled;
         public string userId;
         public string userColor;
+        // Largest single frame the server reads; 0 from older servers.
+        public long maxInboundMessageBytes;
+        // Missing on older servers. maxAssembledMessageBytes is sent only with
+        // messagePartsEnabled: the largest Hierarchy message sent in parts.
+        public bool messagePartsEnabled;
+        public long maxAssembledMessageBytes;
+    }
+
+    // One slice of a larger message's exact JSON text (#1143).
+    [Serializable]
+    public sealed class MessagePartMessage : ProtocolEnvelope
+    {
+        public string transferId;
+        public int partIndex;
+        public int partCount;
+        public string text;
     }
 
     // Server-owned metadata: this Scene requires Collider admission before
