@@ -50,6 +50,10 @@ namespace EunSung.TeamForge
         internal static bool AutomaticAdmission = true;
         private const int MaximumJoinRetries = 5;
         private static string _automaticAdmissionKey = string.Empty;
+        // The admission key of the Scene the in-flight join was sent for. A
+        // refusal marks that Scene as tried, not whichever Scene is active when
+        // the refusal arrives (the user may have switched Scenes meanwhile).
+        private static string _joinAdmissionKey = string.Empty;
         private static int _admissionEpoch;
         private static int _joinRetries;
         private static double _nextJoinAttempt;
@@ -235,6 +239,7 @@ namespace EunSung.TeamForge
                     }
                 }
             var json = Append(JsonUtility.ToJson(join), "\"components\":[" + identities + "],\"properties\":[" + properties + "]");
+            _joinAdmissionKey = AdmissionKey(scene);
             _snapshotRequest = join.requestId; _awaitingJoinSnapshot = true; _ready = false;
             if (!TeamForgeConnectionService.SendComponentJson(json, "Join Collider Scene"))
             { error = "Collider Scene admission could not be sent."; PauseRequests(error); return false; }
@@ -445,7 +450,7 @@ namespace EunSung.TeamForge
             _sceneId = string.Empty; _scenePath = string.Empty; _source = null; _pin = null; _joinedConnection = string.Empty;
             _snapshotRequest = string.Empty; _awaitingJoinSnapshot = false; _requestDeadline = 0; _ready = false;
             _manualRetryRequired = false; _rejoinRequested = false;
-            _automaticAdmissionKey = AdmissionKey(SceneManager.GetActiveScene());
+            _automaticAdmissionKey = _joinAdmissionKey; _joinAdmissionKey = string.Empty;
             Save();
             SetStatus("Collider collaboration could not start for this Scene (" + error + "). Other editing continues; " +
                 "it is tried again after the Scene is saved or reopened, or another Editor shares it.");
