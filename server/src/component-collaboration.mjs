@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "./component-collider-compatibility.mjs";
 // Collider property collaboration. Signed Project bytes establish the initial
 // ledger; current Session authority owns all subsequent dirty-Scene edits.
 import { createHash, randomUUID } from "node:crypto";
@@ -290,6 +291,17 @@ export class ComponentCollaboration {
     session.componentPropertyConnections = new Set();
   }
 
+  extendedColliderCompatibility(session, connection) {
+    const legacy = [...session.members.values()].some(member => {
+      const peer = this.connections.get(member.connectionId)?.state;
+      return peer?.supportsHierarchySync && !peer.supportsExtendedCollider;
+    });
+    if (legacy || !connection.supportsExtendedCollider)
+      return denied("extended_collider_editor_required",
+        "Update the TeamForge Editor package on every connected Hierarchy Editor before sharing Capsule Collider state.");
+    return null;
+  }
+
   async join(connection, message, isConnectionLive) {
     const fields = [...envelope, "sceneId", "scenePath", "sceneFileSha256", "sceneMetaSha256",
       "baseRevision", "components", "properties"];
@@ -389,6 +401,9 @@ export class ComponentCollaboration {
       // admission awaited source IO. Recheck at the synchronous seed boundary.
       if (this.ledgers.size >= MAX_LEDGERS)
         return denied("component_session_capacity", "The bounded Collider Session capacity is full.");
+      const incompatible = requiresExtendedColliderRows({components: identity.records}) &&
+        this.extendedColliderCompatibility(session, connection);
+      if (incompatible) return incompatible;
       const seeded = seedCompleteSavedColliderTransaction(
         session,identity,properties,policy,this.maximumOperations,{allowEmpty:this.enableStructure});
       if (seeded.error) return seeded;
@@ -525,7 +540,8 @@ export class ComponentCollaboration {
     if (context.error) return context;
     const intent = Object.fromEntries(["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"].map(k=>[k,message[k]]));
     const result = commitComponentStructureTransaction(context.session,intent,message.operationId,connection,nowUnixMs,
-      view=>this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
+      view => (requiresExtendedColliderRows(view) && this.extendedColliderCompatibility(context.session, connection)) ||
+        this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
     if (result.error) return result;
     const snapshot = this.snapshot(context.state,message.requestId);
     if (snapshot.error) return snapshot;
@@ -557,6 +573,9 @@ export class ComponentCollaboration {
     if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive) return null;
     const context = this.primitiveContext(connection,message,session);
     if (context.error) return context;
+    const incompatible = message.kind === "create_object" && primitiveRequiresExtendedCollider(message.primitiveTemplate) &&
+      this.extendedColliderCompatibility(session,connection);
+    if (incompatible) return incompatible;
     const componentId = message.kind === "create_object" ? "tf:c:" + randomUUID().replaceAll("-","") : "";
     const plan = preparePrimitiveTopologyTransaction(session,message,prepared,connection,timestamp,componentId);
     if (plan.error) return plan;

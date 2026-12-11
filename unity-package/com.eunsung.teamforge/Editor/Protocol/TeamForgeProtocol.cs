@@ -99,6 +99,7 @@ namespace EunSung.TeamForge
     public sealed class ComponentPropertyHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = false;
         public bool supportsComponentRecoveryPreview;
     }
@@ -108,6 +109,7 @@ namespace EunSung.TeamForge
     public sealed class PrimitiveTemplateHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = true;
         public bool supportsPrimitiveTemplateSync = true;
         public bool supportsComponentRecoveryPreview;
@@ -135,6 +137,7 @@ namespace EunSung.TeamForge
         public string componentPropertySceneId;
         public bool componentStructureSyncEnabled;
         public bool primitiveTemplateSyncEnabled;
+        public bool extendedColliderEnabled;
         public string componentStructureSceneId;
         public bool projectTransferEnabled;
         public string userId;

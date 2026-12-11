@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "../src/component-collider-compatibility.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -147,11 +148,21 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
 
 async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
   enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096,
-  maxSnapshotBytes, durable = false, subprocess = false } = {}) {
+  maxSnapshotBytes, durable = false, subprocess = false, savedCapsule = false, enableRetirement = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
-  const storedSceneBytes = empty ? emptyScene : Buffer.concat([sceneBytes, Buffer.from(extraOwner)]);
-  const seedComponents = empty ? [] : components;
-  const seedProperties = empty ? [] : properties;
+  const capsuleType = "UnityEngine.CapsuleCollider";
+  const signedScene = savedCapsule
+    ? Buffer.from(sceneBytes.toString().replace("!u!135 &21\nSphereCollider:", "!u!136 &21\nCapsuleCollider:")
+      .replace("  m_Radius: 0.5\n", "  m_Radius: 0.5\n  m_Height: 2\n  m_Direction: 1\n"))
+    : sceneBytes;
+  const storedSceneBytes = empty ? emptyScene : Buffer.concat([signedScene, Buffer.from(extraOwner)]);
+  const capsuleIdentity = {...components[1], typeName:capsuleType};
+  const seedComponents = empty ? [] : savedCapsule ? [components[0],capsuleIdentity] : components;
+  const seedProperties = empty ? [] : savedCapsule ? [
+    ...properties.map(row => row.typeName === sphereType ? {...row,typeName:capsuleType} : row),
+    {...capsuleIdentity,propertyPath:"m_Height",valueKind:"float",value:2},
+    {...capsuleIdentity,propertyPath:"m_Direction",valueKind:"int32",value:1},
+  ] : properties;
   const root = await temporaryRoot("teamforge-m3-wire-");
   const publication = await publicationFixture(root, {
     projectId, projectUuid, assetFiles: { [scenePath]: storedSceneBytes, [scenePath + ".meta"]: metaBytes },
@@ -185,6 +196,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   const serverOptions = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true,
     enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
+    enableComponentLedgerRetirement: enableRetirement,
     componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
     ...(maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes }),
@@ -227,7 +239,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery } = {}) {
+        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -236,6 +248,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsPresence: presence, supportsTransformSync: transform, supportsHierarchySync: hierarchy,
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
+        ...(extended ? {supportsExtendedCollider: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
         ...(renameRecovery !== undefined ? { supportsHierarchyRenameRecovery: renameRecovery } : {}),
         ...(reparentRecovery !== undefined ? { supportsHierarchyReparentRecovery: reparentRecovery } : {}),
@@ -789,6 +802,111 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   const after = await f.snapshot(b, recovered);
   assert.equal(after.components[0].componentId, cube.collider.componentId);
   assert.deepEqual(after.properties.find(row => row.componentId === cube.collider.componentId && row.propertyPath === "m_Center")?.value, { x: 4, y: 5, z: 6 });
+});
+
+test("legacy Hierarchy Editor can collaborate on Cube but defers extended primitives until it leaves", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const old = await f.connect("legacy-editor", { extended: false });
+  assert.equal(Object.hasOwn(old.ack, "extendedColliderEnabled"), false);
+  await f.join(old, 0);
+  const cube = await create(f, a, initial);
+  assert.deepEqual((await topologyAfter(old, cube.applied)).components, cube.topology.components);
+  for (const primitiveTemplate of ["capsule-v1", "cylinder-v1"]) {
+    const intent = hierarchy(a, cube.topology, "create_object", {primitiveTemplate, name:primitiveTemplate});
+    assertRefused(await a.request(intent), /extended_collider_editor_required/);
+    assert.equal((await f.snapshot(a, cube.topology)).serverRevision, cube.topology.serverRevision);
+    assert.equal(old.frames.some(frame => frame.operationId === intent.operationId), false);
+  }
+  const presenceDeparture = a.next(frame => frame.type === "user_left" && frame.userId === old.userId);
+  await old.close();
+  await presenceDeparture;
+  const made = await create(f, a, cube.topology, {primitiveTemplate:"cylinder-v1", name:"Cylinder"});
+  const late = await f.connect("legacy-late", { extended: false, expected: "error" });
+  assert.equal(late.ack.code, "extended_collider_editor_required");
+  assert.deepEqual(late.frames.map(frame => frame.type), ["error"]);
+  const newEditor = await f.connect("compatible-late");
+  const observed = await f.join(newEditor, made.topology.serverRevision, {components:[],properties:[]});
+  assert.deepEqual(observed.components, made.topology.components);
+});
+
+test("an explicitly retired non-durable Collider ledger leaves native templates guarded", async t => {
+  const f = await fixture(t, { empty:true, enableRetirement:true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a,0);
+  const native = await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Native Capsule"});
+  const current = await f.snapshot(a,native.topology);
+  const retired = await a.request(envelope("component_ledger_retire", {
+    sceneId, epoch:current.epoch, serverRevision:current.serverRevision, snapshotHash:current.snapshotHash, confirm:"retire_ledger",
+  }));
+  assert.equal(retired.type,"component_ledger_retired",JSON.stringify(retired));
+  const old = await f.connect("legacy-after-retirement",{extended:false,expected:"error"});
+  assert.equal(old.ack.code,"extended_collider_editor_required");
+  const newer = await f.connect("typed-after-retirement");
+  const hierarchy = await newer.next(frame=>frame.type==="hierarchy_snapshot");
+  assert.equal(hierarchy.objects.find(row=>row.objectId===native.message.objectId)?.primitiveTemplate,"capsule-v1");
+});
+
+test("a signed Capsule baseline waits for every Hierarchy Editor to negotiate the type", async t => {
+  const f = await fixture(t, { savedCapsule:true, durable:true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const old = await f.connect("legacy-before-signed-seed", {extended:false});
+  const denied = await f.join(a,0);
+  assertRefused(denied, /extended_collider_editor_required/);
+  assert.equal(old.frames.some(frame => frame.type === "component_scene_required"), false);
+  const departed = a.next(frame => frame.type === "user_left" && frame.userId === old.userId);
+  await old.close();
+  await departed;
+  const seeded = await f.join(a,0);
+  assertSnapshot(seeded,{count:2});
+  assert.equal(seeded.components.find(row => row.componentId === gid(21)).typeName, "UnityEngine.CapsuleCollider");
+  assert.equal(seeded.properties.find(row => row.componentId === gid(21) && row.propertyPath === "m_Direction").value,1);
+});
+
+test("Capsule and Cylinder both keep the typed capability requirement after deletion and restart", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const cube = await create(f, a, initial);
+  assert.equal(requiresExtendedColliderRows(cube.topology), false);
+  assert.equal(primitiveRequiresExtendedCollider("cube-v1"), false);
+  assert.equal(primitiveRequiresExtendedCollider("sphere-v1"), false);
+  let snapshot = cube.topology;
+  const deleted = [];
+  for (const primitiveTemplate of ["capsule-v1", "cylinder-v1"]) {
+    assert.equal(primitiveRequiresExtendedCollider(primitiveTemplate), true, primitiveTemplate);
+    const created = await create(f, a, snapshot, { primitiveTemplate, name: primitiveTemplate });
+    assert.equal(requiresExtendedColliderRows({ components: created.topology.components }), true, primitiveTemplate);
+    await f.lock(a, created.message.objectId);
+    snapshot = await f.snapshot(a, created.topology);
+    const removed = await a.request(deletion(a, snapshot, created.message.objectId));
+    assert.equal(removed.type, "hierarchy_applied");
+    deleted.push(created.collider.componentId);
+    snapshot = await f.snapshot(a, created.topology);
+    assert.equal(requiresExtendedColliderRows({ components: snapshot.components, properties: snapshot.properties }), false);
+    assert.equal(requiresExtendedColliderRows({ tombstones: snapshot.tombstones }), true, primitiveTemplate);
+  }
+  await f.stop();
+  const persisted = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const stored = persisted.load({ projectId, sessionId: "m3-wire-session", projectUuid });
+    assert.equal(requiresExtendedColliderRows(stored.checkpoint.components.collider), true);
+  } finally {
+    persisted.close();
+  }
+  await f.restart();
+  const old = await f.connect("legacy-editor", { extended: false, expected: "error" });
+  assert.equal(old.ack.code, "extended_collider_editor_required");
+  const b = await f.connect("editor-a");
+  assert.equal(b.ack.extendedColliderEnabled, true);
+  const recovered = await f.join(b, snapshot.serverRevision, { components: [], properties: [] });
+  assert.equal(requiresExtendedColliderRows(recovered), true);
+  assert.deepEqual(recovered.tombstones.map(row => row.componentId).sort(), deleted.sort());
 });
 
 test("M4 restores a Scene holding Box and Capsule Colliders, with each type's own property rows (#1143)", async t => {

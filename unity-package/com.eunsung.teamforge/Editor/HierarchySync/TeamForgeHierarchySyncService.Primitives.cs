@@ -490,6 +490,10 @@ namespace EunSung.TeamForge
 
         private static bool SendPrimitiveOperation(HierarchyOperationMessage operation, out string error)
         {
+            if ((operation.primitiveTemplate == TeamForgePrimitiveTemplateRuntime.Capsule ||
+                 operation.primitiveTemplate == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
+                !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "Update the Coordinator to share Capsule and Cylinder. Any existing Unity object stays local."; return false; }
             var unboundJson = TeamForgePrimitiveHierarchyWire.SerializeOperation(operation);
             if (!TeamForgeConnectionService.TryPrepareAuthorityCommand(unboundJson, out var json))
             { error = "The shared primitive command could not be bound to the current authority epoch."; return false; }
@@ -559,6 +563,10 @@ namespace EunSung.TeamForge
             if (string.IsNullOrEmpty(state.PrimitiveTemplate)) return true;
             if (!TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
             { error = "A shared primitive was received before capability negotiation."; return false; }
+            if ((state.PrimitiveTemplate == TeamForgePrimitiveTemplateRuntime.Capsule ||
+                 state.PrimitiveTemplate == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
+                !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "The Coordinator did not negotiate Capsule or Cylinder support."; return false; }
             if (!TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
             return !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) ||
                 TeamForgePrimitiveTemplateRuntime.ValidateExisting(state.PrimitiveTemplate, target, out error);

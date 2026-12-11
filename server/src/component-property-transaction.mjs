@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "./component-collider-compatibility.mjs";
 // Atomic property ledger shared by the original offline WP6 experiments and
 // signed production Collider admission. Seed inputs MUST be trusted prepared
 // observations; client JSON alone is not a trusted seed. Runtime activation
@@ -213,6 +214,19 @@ export function readComponentPropertyTransaction(session) {
     ...(tx.structure ? { structureVersion: 1, structureRevision: tx.structureRevision,
       components: Object.freeze(catalogRows(tx.catalog)), tombstones: Object.freeze(catalogRows(tx.tombstones)) } : {}),
   });
+}
+
+export function sessionRequiresExtendedCollider(session) {
+  if (!session) return false;
+  const tx = transactions.get(session);
+  if (tx?.continuous && requiresExtendedColliderRows({
+    components: tx.catalog?.values(), tombstones: tx.tombstones?.values(), properties: tx.ledger.values(),
+  })) return true;
+  // Explicit retirement of a non-durable Collider ledger leaves native
+  // Hierarchy objects intact. Their template types must still be negotiated.
+  for (const row of session.hierarchyObjects.values())
+    if (primitiveRequiresExtendedCollider(row.primitiveTemplate)) return true;
+  return false;
 }
 
 export function captureColliderCheckpoint(session) {

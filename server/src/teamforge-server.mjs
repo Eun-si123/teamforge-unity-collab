@@ -1,3 +1,4 @@
+import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
@@ -944,6 +945,7 @@ export function createTeamForgeServer(options = {}) {
         const wantsComponentRecoveryPreview = message.supportsComponentRecoveryPreview === true;
         const wantsProjectTransfer = message.supportsProjectTransfer === true;
         const wantsComponentPropertySync = message.supportsComponentPropertySync === true;
+        const wantsExtendedCollider = message.supportsExtendedCollider === true;
         const wantsComponentStructureSync = message.supportsComponentStructureSync === true;
         const wantsPrimitiveTemplateSync = message.supportsPrimitiveTemplateSync === true;
         const wantsDurableSessionRecovery = message.supportsDurableSessionRecovery === true;
@@ -974,6 +976,10 @@ export function createTeamForgeServer(options = {}) {
             : "supportsComponentRecoveryPreview must be a boolean.") ??
           (message.supportsComponentPropertySync === undefined || typeof message.supportsComponentPropertySync === "boolean"
             ? null : "supportsComponentPropertySync must be a boolean.") ??
+          (message.supportsExtendedCollider !== undefined && typeof message.supportsExtendedCollider !== "boolean"
+            ? "supportsExtendedCollider must be a boolean." : null) ??
+          (wantsExtendedCollider && !wantsComponentPropertySync
+            ? "Extended Collider support requires Component property synchronization." : null) ??
           (message.supportsComponentStructureSync === undefined || typeof message.supportsComponentStructureSync === "boolean"
             ? null : "supportsComponentStructureSync must be a boolean.") ??
           (message.supportsPrimitiveTemplateSync === undefined || typeof message.supportsPrimitiveTemplateSync === "boolean"
@@ -1025,18 +1031,24 @@ export function createTeamForgeServer(options = {}) {
           return;
         }
 
+        const existingHierarchySession = wantsHierarchySync
+          ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
+        const extendedColliderEnabled = enableComponentPropertySync && wantsExtendedCollider;
+        if (wantsHierarchySync && !extendedColliderEnabled && sessionRequiresExtendedCollider(existingHierarchySession)) {
+          closeWithProtocolError(socket, "extended_collider_editor_required",
+            "Update the TeamForge Editor package to join this Scene with Capsule Collider state.", message.requestId);
+          return;
+        }
         if (wantsHierarchySync && !wantsHierarchyActiveState) {
-          const session = authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()));
           // Legacy Hierarchy clients cannot apply an explicitly inactive row.
           // Refuse before accepting hello or registering any Project/Presence state.
-          for (const row of session?.hierarchyObjects.values() ?? []) {
+          for (const row of existingHierarchySession?.hierarchyObjects.values() ?? []) {
             if (row.activeState !== "inactive") continue;
             closeWithProtocolError(socket, "hierarchy_active_state_upgrade_required",
               "This Session has inactive shared GameObjects. Update TeamForge to join Hierarchy Sync.", message.requestId);
             return;
           }
         }
-
         state.helloAccepted = true;
         // Never send a frame larger than this client announced it can receive.
         socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
@@ -1083,6 +1095,12 @@ export function createTeamForgeServer(options = {}) {
           state.supportsComponentStructureSync = false;
           state.supportsPrimitiveTemplateSync = false;
         }
+        state.supportsExtendedCollider = state.supportsComponentPropertySync && extendedColliderEnabled;
+        if (wantsHierarchySync && !state.supportsExtendedCollider && sessionRequiresExtendedCollider(existingHierarchySession)) {
+          closeWithProtocolError(socket, "extended_collider_editor_required",
+            "Collider synchronization must be available to join this Scene with Capsule Collider state.", message.requestId);
+          return;
+        }
         const durableSession = state.supportsDurableSessionRecovery
           ? authority.getOrCreateSession(makeSessionKey(state.projectId,state.sessionId)) : null;
         const durableSessionId = durableSession ? durable.lineageFor(durableSession) : null;
@@ -1117,6 +1135,7 @@ export function createTeamForgeServer(options = {}) {
               authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
           } : {}),
           ...(wantsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
+          ...(wantsExtendedCollider ? {extendedColliderEnabled: state.supportsExtendedCollider} : {}),
           ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
           ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
           ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
