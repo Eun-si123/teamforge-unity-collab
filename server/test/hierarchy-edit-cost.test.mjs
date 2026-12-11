@@ -269,3 +269,38 @@ test("the parent depth limit still holds when a deep chain is reached through an
   assert.deepEqual(refused.authoritativeObject, state.hierarchyObjects.get(key(`tf:${"e".repeat(32)}`)));
   assert.equal(refused.authoritativeObject.parentObjectId, "");
 });
+
+test("every possible move of every subtree gets the same verdict as a full parent-graph check (#1143)", () => {
+  // Two trees of different heights under a limit of 3, plus a lone object, so
+  // moves land shallower, level and deeper with subtrees of every height.
+  const settings = config({ maxHierarchyDepth: 3 });
+  const objects = [
+    saved("r1"), saved("a", "r1"), saved("b", "a"), saved("c", "b"), saved("d", "a", 1), saved("e", "d"),
+    saved("r2", "", 1), saved("f", "r2"), saved("g", "f"), saved("h", "", 2),
+  ];
+  const state = seededState(objects, settings);
+  const ids = objects.map((row) => row.objectId);
+  let refusedForDepth = 0;
+  let accepted = 0;
+  for (const objectId of ids) {
+    for (const parentObjectId of ["", ...ids]) {
+      const prepared = prepareHierarchyOperation(state,
+        operation(state, "reparent_object", objectId, { parentObjectId, siblingIndex: 0, ...transform() }), editor, settings, false);
+      const moved = new Map(Array.from(state.hierarchyObjects, ([rowKey, row]) => [rowKey, { ...row }]));
+      moved.get(key(objectId)).parentObjectId = parentObjectId;
+      const expected = referenceGraphError({ hierarchyObjects: moved }, settings.maxHierarchyDepth);
+      const label = `${objectId} under "${parentObjectId}"`;
+      if (expected?.startsWith("cycle")) {
+        assert.equal(prepared.conflict, "parent_cycle", label);
+      } else if (expected) {
+        assert.equal(prepared.conflict, "invalid_hierarchy", label);
+        assert.match(prepared.reason, /maximum parent depth/, label);
+        refusedForDepth += 1;
+      } else {
+        assert.equal(prepared.conflict, undefined, `${label}: ${prepared.reason}`);
+        accepted += 1;
+      }
+    }
+  }
+  assert.ok(refusedForDepth > 10 && accepted > 30, `refused ${refusedForDepth}, accepted ${accepted}`);
+});

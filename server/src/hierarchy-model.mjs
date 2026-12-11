@@ -682,20 +682,50 @@ function sceneFingerprint(records, sceneId) {
 const ON_CURRENT_WALK = -1;
 const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling", "delete_object"]);
 
-// The depth a new object under parentObjectId would have, checked against the
-// limit with the same message as a full pass. Its parent chain is part of an
-// already checked graph, so the walk ends at a root.
-function newObjectDepthError(objects, sceneId, parentObjectId, maximumDepth) {
+const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
+
+// How deep an object under parentObjectId sits, counted the way a full pass
+// counts it. The parent chain is part of an already checked graph, so the
+// walk ends at a root; the limit still bounds it.
+function depthUnder(objects, sceneId, parentObjectId, maximumDepth) {
   let depth = 0;
   for (let cursor = parentObjectId; cursor;) {
     depth += 1;
-    if (depth > maximumDepth) return "Hierarchy exceeds the configured maximum parent depth.";
+    if (depth > maximumDepth) return { error: DEPTH_LIMIT_ERROR };
     const parent = objects.get(objectKey(sceneId, cursor));
-    if (!parent) return "Hierarchy references a missing parent.";
+    if (!parent) return { error: "Hierarchy references a missing parent." };
     cursor = parent.parentObjectId;
+  }
+  return { depth };
+}
+
+// A moved subtree fitted the limit where it was, so it can only break it when
+// its root lands deeper. Then its height decides, found from one pass over the
+// Scene's parent links rather than a full graph check.
+function movedSubtreeDepthError(objects, sceneId, objectId, depthBefore, maximumDepth) {
+  const record = objects.get(objectKey(sceneId, objectId));
+  const placed = depthUnder(objects, sceneId, record.parentObjectId, maximumDepth);
+  if (placed.error || placed.depth <= depthBefore) return placed.error ?? null;
+  const childrenByParent = new Map();
+  for (const candidate of objects.values()) {
+    if (candidate.sceneId !== sceneId || !candidate.parentObjectId) continue;
+    const children = childrenByParent.get(candidate.parentObjectId);
+    if (children) children.push(candidate.objectId);
+    else childrenByParent.set(candidate.parentObjectId, [candidate.objectId]);
+  }
+  let level = [objectId];
+  for (let depth = placed.depth; level.length > 0; depth += 1) {
+    if (depth > maximumDepth) return DEPTH_LIMIT_ERROR;
+    const below = [];
+    for (const id of level) {
+      const children = childrenByParent.get(id);
+      if (children) below.push(...children);
+    }
+    level = below;
   }
   return null;
 }
+
 function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
   const byId = new Map();
   for (const record of objects.values()) {
@@ -927,6 +957,7 @@ export function prepareHierarchyOperation(
   const deletedObjectIds = [];
   const affectedParentIds = new Set();
   let transformState = null;
+  let reparentedFromDepth = 0;
 
   if (message.baseRevision !== session.revision) {
     return {
@@ -1038,6 +1069,7 @@ export function prepareHierarchyOperation(
         return { conflict: "parent_cycle", reason: "The requested parent would create a Hierarchy cycle." };
       }
       const oldParent = existing.parentObjectId;
+      reparentedFromDepth = depthUnder(nextObjects, sceneId, oldParent, config.maxHierarchyDepth).depth;
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&
           (oldParent === parentObjectId || message.siblingIndex > childrenOf(nextObjects, sceneId, parentObjectId, objectId).length)) {
         return {
@@ -1106,11 +1138,14 @@ export function prepareHierarchyOperation(
   // A rename, active state, settings or sibling move changes none. A delete
   // removes an object with every descendant, so no remaining object points at
   // a removed one. A new object has no children and its parent exists, so
-  // only its own depth can exceed the limit. Only a reparent, which moves a
-  // whole subtree, pays for a pass over the Scene.
+  // only its own depth can exceed the limit. A reparent, which moves a
+  // whole subtree, was already refused above if it made a cycle, so only the
+  // subtree's new depth is left to check.
   let graphError = null;
   if (message.kind === "create_object") {
-    graphError = newObjectDepthError(nextObjects, sceneId, message.parentObjectId.trim(), config.maxHierarchyDepth);
+    graphError = depthUnder(nextObjects, sceneId, message.parentObjectId.trim(), config.maxHierarchyDepth).error ?? null;
+  } else if (message.kind === "reparent_object") {
+    graphError = movedSubtreeDepthError(nextObjects, sceneId, objectId, reparentedFromDepth, config.maxHierarchyDepth);
   } else if (!KEEPS_PARENT_GRAPH.has(message.kind)) {
     graphError = validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
   }
