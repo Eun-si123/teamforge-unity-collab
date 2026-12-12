@@ -363,6 +363,8 @@ namespace EunSung.TeamForge
 
                 var currentSettings = TeamForgeConnectionService.Settings;
                 currentSettings.EnsureDefaults();
+                var launchRoute = new OwnedHostRoute(exportedSettings.projectId, exportedSettings.sessionId,
+                    exportedSettings.realtimePath);
                 var preferredSeedPort = currentSettings.PreferredSeedPort;
 
                 SetState(TeamForgeHostFlowState.Starting,
@@ -376,10 +378,10 @@ namespace EunSung.TeamForge
                     return;
                 }
                 // Settings may have changed while the review dialog was open.
-                if (!MatchesHostStartConfiguration(startBridge))
+                if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host access configuration changed during review. Start collaboration again.");
+                        "Host access or Project/Session configuration changed during review. Start collaboration again.");
                     return;
                 }
                 // The owned Coordinator enables exactly what this Editor offers,
@@ -477,11 +479,11 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                if (!MatchesHostStartConfiguration(startBridge))
+                if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
                     await StopAfterInvalidHostReadyAsync();
                     SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host access configuration changed during startup. Verify Stop before starting again.");
+                        "Host access or Project/Session configuration changed during startup. Verify Stop before starting again.");
                     return;
                 }
 
@@ -499,6 +501,7 @@ namespace EunSung.TeamForge
                 _runningLanServerAddress = exportedSettings.serverAddress?.Trim() ?? string.Empty;
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
                 _runningLanSeedPort = ready.seed.port;
+                _ownedHostRoute = launchRoute;
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
                 if (ready.previousSessionArchived)
                 {
@@ -1722,6 +1725,7 @@ namespace EunSung.TeamForge
             if (state != TeamForgeHostFlowState.Ready)
             {
                 ClearCheckpointPreview();
+                _ownedHostRoute = default;
                 _runningLanServerAddress = string.Empty;
                 _runningLanListenHost = string.Empty;
                 _runningLanSeedPort = 0;

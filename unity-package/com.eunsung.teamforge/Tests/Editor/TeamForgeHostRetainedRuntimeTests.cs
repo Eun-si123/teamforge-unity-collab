@@ -385,11 +385,16 @@ namespace EunSung.TeamForge.Tests
                 SetHostField("_runningLanServerAddress", settings.ServerAddress);
                 SetHostField("_runningLanListenHost", settings.CoordinatorListenHost);
                 SetHostField("_runningLanSeedPort", 5091);
+                var routeType = host.GetNestedType("OwnedHostRoute", BindingFlags.NonPublic);
+                SetHostField("_ownedHostRoute", Activator.CreateInstance(routeType,
+                    BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    new object[] { settings.ProjectId, settings.SessionId, settings.RealtimePath }, null));
                 SetHostField("_bridgeMayOwnChildren", true);
                 SetHostField("_nextHealthCheckAt", EditorApplication.timeSinceStartup + 120);
                 host.GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true).Invoke(null,
                     new object[] { TeamForgeHostFlowState.Ready });
                 Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True);
+                AssertOwnedRouteDoesNotFollowSettings(settings);
                 Assert.That(File.Exists(TeamForgeHostRuntimeRecordStore.RecordPath(ReloadProjectRoot())), Is.False, "The real unload hook must create the ownership record.");
                 SessionState.SetString(ReloadKey + "initialDomain", DomainMarker);
                 WriteReloadScript(script, 1);
@@ -444,6 +449,34 @@ namespace EunSung.TeamForge.Tests
         private static bool RetainedHostReady() =>
             TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready &&
             TeamForgeHostFlow.HasRetainedRuntimeControl && !TeamForgeHostFlow.RetainedRuntimeReattachPending;
+
+        private static void AssertOwnedRouteDoesNotFollowSettings(TeamForgeConnectionSettings settings)
+        {
+            var route = (settings.ProjectId, settings.SessionId, settings.RealtimePath);
+            var host = typeof(TeamForgeHostFlow);
+            var root = ReloadProjectRoot();
+            var arguments = new object[] { null };
+            try
+            {
+                // Exercise programmatic drift without opening or changing any real Project.
+                settings.ProjectId += "-other";
+                settings.SessionId += "-other";
+                settings.RealtimePath += "-other";
+                Assert.That((bool)host.GetMethod("TryWriteRetainedRuntimeRecord", HostMembers)
+                    .Invoke(null, arguments), Is.True, arguments[0] as string);
+                Assert.That(TeamForgeHostRuntimeRecordStore.TryRead(root, out var record, out var error), Is.True, error);
+                Assert.That((record.projectId, record.sessionId, record.realtimePath), Is.EqualTo(route));
+                var match = host.GetMethod("MatchesRecordedConnectionShape", HostMembers);
+                Assert.That((bool)match.Invoke(null, new object[] { record, settings, null }), Is.False);
+                (settings.ProjectId, settings.SessionId, settings.RealtimePath) = route;
+                Assert.That((bool)match.Invoke(null, new object[] { record, settings, null }), Is.True);
+            }
+            finally
+            {
+                (settings.ProjectId, settings.SessionId, settings.RealtimePath) = route;
+                TeamForgeHostRuntimeRecordStore.Delete(root);
+            }
+        }
 
         private static void AssertReloadedBridge(string project, long expectedRevision)
         {

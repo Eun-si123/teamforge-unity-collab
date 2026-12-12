@@ -36,6 +36,29 @@ namespace EunSung.TeamForge
             internal long BridgeStartedAtUnixMs;
         }
 
+        // Immutable launch inputs, never re-read from editable Settings while recording ownership.
+        private readonly struct OwnedHostRoute
+        {
+            internal OwnedHostRoute(string projectId, string sessionId, string realtimePath)
+            {
+                ProjectId = projectId;
+                SessionId = sessionId;
+                RealtimePath = realtimePath;
+            }
+
+            internal string ProjectId { get; }
+            internal string SessionId { get; }
+            internal string RealtimePath { get; }
+            internal bool IsKnown => !string.IsNullOrWhiteSpace(ProjectId) &&
+                !string.IsNullOrWhiteSpace(SessionId) && !string.IsNullOrWhiteSpace(RealtimePath);
+
+            internal bool Matches(TeamForgeConnectionSettings settings) => IsKnown &&
+                string.Equals(ProjectId, settings.ProjectId?.Trim(), StringComparison.Ordinal) &&
+                string.Equals(SessionId, settings.SessionId?.Trim(), StringComparison.Ordinal) &&
+                string.Equals(RealtimePath, settings.RealtimePath?.Trim(), StringComparison.Ordinal);
+        }
+
+        private static OwnedHostRoute _ownedHostRoute;
         private static TeamForgeHostControlClient _control;
         private static HostControlIdentity _controlIdentity;
         private static bool _retainedRuntimeReattachPending;
@@ -134,7 +157,7 @@ namespace EunSung.TeamForge
             var identity = _controlIdentity;
             var baseline = _readyBaseline;
             if (identity == null || identity.Port < 1 || string.IsNullOrEmpty(identity.Secret) ||
-                baseline == null || string.IsNullOrWhiteSpace(_readyLaunchSettingsPath) ||
+                baseline == null || !_ownedHostRoute.IsKnown || string.IsNullOrWhiteSpace(_readyLaunchSettingsPath) ||
                 string.IsNullOrWhiteSpace(_collaborationInvite))
             {
                 error = "The owned Host runtime has no authenticated control identity to record.";
@@ -148,8 +171,6 @@ namespace EunSung.TeamForge
                 error = "The owned Host runtime has no verified access configuration to record.";
                 return false;
             }
-            var settings = TeamForgeConnectionService.Settings;
-            settings.EnsureDefaults();
             var record = new TeamForgeHostRuntimeRecord
             {
                 editorPid = CurrentEditorPid(),
@@ -162,9 +183,9 @@ namespace EunSung.TeamForge
                 connectOnReattach = TeamForgeConnectionService.ConnectionDesired,
                 serverAddress = _runningLanServerAddress,
                 coordinatorListenHost = _runningLanListenHost,
-                projectId = settings.ProjectId,
-                sessionId = settings.SessionId,
-                realtimePath = settings.RealtimePath,
+                projectId = _ownedHostRoute.ProjectId,
+                sessionId = _ownedHostRoute.SessionId,
+                realtimePath = _ownedHostRoute.RealtimePath,
                 seedPort = _runningLanSeedPort,
                 baselineRevision = _baselineRevision,
                 projectUuid = baseline.projectUuid,
@@ -446,6 +467,7 @@ namespace EunSung.TeamForge
             _runningLanServerAddress = record.serverAddress;
             _runningLanListenHost = record.coordinatorListenHost;
             _runningLanSeedPort = snapshot.seed.port;
+            _ownedHostRoute = new OwnedHostRoute(record.projectId, record.sessionId, record.realtimePath);
             try
             {
                 _bridgeRuntime = TeamForgeRuntimeDiscovery.Resolve();
@@ -520,9 +542,7 @@ namespace EunSung.TeamForge
                 error = "The saved Coordinator address changed after the reload.";
                 return false;
             }
-            if (!string.Equals(record.projectId, settings.ProjectId, StringComparison.Ordinal) ||
-                !string.Equals(record.sessionId, settings.SessionId, StringComparison.Ordinal) ||
-                !string.Equals(record.realtimePath, settings.RealtimePath, StringComparison.Ordinal))
+            if (!new OwnedHostRoute(record.projectId, record.sessionId, record.realtimePath).Matches(settings))
             {
                 error = "The saved Project, Session or realtime path changed after the reload.";
                 return false;
