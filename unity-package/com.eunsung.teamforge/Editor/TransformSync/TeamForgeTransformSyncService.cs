@@ -143,7 +143,7 @@ namespace EunSung.TeamForge
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnTransformSceneSaved;
             EditorSceneManager.sceneDirtied += OnSceneDirtied;
-            EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
+            EditorApplication.playModeStateChanged += OnTransformPlayModeStateChanged;
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
             // End the Editor-wide UI lease first. Recovery can publish a
@@ -414,6 +414,7 @@ namespace EunSung.TeamForge
                 PendingLocalOperations.Clear();
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
+                PlayModeDeferredTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 SnapshotConflictCount = 0;
@@ -430,6 +431,7 @@ namespace EunSung.TeamForge
                 PendingLocalOperations.Clear();
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
+                PlayModeDeferredTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 ResetInitialTransformSnapshotDirtyTracking();
@@ -1561,6 +1563,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             SnapshotConflictCount = 0;
             LatestObjectRevisions.Clear();
+            PlayModeDeferredTransforms.Clear();
             ProtectedConflictKeys.Clear();
             RecoverableTransformConflicts.Clear();
             foreach (var item in validated)
@@ -1571,7 +1574,7 @@ namespace EunSung.TeamForge
                 ObserveRecoveryTransform(item.Message, item.State);
                 TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
                     item.Message.sceneId, item.Message.objectId, item.State, item.Message.serverRevision);
-                if (!ApplyAuthoritativeTransform(
+                if (!ApplyOrDeferAuthoritativeTransform(
                         item.Message,
                         item.State,
                         true,
@@ -1668,7 +1671,7 @@ namespace EunSung.TeamForge
             }
             else if (!ownPending)
             {
-                ApplyAuthoritativeTransform(message, state, false, null);
+                ApplyOrDeferAuthoritativeTransform(message, state, false, null);
             }
             RaiseChanged();
         }

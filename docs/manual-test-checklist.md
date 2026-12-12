@@ -106,6 +106,7 @@
 - [ ] 자신의 Transform 편집은 기존 Unity Undo/Redo가 동작하고 새 상태가 동기화된다.
 - [ ] Presence만 수신할 때는 여전히 Scene Dirty/Undo가 생기지 않는다.
 - [ ] Play Mode에서는 Transform Sync가 비활성화된다.
+- [ ] Play Mode 중 다른 Editor가 옮긴 Object는 Play Mode를 끝낸 뒤 내 Editor Scene에 최신 위치로 반영된다(Domain Reload 켬/끔 둘 다).
 - [ ] 저장되지 않은 Object는 Lock/Transform 대상이 되지 않고 안내가 표시된다.
 
 ## K. Phase 2 failure boundaries
