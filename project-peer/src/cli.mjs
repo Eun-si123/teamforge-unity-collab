@@ -6,7 +6,7 @@ import { createInterface } from "node:readline/promises";
 import { ProjectPeerEngine, CoordinatorClient } from "./project-peer.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { ChunkStore } from "./content-store.mjs";
-import { inspectWp6ActiveSceneProvenance } from "./wp6-active-scene-provenance.mjs";
+import { inspectWp6ActiveSceneProvenance, inspectWp6ActivePrefabSource } from "./wp6-active-scene-provenance.mjs";
 import { DOWNLOAD_STATES, PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
@@ -308,6 +308,7 @@ Commands:
   sync --invite FILE [--approve-publisher FINGERPRINT]
   status --project-id NAME [--project-uuid UUID] [--verbose]
   wp6-scene-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
+  wp6-prefab-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
   invite create --project-id NAME --session NAME --server URL --output FILE
   invite import --file FILE
   owner-key backup --project-id NAME --output FILE
@@ -333,7 +334,9 @@ Key rotation and ownership transfer are unsupported and fail closed in v0.5.1.
 
 async function main() {
   const { positional, options, valuedVerbose } = parseArguments(process.argv.slice(2));
-  const command = positional[0];
+  // Both local diagnostics have the same argument and offline-only contract.
+  const inspectPrefabs = positional[0] === "wp6-prefab-source";
+  const command = inspectPrefabs ? "wp6-scene-source" : positional[0];
   if (!command || command === "help" || command === "-h" || options.help) {
     help();
     return;
@@ -417,7 +420,8 @@ async function main() {
       managedRoot, projectUuid,
       chunkStore: new ChunkStore(path.join(managedRoot, projectUuid, "metadata", "chunks")),
     });
-    print(await inspectWp6ActiveSceneProvenance({
+    const inspect = inspectPrefabs ? inspectWp6ActivePrefabSource : inspectWp6ActiveSceneProvenance;
+    print(await inspect({
       managed,
       scenePath: required(options, "scene-path"),
       sceneGuid: required(options, "scene-guid"),

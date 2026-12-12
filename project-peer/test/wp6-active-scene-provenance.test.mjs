@@ -6,8 +6,9 @@ import { lstat, mkdir, readFile, rename, symlink, writeFile } from "node:fs/prom
 import path from "node:path";
 import test from "node:test";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
-import { inspectWp6ActiveSceneProvenance } from "../src/wp6-active-scene-provenance.mjs";
+import { inspectWp6ActiveSceneProvenance, inspectWp6ActivePrefabSource } from "../src/wp6-active-scene-provenance.mjs";
 import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
+import * as fixtureData from "./wp6-prefab-fixture.mjs";
 
 const scenePath = "Assets/Scenes/Proof.unity";
 const sceneGuid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -206,4 +207,131 @@ test("WP6 Active pointer rotation between reads refuses stale signed file hashes
     };
     await assert.rejects(summary(f), { code: "wp6_active_scene_source_invalid" });
   } finally { await cleanup(f.root); }
+});
+
+test("WP6 Guest CLI distinguishes referenced Prefab edits despite unchanged signed Scene and no cache", async t => {
+  const { assets, source, prefab, meta, guid, scenePath, sceneGuid } = fixtureData;
+  const named = prefab.replace("  m_Component:", "  m_Name: PostA\n  m_Component:");
+  const f = await fixture({ ...assets, [source]: named });
+  t.after(() => cleanup(f.root));
+  const active = await f.managed.validatedCurrent();
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const run = (command = "wp6-prefab-source", extra = []) => spawnSync(process.execPath, [
+    cli, command, "--managed-root", f.managedRoot, "--project-uuid", f.publication.projectUuid,
+    "--scene-path", scenePath, "--scene-guid", sceneGuid, ...extra,
+  ], { encoding: "utf8", timeout: 20_000 });
+  const help = run("wp6-prefab-source", ["--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /wp6-prefab-source --project-uuid/u);
+  for (const command of ["wp6-prefab-source", "wp6-scene-source"]) {
+    for (const [extra, code] of [[["unexpected"], "invalid_cli_argument"],
+      [["--launch-settings", "not-a-settings-file.json"], "invalid_launch_settings_command"]]) {
+      const rejected = run(command, extra);
+      assert.equal(rejected.status, 1);
+      assert.equal(rejected.stdout, "");
+      assert(rejected.stderr.includes(code));
+    }
+  }
+  const seen = run();
+  assert.equal(seen.status, 0, seen.stderr);
+  const report = JSON.parse(seen.stdout);
+  assert.equal(report.status, "signed_active_direct_prefab_files_verified_local");
+  assert.equal(report.manifestHash, active.manifestHash);
+  assert.equal(report.directPrefabInstances, 2);
+  assert.equal(report.distinctPrefabFiles, 1);
+  assert.equal(report.ordinarySiblings, 1);
+  for (const key of ["currentServerSessionVerified", "editorApplyVerified", "networkWriteAuthorized"])
+    assert.equal(report[key], false);
+  assert(!seen.stdout.includes(source) && !seen.stdout.includes(f.managedRoot));
+  for (const [file, old, changed] of [[source, named, named.replace("PostA", "PostB")],
+    [source + ".meta", meta(guid), meta("c".repeat(32))]]) {
+    const target = path.join(active.activePath, file);
+    assert.equal(Buffer.byteLength(changed), Buffer.byteLength(old));
+    await writeFile(target, changed);
+    assert.equal(run("wp6-scene-source").status, 0);
+    const rejected = run();
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, "");
+    assert.match(rejected.stderr, /wp6_active_prefab_files_changed/u);
+    assert(!rejected.stderr.includes(source) && !rejected.stderr.includes(f.managedRoot));
+    assert.equal(await readFile(target, "utf8"), changed);
+    await writeFile(target, old);
+    assert.deepEqual(JSON.parse(run().stdout), report);
+  }
+  await assert.rejects(readFile(path.join(f.managedRoot, "peer-client.json")), { code: "ENOENT" });
+});
+
+test("Guest direct Prefab diagnostics reject changed second source during read and a changed final pointer", async t => {
+  const { assets, scenePath, sceneGuid, guid, stage, instance, meta, b, prefab } = fixtureData;
+  const other = "Assets/Other.prefab", nextGuid = "d".repeat(32);
+  const f = await fixture({ ...assets,
+    [scenePath]: stage.replace(instance(b, 11), instance(b, 11).replaceAll(guid, nextGuid)),
+    [other]: prefab, [other + ".meta"]: meta(nextGuid),
+  });
+  t.after(() => cleanup(f.root));
+  const inspect = () => inspectWp6ActivePrefabSource({ managed: f.managed, scenePath, sceneGuid });
+  assert.equal((await inspect()).distinctPrefabFiles, 2);
+  const original = f.managed.validatedCurrent.bind(f.managed);
+  const target = path.join((await original()).activePath, other);
+  let calls = 0;
+  f.managed.validatedCurrent = async () => {
+    const current = await original();
+    if (++calls === 2) await writeFile(target, prefab.replaceAll("fileID: 5", "fileID: 7"));
+    return current;
+  };
+  await assert.rejects(inspect(), { code: "wp6_active_prefab_files_changed" });
+  await writeFile(target, prefab);
+  calls = 0;
+  f.managed.validatedCurrent = async () => ++calls === 3 ? null : original();
+  await assert.rejects(inspect(), e => e.code === "wp6_active_scene_source_invalid" && e.message.includes("final Prefab"));
+});
+
+test("Guest Prefab check does not downgrade to a Scene-only report on unsupported input", async t => {
+  const { assets, scenePath, sceneGuid, meta, guid, stage, prefab, source, instance } = fixtureData;
+  for (const [changes, code] of [
+    [{ "Assets/Other.asset.meta": meta(guid) }, "wp6_prefab_guid_ambiguous"],
+    [{ [scenePath]: stage.replaceAll("m_SourcePrefab", "unused") }, "wp6_prefab_shape"],
+    [{ [source]: prefab + instance("-222", 999) }, "wp6_prefab_shape"],
+  ]) {
+    const f = await fixture({ ...assets, ...changes });
+    t.after(() => cleanup(f.root));
+    const input = { managed: f.managed, scenePath, sceneGuid };
+    assert.equal((await inspectWp6ActiveSceneProvenance(input)).signedActiveFileBytesVerified, true);
+    await assert.rejects(inspectWp6ActivePrefabSource(input), { code });
+  }
+});
+test("Guest Prefab diagnostics reject a saved change in the last Active validation", async t => {
+  const { assets, scenePath, sceneGuid, stage, source, prefab, guid, meta } = fixtureData;
+  const otherMeta = "Assets/Other.asset.meta";
+  const originalOtherMeta = meta("d".repeat(32));
+  const f = await fixture({ ...assets, [otherMeta]: originalOtherMeta });
+  t.after(() => cleanup(f.root));
+  const original = f.managed.validatedCurrent.bind(f.managed);
+  const active = await original();
+  const inspect = () => inspectWp6ActivePrefabSource({
+    managed: f.managed, scenePath, sceneGuid,
+  });
+  for (const [file, signed, changed] of [
+    [scenePath, stage, stage.replace("  m_Father: {fileID: 0}", "  m_Father: {fileID: 9}")],
+    [source, prefab, prefab.replace("fileID: 5", "fileID: 7")],
+    [source + ".meta", meta(guid), meta("e".repeat(32))],
+    [otherMeta, originalOtherMeta, meta(guid)],
+  ]) {
+    assert.notEqual(changed, signed);
+    assert.equal(Buffer.byteLength(changed), Buffer.byteLength(signed));
+    const target = path.join(active.activePath, file);
+    let calls = 0;
+    f.managed.validatedCurrent = async () => {
+      if (++calls === 3) await writeFile(target, changed);
+      return original();
+    };
+    await assert.rejects(inspect(), {
+      code: "wp6_active_scene_source_invalid",
+      message: /changed during final validation/u,
+    });
+    assert.equal(await readFile(target, "utf8"), changed);
+    await writeFile(target, signed);
+    f.managed.validatedCurrent = original;
+    assert.equal((await inspect()).distinctPrefabFiles, 1);
+  }
 });
