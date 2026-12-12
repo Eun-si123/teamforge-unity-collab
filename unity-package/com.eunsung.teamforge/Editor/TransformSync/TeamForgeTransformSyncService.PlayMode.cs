@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine.SceneManagement;
+
+namespace EunSung.TeamForge
+{
+    // Play Mode runs on throwaway copies of the open Scenes, and Unity puts the
+    // Editor Scenes back when it ends. A Transform that the server confirms in
+    // the meantime (a teammate's edit, or the snapshot sent when the
+    // connection resumes after Play Mode's domain reload) would land on those
+    // copies, or on nothing, and be lost while its revision still counts as
+    // applied. It is held here instead, only the newest per object, and
+    // written into the Editor Scene once Edit Mode is back. Revisions,
+    // receipts and recovery records advance on arrival as before; only the
+    // Scene write waits.
+    public static partial class TeamForgeTransformSyncService
+    {
+        private readonly struct PlayModeDeferredTransform
+        {
+            internal PlayModeDeferredTransform(
+                TransformAppliedMessage message,
+                TeamForgeTransformState state,
+                bool fromSnapshot)
+            {
+                Message = message;
+                State = state;
+                FromSnapshot = fromSnapshot;
+            }
+
+            internal TransformAppliedMessage Message { get; }
+            internal TeamForgeTransformState State { get; }
+            internal bool FromSnapshot { get; }
+        }
+
+        // One entry per Session object at most, so the server's object budget
+        // bounds it. A new snapshot or connection replaces everything held.
+        private static readonly Dictionary<string, PlayModeDeferredTransform> PlayModeDeferredTransforms =
+            new Dictionary<string, PlayModeDeferredTransform>(StringComparer.Ordinal);
+
+        // Tests stand in for Unity's Play Mode flag, which EditMode tests cannot enter.
+        internal static Func<bool> PlayModeOverrideForTests;
+
+        internal static int PlayModeDeferredTransformCount => PlayModeDeferredTransforms.Count;
+
+        private static bool PlayModeActive =>
+            PlayModeOverrideForTests?.Invoke() ?? EditorApplication.isPlayingOrWillChangePlaymode;
+
+        private static bool ApplyOrDeferAuthoritativeTransform(
+            TransformAppliedMessage message,
+            TeamForgeTransformState state,
+            bool fromSnapshot,
+            HashSet<Scene> initiallyDirtyScenes)
+        {
+            if (!PlayModeActive)
+            {
+                return ApplyAuthoritativeTransform(message, state, fromSnapshot, initiallyDirtyScenes);
+            }
+
+            var objectKey = ObjectKey(message.sceneId, message.objectId);
+            if (!PlayModeDeferredTransforms.TryGetValue(objectKey, out var held) ||
+                held.Message.serverRevision <= message.serverRevision)
+            {
+                PlayModeDeferredTransforms[objectKey] =
+                    new PlayModeDeferredTransform(message, state.Clone(), fromSnapshot);
+            }
+            return true;
+        }
+
+        private static void OnTransformPlayModeStateChanged(PlayModeStateChange change)
+        {
+            if (change == PlayModeStateChange.EnteredEditMode)
+            {
+                ApplyPlayModeDeferredTransforms();
+            }
+            OnSelectionChanged();
+        }
+
+        internal static void ApplyPlayModeDeferredTransforms()
+        {
+            if (PlayModeDeferredTransforms.Count == 0 || PlayModeActive)
+            {
+                return;
+            }
+
+            var held = new List<PlayModeDeferredTransform>(PlayModeDeferredTransforms.Values);
+            PlayModeDeferredTransforms.Clear();
+            held.Sort((left, right) =>
+                left.Message.serverRevision.CompareTo(right.Message.serverRevision));
+
+            // A held snapshot row keeps the snapshot's protection of unsaved
+            // local edits, judged against the Editor Scenes that are back now.
+            HashSet<Scene> dirtyScenes = null;
+            var applied = 0;
+            foreach (var item in held)
+            {
+                var message = item.Message;
+                var objectKey = ObjectKey(message.sceneId, message.objectId);
+                if (!LatestObjectRevisions.TryGetValue(objectKey, out var latest) ||
+                    latest != message.serverRevision ||
+                    ProtectedConflictKeys.Contains(objectKey))
+                {
+                    continue;
+                }
+
+                if (item.FromSnapshot && dirtyScenes == null)
+                {
+                    dirtyScenes = CaptureDirtyScenes();
+                }
+                if (ApplyAuthoritativeTransform(message, item.State, item.FromSnapshot, dirtyScenes))
+                {
+                    applied += 1;
+                    continue;
+                }
+                if (!item.FromSnapshot)
+                {
+                    continue;
+                }
+
+                ProtectedConflictKeys.Add(objectKey);
+                SnapshotConflictCount += 1;
+                var blockedTarget = TargetFor(message.sceneId, message.objectId);
+                if (blockedTarget != null)
+                {
+                    using (FocusOn(blockedTarget)) _syncBlocked = true;
+                }
+            }
+
+            TeamForgeDiagnostics.Info(
+                $"Applied {applied} Transform change(s) confirmed while the Editor was in Play Mode.");
+            RaiseChanged();
+        }
+    }
+}
