@@ -74,7 +74,7 @@ r7 于 2026-10-03 从 commit d88ca4c41ecf1f9cc7aa5d349960f407f158ce9a 发布，�
 
 Presence、Selection、Transform 同步、基础 lock/ownership、受支持的 Same-Scene Hierarchy 操作、直接 P2P Project transfer、诊断/恢复 UX、Windows path resilience 已实现或处于稳定化阶段。r7 还包含 post-r5 Windows firewall onboarding、不可用/冲突 Seed port fallback、Windows Project identity crash recovery、额外 diagnostics，以及 `TeamForge · Locked by <owner>` SceneView 提示。
 
-通用 Component/Inspector 同步、Prefab/通用 Asset collaboration 和自动 Internet NAT traversal/relay 仍不受支持。M4 可选 Session 持久恢复已在源码中实现，但尚未通过新发行包与物理双机验证。
+尚不支持任意 Component/Inspector 同步、通用 Prefab/Asset 协作或自动互联网 NAT 穿透与中继；上文列出的已有 Prefab 实例编辑是有限例外。r11 Windows ZIP 包含 M4 Session 持久恢复并通过软件包自动验证，使用 r11 Host 时仍需显式启用；当前 main 的内置 Host 流程默认开启 M1–M4（[#1124](https://github.com/Eun-si123/teamforge-unity-collab/pull/1124)）。尚未在两台运行 Unity Editor 的实体 Windows 电脑上进行 M4 实地验收。
 
 ## 后续 r7-on-Host 阻塞与 r8 重测
 
