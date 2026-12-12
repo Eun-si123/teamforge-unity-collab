@@ -49,6 +49,13 @@ function scopeArgs(scope) {
   return [scope.projectId, scope.sessionId, scope.projectUuid];
 }
 
+// Canonical text of deeply frozen plain JSON subtrees. Such a subtree can
+// never change, so the text, size and shape measured when it was first
+// written stay exact. A large Scene's checkpoint reuses the frozen record of
+// every object that did not change, so a confirmed move no longer re-encodes
+// thousands of unchanged objects (#1143). Entries live as long as the object.
+const frozenCanonical = new WeakMap();
+
 // Do not call toJSON or access getters supplied by application or network state.
 // This format is deliberately narrower than JSON.stringify's coercion rules.
 // Every value costs at least two bytes of JSON with its separator, so the byte
@@ -70,27 +77,36 @@ function canonical(value, maximumBytes) {
     if (bytes > maximumBytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
     chunks.push(text);
   }
+  // Returns how many levels an immutable value reaches below its own depth
+  // (0 for a primitive or an empty container), or -1 when it can change.
   function visit(item, depth) {
+    const frozen = frozenCanonical.get(item);
+    if (frozen !== undefined) {
+      if ((nodes += frozen.nodes) > maximumNodes || depth + frozen.height > 64)
+        refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
+      append(frozen.text, frozen.bytes);
+      return frozen.height;
+    }
     if (++nodes > maximumNodes || depth > 64)
       refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
     if (typeof item === 'string') {
       if (item.length > maximumBytes - bytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
       const text = JSON.stringify(item);
       append(text, Buffer.byteLength(text));
-      return;
+      return 0;
     }
     // These encodings are ASCII, so their length is their UTF-8 byte count.
     if (item === null || typeof item === 'boolean') {
       const text = item === null ? 'null' : item ? 'true' : 'false';
       append(text, text.length);
-      return;
+      return 0;
     }
     if (typeof item === 'number') {
       if (!Number.isFinite(item)) refuse('INVALID_INPUT', 'Durable numbers must be finite.');
       // JSON.stringify of a finite number is its String form, -0 included.
       const text = String(item);
       append(text, text.length);
-      return;
+      return 0;
     }
     if (!item || typeof item !== 'object' || types.isProxy(item) || ancestors.has(item))
       refuse('INVALID_INPUT', 'Durable data must contain only acyclic plain JSON values.');
@@ -105,6 +121,8 @@ function canonical(value, maximumBytes) {
       refuse('INVALID_INPUT', 'Durable arrays must be dense and contain no extra properties.');
     if (!array) keys.sort();
     const count = array ? item.length : keys.length;
+    const start = { chunk: chunks.length, bytes, nodes: nodes - 1 };
+    let height = Object.isFrozen(item) ? 0 : -1;
     ancestors.add(item);
     append(array ? '[' : '{', 1);
     for (let index = 0; index < count; index += 1) {
@@ -127,10 +145,16 @@ function canonical(value, maximumBytes) {
         append(encoded.text, encoded.bytes);
         append(':', 1);
       }
-      visit(descriptor.value, depth + 1);
+      const child = visit(descriptor.value, depth + 1);
+      if (height >= 0) height = child < 0 ? -1 : Math.max(height, child + 1);
     }
     append(array ? ']' : '}', 1);
     ancestors.delete(item);
+    if (height < 0) return -1;
+    // Every value below is frozen, validated plain JSON: remember its text.
+    frozenCanonical.set(item, { text: chunks.slice(start.chunk).join(''), bytes: bytes - start.bytes,
+      nodes: nodes - start.nodes, height });
+    return height;
   }
   visit(value, 0);
   return chunks.join('');
