@@ -1841,7 +1841,13 @@ namespace EunSung.TeamForge
                 }
             }
 
-            if (!TeamForgeTransformState.ApplyRemote(target, state))
+            // A snapshot row or receipt whose last writer is this user carries
+            // that user's own confirmed edit, so it keeps their personal Undo.
+            var ownLastEdit = !string.IsNullOrEmpty(message.userId) && string.Equals(
+                message.userId,
+                TeamForgeConnectionService.Settings.UserId?.Trim(),
+                StringComparison.Ordinal);
+            if (!TeamForgeTransformState.ApplyRemote(target, state, ownLastEdit))
             {
                 TeamForgeDiagnostics.Warning($"Could not apply Transform for {target.name}.");
                 return true;

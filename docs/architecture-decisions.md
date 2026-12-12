@@ -75,11 +75,11 @@
 
 ### D-205 원격 적용과 Undo
 
-**결정:** 원격 Transform은 새 로컬 Undo 항목으로 넣지 않는다. 적용 전 해당 GameObject/Transform의 기존 Undo 기록만 `Undo.ClearUndo`로 제거해 과거 로컬 값이 서버 확정값을 되살리지 못하게 한다. 값이 실제로 다를 때만 직접 적용을 `TeamForgeRemoteApplyScope`로 감싸고 Prefab Instance Override를 기록한 뒤 `EditorSceneManager.MarkSceneDirty`를 호출한다. 동일 값이면 Undo만 정리하고 Dirty를 만들지 않는다.
+**결정:** 원격 Transform은 새 로컬 Undo 항목으로 넣지 않는다. 적용 전 해당 GameObject/Transform의 기존 Undo 기록만 `Undo.ClearUndo`로 제거해 과거 로컬 값이 서버 확정값을 되살리지 못하게 한다. 값이 실제로 다를 때만 직접 적용을 `TeamForgeRemoteApplyScope`로 감싸고 Prefab Instance Override를 기록한 뒤 `EditorSceneManager.MarkSceneDirty`를 호출한다. 동일 값이면 Dirty를 만들지 않고 Undo만 정리한다. 다만 그 값의 마지막 작성자가 이 Editor의 사용자 자신이면(재연결 Snapshot 등) 개인 Undo를 남겨, Ctrl+Z가 자기 확정 편집을 계속 되돌리고 그 결과는 일반 Lock 경로로 다시 보낸다(#650).
 
 **이유:** 원격 사용자의 작업이 로컬 사용자의 일반 Undo 순서를 오염시키지 않으면서 저장 누락을 방지한다.
 
-**단점:** 원격 변경을 받은 대상 Object의 과거 로컬 Undo History는 사라진다. 공유 History/Revision 되돌리기는 별도 미래 기능이 필요하다.
+**단점:** 다른 사용자의 변경, 또는 값이 바뀌는 원격 적용을 받은 대상 Object의 과거 로컬 Undo History는 사라진다. 공유 History/Revision 되돌리기는 별도 미래 기능이 필요하다.
 
 ### D-206 Phase 2 Snapshot 한계
 
