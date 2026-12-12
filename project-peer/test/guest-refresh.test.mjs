@@ -953,7 +953,7 @@ test("a real Coordinator publication change during Publisher approval blocks fir
 });
 
 test("real Coordinator publication changes invalidate update review before download and before activation", { timeout: 15_000 }, async (t) => {
-  for (const phase of ["review", "staging", "trust decision"]) {
+  for (const phase of ["review", "staging", "trust decision", "final saved-work scan"]) {
     await t.test(phase, async (context) => {
       const root = await temporaryRoot();
       const server = createTeamForgeServer({
@@ -1029,8 +1029,35 @@ test("real Coordinator publication changes invalidate update review before downl
         { secondSession, managedRoot, stateRoot }, engineFactory);
       assert.equal(review.proposedManifestHash, revision2.manifest.manifestHash);
       if (phase === "review") await advanceHost();
-      orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
-      await assert.rejects(completion, { code: "project_update_stale" });
+      const originalRead = filesystem.readdir;
+      const v1Assets = await realpath(path.dirname(priorActiveAsset));
+      let activating = false, advancedDuringScan = false;
+      const onEvent = event => {
+        if (event.event === "progress" && event.state === "Activating") activating = true;
+      };
+      if (phase === "final saved-work scan") {
+        orchestrator.on("guestEvent", onEvent);
+        filesystem.readdir = async function(file, ...args) {
+          const result = await originalRead(file, ...args);
+          if (activating && !advancedDuringScan && file === v1Assets) {
+            advancedDuringScan = true;
+            await advanceHost();
+          }
+          return result;
+        };
+        syncBuiltinESMExports();
+      }
+      try {
+        orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+        await assert.rejects(completion, { code: "project_update_stale" });
+        if (phase === "final saved-work scan") assert.equal(advancedDuringScan, true);
+      } finally {
+        if (phase === "final saved-work scan") {
+          filesystem.readdir = originalRead;
+          syncBuiltinESMExports();
+          orchestrator.removeListener("guestEvent", onEvent);
+        }
+      }
       assert.deepEqual(await readFile(currentPath), pointerBefore);
       assert.equal(await readFile(priorActiveAsset, "utf8"), "locally edited\n");
       assert.equal((await readdir(path.join(managedRoot, host.projectUuid, "active"))).length, 1);
