@@ -6,6 +6,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
+import { COLLIDER_TYPES } from "../src/component-collider-contract.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { ComponentCollaboration, componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
@@ -315,7 +316,7 @@ function assertSnapshot(value, { type = "component_snapshot", count } = {}) {
   assert.ok(Array.isArray(value.components));
   assert.ok(Array.isArray(value.tombstones));
   if (count !== undefined) assert.equal(value.components.length, count);
-  assert.equal(value.properties.length, value.components.length * 3);
+  assert.equal(value.properties.length, value.components.reduce((sum, row) => sum + COLLIDER_TYPES[row.typeName].length, 0));
   const activeIds = new Set(value.components.map(row => row.componentId));
   assert.equal(activeIds.size, value.components.length);
   for (const row of value.properties) assert.ok(activeIds.has(row.componentId));
@@ -453,6 +454,37 @@ test("M3 real WebSocket creates Cube and Sphere, moves/renames/edits exact Colli
   assert.equal(after.serverRevision,recovered.serverRevision);assert.deepEqual(after.components,recovered.components);
 });
 
+test("M3 creates Capsule and Cylinder with the capsule Unity fits, and keeps its height and axis in range (#1143)",async t=>{
+  const {f,a,initial}=await setup(t);
+  const b=await f.connect("editor-b");await f.join(b);
+  const capsule=await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Capsule"});
+  assert.equal(capsule.collider.typeName,"UnityEngine.CapsuleCollider");
+  const values=(snapshot,componentId)=>Object.fromEntries(snapshot.properties.filter(row=>row.componentId===componentId)
+    .map(row=>[row.propertyPath,[row.valueKind,row.value]]));
+  // Unity fits the same capsule to its built-in Capsule and Cylinder meshes.
+  const fitted={m_IsTrigger:["boolean",false],m_Center:["vector3",{x:0,y:0,z:0}],m_Radius:["float",0.5],
+    m_Height:["float",2],m_Direction:["int32",1]};
+  assert.deepEqual(values(capsule.topology,capsule.collider.componentId),fitted);
+  assert.deepEqual((await topologyAfter(b,capsule.applied)).components,capsule.topology.components);
+  const cylinder=await create(f,a,capsule.topology,{primitiveTemplate:"cylinder-v1",name:"Cylinder"});
+  assert.equal(cylinder.collider.typeName,"UnityEngine.CapsuleCollider");
+  assert.deepEqual(values(cylinder.topology,cylinder.collider.componentId),fitted);
+  let current=cylinder.topology;
+  await f.lock(a,capsule.message.objectId);
+  current=await f.snapshot(a,current);
+  for (const [path,value] of [["m_Height",3.5],["m_Direction",2]]) {
+    const edited=await a.request(f.set(current,capsule.collider.componentId,path,value));
+    assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+    current=await f.snapshot(a,current);
+  }
+  for (const [path,value] of [["m_Direction",3],["m_Direction",-1],["m_Direction",1.5],["m_Height",-1]])
+    assertRefused(await a.request(f.set(current,capsule.collider.componentId,path,value)));
+  const after=await f.snapshot(a,current);
+  assert.deepEqual(values(after,capsule.collider.componentId).m_Height,["float",3.5]);
+  assert.deepEqual(values(after,capsule.collider.componentId).m_Direction,["int32",2]);
+  assert.deepEqual(values(after,cylinder.collider.componentId),fitted,"Editing one capsule leaves the other untouched.");
+});
+
 test("M3 matching replay preserves one logical Collider and rejects changed template or retired owner ID reuse",async t=>{
   const {f,a,initial}=await setup(t);
   const cube=await create(f,a,initial);
@@ -490,7 +522,7 @@ test("M3 primitive create and delete reject missing source admission, invalid to
   const {f,a,initial}=await setup(t);
   const unjoined=await f.connect("unjoined-editor");
   assertRefused(await unjoined.request(hierarchy(unjoined,initial)),/component|join|primitive/);
-  const variants=[{primitiveTemplate:"capsule-v1"},{primitiveTemplate:7},{primitiveTemplate:{type:"cube-v1"}},
+  const variants=[{primitiveTemplate:"torus-v1"},{primitiveTemplate:7},{primitiveTemplate:{type:"cube-v1"}},
     {componentEpoch:""},{componentEpoch:"33333333-3333-4333-8333-333333333333"}];
   for(const variant of variants) {
     assertRefused(await a.request(hierarchy(a,initial,"create_object",variant)),/invalid|primitive|epoch/);
@@ -785,6 +817,31 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   const after = await f.snapshot(b, recovered);
   assert.equal(after.components[0].componentId, cube.collider.componentId);
   assert.deepEqual(after.properties.find(row => row.componentId === cube.collider.componentId && row.propertyPath === "m_Center")?.value, { x: 4, y: 5, z: 6 });
+});
+
+test("M4 restores a Scene holding Box and Capsule Colliders, with each type's own property rows (#1143)", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  assert.equal(await f.bootstrap(a), 0);
+  const initial = await f.join(a, 0);
+  const cube = await create(f, a, initial);
+  const capsule = await create(f, a, cube.topology, { primitiveTemplate: "capsule-v1", name: "Capsule" });
+  await f.lock(a, capsule.message.objectId);
+  let current = await f.snapshot(a, capsule.topology);
+  const tilted = await a.request(f.set(current, capsule.collider.componentId, "m_Direction", 0));
+  assert.equal(tilted.type, "component_property_applied", JSON.stringify(tilted));
+  current = await f.snapshot(a, current);
+  assert.equal(current.properties.length, 3 + 5);
+
+  await f.restart();
+  const b = await f.connect("editor-a");
+  assert.equal(b.ack.durableSessionId, a.ack.durableSessionId);
+  const recovered = await f.join(b, current.serverRevision, { components: [], properties: [] });
+  assertSnapshot(recovered, { count: 2 });
+  assert.deepEqual(recovered.components, current.components);
+  assert.deepEqual(recovered.properties, current.properties);
+  assert.deepEqual(recovered.properties.find(row => row.componentId === capsule.collider.componentId &&
+    row.propertyPath === "m_Direction")?.value, 0);
 });
 
 test("first durable Scene seed preserves confirmed Transform and live lock identities across restart (#671)", async t => {

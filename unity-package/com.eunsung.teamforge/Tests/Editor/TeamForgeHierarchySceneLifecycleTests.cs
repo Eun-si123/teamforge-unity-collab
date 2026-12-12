@@ -234,7 +234,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations, Is.Empty,
                     "A Cube must never be published through the Transform-only wire.");
                 Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("NOT shared"));
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Cube and Sphere"),
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("shared primitives"),
                     "A normal Unity Cube that cannot be shared must name the shared Cube/Sphere capability instead of the generic Component notice.");
                 Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Share Selected Local Primitive"),
                     "The user needs the exact recovery command for the preserved object.");
@@ -302,7 +302,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     Selection.activeGameObject = shape;
                     Assert.That(TeamForgeHierarchySyncService.ShareSelectedLocalPrimitive(out var error), Is.False);
-                    Assert.That(error, Does.Contain("Cube and Sphere"),
+                    Assert.That(error, Does.Contain("shared primitives"),
                         "A retry must report the current capability precondition, not the old refusal.");
                     Assert.That(scenario.NativeShares.TryGetRefusal(scenario.SecondSceneId, objectId, out var refusal), Is.True,
                         "A failed retry did not queue a request and must not lift automatic retry suppression.");

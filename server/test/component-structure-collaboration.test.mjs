@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
+import { COLLIDER_TYPES } from "../src/component-collider-contract.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
@@ -220,7 +221,7 @@ function assertSnapshot(value, { type = "component_snapshot", count } = {}) {
   assert.ok(Array.isArray(value.components));
   assert.ok(Array.isArray(value.tombstones));
   if (count !== undefined) assert.equal(value.components.length, count);
-  assert.equal(value.properties.length, value.components.length * 3);
+  assert.equal(value.properties.length, value.components.reduce((sum, row) => sum + COLLIDER_TYPES[row.typeName].length, 0));
   const activeIds = new Set(value.components.map(row => row.componentId));
   assert.equal(activeIds.size, value.components.length);
   for (const row of value.properties) assert.ok(activeIds.has(row.componentId));

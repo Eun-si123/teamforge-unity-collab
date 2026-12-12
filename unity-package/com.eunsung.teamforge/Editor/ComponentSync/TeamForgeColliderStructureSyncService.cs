@@ -123,7 +123,7 @@ namespace EunSung.TeamForge
             var owner = Selection.activeGameObject;
             if (!StructureReady || Pending || !CurrentContext() || owner == null ||
                 !TeamForgeColliderComponentCatalogRow.IsTypeName(typeName))
-            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box/SphereCollider."; return false; }
+            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box, Sphere or Capsule Collider."; return false; }
             if (owner.scene.path != _scenePath || PrefabUtility.IsPartOfAnyPrefab(owner) ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(owner, out var objectId))
             { error = "Shared Collider creation requires an exact, non-Prefab GameObject in the admitted Scene."; return false; }
@@ -516,7 +516,10 @@ namespace EunSung.TeamForge
             List<TeamForgeColliderComponentCatalogRow> components, List<TeamForgeColliderComponentCatalogRow> tombstones,
             List<TeamForgeColliderProperty> rows)
         {
-            if (components.Count > 512 || tombstones.Count > 4096 || rows.Count != components.Count * 3) return false;
+            if (components.Count > TeamForgeColliderContract.MaximumColliders || tombstones.Count > 4096) return false;
+            var expectedProperties = 0;
+            foreach (var row in components) expectedProperties += TeamForgeColliderContract.PropertyCount(row?.typeName);
+            if (rows.Count != expectedProperties) return false;
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var active = new Dictionary<string, TeamForgeColliderComponentCatalogRow>(StringComparer.Ordinal);
             foreach (var list in new[] { components, tombstones })
@@ -562,7 +565,9 @@ namespace EunSung.TeamForge
                     row.Revision < target.serverRevision) return false;
                 counts[row.ComponentId] = counts.TryGetValue(row.ComponentId, out var count) ? count + 1 : 1;
             }
-            foreach (var component in components) if (!counts.TryGetValue(component.componentId, out var count) || count != 3) return false;
+            foreach (var component in components)
+                if (!counts.TryGetValue(component.componentId, out var count) ||
+                    count != TeamForgeColliderContract.PropertyCount(component.typeName)) return false;
             return true;
         }
 

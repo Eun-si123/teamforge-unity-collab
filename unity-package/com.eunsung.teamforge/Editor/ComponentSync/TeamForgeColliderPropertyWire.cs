@@ -14,6 +14,8 @@ namespace EunSung.TeamForge
         // Same as the transport's received-message limit: a full 512-Collider
         // snapshot from a real Scene is larger than 512 KiB (#1143).
         private const int MaximumBytes = 1024 * 1024;
+        // 512 Box/Sphere Colliders. A Scene of only CapsuleColliders (5 rows
+        // each) reaches this at 307; raising it is open work on #1151.
         private const int MaximumProperties = 1536;
         [Serializable] private sealed class StringValue { public string value; }
 
@@ -27,6 +29,7 @@ namespace EunSung.TeamForge
                 ",\"valueKind\":" + Quote(row.Kind) + ",\"value\":";
             if (row.Kind == "boolean") result += row.Boolean ? "true" : "false";
             else if (row.Kind == "float") result += Number(row.Number);
+            else if (row.Kind == "int32") result += ((int)row.Number).ToString(CultureInfo.InvariantCulture);
             else result += "{\"x\":" + Number(row.Vector.x) + ",\"y\":" + Number(row.Vector.y) +
                     ",\"z\":" + Number(row.Vector.z) + "}";
             return result + "}";
@@ -107,6 +110,13 @@ namespace EunSung.TeamForge
             else if (kind == "float")
             {
                 if (!Float(value, out number)) return false;
+            }
+            else if (kind == "int32")
+            {
+                // A plain JSON integer only: no sign other than '-', fraction or exponent.
+                if (!int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer) ||
+                    integer.ToString(CultureInfo.InvariantCulture) != value) return false;
+                number = integer;
             }
             else if (kind == "vector3")
             {

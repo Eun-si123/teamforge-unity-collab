@@ -18,7 +18,7 @@ namespace EunSung.TeamForge
     internal static partial class TeamForgeColliderSyncService
     {
         private const string StateKey = "EunSung.TeamForge.ColliderSync.Session.v1";
-        private const int MaximumRecovery = 1536;
+        private const int MaximumRecovery = TeamForgeColliderContract.MaximumProperties;
         private const int MaximumSendAttempts = 3;
         private static readonly Dictionary<string, TeamForgeColliderProperty> Authoritative =
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
@@ -686,6 +686,7 @@ namespace EunSung.TeamForge
         {
             if (row.Kind == "boolean") return row.Boolean ? "true" : "false";
             if (row.Kind == "float") return row.Number.ToString("R", CultureInfo.InvariantCulture);
+            if (row.Kind == "int32") return ((int)row.Number).ToString(CultureInfo.InvariantCulture);
             return "(" + row.Vector.x.ToString("R", CultureInfo.InvariantCulture) + ", " +
                 row.Vector.y.ToString("R", CultureInfo.InvariantCulture) + ", " + row.Vector.z.ToString("R", CultureInfo.InvariantCulture) + ")";
         }

@@ -21,7 +21,7 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
-import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
+import { MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
 import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
@@ -307,8 +307,8 @@ export class ComponentCollaboration {
     if (context.state && this.enableStructure) {
       if (context.state.scenePath !== message.scenePath ||
           context.state.source.sceneFileSha256 !== message.sceneFileSha256 || context.state.source.sceneMetaSha256 !== message.sceneMetaSha256 ||
-          !Array.isArray(message.components) || message.components.length > 512 ||
-          !Array.isArray(message.properties) || message.properties.length > 1536)
+          !Array.isArray(message.components) || message.components.length > MAX_COLLIDERS ||
+          !Array.isArray(message.properties) || message.properties.length > MAX_COLLIDER_PROPERTIES)
         return denied("component_join_source_mismatch", "Runtime recovery must retain the verified Scene source pin and bounded observation shape.");
       const reply = this.snapshot(context.state,message.requestId);
       if (reply.error) return reply;
@@ -319,7 +319,7 @@ export class ComponentCollaboration {
     const policy = propertyPolicy();
     const identity = prepareComponentIdentityBaseline(session, {
       sceneId:message.sceneId, baseRevision:message.baseRevision, components:message.components,
-    }, {maxComponents:512,supportedTypes:new Set(policy.allowedProperties.keys())});
+    }, {maxComponents:MAX_COLLIDERS,supportedTypes:new Set(policy.allowedProperties.keys())});
     if (identity.error) return identity;
     const rawProperties = prepareComponentPropertySnapshot(session,identity,{
       sceneId:message.sceneId,baseRevision:message.baseRevision,properties:message.properties,

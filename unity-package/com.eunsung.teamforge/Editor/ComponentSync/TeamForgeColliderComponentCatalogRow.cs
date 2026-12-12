@@ -19,8 +19,7 @@ namespace EunSung.TeamForge
             objectId != componentId && IsTypeName(typeName) &&
             serverRevision >= 0 && serverRevision <= 9007199254740991L;
 
-        internal static bool IsTypeName(string value) =>
-            value == "UnityEngine.BoxCollider" || value == "UnityEngine.SphereCollider";
+        internal static bool IsTypeName(string value) => TeamForgeColliderContract.IsTypeName(value);
 
         internal static bool IsLogicalComponentId(string value)
         {

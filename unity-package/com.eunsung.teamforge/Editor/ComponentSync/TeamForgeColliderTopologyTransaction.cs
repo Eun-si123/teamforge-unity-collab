@@ -282,7 +282,7 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlayingOrWillChangePlaymode || components == null || tombstones == null ||
                 incomingPropertyRows == null || previousPropertyRows == null ||
                 components.Count > MaximumComponents || tombstones.Count > MaximumTombstones ||
-                incomingPropertyRows.Count != components.Count * 3)
+                incomingPropertyRows.Count != TeamForgeColliderContract.PropertyCount(components))
             { error = "A bounded complete EditMode Collider catalog is required."; return false; }
             var active = new List<Target>();
             var removed = new List<Target>();
@@ -325,7 +325,7 @@ namespace EunSung.TeamForge
             Dictionary<string, TeamForgeColliderComponentCatalogRow> identities, out string error)
         {
             if (row == null || !row.IsValid || row.serverRevision > 9007199254740991L ||
-                (row.typeName != "UnityEngine.BoxCollider" && row.typeName != "UnityEngine.SphereCollider") ||
+                !TeamForgeColliderContract.IsTypeName(row.typeName) ||
                 (!string.IsNullOrEmpty(sceneId) && sceneId != row.sceneId) || identities.ContainsKey(row.componentId))
             { error = "Collider catalog identity is invalid, duplicated or crosses Scenes."; return false; }
             sceneId = row.sceneId;
@@ -393,11 +393,11 @@ namespace EunSung.TeamForge
                     !seen.Add(property.ComponentId + "|" + property.Path))
                 { error = "Collider properties do not match the complete exact topology."; return false; }
             }
-            // Property.IsValid restricts each type to exactly its three paths.
+            // Property.IsValid restricts each type to exactly its contract paths.
             foreach (var row in components)
-                if (!seen.Contains(row.componentId + "|m_IsTrigger") || !seen.Contains(row.componentId + "|m_Center") ||
-                    !seen.Contains(row.componentId + (row.typeName == "UnityEngine.BoxCollider" ? "|m_Size" : "|m_Radius")))
-                { error = "Each active Collider requires all three typed values."; return false; }
+                foreach (var spec in TeamForgeColliderContract.Properties(row.typeName))
+                    if (!seen.Contains(row.componentId + "|" + spec.Path))
+                    { error = "Each active Collider requires every typed value of its contract."; return false; }
             error = string.Empty;
             return true;
         }
@@ -520,14 +520,9 @@ namespace EunSung.TeamForge
             TeamForgeHierarchySyncService.IsAuthoritativelyDeleted(row.sceneId, row.objectId) &&
             !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _);
 
-        private static Type AllowedType(string typeName) => typeName == "UnityEngine.BoxCollider" ? typeof(BoxCollider) :
-            typeName == "UnityEngine.SphereCollider" ? typeof(SphereCollider) : null;
-        private static Component AddExact(GameObject owner, string typeName)
-        {
-            if (typeName == "UnityEngine.BoxCollider") return owner.AddComponent<BoxCollider>();
-            if (typeName == "UnityEngine.SphereCollider") return owner.AddComponent<SphereCollider>();
-            throw new InvalidOperationException("Unsupported Collider type.");
-        }
+        private static Type AllowedType(string typeName) => TeamForgeColliderContract.ComponentType(typeName);
+        private static Component AddExact(GameObject owner, string typeName) =>
+            TeamForgeColliderContract.AddExact(owner, typeName);
 
         private static bool SavedIdHasNativeObject(string componentId) =>
             GlobalObjectId.TryParse(componentId, out var id) &&

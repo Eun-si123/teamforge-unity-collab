@@ -439,8 +439,7 @@ namespace EunSung.TeamForge
         }
         private static bool Matches(Component component, GameObject owner, string typeName) => component != null &&
             component.gameObject == owner && !PrefabUtility.IsPartOfAnyPrefab(component) &&
-            (typeName == "UnityEngine.BoxCollider" ? component.GetType() == typeof(BoxCollider) :
-             typeName == "UnityEngine.SphereCollider" && component.GetType() == typeof(SphereCollider));
+            TeamForgeColliderContract.IsExact(component, typeName);
         private static bool SameTarget(TeamForgeColliderComponentCatalogRow a, TeamForgeColliderComponentCatalogRow b) =>
             a.sceneId == b.sceneId && a.objectId == b.objectId && a.componentId == b.componentId && a.typeName == b.typeName;
         private static bool CanonicalText(string value, int limit)

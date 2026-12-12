@@ -31,7 +31,7 @@ namespace EunSung.TeamForge.Tests
                 child.transform.SetParent(parent.transform);
                 var sphere = child.AddComponent<SphereCollider>();
                 sphere.radius = 2.25f;
-                child.AddComponent<CapsuleCollider>(); // intentionally outside this allowlist
+                child.AddComponent<MeshCollider>(); // intentionally outside this allowlist
                 var unrelatedRoot = new GameObject("unrelated root without allowed Colliders");
                 SceneManager.MoveGameObjectToScene(unrelatedRoot, scene);
 
