@@ -22,6 +22,13 @@ import { unityText, objectText, sceneGraphText, prefabGuid, prefabSource, overri
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
+// Guest reparents the prop while keeping world X=5 (socket X=2 + local X=3).
+// Host moves the rig but leaves the prop at world X=5. Combining would put it at 25.
+const socketScene = (attached = false, rigX = "0") => sceneGraphText([
+  objectText("10","11","Rig",{position:rigX,children:["21"]}),
+  objectText("20","21","Socket",{parent:"11",position:"2",children:attached ? ["31"] : []}),
+  objectText("30","31","Prop",{parent:attached ? "21" : "0",position:attached ? "3" : "5"}),
+],attached ? ["11"] : ["11","31"]);
 const removedGraph = () => sceneGraphText([objectText("10","11","A")],["11"]);
 
 const referenceScene = (changed = false, enabled = "1") => unityText("0","0","Cube",enabled).replace("  m_Name: Cube",
@@ -181,6 +188,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Gone.asset": unityText(), "Assets/Gone.asset.meta": meta("1"),
         "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
       } : semantic === "hierarchy" ? {
+        "Assets/Rig.unity": socketScene(), "Assets/Rig.unity.meta": meta("7"),
         "Assets/Reparent.unity": originalGraph(), "Assets/Reparent.unity.meta": meta("4"),
         "Assets/Reorder.unity": originalGraph(), "Assets/Reorder.unity.meta": meta("5"),
         "Assets/ParentConflict.unity": originalGraph(), "Assets/ParentConflict.unity.meta": meta("6"),
@@ -339,6 +347,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     const a = objectText("10","11","A"), b = objectText("20","21","B");
     const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
       objectText("20","21","B",{parent:"11",position:"7"})],["11"]);
+    await edit(old.activePath,"Rig.unity",socketScene(true));
+    await edit(source,"Rig.unity",socketScene(false,"20"));
     await edit(old.activePath,"Reparent.unity",moved);
     await edit(source,"Reparent.unity",originalGraph().replace("m_Name: A","m_Name: Host A"));
     await edit(old.activePath,"Reorder.unity",sceneGraphText([a,b],["21","11"]));
@@ -771,10 +781,16 @@ test("actual recovery materializes reparented poses and sibling order while pres
   assert.equal(await readFile(path.join(candidate,"ParentConflict.unity"),"utf8"),
     sceneGraphText([a,objectText("20","21","B",{position:"9"})],["11","21"]));
   assert.equal(await readFile(path.join(unmerged,"ParentConflict.unity"),"utf8"),moved);
+  assert.equal(await readFile(path.join(candidate,"Rig.unity"),"utf8"),socketScene(false,"20"));
+  assert.equal(await readFile(path.join(unmerged,"Rig.unity"),"utf8"),socketScene(true));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Rig.unity"),"utf8"),socketScene(false,"20"));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Rig.unity"),"utf8"),socketScene(true));
   const report = JSON.parse(await readFile(path.join(result.result.output,"recovery-review.json"),"utf8"));
   assert.deepEqual(report.semanticReview.merged.map(row => [row.path,row.kind]),[
     ["Assets/Reorder.unity","hierarchy"],["Assets/Reparent.unity","hierarchy"]]);
-  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/ParentConflict.unity",reason:"structural_conflict"}]);
+  assert.deepEqual(report.semanticReview.unresolved,[
+    {path:"Assets/ParentConflict.unity",reason:"structural_conflict"},
+    {path:"Assets/Rig.unity",reason:"structural_conflict"}]);
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Reparent.unity"),"utf8"),moved);
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Reparent.unity"),"utf8"),originalGraph().replace("m_Name: A","m_Name: Host A"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
