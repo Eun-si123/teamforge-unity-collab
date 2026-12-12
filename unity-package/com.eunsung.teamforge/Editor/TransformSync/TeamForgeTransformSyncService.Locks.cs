@@ -1,0 +1,400 @@
+using System;
+using UnityEditor;
+using UnityEngine;
+
+namespace EunSung.TeamForge
+{
+    // The selected objects' lock lifecycle: requesting, renewing and
+    // releasing a lock, and what grants, denials, changes and lease deadlines
+    // do to the tracked target.
+    public static partial class TeamForgeTransformSyncService
+    {
+        private static bool SendLockRequest(bool renewal)
+        {
+            if (_selectedObject == null ||
+                string.IsNullOrWhiteSpace(_selectedObjectId) ||
+                _syncBlocked || SelectedHasProtectedConflict() || _lockLimitRefused ||
+                !Authority.IsConnected ||
+                !Authority.TransformSyncAvailable ||
+                IsHierarchyReconciliationInProgress())
+            {
+                return false;
+            }
+            if (!IsColliderSceneReady())
+            {
+                _awaitingColliderScene = true;
+                return false;
+            }
+            if (!ValidateTrackedTargetOrSuspend())
+            {
+                return false;
+            }
+
+            if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) &&
+                knownLock.ownerConnectionId != Authority.ConnectionId)
+            {
+                SetStatus($"Locked by {knownLock.ownerDisplayName}.");
+                return false;
+            }
+
+            if (!renewal)
+            {
+                _stateAtLockRequest = _lastObservedState?.Clone() ??
+                                      TeamForgeTransformState.Capture(_selectedObject.transform);
+            }
+
+            var requestId = Guid.NewGuid().ToString("N");
+            var request = new LockRequestMessage
+            {
+                type = "lock_request",
+                protocolVersion = TeamForgeProtocol.Version,
+                requestId = requestId,
+                userId = TeamForgeConnectionService.Settings.UserId,
+                sceneId = _selectedSceneId,
+                objectId = _selectedObjectId,
+            };
+            if (!TeamForgeConnectionService.SendTransform(request, renewal ? "Lock renewal" : "Lock request"))
+            {
+                return false;
+            }
+
+            _pendingLockRequestId = requestId;
+            SetStatus(renewal ? "Renewing lock…" : "Requesting lock…");
+            return true;
+        }
+
+        private static bool SendLockReleaseFor(string sceneId, string objectId,
+            bool colliderAdmissionRelease = false)
+        {
+            if (string.IsNullOrWhiteSpace(sceneId) ||
+                string.IsNullOrWhiteSpace(objectId) ||
+                !Authority.IsConnected ||
+                !Authority.TransformSyncAvailable)
+            {
+                return false;
+            }
+
+            var requestId = Guid.NewGuid().ToString("N");
+            if (colliderAdmissionRelease)
+            {
+                _colliderAdmissionReleaseRequestId = requestId;
+                _colliderAdmissionReleaseSceneId = sceneId;
+                _colliderAdmissionReleaseObjectId = objectId;
+            }
+            var sent = TeamForgeConnectionService.SendTransform(
+                new LockReleaseMessage
+                {
+                    type = "lock_release",
+                    protocolVersion = TeamForgeProtocol.Version,
+                    requestId = requestId,
+                    userId = TeamForgeConnectionService.Settings.UserId,
+                    sceneId = sceneId,
+                    objectId = objectId,
+                },
+                "Lock release");
+            if (!sent && colliderAdmissionRelease) ClearAdmissionRelease();
+            return sent;
+        }
+
+        private static void ClearAdmissionRelease()
+        {
+            _colliderAdmissionReleaseRequestId = string.Empty;
+            _colliderAdmissionReleaseSceneId = string.Empty;
+            _colliderAdmissionReleaseObjectId = string.Empty;
+        }
+
+        private static void HandleLockGranted(LockStateMessage message)
+        {
+            if (message == null)
+            {
+                TeamForgeDiagnostics.Warning("Rejected lock grant: message is empty.");
+                return;
+            }
+            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
+            {
+                TeamForgeDiagnostics.Warning($"Rejected lock grant: {error}");
+                return;
+            }
+            SceneView.RepaintAll();
+
+            var lockState = message.lockState;
+            if (lockState.ownerConnectionId != Authority.ConnectionId)
+            {
+                return;
+            }
+
+            if (_syncBlocked || SelectedHasProtectedConflict())
+            {
+                _syncBlocked = true;
+                SendLockReleaseFor(lockState.sceneId, lockState.objectId);
+                _selectedLockGranted = false;
+                _selectedLockExpiresAt = 0;
+                _pendingLockRequestId = string.Empty;
+                SetStatus("Unresolved local Transform conflict; lock was released.");
+                return;
+            }
+
+            if (lockState.sceneId != _selectedSceneId || lockState.objectId != _selectedObjectId)
+            {
+                SendLockReleaseFor(lockState.sceneId, lockState.objectId);
+                return;
+            }
+
+            _selectedLockGranted = true;
+            _pendingLockRequestId = string.Empty;
+            _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
+            ScheduleLockRenewal(lockState, message.serverTimestampUnixMs);
+            MeasureKeptLocalTransformAgainstShared();
+            _dirty = true;
+            SetStatus("Lock owned.");
+        }
+
+        private static void HandleLockChanged(LockStateMessage message)
+        {
+            if (message == null)
+            {
+                TeamForgeDiagnostics.Warning("Rejected lock state: message is empty.");
+                return;
+            }
+            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
+            {
+                TeamForgeDiagnostics.Warning($"Rejected lock state: {error}");
+                return;
+            }
+            SceneView.RepaintAll();
+
+            RefreshSelectedLockFromRegistry(message.serverTimestampUnixMs);
+        }
+
+        private static void HandleLockDenied(LockDeniedMessage message)
+        {
+            if (message == null)
+            {
+                TeamForgeDiagnostics.Warning("Rejected lock denial: message is empty.");
+                return;
+            }
+            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
+            {
+                TeamForgeDiagnostics.Warning($"Rejected lock denial: {error}");
+                return;
+            }
+            SceneView.RepaintAll();
+
+            if (message.lockState.sceneId != _selectedSceneId ||
+                message.lockState.objectId != _selectedObjectId)
+            {
+                return;
+            }
+
+            _pendingLockRequestId = string.Empty;
+            _selectedLockGranted = false;
+            _selectedLockExpiresAt = 0;
+            if (_selectedObject != null &&
+                _lastConfirmedState != null &&
+                !_lastConfirmedState.ApproximatelyEquals(
+                    TeamForgeTransformState.Capture(_selectedObject.transform)))
+            {
+                TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState);
+                _lastObservedState = _lastConfirmedState.Clone();
+                TeamForgeDiagnostics.Warning(
+                    $"Local Transform edit was restored because {message.lockState.ownerDisplayName} owns the lock.");
+            }
+            SetStatus($"Locked by {message.lockState.ownerDisplayName}.");
+        }
+
+        private static void HandleLockReleased(LockReleasedMessage message)
+        {
+            if (message == null ||
+                !ValidText(message.sceneId, 128) ||
+                !ValidText(message.objectId, 512))
+            {
+                TeamForgeDiagnostics.Warning("Rejected invalid lock release event.");
+                return;
+            }
+
+            // A release refers to the exact owner the Server retired. A late
+            // release (or an already_unlocked reply) cannot clear a newer grant
+            // for the same Scene/Object, including a different user on the
+            // same connection ID. Keep unknown ownership fail-closed.
+            if (!Authority.Locks.TryGet(message.sceneId, message.objectId, out var observedLock) ||
+                !string.Equals(observedLock.ownerConnectionId, message.previousOwnerConnectionId,
+                    StringComparison.Ordinal) ||
+                !string.Equals(observedLock.ownerUserId, message.previousOwnerUserId,
+                    StringComparison.Ordinal) ||
+                !TeamForgeAuthorityView.RemoveLock(message.sceneId, message.objectId))
+            {
+                return;
+            }
+            SceneView.RepaintAll();
+            var admissionReceipt = !string.IsNullOrEmpty(_colliderAdmissionReleaseRequestId) &&
+                message.requestId == _colliderAdmissionReleaseRequestId &&
+                message.sceneId == _colliderAdmissionReleaseSceneId &&
+                message.objectId == _colliderAdmissionReleaseObjectId &&
+                message.reason == "client_release";
+            if (message.sceneId == _colliderAdmissionReleaseSceneId &&
+                message.objectId == _colliderAdmissionReleaseObjectId)
+                ClearAdmissionRelease();
+            if (message.sceneId == _selectedSceneId && message.objectId == _selectedObjectId)
+            {
+                if (admissionReceipt && !_syncBlocked)
+                {
+                    // Local admission may already have started a new lock request.
+                    // Retire the old lease while keeping the request and local pose.
+                    _selectedLockGranted = false;
+                    _selectedLockExpiresAt = 0;
+                    _nextLockRenewalAt = 0;
+                    _dirty = true;
+                    if (_awaitingColliderScene)
+                        SetStatus("Collider admission is pending. Local Transform work was preserved for an authorized retry.");
+                    return;
+                }
+                HandleSelectedLockLoss(
+                    message.reason == "lease_expired"
+                        ? "Lock lease expired."
+                        : "Object is unlocked.");
+            }
+        }
+
+        private static void RefreshSelectedLockFromRegistry(long serverTimestampUnixMs = 0)
+        {
+            if (SelectedHasProtectedConflict())
+            {
+                _syncBlocked = true;
+                if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var blockedLock) &&
+                    blockedLock.ownerConnectionId == Authority.ConnectionId)
+                {
+                    SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
+                }
+                _selectedLockGranted = false;
+                _selectedLockExpiresAt = 0;
+                _pendingLockRequestId = string.Empty;
+                SetStatus("Unresolved local Transform conflict; sending is blocked.");
+                return;
+            }
+
+            if (_selectedObject == null ||
+                !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lockState))
+            {
+                _selectedLockGranted = false;
+                _selectedLockExpiresAt = 0;
+                if (_selectedObject != null)
+                {
+                    SetStatus("Object is unlocked.");
+                }
+                return;
+            }
+
+            _selectedLockGranted =
+                lockState.ownerConnectionId == Authority.ConnectionId;
+            if (_selectedLockGranted)
+            {
+                ScheduleLockRenewal(lockState, serverTimestampUnixMs);
+                SetStatus("Lock owned.");
+                return;
+            }
+            HandleSelectedLockLoss($"Locked by {lockState.ownerDisplayName}.");
+        }
+
+        private static void HandleSelectedLockLoss(string unlockedStatus)
+        {
+            _selectedLockGranted = false;
+            _selectedLockExpiresAt = 0;
+            _pendingLockRequestId = string.Empty;
+            var current = _selectedObject == null
+                ? null
+                : TeamForgeTransformState.Capture(_selectedObject.transform);
+            var foreignOwnerKnown =
+                !string.IsNullOrWhiteSpace(_selectedSceneId) &&
+                !string.IsNullOrWhiteSpace(_selectedObjectId) &&
+                Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var authoritativeLock) &&
+                authoritativeLock.ownerConnectionId != Authority.ConnectionId;
+            if (_selectedObject != null &&
+                _lastConfirmedState != null &&
+                current != null &&
+                !_lastConfirmedState.ApproximatelyEquals(current))
+            {
+                if (foreignOwnerKnown)
+                {
+                    // The server has already identified a different lock owner. This is the
+                    // same recoverable authority-loss class as a lock_required rejection,
+                    // even if the lock-state event arrived before the rejected Transform.
+                    RecoverableTransformConflicts.MarkLockRequired(_selectedSceneId, _selectedObjectId);
+                }
+                else
+                {
+                    RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
+                }
+                ProtectedConflictKeys.Add(ObjectKey(_selectedSceneId, _selectedObjectId));
+                _syncBlocked = true;
+                _dirty = false;
+                _lastObservedState = current;
+                SetStatus(
+                    foreignOwnerKnown
+                        ? $"{unlockedStatus} A local unconfirmed value was not shared; " +
+                          "waiting for the active edit to end before restoring authority."
+                        : $"{unlockedStatus} A local unconfirmed value was not shared; " +
+                          "review it, then disconnect and reconnect.");
+                if (foreignOwnerKnown)
+                {
+                    TryRecoverSelectedLockRequiredConflict();
+                }
+                return;
+            }
+
+            _lastObservedState = current;
+            SetStatus(_syncBlocked
+                ? "Unresolved local Transform conflict; sending is blocked."
+                : unlockedStatus + " Edit to acquire.");
+        }
+
+        private static void ScheduleLockRenewal(
+            TeamForgeLockRecord lockState,
+            long serverTimestampUnixMs)
+        {
+            if (lockState == null)
+            {
+                _nextLockRenewalAt = EditorApplication.timeSinceStartup + 0.5;
+                _selectedLockExpiresAt = EditorApplication.timeSinceStartup + 0.5;
+                return;
+            }
+
+            var referenceTimestamp = serverTimestampUnixMs > 0
+                ? serverTimestampUnixMs
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var remainingSeconds = Math.Max(
+                0.1,
+                (lockState.expiresAtUnixMs - referenceTimestamp) / 1000.0);
+            var configuredSeconds = Mathf.Clamp(
+                TeamForgeConnectionService.ResolvedProfile.Connection.LockRenewalSeconds,
+                1,
+                30);
+            var renewalDelay = Math.Min(configuredSeconds, remainingSeconds * 0.5);
+            renewalDelay = Math.Max(0.1, Math.Min(renewalDelay, remainingSeconds - 0.1));
+            var now = EditorApplication.timeSinceStartup;
+            _nextLockRenewalAt = now + renewalDelay;
+            _selectedLockExpiresAt = now + remainingSeconds;
+        }
+
+        private static void BlockSelectedObjectAfterLeaseDeadline()
+        {
+            if (_selectedObject == null)
+            {
+                return;
+            }
+
+            RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
+            ProtectedConflictKeys.Add(ObjectKey(_selectedSceneId, _selectedObjectId));
+            SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
+            _selectedLockGranted = false;
+            _selectedLockExpiresAt = 0;
+            _pendingLockRequestId = string.Empty;
+            _syncBlocked = true;
+            _dirty = false;
+            SetStatus(
+                "Lock lease confirmation expired; local value was not shared. " +
+                "Review it, then disconnect and reconnect.");
+            TeamForgeDiagnostics.Warning(
+                "Transform sending stopped because the authoritative lock lease deadline passed.");
+        }
+    }
+}
