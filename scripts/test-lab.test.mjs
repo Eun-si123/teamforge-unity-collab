@@ -431,6 +431,26 @@ test("Test Lab records exact Git endpoints without changing batch or single-run 
       assert.equal(run.summary.status, "passed");
     });
   }
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    await t.test(`index ${flag} cannot certify a clean source checkout`, () => {
+      const result = executeFixture(sourceReceiptScenarios(), "run", "base", {
+        prepare(root) {
+          initializeFixtureGit(root);
+          fixtureGit(root, "update-index", flag, "field-evidence.md");
+          writeFileSync(path.join(root, "field-evidence.md"), "local fixture change");
+          assert.equal(fixtureGit(root, "status", "--porcelain"), "");
+        },
+        onResult({ summary, stdout }, root) {
+          assert.deepEqual(summary.source, { status: "unavailable", before: null, after: null });
+          assert.doesNotMatch(JSON.stringify(summary.source), /field-evidence/u);
+          assert.ok(!JSON.stringify(summary.source).includes(root));
+          assert.match(stdout, /do not attribute this result to a pinned tree/u);
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.summary.status, "passed");
+    });
+  }
   await t.test("real linked worktree receipts contain IDs, not source paths", () => {
     const result = executeFixture(sourceReceiptScenarios(), "run", ["base", "aggregate"], {
       prepare(root) {
