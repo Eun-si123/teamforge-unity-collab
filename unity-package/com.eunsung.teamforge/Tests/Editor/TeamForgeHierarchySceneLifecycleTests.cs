@@ -81,6 +81,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MixedLocalDeletionPausesBeforePublishingEitherRootAndLeavesUndoIntact(bool cubeFirst)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var capability = Field(typeof(TeamForgeConnectionService), "<PrimitiveTemplateSyncAvailable>k__BackingField");
+                var previous = capability.GetValue(null);
+                var cube = scenario.AddSavedSharedCube(cubeFirst);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(cube, out var cubeId), Is.True);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    capability.SetValue(null, true);
+                    Undo.DestroyObjectImmediate(scenario.FirstRoot);
+                    Undo.DestroyObjectImmediate(cube);
+                    Undo.CollapseUndoOperations(group);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Restore the native deletion"));
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(scenario.FirstRoot == null && cube == null && scenario.SecondRoot != null, Is.True);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(cubeId, out var restored), Is.True);
+                    Assert.That(restored.GetComponent<BoxCollider>(), Is.Not.Null);
+                    Assert.That(restored.transform.GetSiblingIndex(), Is.EqualTo(cubeFirst ? 0 : 1));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstRootId, out var root), Is.True);
+                    Assert.That(root.transform.childCount, Is.EqualTo(1));
+                }
+                finally
+                {
+                    capability.SetValue(null, previous);
+                    // Restore only this fixture's Undo group if an assertion failed before Undo.
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
         [Test]
         public void ClosedSceneDoesNotPreventChangesInAnotherLoadedScene()
         {
@@ -705,6 +747,21 @@ namespace EunSung.TeamForge.Tests
                 ((Dictionary<string, GameObject>)Field(typeof(TeamForgeHierarchySyncService), "LocalObjectByKey").GetValue(null))
                     [sceneId + "\n" + objectId] = target;
                 return objectId;
+            }
+
+            internal GameObject AddSavedSharedCube(bool first)
+            {
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                if (cube.scene != _firstScene) SceneManager.MoveGameObjectToScene(cube, _firstScene);
+                if (first) cube.transform.SetSiblingIndex(0);
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                Register(FirstRoot, FirstSceneId, string.Empty);
+                var id = Register(cube, FirstSceneId, string.Empty);
+                Assert.That(Registry.TryGet(FirstSceneId, id, out var state), Is.True);
+                state.PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube;
+                Registry.Upsert(state);
+                Assert.That(Registry.SceneSnapshot(FirstSceneId)[first ? 0 : 1].ObjectId, Is.EqualTo(id));
+                return cube;
             }
 
             internal void TrackSecondRootObjectSettings()
