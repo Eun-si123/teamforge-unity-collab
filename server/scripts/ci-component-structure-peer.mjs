@@ -128,7 +128,7 @@ async function connectPeer(url) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     supportsComponentStructureSync: true,
-    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true } : {}),
+    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true, supportsExtendedCollider: true } : {}),
     ...(durableEnabled ? { supportsDurableSessionRecovery: true } : {}),
     ...(durableHierarchyEnabled ? { supportsHierarchyRenameRecovery: true } : {}),
     ...(durableReparentEnabled ? { supportsHierarchyReparentRecovery: true } : {}),
@@ -136,7 +136,10 @@ async function connectPeer(url) {
   }));
   assert.equal(acknowledgement.componentPropertySyncEnabled, true);
   assert.equal(acknowledgement.componentStructureSyncEnabled, true);
-  if (primitiveEnabled) assert.equal(acknowledgement.primitiveTemplateSyncEnabled, true);
+  if (primitiveEnabled) {
+    assert.equal(acknowledgement.primitiveTemplateSyncEnabled, true);
+    assert.equal(acknowledgement.extendedColliderEnabled, true);
+  }
   if (durableEnabled) {
     assert.equal(acknowledgement.durableSessionRecoveryEnabled, true);
     assert(uuid.test(acknowledgement.authorityEpoch));
@@ -819,6 +822,17 @@ try {
   assert(snapshot.tombstones.length >= 4, "Removed Component identities must remain tombstoned.");
   assert(!snapshot.tombstones.some(row => row.componentId === snapshot.components[0].componentId));
   if (primitiveEnabled) {
+    // The two native shapes share a Collider type, not a logical owner.
+    // Verify the retained typed rows over this fresh connection, not just the
+    // Editor's local disappearance or the peer's earlier operation stream.
+    const typed = snapshot.tombstones.filter(row => row.typeName === "UnityEngine.CapsuleCollider");
+    assert.equal(typed.length, 2);
+    assert.equal(new Set(typed.map(row => row.objectId)).size, 2);
+    for (const row of typed) {
+      assert(latestHierarchy.tombstones.some(owner => owner.objectId === row.objectId &&
+        owner.deletedRevision === row.serverRevision));
+      assert(!latestHierarchy.objects.some(owner => owner.objectId === row.objectId));
+    }
     for (const ownerId of [cubeOwnerId, sphereOwnerId]) {
       assert(!latestHierarchy.objects.some(row => row.objectId === ownerId),
         "A fresh late join must observe both primitive deletions.");

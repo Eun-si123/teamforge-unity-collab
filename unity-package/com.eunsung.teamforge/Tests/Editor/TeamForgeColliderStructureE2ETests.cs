@@ -854,29 +854,34 @@ namespace EunSung.TeamForge.Tests
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
                 "Normal Unity Cube exact shared deletion after M3 adoption");
 
-            // GameObject > 3D Object > Cylinder: Unity gives it a CapsuleCollider,
-            // which is shared with its height and axis, not only Box and Sphere.
-            nativeIds = CatalogIds();
-            var nativeCylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            var nativeCapsule = nativeCylinder.GetComponent<CapsuleCollider>();
-            Assert.That(nativeCapsule, Is.Not.Null);
-            EditorSceneManager.MarkSceneDirty(scene);
-            yield return Wait(() => CatalogReady(2), 20,
-                "Normal Unity Cylinder creation receives signed shared Collider admission");
-            var cylinderRow = NewlyCreatedPrimitive(nativeIds, CapsuleType);
-            Assert.That(ResolvePrimitiveOwner(cylinderRow), Is.SameAs(nativeCylinder));
-            Assert.That(Resolve<CapsuleCollider>(cylinderRow), Is.SameAs(nativeCapsule),
-                "Approval must reuse Unity's own CapsuleCollider, not add a second one.");
-            Assert.That(nativeCylinder.GetComponents<Collider>(), Has.Length.EqualTo(1));
-            Assert.That(nativeCapsule.radius, Is.EqualTo(0.5f), "Every Editor holds the server's exact capsule.");
-            Assert.That(nativeCapsule.height, Is.EqualTo(2f));
-            Assert.That(nativeCapsule.direction, Is.EqualTo(1));
-            Selection.activeGameObject = nativeCylinder;
-            yield return Wait(OwnsSelectedLock, 15, "Native Unity Cylinder shared deletion lease");
-            Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
-            yield return Wait(() => CatalogReady(1) && FindRow(cylinderRow.componentId) == null &&
-                !TeamForgeObjectIdentity.TryResolveGameObject(cylinderRow.objectId, out _), 20,
-                "Normal Unity Cylinder exact shared deletion");
+            // Both native shapes use a CapsuleCollider. The signed creation
+            // must preserve each mesh and adopt Unity's exact component.
+            Assert.That(TeamForgeConnectionService.ExtendedColliderAvailable, Is.True);
+            foreach (var shape in new[] { PrimitiveType.Cylinder, PrimitiveType.Capsule })
+            {
+                nativeIds = CatalogIds();
+                var native = GameObject.CreatePrimitive(shape);
+                var collider = native.GetComponent<CapsuleCollider>();
+                Assert.That(collider, Is.Not.Null);
+                var expected = shape == PrimitiveType.Cylinder
+                    ? TeamForgePrimitiveTemplateRuntime.Cylinder : TeamForgePrimitiveTemplateRuntime.Capsule;
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(2), 20, "Native " + shape + " signed Collider admission");
+                var row = NewlyCreatedPrimitive(nativeIds, CapsuleType);
+                Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(native));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(expected, native, out error), Is.True, error);
+                Assert.That(Resolve<CapsuleCollider>(row), Is.SameAs(collider));
+                Assert.That(native.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                Assert.That(collider.radius, Is.EqualTo(0.5f));
+                Assert.That(collider.height, Is.EqualTo(2f));
+                Assert.That(collider.direction, Is.EqualTo(1));
+                Selection.activeGameObject = native;
+                yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " shared deletion lease");
+                Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
+                yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
+                    "Native " + shape + " explicit shared deletion");
+            }
             Selection.activeObject = null;
             yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
