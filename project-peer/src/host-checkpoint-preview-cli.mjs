@@ -9,6 +9,7 @@ const optionNames = new Set([
 const failureMessages = new Map([
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
   ["host_preview_baseline_changed", "The current approved Project changed. Check Host status and review again."],
+  ["metadata_too_large", "The saved Project file list is too large to publish. Remove unnecessary included files and review again."],
   ["source_changed", "A saved source file changed during the check. Wait for any saves to finish and try again."],
   ["invalid_launch_settings_file", "TeamForge could not safely read the active Host launch settings."],
   ["launch_settings_load_failed", "TeamForge could not safely read the active Host launch settings."],

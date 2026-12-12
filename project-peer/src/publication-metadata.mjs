@@ -21,12 +21,15 @@ function assertPublicationMetadataBytes(bytes, kind = "metadata file") {
   }
 }
 
-export function assertPublicationMetadataFits({ manifest, descriptor }) {
+export function assertPublicationManifestFits(manifest) {
   // Guest Active validation reads the saved representation. The same JSON
   // without indentation is smaller and fits the default HTTP response.
-  for (const [kind, value] of [["Manifest", manifest], ["Descriptor", descriptor]]) {
-    assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(value)), kind);
-  }
+  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(manifest)), "Manifest");
+}
+
+export function assertPublicationMetadataFits({ manifest, descriptor }) {
+  assertPublicationManifestFits(manifest);
+  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(descriptor)), "Descriptor");
 }
 
 function sameContentsIdentity(before, after) {

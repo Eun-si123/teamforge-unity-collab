@@ -881,12 +881,65 @@ namespace EunSung.TeamForge.Tests
             var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
             Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            const string oversized = "{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"metadata_too_large\",\"message\":\"do not show arbitrary runtime content\"}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(oversized, baseline, out var oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.FileListTooLarge));
+            var contradictoryOversized = oversized.Substring(0, oversized.Length - 1) + ",\"review\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictoryOversized, baseline, out oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"totalFiles\":4", "\"totalFiles\":3"), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("\"preview_ready\"", "\"needs_action\""), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response + new string(' ', 65_536), baseline), Is.Null);
+        }
+
+        [Test]
+        public void HostCheckpointAssetReviewValidatesCountsPathsAndLegacyReplies()
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart
+            {
+                projectUuid = "00000000-0000-4000-8000-000000000001",
+                revision = 7,
+                manifestHash = new string('a', 64),
+                descriptorHash = new string('b', 64),
+            };
+            var response = "{\"state\":\"preview_ready\",\"baseline\":" + JsonUtility.ToJson(baseline) +
+                ",\"review\":{\"added\":2,\"changed\":1,\"deleted\":2,\"unchanged\":2," +
+                "\"totalFiles\":5,\"totalBytes\":12,\"totalChunks\":4," +
+                "\"addedPreview\":[\"Assets/New.prefab\",\"Assets/New.prefab.meta\"],\"changedPreview\":[\"Assets/X.cs\"]," +
+                "\"deletedPreview\":[\"Assets/Old.prefab\",\"Assets/Old.prefab.meta\"]}}";
+            var legacy = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var legacyState, out var legacyAssets);
+            Assert.That(legacy, Is.Not.Null);
+            Assert.That(legacyState, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
+            Assert.That(legacyAssets, Is.Null);
+
+            var updated = response.Substring(0, response.Length - 1) +
+                ",\"assetReview\":{\"metaFiles\":2,\"codeFiles\":1,\"packageFiles\":0,\"settingsFiles\":0," +
+                "\"moveCount\":1,\"moves\":[{\"from\":\"Assets/Old.prefab\",\"to\":\"Assets/New.prefab\"}]}}";
+            var review = TeamForgeHostFlow.DecodeCheckpointPreview(updated, baseline, out var state, out var assets);
+            Assert.That(review, Is.Not.Null);
+            Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
+            Assert.That(assets.metaFiles, Is.EqualTo(2));
+            Assert.That(assets.codeFiles, Is.EqualTo(1));
+            Assert.That(assets.moves[0].to, Is.EqualTo("Assets/New.prefab"));
+
+            foreach (var invalid in new[] {
+                updated.Replace("\"moveCount\":1", "\"moveCount\":2"),
+                updated.Replace("\"codeFiles\":1", "\"codeFiles\":\"1\""),
+                updated.Replace("\"metaFiles\":2", "\"metaFiles\":1"),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/../private\""),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/Old.prefab\""),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/\\u202Eevil.prefab\""),
+                updated.Replace("\"settingsFiles\":0,", ""),
+            })
+            {
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(invalid, baseline, out var invalidState,
+                    out var invalidAssets), Is.Null);
+                Assert.That(invalidState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+                Assert.That(invalidAssets, Is.Null);
+            }
         }
 
         [TestCase("needs_action", "source_changed", "SourceChanged")]
