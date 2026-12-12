@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
+import { inspectWp6PublishedPrefabSlots as inspect } from "../src/wp6-signed-scene-source.mjs";
+
+const sceneGuid = "a".repeat(32), guid = "b".repeat(32);
+const scenePath = "Assets/Stage.unity", source = "Assets/기둥.prefab";
+const meta = g => "fileFormatVersion: 2\nguid: " + g + "\n";
+const preamble = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+const zero = "  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}\n";
+function ordinary(go, tr, parent, children = []) {
+  return "--- !u!1 &" + go + "\nGameObject:\n" + zero +
+    "  m_Component:\n  - component: {fileID: " + tr + "}\n" +
+    "--- !u!4 &" + tr + "\nTransform:\n" + zero + "  m_GameObject: {fileID: " + go + "}\n" +
+    "  m_Children:" + (children.length ? "\n" + children.map(k => "  - {fileID: " + k + "}\n").join("") : " []\n") +
+    "  m_Father: {fileID: " + parent + "}\n";
+}
+function instance(n, alias) {
+  return "--- !u!1001 &" + n + "\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 2}\n" +
+    "  m_SourcePrefab: {fileID: 100100000, guid: " + guid + ", type: 3}\n" +
+    "--- !u!4 &" + alias + " stripped\nTransform:\n  m_CorrespondingSourceObject: {fileID: 6, guid: " +
+    guid + ", type: 3}\n  m_PrefabInstance: {fileID: " + n + "}\n  m_PrefabAsset: {fileID: 0}\n";
+}
+const a = "-9007199254740992", b = "-9007199254740993";
+const stage = preamble + ordinary(1, 2, 0, [11, 4, 10]) + instance(a, 10) + ordinary(3, 4, 2) + instance(b, 11);
+const prefab = preamble + ordinary(5, 6, 0);
+const assets = { [scenePath]: stage, [scenePath + ".meta"]: meta(sceneGuid), [source]: prefab,
+  [source + ".meta"]: meta(guid) };
+async function run(t, changes = {}) {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const publication = await publicationFixture(root, { assetFiles: { ...assets, ...changes } });
+  const expectedBaseline = Object.fromEntries(["projectId", "projectUuid", "baselineRevision", "manifestHash",
+    "descriptorHash", "ownerKeyId"].map(k => [k, publication.descriptor[k]]));
+  return { publication, expectedBaseline, scenePath, sceneGuid };
+}
+
+test("WP6 resolves repeated signed Prefab sources against absolute slots, not file order or workspace", async t => {
+  const input = await run(t);
+  await writeFile(path.join(input.publication.projectRoot, source), "not the signed Prefab");
+  const { manifestHash } = input.expectedBaseline;
+  const pending = inspect(input);
+  input.expectedBaseline.manifestHash = "0".repeat(64);
+  input.publication.manifest.files.length = 0;
+  const result = await pending;
+  assert.equal(result.status, "signed_saved_prefab_slots_only");
+  assert.equal(result.manifestHash, manifestHash);
+  assert.deepEqual(result.slots.map(s => [s.instance, s.slot, s.parentOwner, s.sourceOwner, s.path]),
+    [[a, 2, "1", "5", source], [b, 0, "1", "5", source]]);
+  assert.equal(result.slots[0].fileHash, createHash("sha256").update(prefab).digest("hex"));
+  assert.ok(Object.isFrozen(result) && Object.isFrozen(result.slots) && result.slots.every(Object.isFrozen));
+  assert.deepEqual(result.ordinarySlots, [
+    { parent: "2", parentOwner: "1", slot: 1, ordinaryTransform: "4", ordinaryOwner: "3" },
+  ]);
+  assert.ok(Object.isFrozen(result.ordinarySlots) && Object.isFrozen(result.ordinarySlots[0]));
+
+  const renamedIds = stage.replace(ordinary(3, 4, 2), ordinary(53, 54, 2))
+    .replace("  - {fileID: 4}\n", "  - {fileID: 54}\n");
+  const swapped = await inspect(await run(t, { [scenePath]: renamedIds }));
+  assert.deepEqual(swapped.slots, result.slots, "Prefab tuples alone cannot distinguish replaced ordinary siblings");
+  assert.deepEqual(swapped.ordinarySlots, [
+    { parent: "2", parentOwner: "1", slot: 1, ordinaryTransform: "54", ordinaryOwner: "53" },
+  ]);
+});
+
+test("WP6 signed slots refuse mismatched source, weak pin, ambiguous and unsupported metadata", async t => {
+  const bad = await run(t);
+  bad.expectedBaseline.descriptorHash = "f".repeat(64);
+  await assert.rejects(inspect(bad), { code: "wp6_scene_baseline_mismatch" });
+  const duplicate = await run(t, { "Assets/Other.mat.meta": meta(guid) });
+  await assert.rejects(inspect(duplicate), { code: "wp6_prefab_guid_ambiguous" });
+  const missing = await run(t, { [source + ".meta"]: meta("c".repeat(32)) });
+  await assert.rejects(inspect(missing), { code: "wp6_prefab_source_missing" });
+  const wrong = await run(t, { [source]: preamble + ordinary(5, 7, 0) });
+  await assert.rejects(inspect(wrong), { code: "wp6_prefab_root_mismatch" });
+  const large = await run(t, { [scenePath]: stage + " ".repeat(1024 * 1024) });
+  await assert.rejects(inspect(large), { code: "wp6_scene_source_limit" });
+  const corrupt = await run(t);
+  const file = corrupt.publication.manifest.files.find(f => f.path === source);
+  await writeFile(corrupt.publication.store.pathForHash(file.chunks[0].hash), Buffer.alloc(file.size));
+  await assert.rejects(inspect(corrupt), e => e.code.includes("chunk"));
+});
+
+test("WP6 signed slots refuse alias and ownership ambiguity, legacy hints and nested Prefabs", async t => {
+  for (const stageBytes of [
+    stage.replace("  - {fileID: 11}", "  - {fileID: 10}"),
+    stage.replace("m_TransformParent: {fileID: 2}", "m_TransformParent: {fileID: 4}"),
+    stage.replace("m_Father: {fileID: 2}", "m_Father: {fileID: 10}"),
+    stage.replace("component: {fileID: 4}", "component: {fileID: 3}"),
+    stage.replace("m_Modification:", "m_Modification:\n      propertyPath: m_RootOrder"),
+    stage.replaceAll(b, "-9223372036854775809"),
+    stage.replace("  m_SourcePrefab:", "  ignored:"),
+    stage.replace("m_CorrespondingSourceObject: {fileID: 6, guid: " + guid, "m_CorrespondingSourceObject: {fileID: 6, guid: " + sceneGuid),
+    stage + instance("-99", 13),
+  ]) {
+    await assert.rejects(inspect(await run(t, { [scenePath]: stageBytes })), { code: "wp6_prefab_shape" });
+  }
+  await assert.rejects(inspect(await run(t, { [source]: prefab + instance(a, 10) })), { code: "wp6_prefab_shape" });
+});
+
+test("WP6 caps all siblings of an observed Prefab parent, not just Prefab instances", async t => {
+  function withOrdinary(count) {
+    const ids = Array.from({ length: count }, (_, i) => 100 + i * 2);
+    return preamble + ordinary(1, 2, 0, [10, ...ids]) + instance(a, 10) +
+      ids.map(id => ordinary(id + 1, id, 2)).join("");
+  }
+  const full = await inspect(await run(t, { [scenePath]: withOrdinary(511) }));
+  assert.equal(full.ordinarySlots.length, 511);
+  assert.equal(full.ordinarySlots.at(-1).slot, 511);
+  await assert.rejects(inspect(await run(t, { [scenePath]: withOrdinary(512) })), { code: "wp6_prefab_shape" });
+});
+
+test("WP6 Unity CI fixture compares full signed placement and file identity across reorder", async t => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const cwd = path.join(root, "unity-project");
+  const folder = "Assets/__TeamForgeRepeatedPrefab_" + "9".repeat(32);
+  const files = ["Repeated.unity", "Repeated.unity.meta", "Decoration.prefab", "Decoration.prefab.meta"];
+  const location = name => path.join(cwd, folder, name);
+  await mkdir(path.join(cwd, folder), { recursive: true });
+  const values = [stage, meta(sceneGuid), prefab, meta(guid)];
+  await Promise.all(files.map((file, i) => writeFile(location(file), values[i])));
+  const script = fileURLToPath(new URL("../scripts/ci-wp6-repeated-prefab.mjs", import.meta.url));
+  const inspectFile = async () => (await promisify(execFile)(process.execPath, [script, folder, sceneGuid],
+    { cwd, timeout: 15_000 })).stdout.trimEnd().split("\n");
+  const hash = source => createHash("sha256").update(source).digest("hex");
+  const expected = [
+    values.map(hash).join("|"),
+    "0|2|1|" + b + "|" + guid + "|6|5||", "1|2|1|||||4|3", "2|2|1|" + a + "|" + guid + "|6|5||",
+  ];
+  assert.deepEqual(await inspectFile(), expected);
+  const reordered = stage.replace("fileID: 11}", "fileID: TEMP}").replace("fileID: 10}", "fileID: 11}")
+    .replace("fileID: TEMP}", "fileID: 10}");
+  await writeFile(location(files[0]), reordered);
+  assert.deepEqual(await inspectFile(), [expected[0].replace(hash(stage), hash(reordered)),
+    expected[1].replace(b, a), expected[2], expected[3].replace(a, b)]);
+  await writeFile(location(files[3]), meta("c".repeat(32)));
+  await assert.rejects(inspectFile(), error => error.code !== 0 && error.stderr.includes("wp6_prefab_source_missing"));
+});
