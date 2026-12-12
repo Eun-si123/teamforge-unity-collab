@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
                 if (canReadHierarchy) Authoritative.Clear();
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
+                ReopenedSceneIds.Clear();
                 if (canReadHierarchy)
                 {
                     LocalObjectByKey.Clear();
@@ -165,6 +166,7 @@ namespace EunSung.TeamForge
             {
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
+                ReopenedSceneIds.Clear();
                 _pendingOperation = null;
                 _receivedSnapshot = false;
                 _scanScheduled = false;
@@ -232,6 +234,7 @@ namespace EunSung.TeamForge
                     // before the next user edit, including while Collider admission is pending.
                     if (TryGetSceneId(scene, out var sceneId) && AuthoritativeSceneIds.Contains(sceneId))
                     {
+                        NoteReopenedScene(sceneId);
                         foreach (var state in Authoritative.SceneSnapshot(sceneId))
                         {
                             if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) &&
@@ -281,6 +284,7 @@ namespace EunSung.TeamForge
             {
                 return;
             }
+            if (!ReconcileReopenedScenes()) return;
             if (_activeStateCheckScheduled)
             {
                 _activeStateCheckScheduled = false;
@@ -435,6 +439,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Add(sceneId);
             }
             RebuildLocalReferenceIndex(states);
+            ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
@@ -544,13 +549,17 @@ namespace EunSung.TeamForge
 
             var duplicatePrimitive = message.componentTopologyChanged && !ownPending &&
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
-            var applySibling = ShouldApplySiblingReceipt(message, ownPending);
+            // A teammate's change to a Session Scene that is not open here is
+            // recorded in the shared model only; reopening the Scene applies it.
+            var sceneClosed = !ownPending && !message.componentTopologyChanged && IsSessionSceneClosed(message.sceneId);
+            var applySibling = !sceneClosed && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
                 PauseHierarchyRecovery(siblingError);
                 return;
             }
-            if (!duplicatePrimitive && !applySibling && (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
+            if (!duplicatePrimitive && !applySibling && !sceneClosed &&
+                (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
             {
                 var restoredSiblingGroup = false;
                 try
@@ -1809,7 +1818,9 @@ namespace EunSung.TeamForge
                         return false;
                     }
 
-                    var remaining = new List<TeamForgeHierarchyState>(states);
+                    // A Session Scene that is not open here keeps its shared
+                    // state in the model and is brought up to it when opened.
+                    var remaining = states.FindAll(state => TryFindLoadedScene(state.SceneId, out _));
                     var appliedIds = new HashSet<string>(StringComparer.Ordinal);
                     var guard = remaining.Count + 1;
                     while (remaining.Count > 0 && guard-- > 0)
@@ -1995,8 +2006,10 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            if (exists && nameChanged && !PreserveRenameBeforeApply(state, target, out error)) return false;
-            if (exists && parentChanged && !PreserveReparentBeforeApply(state, target, out error))
+            if (exists && nameChanged && !_reconcilingCleanReopenedScene &&
+                !PreserveRenameBeforeApply(state, target, out error)) return false;
+            if (exists && parentChanged && !_reconcilingCleanReopenedScene &&
+                !PreserveReparentBeforeApply(state, target, out error))
             {
                 PauseHierarchyRecovery(error);
                 return false;
