@@ -106,19 +106,26 @@ namespace EunSung.TeamForge
         private static bool ReconcileReopenedScene(Scene scene, string sceneId, out string error)
         {
             var wasDirty = scene.isDirty;
+            var loaded = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var deleted = new List<KeyValuePair<string, string>>();
             foreach (var root in scene.GetRootGameObjects())
             {
                 foreach (var transform in root.GetComponentsInChildren<Transform>(true))
                 {
-                    if (TeamForgeObjectIdentity.TryGetCanonicalObjectId(transform.gameObject, null, out var objectId) &&
-                        Authoritative.IsTombstoned(sceneId, objectId))
+                    if (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(transform.gameObject, null, out var objectId)) continue;
+                    if (!loaded.TryAdd(objectId, transform.gameObject))
+                    {
+                        error = "Duplicate identities in the reopened Scene.";
+                        return false;
+                    }
+                    if (Authoritative.IsTombstoned(sceneId, objectId))
                         deleted.Add(new KeyValuePair<string, string>(sceneId, objectId));
                 }
             }
 
             var states = Authoritative.SceneSnapshot(sceneId);
             if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, out error)) return false;
+            if (!CanReorderReopenedScene(scene, sceneId, states, loaded, wasDirty, out error)) return false;
             // Let all sceneOpened callbacks finish before either path writes.
             // A remotely replayed pose must not look like a local edit below.
             TeamForgeTransformSyncService.ApplyClosedSceneTransforms(scene);
@@ -174,6 +181,104 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Info(
                     $"Brought '{scene.name}' up to the shared Hierarchy after it was reopened ({destroyedIds.Count} shared deletion(s) applied).");
                 SetStatus($"'{scene.name}' was updated to the shared Hierarchy after reopening.");
+            }
+            error = string.Empty;
+            return true;
+        }
+
+        // Check both sides of every move before even applying tombstones. A Scene
+        // saved with a local-only sibling is clean too: moving a shared child can
+        // silently change that sibling's index even if SetSiblingIndex is skipped.
+        private static bool CanReorderReopenedScene(Scene scene, string sceneId, List<TeamForgeHierarchyState> states,
+            Dictionary<string, GameObject> loaded, bool wasDirty, out string error)
+        {
+            error = "The reopened Scene has a missing or ambiguous Hierarchy placement.";
+            var affected = new HashSet<Transform>();
+            var known = new HashSet<GameObject>();
+            var sparseGroups = new HashSet<Transform>();
+            var previousParent = string.Empty;
+            var nextIndex = 0;
+            foreach (var state in states)
+            {
+                var parentId = state.ParentObjectId ?? string.Empty;
+                if (parentId != previousParent) nextIndex = 0;
+                var sparse = state.SiblingIndex != nextIndex++;
+                previousParent = parentId;
+                var exists = loaded.TryGetValue(state.ObjectId, out var target);
+                if (exists) known.Add(target);
+                else if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return false;
+
+                GameObject parent = null;
+                var parentExists = string.IsNullOrEmpty(state.ParentObjectId) ||
+                    loaded.TryGetValue(state.ParentObjectId, out parent);
+                if (!parentExists && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ParentObjectId)) return false;
+                // A valid-looking logical ID alone is not a promise to create
+                // the missing parent. Require the actual row before any writes.
+                if (parentId.Length != 0 && !Authoritative.Contains(sceneId, parentId)) return false;
+                var destination = parent != null ? parent.transform : null;
+                if (sparse)
+                {
+                    if (!parentExists) return false;
+                    sparseGroups.Add(destination);
+                }
+                if (exists && parentExists && target.transform.parent == destination &&
+                    target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                if (wasDirty)
+                {
+                    error = "A shared placement could reorder unsaved work in the reopened Scene.";
+                    return false;
+                }
+                // The current apply loop can encounter this link before a
+                // descendant is detached. Refuse before changing other groups.
+                if (exists && destination != null &&
+                    (parent == target || destination.IsChildOf(target.transform))) return false;
+                if (exists) affected.Add(target.transform.parent);
+                if (parentExists) affected.Add(destination);
+            }
+
+            if (sparseGroups.Overlaps(affected)) return false;
+            error = "A reopened sibling group contains local-only or Prefab-defined objects.";
+            foreach (var parent in affected)
+            {
+                if (parent != null && (!known.Contains(parent.gameObject) || HasPrefabDefinedPlacement(parent.gameObject)))
+                    return false;
+                var roots = parent == null ? scene.GetRootGameObjects() : null;
+                var count = parent == null ? roots.Length : parent.childCount;
+                for (var i = 0; i < count; i++)
+                {
+                    var child = parent == null ? roots[i] : parent.GetChild(i).gameObject;
+                    if (HasPrefabDefinedPlacement(child)) return false;
+                    if (!known.Contains(child) &&
+                        (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child, null, out var id) ||
+                         !Authoritative.IsTombstoned(sceneId, id))) return false;
+                }
+            }
+            error = string.Empty;
+            return true;
+        }
+
+        // Reparenting appends a child, even when its old index was already
+        // the requested one. Only after every parent exists are indexes final.
+        // SceneSnapshot sorts by parent then ascending sibling index.
+        private static bool FinishReopenedSiblingOrder(List<TeamForgeHierarchyState> states, out string error)
+        {
+            foreach (var state in states)
+            {
+                error = "The reopened Scene did not reach the shared sibling order.";
+                if (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var target) || target == null)
+                    return false;
+                GameObject parent = null;
+                if (!string.IsNullOrEmpty(state.ParentObjectId) &&
+                    (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ParentObjectId), out parent) || parent == null))
+                    return false;
+                if (target.transform.parent != (parent != null ? parent.transform : null)) return false;
+                if (target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                if (!EnsureAndApplyObject(state, out _, out error, false)) return false;
+                if (target.transform.GetSiblingIndex() != state.SiblingIndex)
+                {
+                    error = "Unity did not apply the reopened sibling order.";
+                    return false;
+                }
             }
             error = string.Empty;
             return true;
