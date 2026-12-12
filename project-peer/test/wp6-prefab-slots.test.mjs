@@ -119,6 +119,62 @@ test("WP6 Unity CI fixture compares full signed placement and file identity acro
   await writeFile(location(files[0]), reordered);
   assert.deepEqual(await inspectFile(), [expected[0].replace(hash(stage), hash(reordered)),
     expected[1].replace(b, a), expected[2], expected[3].replace(a, b)]);
+  const rootInstance = n => instance(n, 11).split("--- !u!4")[0].replace("m_TransformParent: {fileID: 2}",
+    "m_TransformParent: {fileID: 0}");
+  for (const [first, last] of [[b, a], [a, b]]) {
+    const direct = preamble + rootInstance(a) + ordinary(3, 4, 0) + rootInstance(b) +
+      "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n  m_Roots:\n" +
+      [first, 4, last].map(n => "  - {fileID: " + n + "}\n").join("");
+    await writeFile(location(files[0]), direct);
+    assert.deepEqual(await inspectFile(), [
+      expected[0].replace(hash(stage), hash(direct)),
+      "0|0||" + first + "|" + guid + "|6|5||", "1|0||||||4|3", "2|0||" + last + "|" + guid + "|6|5||",
+    ]);
+  }
   await writeFile(location(files[3]), meta("c".repeat(32)));
   await assert.rejects(inspectFile(), error => error.code !== 0 && error.stderr.includes("wp6_prefab_source_missing"));
+});
+
+test("WP6 modern SceneRoots place direct Prefab instances by exact ID, without a stripped alias", async t => {
+  const direct = n => instance(n, 11).split("--- !u!4")[0].replace("m_TransformParent: {fileID: 2}",
+    "m_TransformParent: {fileID: 0}");
+  const registry = ids => "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n" +
+    "  m_ObjectHideFlags: 0\n  m_Roots:\n" + ids.map(n => "  - {fileID: " + n + "}\n").join("");
+  const body = preamble + direct(a) + ordinary(1, 2, 0) + direct(b);
+  const inspectStage = async scene => inspect(await run(t, { [scenePath]: scene }));
+  for (const [first, last] of [[b, a], [a, b]]) {
+    const result = await inspectStage(body + registry([first, 2, last]));
+    assert.deepEqual(result.slots.map(s => [s.instance, s.slot, s.parent, s.parentOwner, s.alias,
+      s.sourceTransform, s.sourceOwner, s.path]), [
+      [a, first === a ? 0 : 2, "0", null, null, "6", "5", source],
+      [b, first === b ? 0 : 2, "0", null, null, "6", "5", source],
+    ]);
+    assert.deepEqual(result.ordinarySlots, [
+      { parent: "0", parentOwner: null, slot: 1, ordinaryTransform: "2", ordinaryOwner: "1" },
+    ]);
+  }
+  const mixed = preamble + direct(a) + ordinary(1, 2, 0, [11]) + instance(b, 11) + registry([2, a]);
+  const both = await inspectStage(mixed);
+  assert.deepEqual(both.slots.map(s => [s.instance, s.parent, s.slot, s.alias]),
+    [[a, "0", 1, null], [b, "2", 0, "11"]]);
+  assert.deepEqual((await inspectStage(mixed.replace("  - {fileID: 11}",
+    "\n  - {fileID: 11}"))).slots, both.slots);
+  const roots = registry([a, 2, b]);
+  const duplicateOwner = ordinary(1, 2, 0).replace("--- !u!4", "  - component: {fileID: 4}\n--- !u!4") +
+    "--- !u!4" + ordinary(1, 4, 0).split("--- !u!4")[1];
+  for (const invalid of [
+    preamble + duplicateOwner + direct(a) + registry([2, a, 4]),
+    body + ordinary(3, 4, 2) + roots,
+    body, body + registry([a, b]), body + registry([a, 2, a]), body + registry([a, 1, b]),
+    body + registry([a, 2, b, 4]), body + roots + roots.replace("9223372036854775807", "99"),
+    body.replace("m_Father:", "m_RootOrder: 1\n  m_Father:") + roots,
+    body.replace("m_Children: []", "m_Children:\n  - {fileID: " + a + "}") + roots,
+    body.replace("component: {fileID: 2}", "component: {fileID: 1}") + roots,
+    body.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 4}") + roots,
+    mixed.replace("m_TransformParent: {fileID: 2}", "m_TransformParent: {fileID: 0}"),
+    mixed.replace("m_Roots:", "m_Roots:\n  - {fileID: 11}"),
+    mixed.replace("  - {fileID: 11}", "  - {fileID: 11}\n\n  - {fileID: " + a + "}"),
+  ]) await assert.rejects(inspectStage(invalid), { code: "wp6_prefab_shape" });
+  await assert.rejects(inspect(await run(t, { [scenePath]: body + roots, [source + ".meta"]: meta(sceneGuid) })),
+    { code: "wp6_prefab_guid_ambiguous" });
 });

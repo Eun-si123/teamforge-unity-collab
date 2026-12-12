@@ -17,8 +17,43 @@ namespace EunSung.TeamForge.Tests
             public int realtimeProtocolVersion;
             public CapabilityCase[] capabilityMatrix;
             public DescriptorFixture descriptor;
+            public LaunchProjectUuidCase[] launchProjectUuidCases;
             public string canonicalPayload;
             public InviteFixture invite;
+        }
+
+        [Serializable]
+        private sealed class LaunchProjectUuidCase
+        {
+            public string id;
+            public string projectUuid;
+            public bool accepted;
+        }
+
+        [Test]
+        public void ProjectPeerLaunchUsesSharedProjectUuidContract()
+        {
+            var cases = LoadFixture().launchProjectUuidCases;
+            Assert.That(cases, Has.Length.EqualTo(12));
+            foreach (var item in cases)
+            {
+                var settings = new TeamForgeProjectPeerLaunchSettings
+                {
+                    serverAddress = "https://teamforge.example.com",
+                    coordinatorListenHost = "127.0.0.1",
+                    realtimePath = "ws",
+                    projectId = "golden-project",
+                    sessionId = "golden-session",
+                    projectUuid = item.projectUuid,
+                    sourceProjectRelativePath = string.Empty,
+                    projectDescriptorRelativePath = string.Empty,
+                };
+                Assert.That(TeamForgeProjectValidation.TryValidateLaunchSettings(settings, out var error),
+                    Is.EqualTo(item.accepted), item.id + ": " + error);
+            }
+            Assert.That(TeamForgeProjectValidation.TryValidateCanonicalProjectUuid(
+                "123e4567-e89b-92d3-a456-426614174000", out _), Is.True,
+                "Local inspection does not claim that Project Peer can launch the Project.");
         }
 
         [Serializable]
