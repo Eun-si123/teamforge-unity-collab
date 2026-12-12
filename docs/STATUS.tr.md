@@ -1,5 +1,7 @@
 # TeamForge güncel durumu
 
+**2026-12-12 UTC:** Kaynak güncellemesi (r11'e dahil değil). [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) Unity'nin yerleşik Capsule ve Cylinder oluşturma işlemlerini ve ilgili Collider türünü destekler. Üç Unity sürümündeki otomatik testler oluşturmayı, özgün CapsuleCollider'ın kullanılmasını ve TeamForge'un paylaşımlı silme işlemini doğruladı. Her şekli düzenleyip kaydetme ve yeniden açmanın tamamı, tüm yerleşik silme yolları, gerçek URP/HDRP projeleri ve iki fiziksel bilgisayar doğrulanmadı. M5 kısmi: [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) Host önizlemesinde olası varlık taşımalarını gösterir; [#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) karşılaştırma yapılabildiğinde Guest'e kaydedilmiş yerel değişikliklerin sayısını gösterir. Etkinleştirmeden önce değişen dosyalar tespit edilirse mevcut proje korunur ve yeniden inceleme gerekir. Otomatik birleştirme, çalışan kalıcı M4 oturumunda temel sürümün yerinde değişimi ve genel Prefab yerleşiminin canlı paylaşımı yoktur. Son yayımlanan ZIP r11; durum **FIELD BLOCKED**. Türü desteklemeyen eski eklentilere uyumsuz durum gönderilmez.
+
 **2026-12-11 tarihli sonraki kaynak kodu kontrol noktası (sürüm değildir):** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) açık kalmaya devam ediyor. Güncel kaynak kodu ve test kanıtları şu ayrı iş akışlarını kapsıyor:
 
 | Unity'deki olağan işlem | Mevcut kapsam | Doğrulama sınırı |

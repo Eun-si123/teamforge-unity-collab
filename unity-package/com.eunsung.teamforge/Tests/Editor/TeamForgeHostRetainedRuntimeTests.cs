@@ -9,7 +9,6 @@ using System.Text;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
-using UnityEditor.PackageManager;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -553,7 +552,7 @@ namespace EunSung.TeamForge.Tests
 
         private static TeamForgeRuntimeResolution ResolveFixtureRuntime(out string peerSource)
         {
-            var package = PackageInfo.FindForAssembly(typeof(TeamForgeHostFlow).Assembly);
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(TeamForgeHostFlow).Assembly);
             var packageRoot = package == null ? string.Empty : Path.GetFullPath(package.resolvedPath);
             if (string.IsNullOrEmpty(packageRoot))
                 Assert.Ignore("This fixture needs a source checkout of the Project Peer implementation.");
