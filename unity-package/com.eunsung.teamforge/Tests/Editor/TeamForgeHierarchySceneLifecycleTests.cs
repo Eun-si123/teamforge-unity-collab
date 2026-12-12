@@ -99,6 +99,72 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void TeammateRenameWhileTheSceneIsClosedIsAppliedWhenItReopens()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while closed"));
+
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True,
+                    "A change to a closed Session Scene is recorded, not refused.");
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var shared), Is.True);
+                Assert.That(shared.Name, Is.EqualTo("Renamed while closed"));
+
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.name, Is.EqualTo("First Scene Root"), "The Scene file still has the old name.");
+                scenario.Update();
+
+                Assert.That(root.name, Is.EqualTo("Renamed while closed"));
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "The old name read from disk must not be published over the teammate's rename.");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.Zero);
+            }
+        }
+
+        [Test]
+        public void SharedRenameLostByClosingWithoutSavingIsRestoredOnReopen()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while open"));
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo("Renamed while open"));
+
+                scenario.CloseFirstScene();
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                scenario.Update();
+
+                Assert.That(root.name, Is.EqualTo("Renamed while open"));
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void TeammateDeletionWhileTheSceneIsClosedIsAppliedWhenItReopens()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstChildId), Is.False);
+
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.transform.childCount, Is.EqualTo(1));
+                scenario.Update();
+
+                Assert.That(root.transform.childCount, Is.Zero);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstChildId, out _), Is.False);
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "The deleted child read from disk must not be shared again as a new object.");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+            }
+        }
+
         [TestCase(true, false, false)]
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]
@@ -431,7 +497,7 @@ namespace EunSung.TeamForge.Tests
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds" })
+                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
@@ -448,7 +514,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
                     SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
                     FirstRootId = Register(FirstRoot, FirstSceneId, string.Empty);
-                    Register(child, FirstSceneId, FirstRootId);
+                    FirstChildId = Register(child, FirstSceneId, FirstRootId);
                     SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
 
                     var connection = typeof(TeamForgeConnectionService);
@@ -476,6 +542,7 @@ namespace EunSung.TeamForge.Tests
             internal string FirstSceneId { get; }
             internal string SecondSceneId { get; }
             internal string FirstRootId { get; }
+            internal string FirstChildId { get; }
             internal string SecondRootId { get; }
             internal TeamForgeHierarchyRegistry Registry { get; }
             internal TeamForgeNativePrimitiveShareLedger NativeShares { get; }
@@ -524,6 +591,49 @@ namespace EunSung.TeamForge.Tests
                 _firstScene = EditorSceneManager.OpenScene(_firstPath, OpenSceneMode.Additive);
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var root), Is.True);
                 return root;
+            }
+
+            internal GameObject OpenFirstScene()
+            {
+                Assert.That(_firstScene.isLoaded, Is.False);
+                _firstScene = EditorSceneManager.OpenScene(_firstPath, OpenSceneMode.Additive);
+                Assert.That(_firstScene.isDirty, Is.False);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var root), Is.True);
+                return root;
+            }
+
+            // A teammate's change to the first Scene, as the Coordinator confirms it.
+            internal void ReceiveTeammateChange(string kind, string objectId, TeamForgeHierarchyState changed, params string[] deleted)
+            {
+                var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                if (changed != null) changed.HierarchyRevision = revision;
+                var message = new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied",
+                    operationId = Guid.NewGuid().ToString("N"),
+                    userId = "scene-lifecycle-teammate",
+                    kind = kind,
+                    sceneId = FirstSceneId,
+                    objectId = objectId,
+                    baseRevision = revision - 1,
+                    serverRevision = revision,
+                    changedObjects = changed == null
+                        ? Array.Empty<TeamForgeHierarchyObjectRecord>()
+                        : new[] { changed.ToRecord() },
+                    deletedObjectIds = deleted,
+                };
+                var method = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?? throw new MissingMethodException(nameof(TeamForgeHierarchySyncService), "HandleHierarchyApplied");
+                method.Invoke(null, new object[] { message });
+            }
+
+            internal TeamForgeHierarchyState SharedFirstRootRenamed(string name)
+            {
+                Assert.That(Registry.TryGet(FirstSceneId, FirstRootId, out var state), Is.True);
+                var renamed = state.Clone();
+                renamed.Name = name;
+                return renamed;
             }
 
             internal void Update() => Invoke(typeof(TeamForgeHierarchySyncService), "Update");
