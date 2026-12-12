@@ -12,6 +12,31 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeHierarchyModelTests
     {
         [Test]
+        public void SiblingGroupsKeepSceneMembershipOrderAndInvalidIndicesForRecovery()
+        {
+            var registry = new TeamForgeHierarchyRegistry();
+            void Add(string scene, string id, string parent, int index) =>
+                registry.Upsert(new TeamForgeHierarchyState { SceneId = scene, ObjectId = id, ParentObjectId = parent, SiblingIndex = index });
+            Add("A", "right", "P", 1);
+            Add("B", "left", "P", 0);
+            Add("A", "Q", "", 1);
+            Add("A", "duplicate", "Q", 2);
+            Add("A", "left", "P", 0);
+            Add("A", "gap", "Q", 2);
+            Add("A", "P", "", 0);
+
+            var groups = new List<List<TeamForgeHierarchyState>>(registry.SceneSiblingGroups("A"));
+            Assert.That(groups, Has.Count.EqualTo(3));
+            CollectionAssert.AreEqual(new[] { "P", "Q" }, groups[0].ConvertAll(row => row.ObjectId));
+            CollectionAssert.AreEqual(new[] { "left", "right" }, groups[1].ConvertAll(row => row.ObjectId));
+            CollectionAssert.AreEqual(new[] { 2, 2 }, groups[2].ConvertAll(row => row.SiblingIndex));
+            Assert.That(registry.SceneSiblingGroups("missing"), Is.Empty);
+            groups[1][0].SiblingIndex = 99;
+            Assert.That(registry.TryGet("A", "left", out var original), Is.True);
+            Assert.That(original.SiblingIndex, Is.Zero);
+        }
+
+        [Test]
         public void LogicalHierarchyIdsUseStrictLowercaseSessionFormat()
         {
             Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId("tf:0123456789abcdef0123456789abcdef"), Is.True);

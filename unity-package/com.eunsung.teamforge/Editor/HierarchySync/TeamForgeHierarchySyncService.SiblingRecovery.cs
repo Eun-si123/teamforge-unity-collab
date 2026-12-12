@@ -133,11 +133,8 @@ namespace EunSung.TeamForge
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (!TryFindLoadedScene(sceneId, out var scene) || (sceneOnly.IsValid() && sceneOnly != scene)) continue;
-                var states = Authoritative.SceneSnapshot(sceneId);
-                var parents = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var state in states) parents.Add(state.ParentObjectId);
-                foreach (var parentId in parents)
-                    if (!CaptureSiblingGroup(scope, scene, sceneId, parentId, SiblingGroup(states, sceneId, parentId), review, out _, out error)) return false;
+                foreach (var group in Authoritative.SceneSiblingGroups(sceneId))
+                    if (!CaptureSiblingGroup(scope, scene, sceneId, group[0].ParentObjectId, group, review, out _, out error)) return false;
             }
             return true;
         }
