@@ -124,6 +124,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Read(box, "m_Size").WithValue(new Vector3(-1f, 1f, 1f)).IsValid, Is.False);
             Assert.That(Read(sphere, "m_Radius").WithValue(-1f).IsValid, Is.False);
             Assert.That(Read(sphere, "m_Radius").WithValue(float.PositiveInfinity).IsValid, Is.False);
+            Assert.That(Read(sphere, "m_Radius").WithValue(100001f).IsValid, Is.False);
+            Assert.That(center.WithValue(new Vector3(0f, 0f, -100001f)).IsValid, Is.False);
+            // A 500-unit floor is ordinary level geometry, not an invalid value.
+            Assert.That(Read(box, "m_Size").WithValue(new Vector3(500f, 1f, 100000f)).IsValid, Is.True);
+            Assert.That(center.WithValue(new Vector3(-250f, 0.5f, 0f)).IsValid, Is.True);
         }
 
         [Test]

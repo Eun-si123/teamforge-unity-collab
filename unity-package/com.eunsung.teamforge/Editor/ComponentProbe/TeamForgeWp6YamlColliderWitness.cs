@@ -357,8 +357,7 @@ namespace EunSung.TeamForge
         {
             return float.TryParse(text, NumberStyles.Float,
                 CultureInfo.InvariantCulture, out value) &&
-                !float.IsNaN(value) && !float.IsInfinity(value) &&
-                value >= -100f && value <= 100f;
+                TeamForgeColliderProperty.InRange(value, false);
         }
     }
 }

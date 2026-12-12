@@ -397,6 +397,97 @@ test("Session Authority rejects ambiguous and logical baseline identities withou
   assert.equal(state.revision, 0);
 });
 
+test("a first Scene seed cannot publish inactive state to an already joined legacy Hierarchy Editor", () => {
+  const authority = createSessionAuthority(config);
+  const capable = connection({ supportsHierarchyActiveState: true });
+  const legacy = connection({ connectionId: "legacy", userId: "legacy" });
+  const transformOnly = connection({ connectionId: "transform-only", userId: "transform-only", supportsHierarchySync: false });
+  register(authority, capable);
+  register(authority, legacy);
+  register(authority, transformOnly);
+  const session = authority.sessions.get(capable.sessionKey);
+  const seed = (sceneId, activeState) => authority.dispatch({
+    type: "hierarchy_seed", connection: capable,
+    message: { requestId: `seed-${sceneId}`, userId: capable.userId, sceneId, baseRevision: 0,
+      objects: [{ objectId: "global-root", name: "Root", parentObjectId: "", siblingIndex: 0,
+        ...transformState(), ...(activeState ? { activeState } : {}) }],
+    },
+    nowUnixMs: 2_000,
+  });
+  const before = structuredClone(session);
+  const refused = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(refused), ["hierarchy_conflict"]);
+  assert.equal(refused.effects[0].message.reason, "hierarchy_active_state_peer_unsupported");
+  assert.deepEqual(session, before, "the rejected seed must not register the Scene or broadcast a partial snapshot");
+
+  assert.equal(seed("active", "active").effects[0].message.type, "hierarchy_seed_accepted");
+  assert.equal(seed("old-format").effects[0].message.type, "hierarchy_seed_accepted");
+  authority.dispatch({ type: "remove_presence", connection: legacy, nowUnixMs: 2_000 });
+  const admitted = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(admitted), ["hierarchy_seed_accepted", "hierarchy_snapshot"]);
+  const repeated = seed("inactive", "inactive");
+  assert.deepEqual(effectMessages(repeated), ["hierarchy_seed_accepted"]);
+  assert.equal(repeated.effects[0].message.idempotent, true);
+});
+
+test("Tag, Layer or Static values an older Editor cannot apply are refused while it is joined (#1143)", () => {
+  const authority = createSessionAuthority(config);
+  const capable = connection({ supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true });
+  const activeOnly = connection({ connectionId: "active-only", userId: "active-only", supportsHierarchyActiveState: true });
+  register(authority, capable);
+  register(authority, activeOnly);
+  const session = authority.sessions.get(capable.sessionKey);
+  const seed = (sceneId, settings) => authority.dispatch({
+    type: "hierarchy_seed", connection: capable,
+    message: { requestId: `seed-${sceneId}`, userId: capable.userId, sceneId, baseRevision: session.revision,
+      objects: [{ objectId: "global-root", name: "Root", parentObjectId: "", siblingIndex: 0, ...transformState(), ...settings }],
+    },
+    nowUnixMs: 2_000,
+  });
+  const operation = (operationId, kind, fields, sender = capable) => authority.dispatch({
+    type: "hierarchy_operation", connection: sender,
+    message: { requestId: operationId, operationId, userId: sender.userId, sceneId: "scene", baseRevision: session.revision,
+      kind, ...fields },
+    nowUnixMs: 3_000,
+  });
+
+  // Saved Scene values are in every Editor's copy of the Project already.
+  assert.equal(seed("scene", { tag: "MainCamera", layer: 4, staticFlags: 1 }).effects[0].message.type, "hierarchy_seed_accepted");
+  const seeded = session.hierarchyObjects.get(JSON.stringify(["scene", "global-root"]));
+  assert.deepEqual([seeded.tag, seeded.layer, seeded.staticFlags, seeded.objectSettingsChanged], ["MainCamera", 4, 1, undefined]);
+
+  const notNegotiated = operation("legacy-set", "set_object_settings",
+    { objectId: "global-root", tag: "Player", layer: 0, staticFlags: 0 }, activeOnly);
+  assert.equal(notNegotiated.effects[0].message.code, "hierarchy_object_settings_not_negotiated");
+  const refused = operation("set-with-legacy-peer", "set_object_settings",
+    { objectId: "global-root", tag: "Player", layer: 8, staticFlags: 1 });
+  assert.deepEqual(effectMessages(refused), ["hierarchy_conflict"]);
+  assert.equal(refused.effects[0].message.reason, "hierarchy_object_settings_peer_unsupported");
+  assert.equal(session.hierarchyObjects.get(JSON.stringify(["scene", "global-root"])).tag, "MainCamera");
+
+  // An older Editor builds a new object with Unity's defaults, so only a new
+  // object on the defaults is published while it is joined.
+  const create = (operationId, digit, settings) => operation(operationId, "create_object", {
+    objectId: `tf:${digit.padStart(32, "0")}`, name: "Created", parentObjectId: "", siblingIndex: 1,
+    ...transformState(), ...settings });
+  const createRefused = create("create-on-layer", "1", { tag: "Untagged", layer: 4, staticFlags: 0 });
+  assert.deepEqual(effectMessages(createRefused), ["hierarchy_conflict"]);
+  assert.equal(createRefused.effects[0].message.reason, "hierarchy_object_settings_peer_unsupported");
+  assert.equal(session.hierarchyObjects.has(JSON.stringify(["scene", `tf:${"1".padStart(32, "0")}`])), false);
+  const plain = create("create-on-defaults", "2", { tag: "Untagged", layer: 0, staticFlags: 0 });
+  assert.equal(plain.effects.at(-1).message.type, "hierarchy_applied");
+  assert.equal(session.hierarchyObjects.get(JSON.stringify(["scene", `tf:${"2".padStart(32, "0")}`])).objectSettingsChanged, undefined);
+
+  authority.dispatch({ type: "remove_presence", connection: activeOnly, nowUnixMs: 4_000 });
+  const applied = operation("set-after-update", "set_object_settings",
+    { objectId: "global-root", tag: "Player", layer: 8, staticFlags: 1 });
+  const changed = applied.effects.at(-1).message.changedObjects.find((row) => row.objectId === "global-root");
+  assert.deepEqual([changed.tag, changed.layer, changed.staticFlags, changed.objectSettingsChanged], ["Player", 8, 1, true]);
+  const createdLater = create("create-after-update", "3", { tag: "Untagged", layer: 4, staticFlags: 0 });
+  const createdRow = createdLater.effects.at(-1).message.changedObjects.find((row) => row.layer === 4);
+  assert.equal(createdRow.objectSettingsChanged, true, "a later older Editor is refused at hello for this object too");
+});
+
 test("Session Authority preserves exact Hierarchy revision and non-resurrectable tombstones", () => {
   const authority = createSessionAuthority(config);
   const editor = connection();

@@ -99,6 +99,211 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void TeammateRenameWhileTheSceneIsClosedIsAppliedWhenItReopens()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while closed"));
+
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True,
+                    "A change to a closed Session Scene is recorded, not refused.");
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var shared), Is.True);
+                Assert.That(shared.Name, Is.EqualTo("Renamed while closed"));
+
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.name, Is.EqualTo("First Scene Root"), "The Scene file still has the old name.");
+                scenario.Update();
+
+                Assert.That(root.name, Is.EqualTo("Renamed while closed"));
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "The old name read from disk must not be published over the teammate's rename.");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.Zero);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CheckExchangedChildrenOnReopen(extraLocalSibling);
+            }
+        }
+
+        [Test]
+        public void DirtyReopenedSceneKeepsALocalOnlyFirstSibling()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var root = scenario.ReopenFirstRoot();
+                var original = root.transform.GetChild(0);
+                var local = new GameObject("Unsaved first sibling");
+                SceneManager.MoveGameObjectToScene(local, root.scene);
+                local.transform.SetParent(root.transform, false);
+                local.transform.SetSiblingIndex(0);
+                EditorSceneManager.MarkSceneDirty(root.scene);
+                scenario.Update();
+
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("unsaved work"));
+                Assert.That(root.transform.GetChild(0), Is.EqualTo(local.transform));
+                Assert.That(root.transform.GetChild(1), Is.EqualTo(original));
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void MissingLogicalParentRefusesBeforeAnyReopenedRename()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var row), Is.True);
+                row.ParentObjectId = "tf:" + Guid.NewGuid().ToString("N");
+                scenario.Registry.Upsert(row);
+                scenario.Registry.Upsert(scenario.SharedFirstRootRenamed("Should not be applied"));
+                var root = scenario.OpenFirstScene();
+                scenario.Update();
+
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("missing or ambiguous"));
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                Assert.That(root.scene.isDirty, Is.False);
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void ReversedAncestryCannotMutateTheReopenedSceneBeforeRefusal()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var row), Is.True);
+                row.ParentObjectId = string.Empty;
+                scenario.Registry.Upsert(row);
+                var parent = scenario.SharedFirstRootRenamed("Should not be applied");
+                parent.ParentObjectId = scenario.FirstChildId;
+                scenario.Registry.Upsert(parent);
+                var root = scenario.OpenFirstScene();
+                scenario.Update();
+
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                Assert.That(root.transform.childCount, Is.EqualTo(1));
+                Assert.That(root.scene.isDirty, Is.False);
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void SharedRenameLostByClosingWithoutSavingIsRestoredOnReopen()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while open"));
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo("Renamed while open"));
+
+                scenario.CloseFirstScene();
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                scenario.Update();
+
+                Assert.That(root.name, Is.EqualTo("Renamed while open"));
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void TeammateDeletionWhileTheSceneIsClosedIsAppliedWhenItReopens()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstChildId), Is.False);
+
+                var root = scenario.OpenFirstScene();
+                Assert.That(root.transform.childCount, Is.EqualTo(1));
+                scenario.Update();
+
+                Assert.That(root.transform.childCount, Is.Zero);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstChildId, out _), Is.False);
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "The deleted child read from disk must not be shared again as a new object.");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+            }
+        }
+
+        [Test]
+        public void ReopenedLocalPoseWithoutHeldTransformIsNotReplacedByHierarchy()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while closed"));
+                var root = scenario.OpenFirstScene();
+                var local = new Vector3(31, 37, 41);
+                root.transform.localPosition = local;
+                EditorSceneManager.MarkSceneDirty(root.scene);
+                scenario.Update();
+
+                Assert.That(root.transform.localPosition, Is.EqualTo(local));
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("shared pose"));
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1),
+                    "The unresolved reopen still owns later Transform receipts.");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedLocalPoseSurvivesClosedSceneDeletionOrReparent(bool reparent)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                if (reparent)
+                {
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var moved), Is.True);
+                    moved.ParentObjectId = string.Empty;
+                    moved.SiblingIndex = 1;
+                    scenario.ReceiveTeammateChange("reparent_object", scenario.FirstChildId, moved);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var accepted), Is.True);
+                    Assert.That(accepted.ParentObjectId, Is.Empty);
+                }
+                else
+                {
+                    scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                    Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                }
+
+                var root = scenario.OpenFirstScene();
+                var child = root.transform.GetChild(0);
+                var local = new Vector3(31, 37, 41);
+                child.localPosition = local;
+                EditorSceneManager.MarkSceneDirty(root.scene);
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1));
+                scenario.Update();
+
+                Assert.That(child != null, Is.True, "No deletion before preserving a reopened edit.");
+                Assert.That(child.parent, Is.EqualTo(root.transform));
+                Assert.That(child.localPosition, Is.EqualTo(local));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("unsaved work"));
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
         [TestCase(true, false, false)]
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]
@@ -317,6 +522,74 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void ChangedTagLayerAndStaticFlagsPublishOneSettingsOperation()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.TrackSecondRootObjectSettings();
+                scenario.SecondRoot.tag = "EditorOnly";
+                scenario.SecondRoot.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(scenario.SecondRoot, StaticEditorFlags.BatchingStatic);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var operation = scenario.SentOperations[0];
+                Assert.That(operation.kind, Is.EqualTo("set_object_settings"));
+                Assert.That(operation.sceneId, Is.EqualTo(scenario.SecondSceneId));
+                Assert.That(operation.objectId, Is.EqualTo(scenario.SecondRootId));
+                Assert.That(operation.tag, Is.EqualTo("EditorOnly"));
+                Assert.That(operation.layer, Is.EqualTo(2));
+                Assert.That(operation.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+            }
+        }
+
+        [Test]
+        public void RefusedSettingsChangeRestoresTheSharedTagLayerAndStaticFlags()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.TrackSecondRootObjectSettings();
+                scenario.SecondRoot.tag = "EditorOnly";
+                scenario.SecondRoot.layer = 4;
+                GameObjectUtility.SetStaticEditorFlags(scenario.SecondRoot, StaticEditorFlags.OccluderStatic);
+
+                var revert = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "RevertUnsafeLocalChange", BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That(revert, Is.Not.Null);
+                revert.Invoke(null, new object[] { "Refused by test.", scenario.SecondSceneId, scenario.SecondRootId });
+
+                Assert.That(scenario.SecondRoot.tag, Is.EqualTo(TeamForgeHierarchyState.DefaultTag));
+                Assert.That(scenario.SecondRoot.layer, Is.Zero);
+                Assert.That(GameObjectUtility.GetStaticEditorFlags(scenario.SecondRoot), Is.EqualTo((StaticEditorFlags)0));
+                Assert.That((bool)Field(typeof(TeamForgeHierarchySyncService), "_recoveryBlocked").GetValue(null), Is.False);
+            }
+        }
+
+        [Test]
+        public void UndefinedSharedTagIsRefusedBeforeAnyLocalChange()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);
+                Assert.That(scenario.Registry.TryGet(scenario.SecondSceneId, scenario.SecondRootId, out var state), Is.True);
+                state.Name = "Renamed by the remote Editor";
+                state.Tag = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
+                state.Layer = 3;
+                var ensure = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "EnsureAndApplyObject", BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That(ensure, Is.Not.Null);
+                var arguments = new object[] { state, null, null, true };
+
+                Assert.That((bool)ensure.Invoke(null, arguments), Is.False);
+                Assert.That((string)arguments[2], Does.Contain(state.Tag));
+                Assert.That(scenario.SecondRoot.name, Is.EqualTo("Second Scene Root"),
+                    "an unapplicable tag must not leave a half-applied object");
+                Assert.That(scenario.SecondRoot.layer, Is.Zero);
+            }
+        }
+
         private static FieldInfo Field(Type type, string name)
         {
             return type.GetField(name, BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic)
@@ -363,7 +636,7 @@ namespace EunSung.TeamForge.Tests
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds" })
+                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
@@ -380,7 +653,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
                     SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
                     FirstRootId = Register(FirstRoot, FirstSceneId, string.Empty);
-                    Register(child, FirstSceneId, FirstRootId);
+                    FirstChildId = Register(child, FirstSceneId, FirstRootId);
                     SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
 
                     var connection = typeof(TeamForgeConnectionService);
@@ -408,6 +681,7 @@ namespace EunSung.TeamForge.Tests
             internal string FirstSceneId { get; }
             internal string SecondSceneId { get; }
             internal string FirstRootId { get; }
+            internal string FirstChildId { get; }
             internal string SecondRootId { get; }
             internal TeamForgeHierarchyRegistry Registry { get; }
             internal TeamForgeNativePrimitiveShareLedger NativeShares { get; }
@@ -433,6 +707,87 @@ namespace EunSung.TeamForge.Tests
                 return objectId;
             }
 
+            internal void TrackSecondRootObjectSettings()
+            {
+                Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);
+                Assert.That(Registry.TryGet(SecondSceneId, SecondRootId, out var state), Is.True);
+                state.CaptureObjectSettings(SecondRoot);
+                Assert.That(state.TracksObjectSettings, Is.True);
+                Registry.Upsert(state);
+            }
+
+            internal void CheckExchangedChildrenOnReopen(bool extraLocalSibling)
+            {
+                var other = new GameObject("Other parent");
+                SceneManager.MoveGameObjectToScene(other, _firstScene);
+                var child = new GameObject("Other child");
+                SceneManager.MoveGameObjectToScene(child, _firstScene);
+                child.transform.SetParent(other.transform, false);
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                var otherId = Register(other, FirstSceneId, string.Empty);
+                var childId = Register(child, FirstSceneId, otherId);
+
+                // Reconcile walks sorted parents backwards. Give the first group it visits
+                // a stationary second child, independently of the assigned GlobalObjectIds.
+                var firstHigher = string.CompareOrdinal(FirstRootId, otherId) > 0;
+                var higher = firstHigher ? FirstRoot : other;
+                var higherId = firstHigher ? FirstRootId : otherId;
+                var tail = new GameObject("Stationary sibling");
+                SceneManager.MoveGameObjectToScene(tail, _firstScene);
+                tail.transform.SetParent(higher.transform, false);
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                var tailId = Register(tail, FirstSceneId, higherId);
+
+                if (extraLocalSibling)
+                {
+                    var local = new GameObject("Local only");
+                    SceneManager.MoveGameObjectToScene(local, _firstScene);
+                    local.transform.SetParent(higher.transform, false);
+                    local.SetActive(false);
+                    Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                }
+
+                CloseFirstScene();
+                // Supply the final authoritative registry, not a simulated wire receipt.
+                Assert.That(Registry.TryGet(FirstSceneId, FirstChildId, out var first), Is.True);
+                Assert.That(Registry.TryGet(FirstSceneId, childId, out var second), Is.True);
+                first.ParentObjectId = otherId;
+                second.ParentObjectId = FirstRootId;
+                Registry.Upsert(first);
+                Registry.Upsert(second);
+                OpenFirstScene();
+                Update();
+                if (extraLocalSibling)
+                {
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only"));
+                    Assert.That(_firstScene.isDirty, Is.False, "No mutation before refusing the exchange.");
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var p), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var q), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstChildId, out var a), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out var b), Is.True);
+                    Assert.That(p.transform.GetChild(0), Is.EqualTo(a.transform));
+                    Assert.That(q.transform.GetChild(0), Is.EqualTo(b.transform));
+                    var high = firstHigher ? p : q;
+                    Assert.That(high.transform.GetChild(1).name, Is.EqualTo("Stationary sibling"));
+                    Assert.That(high.transform.GetChild(2).name, Is.EqualTo("Local only"));
+                    Assert.That(high.transform.GetChild(2).gameObject.activeSelf, Is.False);
+                    Assert.That(SentOperations, Is.Empty);
+                    return;
+                }
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.Zero);
+                foreach (var id in new[] { FirstChildId, childId, tailId })
+                {
+                    Assert.That(Registry.TryGet(FirstSceneId, id, out var expected), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var actual), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(expected.ParentObjectId, out var parent), Is.True);
+                    Assert.That(actual.transform.parent, Is.EqualTo(parent.transform));
+                    Assert.That(actual.transform.GetSiblingIndex(), Is.EqualTo(expected.SiblingIndex));
+                }
+                Assert.That(SentOperations, Is.Empty, "The disk order must not be republished.");
+            }
+
             internal void CloseFirstScene()
             {
                 Assert.That(EditorSceneManager.CloseScene(_firstScene, true), Is.True);
@@ -447,6 +802,49 @@ namespace EunSung.TeamForge.Tests
                 _firstScene = EditorSceneManager.OpenScene(_firstPath, OpenSceneMode.Additive);
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var root), Is.True);
                 return root;
+            }
+
+            internal GameObject OpenFirstScene()
+            {
+                Assert.That(_firstScene.isLoaded, Is.False);
+                _firstScene = EditorSceneManager.OpenScene(_firstPath, OpenSceneMode.Additive);
+                Assert.That(_firstScene.isDirty, Is.False);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var root), Is.True);
+                return root;
+            }
+
+            // A teammate's change to the first Scene, as the Coordinator confirms it.
+            internal void ReceiveTeammateChange(string kind, string objectId, TeamForgeHierarchyState changed, params string[] deleted)
+            {
+                var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                if (changed != null) changed.HierarchyRevision = revision;
+                var message = new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied",
+                    operationId = Guid.NewGuid().ToString("N"),
+                    userId = "scene-lifecycle-teammate",
+                    kind = kind,
+                    sceneId = FirstSceneId,
+                    objectId = objectId,
+                    baseRevision = revision - 1,
+                    serverRevision = revision,
+                    changedObjects = changed == null
+                        ? Array.Empty<TeamForgeHierarchyObjectRecord>()
+                        : new[] { changed.ToRecord() },
+                    deletedObjectIds = deleted,
+                };
+                var method = typeof(TeamForgeHierarchySyncService).GetMethod(
+                    "HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?? throw new MissingMethodException(nameof(TeamForgeHierarchySyncService), "HandleHierarchyApplied");
+                method.Invoke(null, new object[] { message });
+            }
+
+            internal TeamForgeHierarchyState SharedFirstRootRenamed(string name)
+            {
+                Assert.That(Registry.TryGet(FirstSceneId, FirstRootId, out var state), Is.True);
+                var renamed = state.Clone();
+                renamed.Name = name;
+                return renamed;
             }
 
             internal void Update() => Invoke(typeof(TeamForgeHierarchySyncService), "Update");

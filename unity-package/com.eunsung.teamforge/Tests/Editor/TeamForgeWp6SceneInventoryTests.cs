@@ -105,7 +105,7 @@ namespace EunSung.TeamForge.Tests
                 var sphere = bad.AddComponent<SphereCollider>();
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
 
-                sphere.radius = 101f; // existing WP6 probe rejects values above 100
+                sphere.radius = 100001f; // past Unity's 100,000-unit precision limit
                 Assert.That(TeamForgeWp6SceneInventory.TryCapture(scene, out var failed, out _),
                     Is.False);
                 Assert.That(failed, Is.Null, "No prefix of the Scene is returned on failure.");

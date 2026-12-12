@@ -10,7 +10,6 @@ namespace EunSung.TeamForge
     // It is not a live Inspector sync or a supported transfer payload.
     internal static class TeamForgeWp6InspectorProbe
     {
-        private const float MaximumValue = 100f;
 
         internal sealed class PropertyObservation
         {
@@ -160,10 +159,7 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool InRange(float value, bool nonNegative)
-        {
-            return !float.IsNaN(value) && !float.IsInfinity(value) &&
-                value <= MaximumValue && value >= (nonNegative ? 0f : -MaximumValue);
-        }
+        private static bool InRange(float value, bool nonNegative) =>
+            TeamForgeColliderProperty.InRange(value, nonNegative);
     }
 }

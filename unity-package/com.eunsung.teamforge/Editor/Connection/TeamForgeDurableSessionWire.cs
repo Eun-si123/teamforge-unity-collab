@@ -19,7 +19,9 @@ namespace EunSung.TeamForge
             prepared = null; error = "The durable command envelope is invalid.";
             if (!TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _)) return false;
             if (!BoundTypes.Contains(envelope.type)) { prepared = json; error = string.Empty; return true; }
-            if (!TeamForgeColliderPropertyWire.TryReadOptionalTopLevelString(json, "authorityEpoch", 1024 * 1024,
+            // A seed may be larger than one message when it is sent in parts (#1143).
+            var bound = envelope.type == "hierarchy_seed" ? (int)TeamForgeMessageParts.MaximumAssembledBytes : 1024 * 1024;
+            if (!TeamForgeColliderPropertyWire.TryReadOptionalTopLevelString(json, "authorityEpoch", bound,
                 out var present, out var previous) || (present && !IsCanonicalUuid(previous))) return false;
             if (!enabled)
             {

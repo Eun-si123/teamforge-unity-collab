@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { test } from "node:test";
+import { WebSocket } from "ws";
+import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+import { LEGACY_SERVER_CONNECTION_DEFAULTS } from "../src/policy-profile.mjs";
+import {
+  REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
+  realtimeBatchError,
+  realtimeBatchItemLimit,
+  realtimeBatchRateWeight,
+} from "../src/realtime-batch.mjs";
+
+// A multi-object selection locks, moves and releases every selected object in
+// one Editor tick. Sent one frame each, a selection of a few dozen objects
+// closed the connection for its message rate. A negotiated realtime batch
+// carries the messages of one tick in one frame, and the server handles each
+// item exactly as if it had arrived alone (#1143).
+
+const silentLogger = { info() {}, warn() {}, error() {} };
+const objectId = index => `GlobalObjectId_V1-2-scene-guid-${1_000 + index}-0`;
+
+async function withServer(options, run) {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger, ...options });
+  const address = await server.start();
+  try {
+    await run(`ws://127.0.0.1:${address.port}${address.wsPath}`);
+  } finally {
+    await server.stop();
+  }
+}
+
+async function connect(url, { userId = "editor-a", sessionId = "batch", batch = true, transform = true } = {}) {
+  const socket = new WebSocket(url);
+  await once(socket, "open");
+  const received = [];
+  const waiters = [];
+  socket.on("message", data => {
+    received.push(JSON.parse(data.toString("utf8")));
+    for (const waiter of waiters.splice(0)) waiter();
+  });
+  const closed = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for the connection to close.")), 5_000);
+    timer.unref();
+    socket.once("close", (code, reason) => { clearTimeout(timer); resolve({ code, reason: reason.toString() }); });
+  });
+  closed.catch(() => {});
+  // Resolves with the first not yet taken message that matches.
+  let taken = 0;
+  const next = (predicate = () => true) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for a message.")), 5_000);
+    const look = () => {
+      for (let index = taken; index < received.length; index += 1) {
+        if (!predicate(received[index])) continue;
+        const [message] = received.splice(index, 1);
+        clearTimeout(timer);
+        resolve(message);
+        return;
+      }
+      waiters.push(look);
+    };
+    look();
+  });
+  const send = message => socket.send(JSON.stringify(message));
+  send({
+    type: "hello", protocolVersion: 1, requestId: `hello-${userId}`, userName: userId, projectId: "batch-project",
+    sessionId, userId, userColor: "#64B5F6", supportsPresence: true,
+    ...(transform ? { supportsTransformSync: true } : {}),
+    ...(batch === null ? {} : { supportsRealtimeBatch: batch }),
+  });
+  const ack = await next(message => message.type === "hello_ack" || message.type === "error");
+  return { socket, send, next, ack, closed, received };
+}
+
+const lock = (index, overrides = {}) => ({
+  type: "lock_request", protocolVersion: 1, requestId: `lock-${index}`, userId: "editor-a",
+  sceneId: "scene-guid", objectId: objectId(index), ...overrides,
+});
+const release = (index, overrides = {}) => ({
+  type: "lock_release", protocolVersion: 1, requestId: `release-${index}`, userId: "editor-a",
+  sceneId: "scene-guid", objectId: objectId(index), ...overrides,
+});
+const move = (index, baseRevision, overrides = {}) => ({
+  type: "transform_update", protocolVersion: 1, requestId: `move-${index}`, operationId: `op-${index}-${baseRevision}`,
+  userId: "editor-a", sceneId: "scene-guid", objectId: objectId(index), baseRevision,
+  localPosition: { x: index, y: 1, z: 2 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+  ...overrides,
+});
+const batch = (messages, requestId = "batch") => ({ type: "realtime_batch", protocolVersion: 1, requestId, messages });
+const forRequest = requestId => message => message.requestId === requestId;
+
+test("hello_ack advertises realtime batches and the lock budget only when asked", async () => {
+  await withServer({}, async url => {
+    const asked = await connect(url);
+    assert.equal(asked.ack.type, "hello_ack");
+    assert.equal(asked.ack.realtimeBatchEnabled, true);
+    assert.equal(asked.ack.maxLocksPerConnection, LEGACY_SERVER_CONNECTION_DEFAULTS.maxLocksPerConnection);
+    assert.equal(asked.ack.maxRealtimeBatchItems, 2 * LEGACY_SERVER_CONNECTION_DEFAULTS.maxLocksPerConnection);
+    asked.socket.close();
+
+    const legacy = await connect(url, { userId: "editor-b", batch: null });
+    assert.equal(legacy.ack.type, "hello_ack");
+    for (const field of ["realtimeBatchEnabled", "maxRealtimeBatchItems", "maxLocksPerConnection"])
+      assert.equal(Object.hasOwn(legacy.ack, field), false, field);
+    legacy.socket.close();
+
+    // Like message parts, the flag is ignored where it cannot apply.
+    const presenceOnly = await connect(url, { userId: "editor-c", transform: false });
+    assert.equal(presenceOnly.ack.type, "hello_ack");
+    assert.equal(Object.hasOwn(presenceOnly.ack, "realtimeBatchEnabled"), false);
+    presenceOnly.send(batch([lock(0, { userId: "editor-c" })]));
+    assert.equal((await presenceOnly.next(message => message.type === "error")).code, "realtime_batch_not_negotiated");
+    presenceOnly.socket.close();
+  });
+});
+
+test("one frame locks, moves and releases many selected objects, with every reply as if sent alone", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url);
+    const count = 48;
+    const indexes = Array.from({ length: count }, (_, index) => index);
+
+    editor.send(batch(indexes.map(index => lock(index)), "lock-all"));
+    for (const index of indexes) {
+      const granted = await editor.next(forRequest(`lock-${index}`));
+      assert.equal(granted.type, "lock_granted");
+      assert.equal(granted.lockState.objectId, objectId(index));
+    }
+
+    editor.send(batch(indexes.map(index => move(index, index)), "move-all"));
+    for (const index of indexes) {
+      const applied = await editor.next(forRequest(`move-${index}`));
+      assert.equal(applied.type, "transform_applied");
+      assert.equal(applied.serverRevision, index + 1, "items commit in the order given");
+    }
+
+    // A deselect sends a final pose and a release for every object: twice
+    // the selection, in one frame, well inside the connection's rate.
+    editor.send(batch(indexes.flatMap(index => [
+      move(index, count + index, { requestId: `final-${index}` }),
+      release(index),
+    ]), "finish-all"));
+    for (const index of indexes) {
+      assert.equal((await editor.next(forRequest(`final-${index}`))).type, "transform_applied");
+      const released = await editor.next(forRequest(`release-${index}`));
+      assert.equal(released.type, "lock_released");
+      assert.equal(released.reason, "client_release");
+    }
+    assert.equal(editor.socket.readyState, WebSocket.OPEN);
+    editor.socket.close();
+  });
+});
+
+test("the same selection sent one frame per message would close the connection", async () => {
+  // This is the failure a batch avoids: 2 x 48 frames in one second.
+  await withServer({}, async url => {
+    const editor = await connect(url, { batch: null });
+    for (let index = 0; index < 48; index += 1) {
+      editor.send(lock(index));
+      editor.send(release(index));
+    }
+    const closed = await editor.closed;
+    assert.equal(closed.code, 1008);
+    assert.equal(closed.reason, "rate_limited");
+  });
+});
+
+test("an item that fails its own checks is answered alone and the rest still apply", async () => {
+  await withServer({}, async url => {
+    const owner = await connect(url, { userId: "editor-b" });
+    owner.send(lock(1, { userId: "editor-b", requestId: "held" }));
+    assert.equal((await owner.next(forRequest("held"))).type, "lock_granted");
+
+    const editor = await connect(url);
+    editor.send(batch([
+      lock(0),
+      lock(1),
+      lock(2, { userId: "someone-else" }),
+      move(3, 0),
+      lock(4),
+    ]));
+    assert.equal((await editor.next(forRequest("lock-0"))).type, "lock_granted");
+    const denied = await editor.next(forRequest("lock-1"));
+    assert.equal(denied.type, "lock_denied");
+    assert.equal(denied.reason, "locked_by_other_user");
+    assert.equal((await editor.next(forRequest("lock-2"))).code, "lock_identity_mismatch");
+    assert.equal((await editor.next(forRequest("move-3"))).code, "lock_required");
+    assert.equal((await editor.next(forRequest("lock-4"))).type, "lock_granted");
+    owner.socket.close();
+    editor.socket.close();
+  });
+});
+
+test("a malformed batch is refused as a whole before any item is handled", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url);
+    const limit = editor.ack.maxRealtimeBatchItems;
+    const cases = [
+      [batch([lock(0), { type: "hello", protocolVersion: 1, requestId: "nested" }], "wrong-type"), /cannot be sent in a realtime batch/u],
+      [batch([lock(0), batch([lock(1)], "inner")], "nested"), /cannot be sent in a realtime batch/u],
+      [batch([lock(0), { type: "lock_request", protocolVersion: 2 }], "bad-version"), /messages\[1\]: Unsupported protocol version/u],
+      [batch([lock(0), "lock"], "not-object"), /messages\[1\]: Message must be a JSON object/u],
+      [batch([], "empty"), /array of 1 to/u],
+      [batch(Array.from({ length: limit + 1 }, (_, index) => lock(index)), "too-many"), /array of 1 to/u],
+      [{ ...batch([lock(0)]), messages: { 0: lock(0) }, requestId: "not-array" }, /array of 1 to/u],
+      [{ ...batch([lock(0)]), requestId: 7 }, /requestId/u],
+    ];
+    for (const [message, reason] of cases) {
+      editor.send(message);
+      const refused = await editor.next(item => item.type === "error");
+      assert.equal(refused.code, "invalid_realtime_batch", JSON.stringify(refused));
+      assert.match(refused.message, reason);
+    }
+    // No valid first item took effect: the same object is still free.
+    editor.send(lock(0, { requestId: "after" }));
+    assert.equal((await editor.next(forRequest("after"))).type, "lock_granted");
+    assert.equal(editor.received.some(message => message.requestId === "lock-0"), false);
+    editor.socket.close();
+  });
+});
+
+test("a connection that did not negotiate batches is told so and nothing applies", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url, { batch: null });
+    editor.send(batch([lock(0)]));
+    const refused = await editor.next(message => message.type === "error");
+    assert.equal(refused.code, "realtime_batch_not_negotiated");
+    assert.equal(refused.requestId, "batch");
+    editor.send(lock(0, { requestId: "after" }));
+    assert.equal((await editor.next(forRequest("after"))).type, "lock_granted");
+    editor.socket.close();
+  });
+});
+
+test("batched items still count toward the message rate", async () => {
+  await withServer({ rateLimitPerSecond: 20 }, async url => {
+    const editor = await connect(url);
+    const limit = editor.ack.maxRealtimeBatchItems;
+    assert.equal(realtimeBatchRateWeight(limit), limit / REALTIME_BATCH_ITEMS_PER_RATE_UNIT);
+    // Each full batch costs 16 units: the second one passes 20.
+    for (let round = 0; round < 2; round += 1) {
+      editor.send(batch(Array.from({ length: limit }, (_, index) =>
+        release(index, { requestId: `release-${round}-${index}` })), `round-${round}`));
+    }
+    const closed = await editor.closed;
+    assert.equal(closed.code, 1008);
+    assert.equal(closed.reason, "rate_limited");
+    assert.ok(editor.received.some(message => message.code === "rate_limited"));
+  });
+});
+
+test("batch limits follow the per-connection lock budget", () => {
+  assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 1 }), 16);
+  assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 8 }), 16);
+  assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 64 }), 128);
+  assert.equal(realtimeBatchRateWeight(1), 1);
+  assert.equal(realtimeBatchRateWeight(8), 1);
+  assert.equal(realtimeBatchRateWeight(9), 2);
+  assert.equal(realtimeBatchError(batch([lock(0)]), 16), null);
+});

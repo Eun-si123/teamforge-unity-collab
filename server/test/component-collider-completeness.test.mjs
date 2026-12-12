@@ -3,6 +3,7 @@ import test from "node:test";
 import { createSessionState } from "../src/session-authority.mjs";
 import { prepareComponentIdentityBaseline } from "../src/component-foundation.mjs";
 import { prepareComponentPropertySnapshot } from "../src/component-property-foundation.mjs";
+import { COLLIDER_VALUE_LIMIT, colliderPropertyPolicy } from "../src/component-collider-contract.mjs";
 import {
   inspectCompleteSavedColliderObservation,
   seedCompleteSavedColliderTransactionForLocalTest,
@@ -62,7 +63,7 @@ function policy() {
 }
 function setup({ identities = initialIdentities, records = identities.flatMap(propsFor),
   revision = 7, scene = sceneId, ownerIds = [objectId, otherObjectId],
-  widenedPolicy = false, radiusIntPolicy = false, allowMeshPolicy = false } = {}) {
+  widenedPolicy = false, radiusIntPolicy = false, allowMeshPolicy = false, productionPolicy = false } = {}) {
   const session = createSessionState();
   session.revision = revision;
   session.hierarchySceneIds.add(scene);
@@ -79,7 +80,7 @@ function setup({ identities = initialIdentities, records = identities.flatMap(pr
   }, { maxComponents: 2048,
     supportedTypes: new Set([...new Set(identities.map(x => x.typeName))]) });
   assert.equal(identity.error, undefined, identity.reason);
-  const p = policy();
+  const p = productionPolicy ? colliderPropertyPolicy() : policy();
   if (allowMeshPolicy) {
     p.allowedProperties.set("UnityEngine.MeshCollider", new Map([
       ["m_IsTrigger", { kind: "boolean" }],
@@ -89,7 +90,7 @@ function setup({ identities = initialIdentities, records = identities.flatMap(pr
   }
   if (widenedPolicy) {
     p.allowedProperties.get(box).set("m_Center",
-      { kind: "vector3", maximumAbsolute: 200 });
+      { kind: "vector3", maximumAbsolute: 200_000 });
   }
   if (radiusIntPolicy) {
     p.allowedProperties.get(sphere).set("m_Radius",
@@ -117,6 +118,19 @@ test("WP6 strict local Collider preflight accepts two same-type Components and a
   assert.deepEqual({ revision: session.revision, history: session.operations.size,
     locks: session.locks.size, members: session.members.size }, before);
   assert.equal(readComponentPropertyTransaction(session).error, "component_transaction_unseeded");
+});
+
+test("WP6 strict preflight admits ordinary large Colliders up to Unity's 100,000-unit precision limit", () => {
+  // A level floor or wall routinely exceeds 100 units. Such a Scene must
+  // still be admitted; only values past Unity's own precision warning fail.
+  const records = initialIdentities.flatMap(propsFor);
+  records[1] = { ...records[1], value: { x: -250, y: 0.5, z: COLLIDER_VALUE_LIMIT } };
+  records[2] = { ...records[2], value: { x: 500, y: 1, z: COLLIDER_VALUE_LIMIT } };
+  records[8] = { ...records[8], value: 1500 };
+  const f = setup({ records, productionPolicy: true });
+  const verdict = inspectCompleteSavedColliderObservation(f.session, f.identity, f.snapshot);
+  assert.equal(verdict.status, "complete_local_observation_unverified", verdict.reason);
+  assert.equal(verdict.propertyCount, 9);
 });
 
 test("WP6 strict preflight rejects a missing property or a missing whole Component without seeding", () => {
@@ -147,7 +161,7 @@ test("WP6 strict preflight refuses wrong field kinds and Unity-side range mismat
   const variants = [
     { mutate: rows => { rows[2] = { ...rows[2], value: { x: -0.25, y: 1, z: 1 } }; } },
     { mutate: rows => { rows[8] = { ...rows[8], value: -1 }; } },
-    { mutate: rows => { rows[1] = { ...rows[1], value: { x: 100, y: 0, z: 101 } }; },
+    { mutate: rows => { rows[1] = { ...rows[1], value: { x: 100_000, y: 0, z: 100_001 } }; },
       widenedPolicy: true },
     { mutate: rows => { rows[8] = { ...rows[8], valueKind: "int32", value: 2 }; },
       radiusIntPolicy: true },

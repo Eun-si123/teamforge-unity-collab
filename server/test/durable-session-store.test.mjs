@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DurableSessionStoreError, openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
   projectId: "durable-project",
@@ -106,6 +107,38 @@ test("durable retry does not roll back a newer checkpoint and rejects a changed 
   assert.deepEqual(store.findOperation(lookup(1)).result, operation(1).result);
 });
 
+test("consecutive operations share one checkpoint and are written all or nothing (#1143)", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  store.commit(intent(1));
+  const group = { scope, epoch, baseRevision: 1, revision: 3, checkpoint: checkpoint(3), operations: [operation(2), operation(3)] };
+  expectStoreError(() => store.commit({ ...group, revision: 2 }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operations: [] }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operation: operation(2) }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operations: [operation(2), operation(2)] }), "OPERATION_CONFLICT");
+  // A recorded identity inside a list is refused and nothing is written.
+  expectStoreError(() => store.commit({ ...group, operations: [operation(1), operation(3)] }), "OPERATION_CONFLICT");
+  assert.equal(store.load(scope).revision, 1);
+  assert.equal(store.findOperation(lookup(2)), null);
+
+  const saved = store.commit(group);
+  assert.equal(saved.revision, 3);
+  assert.deepEqual([2, 3].map(n => store.findOperation(lookup(n)).revision), [2, 3]);
+  store.close();
+  const db = new DatabaseSync(f.filePath, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT base_revision, revision, checkpoint_checksum FROM operation_results " +
+      "WHERE revision > 1 ORDER BY revision").all().map(row => ({ ...row }));
+    assert.deepEqual(rows, [
+      { base_revision: 1, revision: 2, checkpoint_checksum: saved.checksum },
+      { base_revision: 2, revision: 3, checkpoint_checksum: saved.checksum },
+    ]);
+  } finally {
+    db.close();
+  }
+  assert.equal(f.open().load(scope).revision, 3);
+});
+
 test("durable CAS, exact scope and explicit epoch rotation fence stale content", async t => {
   const f = await fixture(t);
   const store = f.open();
@@ -141,6 +174,64 @@ test("checkpoint-only admission keeps revision and a canonical reorder keeps che
   store.commit(intent(1, { baseRevision: 1, checkpoint: { ...initial, admittedScene: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, operation: null }));
   assert.equal(store.load(scope).revision, 1);
   assert.equal(store.load(scope).checkpoint.admittedScene, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+});
+
+test("stored checkpoint bytes are sorted-key JSON and the byte limit counts UTF-8 exactly", async t => {
+  // An independent reference for the stored format: keys in code-unit order,
+  // otherwise JSON.stringify. Keys repeat across rows, as in a real Scene.
+  const reference = value => Array.isArray(value) ? `[${value.map(reference).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${reference(value[key])}`).join(",")}}`
+      : JSON.stringify(value);
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    name: `Kübel ${index} 한글 😀 "quoted" \\ \u0001`, zeta: -0, alpha: [index * 0.1, 1e21, 5e-7, true, null],
+    "ключ": { b: false, a: index, "": "" }, [`only-${index}`]: index,
+  }));
+  const value = { rows, Zed: 1, zed: 2, "\u00e9": "\ud800 lone", nested: [[[]], {}] };
+  const bytes = Buffer.byteLength(reference(value));
+  // "é" is two UTF-8 bytes: replacing the number 1 adds exactly three.
+  const accented = { ...value, Zed: "é" };
+  const expected = reference(accented);
+  assert.equal(Buffer.byteLength(expected), bytes + 3);
+  const f = await fixture(t, { maxCheckpointBytes: bytes + 3 });
+  const store = f.open();
+  store.commit(intent(1, { checkpoint: value, operation: null }));
+  store.commit(intent(1, { baseRevision: 1, checkpoint: accented, operation: null }));
+  expectStoreError(() => store.commit(intent(1, { baseRevision: 1, checkpoint: { ...value, Zed: "ée" }, operation: null })),
+    "INVALID_INPUT");
+  store.close();
+  const database = new DatabaseSync(f.filePath, { readOnly: true });
+  try {
+    assert.equal(database.prepare("SELECT checkpoint_json AS json FROM session_checkpoints").get().json, expected);
+  } finally {
+    database.close();
+  }
+});
+
+test("the default checkpoint limit holds a Session at every snapshot budget (#1143)", async t => {
+  // The Hierarchy may reach the default assembled budget when Editors take
+  // it in parts. Transform and Collider snapshots are each at most one Editor
+  // message. Saved owner IDs (at most 10,000 of about 80 bytes) and primitive
+  // owners (at most 4,096 of about 100 bytes) come on top of them.
+  const worst = LEGACY_SERVER_CONNECTION_DEFAULTS.maxHierarchyAssembledBytes +
+    2 * UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES + 10_000 * 80 + 4_096 * 100;
+  assert.ok(DEFAULT_MAX_CHECKPOINT_BYTES >= worst, `${DEFAULT_MAX_CHECKPOINT_BYTES} < ${worst}`);
+  const f = await fixture(t);
+  const store = f.open();
+  const rows = (count, prefix) => Array.from({ length: count }, (_, index) => ({
+    objectId: `GlobalObjectId_V1-2-${"d".repeat(32)}-${9_223_372_036_854_770_000n + BigInt(index)}-0`,
+    name: `${prefix} ${index} `.padEnd(128, "x"), detail: "y".repeat(300),
+  }));
+  const large = { formatVersion: 1, hierarchy: rows(8_000, "Object"), transforms: rows(2_000, "Moved"),
+    colliders: rows(2_000, "Collider"), owners: rows(2_500, "Owner") };
+  const bytes = Buffer.byteLength(JSON.stringify(large));
+  assert.ok(bytes > worst, `${bytes} bytes`);
+  store.commit(intent(1, { checkpoint: large }));
+  assert.deepEqual(store.load(scope).checkpoint, large);
+  // The limit itself still holds.
+  const tooLarge = { ...large, padding: "z".repeat(DEFAULT_MAX_CHECKPOINT_BYTES - bytes) };
+  expectStoreError(() => store.commit(intent(2, { checkpoint: tooLarge })), "INVALID_INPUT");
+  assert.equal(store.load(scope).revision, 1);
 });
 
 test("non-JSON or unbounded caller data is refused without executing accessors or mutating storage", async t => {
@@ -197,6 +288,87 @@ test("warm checkpoint validation still reads SQLite and isolates caller objects"
     assert.equal(store.load(scope).checkpoint.hierarchy[0].name, "Cube 1");
     assert.equal(store.commit(intent(2)).revision, 2);
     assert.equal(store.load(otherScope).revision, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("a confirmed edit does not parse its stored checkpoint, yet every reader gets its own copy (#1143)", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  store.commit(intent(1));
+  const parse = t.mock.method(JSON, "parse");
+  const parsedCheckpoints = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const second = store.commit(intent(2));
+  assert.equal(store.findOperation(lookup(2)).revision, 2);
+  assert.equal(parsedCheckpoints(), 0, "commit and receipt lookup read only revision and epoch");
+  assert.deepEqual(second.checkpoint, checkpoint(2));
+  second.checkpoint.hierarchy[0].name = "receiver changed its copy";
+  assert.equal(second.checkpoint.hierarchy[0].name, "receiver changed its copy");
+  const loaded = store.load(scope);
+  assert.deepEqual(loaded.checkpoint, checkpoint(2));
+  loaded.checkpoint = null;
+  assert.equal(loaded.checkpoint, null);
+  const replay = store.commit(intent(2));
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.checkpoint, checkpoint(2));
+  assert.deepEqual({ ...store.load(scope) }, { scope, epoch, revision: 2, checksum: second.checksum, checkpoint: checkpoint(2) });
+});
+
+test("lazy checkpoints remain readable in frozen receipts and writable in sealed receipts", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  const parse = t.mock.method(JSON, "parse");
+  const parses = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const saved = Object.freeze(store.commit(intent(1)));
+  const warm = Object.freeze(store.load(scope));
+  const sealed = Object.seal(store.load(scope));
+  assert.equal(parses(), 0, "freezing or sealing must not eagerly decode the checkpoint");
+  assert.deepEqual(saved.checkpoint, checkpoint(1));
+  assert.equal(saved.checkpoint, saved.checkpoint);
+  assert.equal(parses(), 1, "a frozen receipt still caches its first read");
+  assert.deepEqual(warm.checkpoint, checkpoint(1));
+  assert.notEqual(saved.checkpoint, warm.checkpoint);
+  assert.throws(() => { warm.checkpoint = null; }, TypeError);
+  sealed.checkpoint = null;
+  assert.equal(sealed.checkpoint, null);
+  assert.equal(parses(), 2, "a write before reading does not decode unused JSON");
+  assert.deepEqual(store.load(scope).checkpoint, checkpoint(1));
+});
+
+test("a large Scene checkpoint keeps its warm receipt and still detects stored tampering (#1143)", async t => {
+  const f = await fixture(t);
+  let connection;
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    const result = Reflect.apply(exec, this, [sql]);
+    if (sql === "BEGIN EXCLUSIVE; COMMIT;") connection = this;
+    return result;
+  });
+  const store = f.open();
+  try {
+    assert.ok(connection, "capture the exclusive fixture connection");
+    // Above the former 512 KiB receipt budget, like a 2,048-object Scene.
+    const large = revision => ({ ...checkpoint(revision), padding: "p".repeat(1024 * 1024) });
+    const otherScope = { ...scope, sessionId: "another-durable-session" };
+    store.commit(intent(1, { checkpoint: large(1) }));
+    store.commit(intent(1, { scope: otherScope, checkpoint: large(1) }));
+    assert.equal(store.commit(intent(2, { checkpoint: large(2) })).revision, 2);
+
+    const query = connection.prepare("SELECT checkpoint_json AS json, checksum FROM session_checkpoints WHERE session_id = ?");
+    const update = connection.prepare("UPDATE session_checkpoints SET checkpoint_json = ?, checksum = ? WHERE session_id = ?");
+    for (const target of [scope, otherScope]) {
+      const actual = query.get(target.sessionId);
+      const cube = target === scope ? "Cube 2" : "Cube 1";
+      update.run(actual.json.replace(cube, "Cube 9"), actual.checksum, target.sessionId);
+      expectStoreError(() => store.load(target), "INTEGRITY_ERROR");
+      update.run(actual.json, "0".repeat(64), target.sessionId);
+      expectStoreError(() => store.load(target), "INTEGRITY_ERROR");
+      update.run(actual.json, actual.checksum, target.sessionId);
+      assert.equal(store.load(target).checkpoint.hierarchy[0].name, cube);
+    }
+    assert.equal(store.commit(intent(3, { checkpoint: large(3) })).revision, 3);
+    assert.equal(store.commit(intent(2, { scope: otherScope, checkpoint: large(2) })).revision, 2);
   } finally {
     store.close();
   }

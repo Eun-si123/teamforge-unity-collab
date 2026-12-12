@@ -191,8 +191,13 @@ namespace EunSung.TeamForge
             return TeamForgeColliderComponentBindings.TryResolve(target.SceneId, target.ObjectId,
                 target.ComponentId, target.TypeName, out component, out error);
         }
-        private static bool InRange(float value, bool nonNegative) => !float.IsNaN(value) && !float.IsInfinity(value) &&
-            value <= 100f && value >= (nonNegative ? 0f : -100f);
+        // Same limit as the server's Collider contract. Unity's Inspector warns
+        // about float precision past 100,000 units; ordinary level geometry
+        // (a 500-unit floor) stays well inside it.
+        internal const float MaximumMagnitude = 100000f;
+
+        internal static bool InRange(float value, bool nonNegative) => !float.IsNaN(value) && !float.IsInfinity(value) &&
+            value <= MaximumMagnitude && value >= (nonNegative ? 0f : -MaximumMagnitude);
         private static bool MatchesPropertyType(SerializedProperty property, string kind) =>
             (kind == "boolean" && property.propertyType == SerializedPropertyType.Boolean) ||
             (kind == "float" && property.propertyType == SerializedPropertyType.Float) ||
