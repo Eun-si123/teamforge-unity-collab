@@ -32,6 +32,7 @@ import {
   inboundMessageBudget,
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
+import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
 import { hasSessionObjectSettingsChange } from "./hierarchy-model.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -798,6 +799,35 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
+  // Each item is handled as if it had arrived as its own frame, in order.
+  function handleRealtimeBatch(socket, state, message) {
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    if (!state.supportsRealtimeBatch) {
+      safeSend(socket, errorMessage("realtime_batch_not_negotiated",
+        "Realtime batches require the negotiated realtime-batch capability.", requestId));
+      return;
+    }
+    const batchError = realtimeBatchError(message, realtimeBatchItemLimit(config));
+    if (batchError) {
+      safeSend(socket, errorMessage("invalid_realtime_batch", batchError, requestId));
+      return;
+    }
+    // The frame itself already counted one unit.
+    state.messagesInWindow += realtimeBatchRateWeight(message.messages.length) - 1;
+    if (state.messagesInWindow > config.rateLimitPerSecond) {
+      safeSend(socket, errorMessage("rate_limited", "Message rate limit exceeded."));
+      socket.close(1008, "rate_limited");
+      return;
+    }
+    for (const item of message.messages) {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (!admitRealtimeRequest(socket, state, item)) continue;
+      if (item.type === "lock_request") handleLockRequest(socket, state, item);
+      else if (item.type === "lock_release") handleLockRelease(socket, state, item);
+      else handleTransformUpdate(socket, state, item);
+    }
+  }
+
   function handleTransformUpdate(socket, state, message) {
     withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "transform_update",
@@ -874,6 +904,8 @@ export function createTeamForgeServer(options = {}) {
     // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
     // assembled budget may wait in this socket's send buffer, for those two
     // snapshots sent back to back at join (#1143).
+    // Like message parts, the flag is ignored where it cannot apply.
+    state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     state.supportsMessageParts = wants.supportsHierarchySync && wants.supportsMessageParts &&
       hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
     if (state.supportsMessageParts) {
@@ -947,6 +979,11 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
+      // A multi-object selection may lock this many objects at once, and
+      // its lock, Transform and release messages of one tick may share a frame.
+      ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
+        maxRealtimeBatchItems: realtimeBatchItemLimit(config),
+        maxLocksPerConnection: config.maxLocksPerConnection } : {}),
       projectTransferEnabled: state.supportsProjectTransfer,
       userId: state.userId,
       userColor: state.userColor,
@@ -1185,6 +1222,11 @@ export function createTeamForgeServer(options = {}) {
           clientTimestampUnixMs: message.clientTimestampUnixMs,
           serverTimestampUnixMs: Date.now(),
         });
+        return;
+      }
+
+      if (message.type === REALTIME_BATCH_TYPE) {
+        handleRealtimeBatch(socket, state, message);
         return;
       }
 

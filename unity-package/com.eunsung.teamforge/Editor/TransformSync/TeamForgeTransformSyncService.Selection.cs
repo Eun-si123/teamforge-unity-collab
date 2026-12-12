@@ -14,10 +14,20 @@ namespace EunSung.TeamForge
     // selection is in focus, so single-selection behavior is unchanged.
     public static partial class TeamForgeTransformSyncService
     {
-        // The default server policy grants one connection at most 8 locks
-        // (policy-profile maxLocksPerConnection). A larger selection is refused
-        // as a whole instead of sharing an arbitrary subset of the gesture.
-        internal const int MaximumTrackedSelection = 8;
+        // A larger selection is refused as a whole instead of sharing an
+        // arbitrary subset of the gesture. A server that sends many objects'
+        // messages in one frame (#1143) also tells this connection its lock
+        // limit; an older server granted at most 8 locks, and one frame per
+        // message could not carry more objects within its message rate.
+        internal const int LegacyMaximumTrackedSelection = 8;
+        // The default Session lock budget. Every tracked object is visited each
+        // Editor tick, so even a server that grants more stops here.
+        internal const int MaximumBatchedTrackedSelection = 256;
+
+        internal static int MaximumTrackedSelection =>
+            TeamForgeConnectionService.RealtimeBatchAvailable
+                ? Math.Min(MaximumBatchedTrackedSelection, TeamForgeConnectionService.MaxLocksPerConnection)
+                : LegacyMaximumTrackedSelection;
 
         private static readonly TrackedTransformTarget PrimaryTarget = new TrackedTransformTarget();
         private static readonly List<TrackedTransformTarget> SecondaryTargets = new List<TrackedTransformTarget>();

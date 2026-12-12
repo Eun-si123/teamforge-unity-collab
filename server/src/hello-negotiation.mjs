@@ -19,6 +19,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsHierarchyActiveState",
   "supportsHierarchyObjectSettings",
   "supportsMessageParts",
+  "supportsRealtimeBatch",
 ]);
 
 /** The capabilities a hello asks for, keyed by their message field. */

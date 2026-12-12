@@ -105,6 +105,8 @@
 
 **단점:** 큰 Scene 전체 Transform 상태는 한 Session에서 처리할 수 없다. Snapshot Chunking/Paging과 영속 Store가 필요해지면 상한 계약을 별도 결정으로 교체한다.
 
+**갱신(#1143):** 보관 Transform 기본값은 이후 8,192개가 됐다. Connection Lock 8개는 여러 오브젝트 선택을 8개로 묶어 두는 제품 제한이 되어 기본 64개로 올렸다. Lock 하나는 늦게 들어온 Client의 Transform Snapshot에 약 330바이트(이름 길이에 따라 다름)를 더하고, 그 크기는 계속 Snapshot 예산으로 검사한다. Session Lock 256개 상한은 그대로라 64개 선택 4명까지 동시에 잡을 수 있다. 큰 선택의 한 틱 메시지는 협상된 `realtime_batch` 한 프레임으로 보내 연결 빈도 제한을 지킨다.
+
 ## Phase 3 결정
 
 ### D-301 Project 없는 Client는 Standalone Sidecar로 Bootstrap — **교체됨**

@@ -199,7 +199,7 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   maxHierarchyAssembledBytes: 4 * 1_048_576,
   maxHierarchyDepth: 256,
   maxHierarchyNameLength: 128,
-  maxLocksPerConnection: 8,
+  maxLocksPerConnection: 64,
   maxLocksPerSession: 256,
   maxSnapshotBytes: 921_600,
   maxBufferedBytes: 1_048_576,

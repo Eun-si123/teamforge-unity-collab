@@ -20,8 +20,9 @@ namespace EunSung.TeamForge.Tests
         private static readonly Type ServiceType = typeof(TeamForgeTransformSyncService);
 
         [Test]
-        public void SelectionLimitMatchesTheDefaultPerConnectionLockLimit()
+        public void WithoutABatchingServerTheSelectionLimitIsTheOlderLockLimit()
         {
+            Assert.That(TeamForgeConnectionService.RealtimeBatchAvailable, Is.False);
             Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection, Is.EqualTo(8));
         }
 
