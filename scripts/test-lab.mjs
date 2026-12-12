@@ -544,6 +544,11 @@ function observeSource() {
   const [commit, tree, ...extra] = identity.trimEnd().split(/\r?\n/u);
   const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
   if (extra.length || !objectId.test(commit) || !objectId.test(tree) || commit.length !== tree.length) return null;
+  // Git status can suppress evidence for sparse files or stat-ignore hints.
+  // We cannot certify a full checkout with these index flags, even if an
+  // otherwise passing command did not touch those paths.
+  const tracked = git("ls-files", "-v", "-z");
+  if (tracked === null || /(?:^|\0)[a-zS] /u.test(tracked)) return null;
   const changes = git("status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none");
   return changes === null ? null : { commit, tree, clean: changes.length === 0 };
 }
