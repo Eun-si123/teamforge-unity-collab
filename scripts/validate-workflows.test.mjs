@@ -129,12 +129,19 @@ function assertUnityWorkflowMatrix(source) {
     assert.equal(scalar(10, "cliVersion", primary), "v0.1.69");
     assert.equal(scalar(10, "node-version"), `'${releaseContract.node.version}'`);
     assert.equal(scalar(10, "customParameters", primary), flow.parameter +
-      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
+      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
     assert.equal(scalar(10, "projectPath", primary), "unity-project");
     assert.equal(scalar(10, "UNITY_EMAIL", primary), "${{ secrets.UNITY_EMAIL }}");
     assert.equal(scalar(10, "UNITY_PASSWORD", primary), "${{ secrets.UNITY_PASSWORD }}");
     for (const step of ["Checkout", "Prepare disposable Unity runner disk", "Install locked server dependencies", flow.setup, flow.verify, flow.cleanup]) {
       assert(body.includes(`- name: ${step}\n`), `${flow.id} must retain ${step}`);
+    }
+    if (flow.id === "editmode") {
+      const verifyReload = body.slice(body.indexOf("- name: Verify actual WP6 EditMode NUnit execution evidence\n")).split("\n      - name:", 1)[0];
+      assert(verifyReload.includes("if [ '${{ matrix.editor }}' = '6000.3.28f1' ]; then\n" +
+        "            args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable)"),
+      "the selected LTS must require the actual retained Host reload test");
+      assert(verifyReload.includes('"${args[@]}"'), "the exact-method flags must reach the XML verifier");
     }
     const diskStart = job.indexOf("      - name: Prepare disposable Unity runner disk");
     assert(diskStart < primaryStart, "Unity disk preparation must precede image extraction");
@@ -148,6 +155,12 @@ function assertUnityWorkflowMatrix(source) {
 
 test("Unity Authority and Lock matrices retain baseline identities and route all three isolated Editor versions", () => {
   assert.doesNotThrow(() => assertUnityWorkflowMatrix(unityWorkflow));
+});
+
+test("Unity retained Host reload cannot lose exact execution proof", () => {
+  assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace(
+    "--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable", "--ignored-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable")),
+  /must require the actual retained Host reload test/u);
 });
 
 test("Unity matrices cannot silently drop the baseline or hardcode the selected Editor", () => {

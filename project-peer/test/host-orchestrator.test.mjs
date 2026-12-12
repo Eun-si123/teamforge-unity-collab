@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
@@ -1442,6 +1444,131 @@ async function durableEditor(fixture, userId = "host-editor") {
   };
   return { socket, ack, request, snapshot };
 }
+
+test("real Host publication and realtime authority survive two bridge reattachments", { timeout: 45_000 }, async (t) => {
+  const root = await temporaryRoot("teamforge-real-retained-host-");
+  const fixture = await hostFixture(root);
+  const seedPort = await unusedPort();
+  const token = randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "");
+  const script = path.join(workspaceRoot, "project-peer", "src", "host-orchestrator-cli.mjs");
+  const child = spawn(process.execPath, [script, "--workspace-root", workspaceRoot], {
+    cwd: workspaceRoot, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    env: { ...process.env, TEAMFORGE_DURABLE_SESSION_DB: path.join(root, "session.sqlite"),
+      TEAMFORGE_AUTH_TOKEN: "", TEAMFORGE_OWNER_PRIVATE_KEY: "",
+      TEAMFORGE_HOST_CONTROL_SECRET: token, TEAMFORGE_HOST_RETAIN_GRACE_MS: "60000" },
+  });
+  const exited = once(child, "exit");
+  let controlSocket, editorSocket, anchorSocket;
+  t.after(async () => {
+    controlSocket?.destroy();
+    editorSocket?.terminate();
+    anchorSocket?.terminate();
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      try { await once(child, "exit", { signal: AbortSignal.timeout(8_000) }); }
+      catch { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+    }
+    await cleanup(root);
+  });
+
+  const pipe = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
+  async function nextFrame(read) {
+    const { done, value } = await read.next();
+    assert.equal(done, false, "the real Host bridge closed before replying");
+    return JSON.parse(value);
+  }
+  async function request(socket, read, operation, args = {}) {
+    const requestId = randomUUID();
+    socket.write(JSON.stringify({ requestId, operation, arguments: args }) + "\n");
+    const reply = await nextFrame(read);
+    assert.equal(reply.requestId, requestId);
+    return reply;
+  }
+
+  const plan = await request(child.stdin, pipe, "planHost", {
+    launchSettingsPath: fixture.launchPath, preferredSeedPort: seedPort,
+  });
+  assert.equal(plan.state, "awaiting_publish_confirmation", plan.failure?.rawCode);
+  const ready = await request(child.stdin, pipe, "commitHost", {
+    planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
+    realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+  });
+  assert.equal(ready.state, "host_ready", ready.failure?.rawCode);
+  assert.equal(ready.server.owned, true);
+  assert.equal(ready.seed.owned, true);
+  assert.equal(ready.baseline.revision, 1);
+  assert.equal(validateBootstrapInvite(JSON.parse(ready.bootstrapInvite)).projectInvite.projectUuid, fixture.projectUuid);
+
+  // Keep a teammate present throughout, as in an actual Host script reload.
+  // An empty durable Session may deliberately start a new authority epoch.
+  const anchor = await durableEditor(fixture, "continuously-connected-teammate");
+  anchorSocket = anchor.socket;
+  assert.equal(anchor.ack.type, "hello_ack", anchor.ack.code);
+  const { authorityEpoch, durableSessionId } = anchor.ack;
+  async function verifyEditor(userId) {
+    const editor = await durableEditor(fixture, userId);
+    editorSocket = editor.socket;
+    assert.equal(editor.ack.type, "hello_ack", editor.ack.code);
+    assert.match(editor.ack.authorityEpoch, /^[a-f0-9-]{36}$/u);
+    assert.match(editor.ack.durableSessionId, /^[a-f0-9-]{36}$/u);
+    assert.equal(editor.ack.authorityEpoch, authorityEpoch, "the realtime authority must not have restarted");
+    assert.equal(editor.ack.durableSessionId, durableSessionId);
+    const registry = await editor.snapshot("project_registry_snapshot");
+    assert.equal(registry.baseline.descriptorHash, ready.baseline.descriptorHash);
+    assert.equal(registry.baseline.manifestHash, ready.baseline.manifestHash);
+    const closed = once(editorSocket, "close");
+    editorSocket.close();
+    await closed;
+    editorSocket = null;
+  }
+  await verifyEditor("original-editor");
+
+  const control = await request(child.stdin, pipe, "control");
+  assert.equal(control.state, "control_ready");
+  assert.equal(control.bridgePid, child.pid);
+  const detached = await request(child.stdin, pipe, "detach");
+  assert.equal(detached.state, "retained");
+  child.stdin.end();
+
+  for (const round of [1, 2]) {
+    controlSocket = net.createConnection({ host: "127.0.0.1", port: control.controlPort });
+    await once(controlSocket, "connect");
+    const reader = createInterface({ input: controlSocket, crlfDelay: Infinity })[Symbol.asyncIterator]();
+    controlSocket.write(JSON.stringify({ controlVersion: 1, token }) + "\n");
+    const attach = await nextFrame(reader);
+    assert.equal(attach.state, "control_attached");
+    assert.equal(attach.bridgePid, control.bridgePid);
+    assert.equal(attach.bridgeStartedAtUnixMs, control.bridgeStartedAtUnixMs);
+    assert.equal(attach.workspaceRootHash, control.workspaceRootHash);
+    const snapshot = await request(controlSocket, reader, "snapshot");
+    assert.equal(snapshot.state, "host_ready", snapshot.failure?.rawCode);
+    assert.deepEqual(snapshot.baseline, ready.baseline);
+    assert.ok(snapshot.bootstrapInvite === ready.bootstrapInvite, "retention must not republish the approved Baseline");
+    const health = await request(controlSocket, reader, "health");
+    assert.equal(health.state, "host_ready", health.failure?.rawCode);
+    assert.equal(health.seed.port, ready.seed.port);
+    assert.equal(health.baseline.revision, ready.baseline.revision);
+    assert.equal((await anchor.request("ping", { clientTimestampUnixMs: Date.now() })).type, "pong");
+    await verifyEditor("original-editor");
+    const closed = once(controlSocket, "close");
+    if (round === 1) controlSocket.end();
+    else {
+      const stop = await request(controlSocket, reader, "stop");
+      assert.equal(stop.state, "idle", stop.failure?.rawCode);
+      assert.equal(stop.stopped.length, 2);
+      assert.ok(stop.stopped.every((entry) => entry.stopped && entry.graceful));
+    }
+    await closed;
+    controlSocket = null;
+  }
+
+  assert.deepEqual(await exited, [0, null]);
+  for (const port of [fixture.serverPort, ready.seed.port, control.controlPort]) {
+    const probe = net.createConnection({ host: "127.0.0.1", port });
+    try { await assert.rejects(once(probe, "connect"), { code: "ECONNREFUSED" }); }
+    finally { probe.destroy(); }
+  }
+});
 
 test("default durable Host can publish a changed Baseline after a confirmed Session", { timeout: 120_000 }, async () => {
   const root = await temporaryRoot("teamforge-host-durable-republish-");
