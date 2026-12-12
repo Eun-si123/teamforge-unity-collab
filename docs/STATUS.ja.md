@@ -1,5 +1,7 @@
 # TeamForge の現在の状況
 
+**2026-12-12 UTC:** ソースの更新（r11 には未収録）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) は Capsule と Cylinder の標準作成と対応 Collider を追加しました。Unity 3 バージョンの自動テストで、作成、元の CapsuleCollider の再利用、TeamForge の共有削除を確認しました。各形状を編集して保存・再表示する全手順、標準削除の全ケース、実際の URP/HDRP プロジェクト、物理 PC 2 台は未検証です。M5 は部分実装です。[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) の Host プレビューはアセットの移動候補を表示し、[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) は比較できた場合に保存済みのローカル変更件数を Guest に表示します。適用前に変更を検知すると旧プロジェクトを保ち、再確認を求めます。自動マージ、稼働中の永続 M4 セッションの基準切り替え、一般の Prefab の新規配置の同期には未対応です。最新配布 ZIP は r11 で、公開判定は **FIELD BLOCKED** のままです。 対応しない古いプラグインには互換性のない状態を送りません。
+
 **2026-12-11 の後続ソースチェックポイント（リリースではありません）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) は未完了です。現時点のソースとテスト結果が対象とするワークフローは次のとおりです。
 
 | 通常の Unity 操作 | 現在の対象範囲 | 確認済みの範囲 |
