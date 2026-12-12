@@ -13,11 +13,11 @@ namespace EunSung.TeamForge
     {
         internal const int MaximumSerializedBytes = 16 * 1024 * 1024;
         internal const int MaximumDocuments = 65536;
-        internal const int MaximumColliders = 512;
+        internal const int MaximumColliders = TeamForgeColliderContract.MaximumColliders;
 
         private static readonly Regex Header = new Regex(
             // Unity 6 SceneRoots is class ID 1660057539 (10 digits).
-            // Collider IDs are 65/135; other bounded class IDs are
+            // Collider IDs are 65/135/136; other bounded class IDs are
             // preserved for global fileID collision detection.
             @"^--- !u!([0-9]{1,10}) &(-?[1-9][0-9]{0,19})$",
             RegexOptions.CultureInvariant);
@@ -36,10 +36,19 @@ namespace EunSung.TeamForge
             internal Collider(ulong componentFileId, ulong ownerFileId, bool box,
                 bool trigger, float centerX, float centerY, float centerZ,
                 float sizeX, float sizeY, float sizeZ, float radius)
+                : this(componentFileId, ownerFileId,
+                    box ? TeamForgeColliderContract.Box : TeamForgeColliderContract.Sphere,
+                    trigger, centerX, centerY, centerZ, sizeX, sizeY, sizeZ, radius, 0f, 0)
+            {
+            }
+
+            internal Collider(ulong componentFileId, ulong ownerFileId, string typeName,
+                bool trigger, float centerX, float centerY, float centerZ,
+                float sizeX, float sizeY, float sizeZ, float radius, float height, int direction)
             {
                 ComponentFileId = componentFileId;
                 OwnerFileId = ownerFileId;
-                IsBox = box;
+                TypeName = typeName;
                 IsTrigger = trigger;
                 CenterX = centerX;
                 CenterY = centerY;
@@ -48,11 +57,14 @@ namespace EunSung.TeamForge
                 SizeY = sizeY;
                 SizeZ = sizeZ;
                 Radius = radius;
+                Height = height;
+                Direction = direction;
             }
 
             internal ulong ComponentFileId { get; }
             internal ulong OwnerFileId { get; }
-            internal bool IsBox { get; }
+            internal string TypeName { get; }
+            internal bool IsBox => TypeName == TeamForgeColliderContract.Box;
             internal bool IsTrigger { get; }
             internal float CenterX { get; }
             internal float CenterY { get; }
@@ -61,6 +73,8 @@ namespace EunSung.TeamForge
             internal float SizeY { get; }
             internal float SizeZ { get; }
             internal float Radius { get; }
+            internal float Height { get; }
+            internal int Direction { get; }
         }
 
         private sealed class Document
@@ -146,8 +160,8 @@ namespace EunSung.TeamForge
                         }
                         continue;
                     }
-                    if (current.ClassId != 1 && current.ClassId != 65 &&
-                        current.ClassId != 135)
+                    if (current.ClassId != 1 &&
+                        TeamForgeColliderContract.TypeNameForClassId(current.ClassId) == null)
                         continue;
                     if (current.Root == null)
                     {
@@ -286,9 +300,10 @@ namespace EunSung.TeamForge
                     return false;
                 owners.Add(doc.FileId, doc);
             }
-            else if (doc.ClassId == 65 || doc.ClassId == 135)
+            else if (TeamForgeColliderContract.TypeNameForClassId(doc.ClassId) != null)
             {
-                if (doc.Root != (doc.ClassId == 65 ? "BoxCollider:" : "SphereCollider:") ||
+                if (doc.Root != TeamForgeColliderContract.YamlRoot(
+                        TeamForgeColliderContract.TypeNameForClassId(doc.ClassId)) ||
                     !NoPrefabReferences(doc) || colliders.Count >= MaximumColliders ||
                     colliders.ContainsKey(doc.FileId))
                     return false;
@@ -313,7 +328,7 @@ namespace EunSung.TeamForge
         private static bool SameCollider(Document doc, Collider value)
         {
             if (doc.FileId != value.ComponentFileId ||
-                (doc.ClassId == 65) != value.IsBox ||
+                TeamForgeColliderContract.TypeNameForClassId(doc.ClassId) != value.TypeName ||
                 !TryRef(doc, "m_GameObject", out var ownerId) ||
                 ownerId != value.OwnerFileId ||
                 !doc.Fields.TryGetValue("m_IsTrigger", out var trigger) ||
@@ -322,13 +337,22 @@ namespace EunSung.TeamForge
                 !TryVector(doc, "m_Center", out var cx, out var cy, out var cz) ||
                 cx != value.CenterX || cy != value.CenterY || cz != value.CenterZ)
                 return false;
-            if (value.IsBox)
+            if (value.TypeName == TeamForgeColliderContract.Box)
             {
                 return TryVector(doc, "m_Size", out var sx, out var sy, out var sz) &&
                     sx == value.SizeX && sy == value.SizeY && sz == value.SizeZ;
             }
-            return doc.Fields.TryGetValue("m_Radius", out var radiusText) &&
-                TryNumber(radiusText, out var radius) && radius == value.Radius;
+            if (!doc.Fields.TryGetValue("m_Radius", out var radiusText) ||
+                !TryNumber(radiusText, out var radius) || radius != value.Radius)
+                return false;
+            if (value.TypeName == TeamForgeColliderContract.Sphere) return true;
+            // Capsule: height and the 0/1/2 axis are the remaining saved values.
+            return value.TypeName == TeamForgeColliderContract.Capsule &&
+                doc.Fields.TryGetValue("m_Height", out var heightText) &&
+                TryNumber(heightText, out var height) && height == value.Height &&
+                doc.Fields.TryGetValue("m_Direction", out var directionText) &&
+                (directionText == "0" || directionText == "1" || directionText == "2") &&
+                directionText[0] - '0' == value.Direction;
         }
 
         private static bool TryRef(Document doc, string name, out ulong value)

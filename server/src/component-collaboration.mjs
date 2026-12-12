@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "./component-collider-compatibility.mjs";
 // Collider property collaboration. Signed Project bytes establish the initial
 // ledger; current Session authority owns all subsequent dirty-Scene edits.
 import { createHash, randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import { verifyWp6PublishedSceneSource } from "../../project-peer/src/wp6-signed
 import { inspectSerializedColliderSceneValues }
   from "./serialized-collider-scene.mjs";
 import { prepareComponentIdentityBaseline } from "./component-foundation.mjs";
-import { prepareComponentPropertySnapshot, validateComponentPropertyCandidate }
+import { prepareColliderPropertySnapshot, validateComponentPropertyCandidate }
   from "./component-property-foundation.mjs";
 import { inspectCompleteSavedColliderObservation, seedCompleteSavedColliderTransaction }
   from "./component-collider-completeness.mjs";
@@ -21,7 +22,7 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
-import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
+import { MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
 import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
@@ -295,6 +296,17 @@ export class ComponentCollaboration {
     session.componentPropertyConnections = new Set();
   }
 
+  extendedColliderCompatibility(session, connection) {
+    const legacy = [...session.members.values()].some(member => {
+      const peer = this.connections.get(member.connectionId)?.state;
+      return peer?.supportsHierarchySync && !peer.supportsExtendedCollider;
+    });
+    if (legacy || !connection.supportsExtendedCollider)
+      return denied("extended_collider_editor_required",
+        "Update the TeamForge Editor package on every connected Hierarchy Editor before sharing Capsule Collider state.");
+    return null;
+  }
+
   async join(connection, message, isConnectionLive) {
     const fields = [...envelope, "sceneId", "scenePath", "sceneFileSha256", "sceneMetaSha256",
       "baseRevision", "components", "properties"];
@@ -312,8 +324,8 @@ export class ComponentCollaboration {
     if (context.state && this.enableStructure) {
       if (context.state.scenePath !== message.scenePath ||
           context.state.source.sceneFileSha256 !== message.sceneFileSha256 || context.state.source.sceneMetaSha256 !== message.sceneMetaSha256 ||
-          !Array.isArray(message.components) || message.components.length > 512 ||
-          !Array.isArray(message.properties) || message.properties.length > 1536)
+          !Array.isArray(message.components) || message.components.length > MAX_COLLIDERS ||
+          !Array.isArray(message.properties) || message.properties.length > MAX_COLLIDER_PROPERTIES)
         return denied("component_join_source_mismatch", "Runtime recovery must retain the verified Scene source pin and bounded observation shape.");
       const reply = this.snapshot(context.state,message.requestId,null,session.hierarchyObjects,connection);
       if (reply.error) return reply;
@@ -324,18 +336,18 @@ export class ComponentCollaboration {
     const policy = propertyPolicy();
     const identity = prepareComponentIdentityBaseline(session, {
       sceneId:message.sceneId, baseRevision:message.baseRevision, components:message.components,
-    }, {maxComponents:512,supportedTypes:new Set(policy.allowedProperties.keys())});
+    }, {maxComponents:MAX_COLLIDERS,supportedTypes:new Set(policy.allowedProperties.keys())});
     if (identity.error) return identity;
-    const rawProperties = prepareComponentPropertySnapshot(session,identity,{
+    const rawProperties = prepareColliderPropertySnapshot(session,identity,{
       sceneId:message.sceneId,baseRevision:message.baseRevision,properties:message.properties,
-    },policy);
+    });
     if (rawProperties.error) return rawProperties;
     const rawComplete = inspectCompleteSavedColliderObservation(session,identity,rawProperties,{allowEmpty:this.enableStructure});
     if (rawComplete.error) return rawComplete;
-    const properties = prepareComponentPropertySnapshot(session, identity, {
+    const properties = prepareColliderPropertySnapshot(session, identity, {
       sceneId:message.sceneId,baseRevision:message.baseRevision,
       properties:message.properties.map(row=>({...row,value:canonicalValue(row.valueKind,row.value)})),
-    }, policy);
+    });
     if (properties.error) return properties;
     const complete = inspectCompleteSavedColliderObservation(session, identity, properties,{allowEmpty:this.enableStructure});
     if (complete.error) return complete;
@@ -394,6 +406,9 @@ export class ComponentCollaboration {
       // admission awaited source IO. Recheck at the synchronous seed boundary.
       if (this.ledgers.size >= MAX_LEDGERS)
         return denied("component_session_capacity", "The bounded Collider Session capacity is full.");
+      const incompatible = requiresExtendedColliderRows({components: identity.records}) &&
+        this.extendedColliderCompatibility(session, connection);
+      if (incompatible) return incompatible;
       const seeded = seedCompleteSavedColliderTransaction(
         session,identity,properties,policy,this.maximumOperations,{allowEmpty:this.enableStructure});
       if (seeded.error) return seeded;
@@ -530,7 +545,8 @@ export class ComponentCollaboration {
     if (context.error) return context;
     const intent = Object.fromEntries(["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"].map(k=>[k,message[k]]));
     const result = commitComponentStructureTransaction(context.session,intent,message.operationId,connection,nowUnixMs,
-      view=>this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
+      view => (requiresExtendedColliderRows(view) && this.extendedColliderCompatibility(context.session, connection)) ||
+        this.snapshot(context.state,"\uffff".repeat(128),view), this.authority.inspectDurableOperation);
     if (result.error) return result;
     const snapshot = this.snapshot(context.state,message.requestId);
     if (snapshot.error) return snapshot;
@@ -562,6 +578,9 @@ export class ComponentCollaboration {
     if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive) return null;
     const context = this.primitiveContext(connection,message,session);
     if (context.error) return context;
+    const incompatible = message.kind === "create_object" && primitiveRequiresExtendedCollider(message.primitiveTemplate) &&
+      this.extendedColliderCompatibility(session,connection);
+    if (incompatible) return incompatible;
     const componentId = message.kind === "create_object" ? "tf:c:" + randomUUID().replaceAll("-","") : "";
     const plan = preparePrimitiveTopologyTransaction(session,message,prepared,connection,timestamp,componentId);
     if (plan.error) return plan;

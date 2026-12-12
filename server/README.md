@@ -88,7 +88,7 @@ See [architecture.md](../docs/architecture.md) for the complete topology and aut
 
 The Unity Host flow starts its own Coordinator with M1–M4 enabled. It passes
 the Host Editor's own capabilities, so the Coordinator never requires one the
-Host cannot offer. Shared Cube/Sphere (M3) works in Built-in, URP and HDRP
+Host cannot offer. Shared Cube, Sphere, Capsule and Cylinder (M3) work in Built-in, URP and HDRP
 Projects. Only a custom scriptable pipeline that defines no default 3D
 material runs without it. Turning a capability off in **Window → TeamForge →
 Collider Collaboration** before **Start collaboration** also turns it off for
@@ -209,11 +209,11 @@ GameObject through Hierarchy collaboration, remove its shared Colliders first.
 Unity can refuse an exact removal when a local Component requires that Collider.
 The Editor reports the conflict and preserves local state for reconciliation.
 
-## M3 shared Cube and Sphere
+## M3 shared Cube, Sphere, Capsule and Cylinder
 
 Set `TEAMFORGE_PRIMITIVE_TEMPLATE_SYNC=1` alongside both Collider settings and
 the managed signed Project store. In each participating Editor, enable
-**Enable shared Cube and Sphere** in **Collider Collaboration** before
+**Enable shared Cube, Sphere, Capsule and Cylinder** in **Collider Collaboration** before
 connecting. This path needs a saved Scene outside Prefab Mode. It works with the
 Built-in Render Pipeline, URP and HDRP: each Editor gives the primitive the
 active pipeline's own default 3D material, as Unity's GameObject → 3D Object
@@ -221,12 +221,15 @@ menu does. No material is sent over the wire. Editors that participate in Hierar
 collaboration must negotiate the shared primitive capability on this server.
 
 With the active Scene joined (automatic once connected), choose **GameObject →
-TeamForge → Create Shared Cube** or **Create Shared Sphere**. The same items are in
+TeamForge → Create Shared Cube**, **Sphere**, **Capsule** or **Cylinder**. The same items are in
 the Hierarchy Create menu; a right-click on a shared GameObject creates the
 primitive as its child, with that parent's layer as Unity's own creation gives
 it. When the Coordinator
 accepts the operation, each Editor applies the built-in Mesh and Renderer and
-the exact shared BoxCollider or SphereCollider. Use the usual GameObject lock
+the exact shared Collider Unity gives that shape: BoxCollider for Cube,
+SphereCollider for Sphere, and CapsuleCollider for Capsule and Cylinder (Unity
+has no cylinder Collider). A CapsuleCollider also shares its height and axis
+(X, Y or Z). Use the usual GameObject lock
 to move the object or edit its Collider. A late join or reconnect reads the same
 shape and current Collider catalog. Save the Scene to retain the local objects
 across reopen.
@@ -238,21 +241,22 @@ first. The catalog also supports removing an individual Collider without
 deleting the visual object. Shared primitive templates use Unity's built-in
 references. Current verification and package status are in [STATUS](../docs/STATUS.md).
 
-### Ordinary Unity Cube and Sphere creation
+### Ordinary Unity Cube, Sphere, Capsule and Cylinder creation
 
-In a joined saved Scene, **GameObject → 3D Object → Cube** or **Sphere** is shared
+In a joined saved Scene, **GameObject → 3D Object → Cube**, **Sphere**,
+**Capsule** or **Cylinder** is shared
 through the same signed operation as the TeamForge menu above when the object is an
 unmodified built-in primitive at the Scene root or under a GameObject that is
 already shared (for example after a right-click on it), and every participating Editor has
 negotiated the shared primitive capability. The local object, its built-in Mesh,
 material, Collider and Undo state stay in place while the Coordinator approves the
-Scene identity and Component catalog. Anything else (another 3D Object primitive,
+Scene identity and Component catalog. Anything else (Plane, Quad or another 3D Object primitive,
 a modified Cube, a child of a Prefab instance or of an object that is not shared yet,
 or a Prefab instance) is never guessed from its name: the
 Editor reports why it was not shared in the TeamForge status and preserves the
 local object, including every Component.
 
-A Cube or Sphere that was preserved locally can be retried without deleting and
+A shared-capable primitive that was preserved locally can be retried without deleting and
 recreating it. Select it and use **GameObject → TeamForge → Share Selected Local
 Primitive** once the reported cause is fixed, or reconnect to try again in the new
 session. A request the Coordinator refused is not resubmitted automatically under
