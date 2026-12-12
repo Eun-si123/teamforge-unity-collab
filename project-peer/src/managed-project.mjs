@@ -537,7 +537,7 @@ export class ManagedProjectStore {
   }
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
-    expectedCurrent = undefined, verifyActivationPublication = undefined,
+    expectedCurrent = undefined, verifyActivationPublication = undefined, verifyReviewedSavedWork = undefined,
     onActivationCommitStart = undefined, onActivationProgress = undefined, requireLaunchableProject = false }) {
     throwIfDownloadCancelled(signal);
     await this.initialize();
@@ -700,6 +700,11 @@ export class ManagedProjectStore {
           activeRelativePath: `active/${activeName}`,
           activatedAtUnixMs: Date.now(),
         };
+        // Saved work can change during even a valid download and staging.
+        // Complete this optional check while still before the pointer commit;
+        // it cannot synchronize an external Editor's future saves.
+        if (verifyReviewedSavedWork) await verifyReviewedSavedWork();
+
         // Keep these synchronous checks at the boundary before the project
         // move or pointer commit. Once it starts, finish despite cancellation.
         throwIfDownloadCancelled(signal);
