@@ -27,6 +27,15 @@ namespace EunSung.TeamForge
 
         internal static int ReopenedScenesAwaitingReconcile => ReopenedSceneIds.Count;
 
+        // Whether the deferred Hierarchy update owns this reopen boundary.
+        // This uses Scene membership rather than sceneOpened subscriber order.
+        internal static bool CoordinatesReopenTransform(Scene scene) =>
+            _wasConnected && _receivedSnapshot && !_recoveryBlocked &&
+            TryGetSceneId(scene, out var sceneId) && AuthoritativeSceneIds.Contains(sceneId);
+
+        internal static bool IsAwaitingReopenTransform(string sceneId) =>
+            _wasConnected && _receivedSnapshot && ReopenedSceneIds.Contains(sceneId);
+
         private static bool IsSessionSceneClosed(string sceneId) =>
             AuthoritativeSceneIds.Contains(sceneId) && !TryFindLoadedScene(sceneId, out _);
 
@@ -41,18 +50,56 @@ namespace EunSung.TeamForge
         {
             if (ReopenedSceneIds.Count == 0) return true;
             var sceneIds = new List<string>(ReopenedSceneIds);
-            ReopenedSceneIds.Clear();
             foreach (var sceneId in sceneIds)
             {
-                if (!TryFindLoadedScene(sceneId, out var scene) || !AuthoritativeSceneIds.Contains(sceneId)) continue;
+                if (!TryFindLoadedScene(sceneId, out var scene) || !AuthoritativeSceneIds.Contains(sceneId))
+                {
+                    ReopenedSceneIds.Remove(sceneId);
+                    continue;
+                }
                 if (!ReconcileReopenedScene(scene, sceneId, out var error))
                 {
                     PauseHierarchyRecovery($"Reopened Scene '{scene.name}' could not be brought up to the shared Hierarchy: {error}");
                     TeamForgeDiagnostics.Warning($"Reopened Scene '{scene.name}' was not reconciled: {error}");
                     RaiseChanged();
+                    // Continue holding new Transform receipts for this Scene
+                    // until its reopen outcome is resolved or the session resets.
                     return false;
                 }
+                ReopenedSceneIds.Remove(sceneId);
             }
+            return true;
+        }
+
+        // A closed-Scene delete can already have cleared the Transform receipt
+        // and a reparent can already have replaced its baseline parent. Neither
+        // guarantees there is a protected-pose key for an edit made on reopen.
+        // Check the entire batch before consuming a single tombstone.
+        private static bool CanReplayReopenedPlacement(
+            string sceneId, bool wasDirty, List<KeyValuePair<string, string>> deleted,
+            List<TeamForgeHierarchyState> states, out string error)
+        {
+            foreach (var row in deleted)
+            {
+                if (!wasDirty && !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(sceneId, row.Value))
+                    continue;
+                error = "A shared deletion could remove unsaved work in the reopened Scene.";
+                return false;
+            }
+            foreach (var state in states)
+            {
+                if (!wasDirty && !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(sceneId, state.ObjectId))
+                    continue;
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null)
+                    continue; // A not-yet-created object has no existing local pose.
+                var parent = target.transform.parent;
+                if (parent == null ? string.IsNullOrEmpty(state.ParentObjectId) :
+                    TeamForgeObjectIdentity.TryGetCanonicalObjectId(parent.gameObject, null, out var parentId) &&
+                    parentId == state.ParentObjectId) continue;
+                error = "A shared parent change could move unsaved work in the reopened Scene.";
+                return false;
+            }
+            error = string.Empty;
             return true;
         }
 
@@ -71,6 +118,24 @@ namespace EunSung.TeamForge
             }
 
             var states = Authoritative.SceneSnapshot(sceneId);
+            if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, out error)) return false;
+            // Let all sceneOpened callbacks finish before either path writes.
+            // A remotely replayed pose must not look like a local edit below.
+            TeamForgeTransformSyncService.ApplyClosedSceneTransforms(scene);
+            if (wasDirty)
+            {
+                foreach (var state in states)
+                {
+                    if (TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(sceneId, state.ObjectId) ||
+                        !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null)
+                        continue;
+                    var local = TeamForgeTransformState.Capture(target.transform);
+                    if (local != null && local.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()))
+                        continue;
+                    error = "A shared pose could overwrite unsaved work in the reopened Scene.";
+                    return false;
+                }
+            }
             var destroyedIds = new List<string>();
             _reconcilingCleanReopenedScene = !wasDirty;
             try
@@ -90,7 +155,7 @@ namespace EunSung.TeamForge
                     _suppressLocalChanges = false;
                 }
                 foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
-                if (!ApplyAuthoritativeSnapshot(states, Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out error))
+                if (!ApplyAuthoritativeSnapshot(states, Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out error, reopenedScene: true))
                     return false;
             }
             finally

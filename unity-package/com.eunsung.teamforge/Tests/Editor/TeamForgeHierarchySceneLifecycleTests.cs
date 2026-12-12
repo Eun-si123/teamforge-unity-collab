@@ -165,6 +165,69 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void ReopenedLocalPoseWithoutHeldTransformIsNotReplacedByHierarchy()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId,
+                    scenario.SharedFirstRootRenamed("Renamed while closed"));
+                var root = scenario.OpenFirstScene();
+                var local = new Vector3(31, 37, 41);
+                root.transform.localPosition = local;
+                EditorSceneManager.MarkSceneDirty(root.scene);
+                scenario.Update();
+
+                Assert.That(root.transform.localPosition, Is.EqualTo(local));
+                Assert.That(root.name, Is.EqualTo("First Scene Root"));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("shared pose"));
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1),
+                    "The unresolved reopen still owns later Transform receipts.");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedLocalPoseSurvivesClosedSceneDeletionOrReparent(bool reparent)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                if (reparent)
+                {
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var moved), Is.True);
+                    moved.ParentObjectId = string.Empty;
+                    moved.SiblingIndex = 1;
+                    scenario.ReceiveTeammateChange("reparent_object", scenario.FirstChildId, moved);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var accepted), Is.True);
+                    Assert.That(accepted.ParentObjectId, Is.Empty);
+                }
+                else
+                {
+                    scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                    Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                }
+
+                var root = scenario.OpenFirstScene();
+                var child = root.transform.GetChild(0);
+                var local = new Vector3(31, 37, 41);
+                child.localPosition = local;
+                EditorSceneManager.MarkSceneDirty(root.scene);
+                Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1));
+                scenario.Update();
+
+                Assert.That(child != null, Is.True, "No deletion before preserving a reopened edit.");
+                Assert.That(child.parent, Is.EqualTo(root.transform));
+                Assert.That(child.localPosition, Is.EqualTo(local));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("unsaved work"));
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
         [TestCase(true, false, false)]
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]

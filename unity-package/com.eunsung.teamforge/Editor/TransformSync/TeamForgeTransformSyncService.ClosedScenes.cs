@@ -22,6 +22,10 @@ namespace EunSung.TeamForge
 
         internal static int ClosedSceneTransformCount => ClosedSceneTransforms.Count;
 
+        internal static bool HasProtectedUnsavedReopenPose(string sceneId, string objectId) =>
+            ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) &&
+            RecoverableTransformConflicts.IsUnsavedLocal(sceneId, objectId);
+
         private static bool HoldTransformForClosedScene(
             TransformAppliedMessage message,
             TeamForgeTransformState state)
@@ -31,13 +35,19 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            HoldAuthoritativeReopenTransform(message, state);
+            return true;
+        }
+
+        private static void HoldAuthoritativeReopenTransform(
+            TransformAppliedMessage message, TeamForgeTransformState state)
+        {
             var objectKey = ObjectKey(message.sceneId, message.objectId);
             if (!ClosedSceneTransforms.TryGetValue(objectKey, out var held) ||
                 held.Message.serverRevision <= message.serverRevision)
             {
                 ClosedSceneTransforms[objectKey] = new DeferredAuthoritativeTransform(message, state.Clone(), false);
             }
-            return true;
         }
 
         private static bool IsSessionSceneLoaded(string sceneId)
@@ -53,8 +63,8 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        // Called after the reopened Scene is in the baseline. A Scene read
-        // from disk has no unsaved local edits to protect.
+        // Earlier scene-open callbacks may already have dirtied the Scene.
+        // Keep the snapshot-style conflict protection for those local poses.
         internal static void ApplyClosedSceneTransforms(Scene scene)
         {
             if (ClosedSceneTransforms.Count == 0 || PlayModeActive ||
@@ -76,6 +86,7 @@ namespace EunSung.TeamForge
                 left.Message.serverRevision.CompareTo(right.Message.serverRevision));
 
             var applied = 0;
+            var dirtyScenes = scene.isDirty ? new HashSet<Scene> { scene } : null;
             foreach (var item in held)
             {
                 var message = item.Message;
@@ -87,7 +98,18 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
-                if (ApplyAuthoritativeTransform(message, item.State, false, null))
+                var handled = ReconcileAuthoritativeTransform(
+                    message, item.State, dirtyScenes != null, dirtyScenes, out var reconciled);
+                if (!handled && RecoverableTransformConflicts.IsUnsavedLocal(message.sceneId, message.objectId))
+                {
+                    if (ProtectedConflictKeys.Add(objectKey)) SnapshotConflictCount += 1;
+                    var blockedTarget = TargetFor(message.sceneId, message.objectId);
+                    if (blockedTarget != null)
+                    {
+                        using (FocusOn(blockedTarget)) _syncBlocked = true;
+                    }
+                }
+                if (reconciled)
                 {
                     applied += 1;
                 }

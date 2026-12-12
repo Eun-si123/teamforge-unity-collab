@@ -1806,7 +1806,8 @@ namespace EunSung.TeamForge
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             bool initial,
-            out string error)
+            out string error,
+            bool reopenedScene = false)
         {
             _suppressLocalChanges = true;
             try
@@ -1835,7 +1836,7 @@ namespace EunSung.TeamForge
                             {
                                 continue;
                             }
-                            if (!EnsureAndApplyObject(state, out var target, out error, true))
+                            if (!EnsureAndApplyObjectCore(state, out var target, out error, true, reopenedScene))
                             {
                                 return false;
                             }
@@ -1905,7 +1906,15 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState state,
             out GameObject target,
             out string error,
-            bool applyTransform)
+            bool applyTransform) =>
+            EnsureAndApplyObjectCore(state, out target, out error, applyTransform, false);
+
+        private static bool EnsureAndApplyObjectCore(
+            TeamForgeHierarchyState state,
+            out GameObject target,
+            out string error,
+            bool applyTransform,
+            bool reopenedScene)
         {
             target = null;
             error = string.Empty;
@@ -1966,6 +1975,17 @@ namespace EunSung.TeamForge
                 EditorSceneManager.MarkSceneDirty(scene);
             }
 
+            // The scene-open Transform callback already held this local pose
+            // for an explicit choice. A later Hierarchy replay must not bypass it.
+            var keepLocalPose = reopenedScene && exists &&
+                TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId);
+            if (keepLocalPose && target.transform.parent != parentTransform)
+            {
+                error = "The reopened object has an unsaved Transform under a different parent.";
+                return false;
+            }
+            if (keepLocalPose) applyTransform = false;
+
             var transformState = state.Transform ?? new TeamForgeTransformState();
             var capturedTransform = TeamForgeTransformState.Capture(target.transform);
             var transformChanged =
@@ -2014,7 +2034,7 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery(error);
                 return false;
             }
-            if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged)
+            if (keepLocalPose || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);
             else ClearLocalUndo(target);
             if (nameChanged)
