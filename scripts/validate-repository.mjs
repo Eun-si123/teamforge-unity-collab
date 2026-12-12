@@ -895,10 +895,17 @@ const unityConnectionCompositionTests = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeConnectionCompositionTests.cs"),
   "utf8",
 );
-const unityTransformService = await readFile(
-  join(root, "unity-package/com.eunsung.teamforge/Editor/TransformSync/TeamForgeTransformSyncService.cs"),
-  "utf8",
-);
+// TeamForgeTransformSyncService is split across partial files; source
+// contracts below apply to the whole class.
+const unityTransformSyncDirectory = join(root, "unity-package/com.eunsung.teamforge/Editor/TransformSync");
+const unityTransformService = (
+  await Promise.all(
+    (await readdir(unityTransformSyncDirectory))
+      .filter((name) => /^TeamForgeTransformSyncService(?:\.[A-Za-z]+)?\.cs$/u.test(name))
+      .sort()
+      .map((name) => readFile(join(unityTransformSyncDirectory, name), "utf8")),
+  )
+).join("\n");
 const unityEditorAssemblyInfo = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/AssemblyInfo.cs"),
   "utf8",
