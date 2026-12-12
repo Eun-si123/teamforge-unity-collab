@@ -609,6 +609,65 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("set_active_state")]
+        [TestCase("set_object_settings")]
+        public void RemoteGameObjectFlagsKeepPersonalTransformUndoAndRedo(string kind)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var active = kind == "set_active_state";
+                var field = Field(typeof(TeamForgeConnectionService),
+                    active ? "<HierarchyActiveStateAvailable>k__BackingField" : "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var previous = field.GetValue(null);
+                var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+                var previousRevision = applied.GetValue(null);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    field.SetValue(null, true);
+                    var target = scenario.FirstRoot;
+                    var before = target.transform.localPosition;
+                    var moved = before + new Vector3(11, 13, 17);
+                    Undo.RecordObject(scenario.SecondRoot.transform, "Earlier unrelated move");
+                    scenario.SecondRoot.transform.localPosition = Vector3.right;
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                    Undo.RecordObject(target.transform, "My move");
+                    target.transform.localPosition = moved;
+                    Undo.FlushUndoRecordObjects();
+
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                    state.Transform = TeamForgeTransformState.Capture(target.transform);
+                    if (active) state.ActiveState = TeamForgeHierarchyState.Active;
+                    else state.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(state);
+                    if (active) state.ActiveState = TeamForgeHierarchyState.Inactive;
+                    else state.Layer = 2;
+                    scenario.ReceiveTeammateChange(kind, scenario.FirstRootId, state);
+
+                    void Check(Vector3 expected)
+                    {
+                        Assert.That(target.activeSelf, Is.EqualTo(!active));
+                        Assert.That(target.layer, Is.EqualTo(active ? 0 : 2));
+                        Assert.That(target.transform.localPosition, Is.EqualTo(expected));
+                        Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
+                    }
+                    Check(moved);
+                    Undo.PerformUndo();
+                    Check(before);
+                    Undo.PerformRedo();
+                    Check(moved);
+                }
+                finally
+                {
+                    field.SetValue(null, previous);
+                    applied.SetValue(null, previousRevision);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
         [Test]
         public void UndefinedSharedTagIsRefusedBeforeAnyLocalChange()
         {

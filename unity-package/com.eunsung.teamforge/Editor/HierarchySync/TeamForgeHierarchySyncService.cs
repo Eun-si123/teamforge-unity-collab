@@ -1911,7 +1911,9 @@ namespace EunSung.TeamForge
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
                             state.ObjectId == message.objectId;
-                        if (!EnsureAndApplyObject(state, out var target, out error, applyTransform))
+                        var liveObjectFlags = state.ObjectId == message.objectId &&
+                            (message.kind == "set_active_state" || message.kind == "set_object_settings");
+                        if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false, liveObjectFlags))
                         {
                             return false;
                         }
@@ -1940,7 +1942,8 @@ namespace EunSung.TeamForge
             out GameObject target,
             out string error,
             bool applyTransform,
-            bool reopenedScene)
+            bool reopenedScene,
+            bool liveObjectFlags = false)
         {
             target = null;
             error = string.Empty;
@@ -2060,7 +2063,12 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery(error);
                 return false;
             }
-            if (keepLocalPose || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
+            // A teammate's live Active/Tag/Layer/Static edit replaces GameObject
+            // history, not the user's own Transform move. Never extend this to
+            // placement changes, authoritative poses or snapshot reconciliation.
+            var flagsOnly = liveObjectFlags && exists && !applyTransform && !parentChanged &&
+                !siblingChanged && !nameChanged && (activeChanged || settingsChanged);
+            if (keepLocalPose || flagsOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);
             else ClearLocalUndo(target);
             if (nameChanged)
