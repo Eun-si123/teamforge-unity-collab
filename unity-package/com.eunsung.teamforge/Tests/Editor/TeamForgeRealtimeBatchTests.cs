@@ -64,11 +64,14 @@ namespace EunSung.TeamForge.Tests
         [Test]
         public void AMessageLargerThanTheLimitStillGoesAloneAndUnchanged()
         {
-            var large = Message(1, new string('x', 2048));
-            var frames = TeamForgeRealtimeBatch.Frames(new[] { Message(0), large, Message(2) }, 16, 1024);
-            Assert.That(frames, Does.Contain(large));
-            Assert.That(string.Join(",", frames.Select(frame => frame == large ? frame : Items(frame))),
-                Is.EqualTo(string.Join(",", Message(0), large, Message(2))));
+            var large = Message(2, new string('x', 2048));
+            var messages = new[] { Message(0), Message(1), large, Message(3), Message(4) };
+            var frames = TeamForgeRealtimeBatch.Frames(messages, 16, 1024);
+            // The messages around it still share frames; it is never cut or wrapped.
+            Assert.That(frames.Count, Is.EqualTo(3));
+            Assert.That(frames[1], Is.EqualTo(large));
+            Assert.That(Items(frames[0]), Is.EqualTo(string.Join(",", Message(0), Message(1))));
+            Assert.That(Items(frames[2]), Is.EqualTo(string.Join(",", Message(3), Message(4))));
         }
 
         [Test]
