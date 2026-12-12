@@ -881,6 +881,12 @@ namespace EunSung.TeamForge.Tests
             var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
             Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            const string oversized = "{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"metadata_too_large\",\"message\":\"do not show arbitrary runtime content\"}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(oversized, baseline, out var oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.FileListTooLarge));
+            var contradictoryOversized = oversized.Substring(0, oversized.Length - 1) + ",\"review\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictoryOversized, baseline, out oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);

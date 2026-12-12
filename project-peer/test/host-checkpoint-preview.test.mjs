@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
@@ -118,6 +120,65 @@ test("Host previews saved changes and exact no-op without credentials, listeners
   assert.deepEqual(changed.review.addedPreview, ["Assets/Extra.txt"]);
   assert.deepEqual(changed.review.changedPreview, ["Assets/Change.txt"]);
   assert.deepEqual(changed.review.deletedPreview, ["Assets/Remove.txt"]);
+  assert.deepEqual(await treeSnapshot(d.root), saved);
+});
+
+test("Host checkpoint preview refuses a saved file list that cannot be published", { timeout: 30_000 }, async t => {
+  const d = await fixture(t);
+  const managedBefore = await treeSnapshot(d.managedRoot);
+  const sourceDescriptorBefore = await readFile(d.sourcePath);
+  // Keep the lower-bound estimate below the 2 MiB cap; only the real saved
+  // Manifest shape (including nested indentation) exceeds it.
+  const fileCount = 5_900;
+  const assets = path.join(d.source, "Assets");
+  for (let offset = 0; offset < fileCount; offset += 64) {
+    await Promise.all(Array.from({ length: Math.min(64, fileCount - offset) }, (_, index) =>
+      writeFile(path.join(assets, "Open_" + String(offset + index).padStart(4, "0") + "x".repeat(137) + ".txt"), "")));
+  }
+  const oldBaseline = await loadLaunchSettings(d.input.launchSettingsPath);
+  assert.equal(oldBaseline.digest, d.input.launchSettingsDigest);
+  const reply = await runCli(cliOptions(d.input));
+  assert.equal(reply.state, "needs_action");
+  assert.equal(reply.failure.rawCode, "metadata_too_large");
+  assert.match(reply.failure.message, /file list/iu);
+  assert(!Object.hasOwn(reply, "review"));
+  assert(!JSON.stringify(reply).includes(assets));
+  await assert.rejects(previewHostCheckpoint(d.input), error =>
+    error.code === "metadata_too_large" && /Manifest needs [0-9]+ UTF-8 bytes/u.test(error.message));
+  assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
+  assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
+});
+
+test("Host checkpoint preview skips hashing when the file list cannot fit even its lower bound", async t => {
+  const d = await fixture(t);
+  const target = path.join(d.source, "Assets", "Change.txt");
+  const saved = await treeSnapshot(d.root);
+  const originalLstat = fs.lstat;
+  const originalOpen = fs.open;
+  let opened = 0;
+  try {
+    // Model the size of a large regular asset without reserving disk space.
+    fs.lstat = async (file, ...args) => {
+      const info = await originalLstat(file, ...args);
+      if (file === target && args[0]?.bigint) info.size = 256n * 1024n * 1024n * 1024n;
+      return info;
+    };
+    fs.open = async (file, ...args) => {
+      if (file === target) {
+        opened++;
+        throw new Error("A size-only rejection should not read the asset.");
+      }
+      return originalOpen(file, ...args);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(previewHostCheckpoint(d.input), error =>
+      error.code === "metadata_too_large" && /Manifest needs at least/u.test(error.message));
+  } finally {
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+  }
+  assert.equal(opened, 0);
   assert.deepEqual(await treeSnapshot(d.root), saved);
 });
 
