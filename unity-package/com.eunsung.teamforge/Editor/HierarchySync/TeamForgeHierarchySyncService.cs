@@ -1851,6 +1851,8 @@ namespace EunSung.TeamForge
                             return false;
                         }
                     }
+                    if (_reconcilingCleanReopenedScene && !FinishReopenedSiblingOrder(states, out error))
+                        return false;
                 }
             }
             finally
