@@ -106,6 +106,10 @@
 - [ ] 자신의 Transform 편집은 기존 Unity Undo/Redo가 동작하고 새 상태가 동기화된다.
 - [ ] Presence만 수신할 때는 여전히 Scene Dirty/Undo가 생기지 않는다.
 - [ ] Play Mode에서는 Transform Sync가 비활성화된다.
+- [ ] Play Mode 중 다른 Editor가 옮긴 Object는 Play Mode를 끝낸 뒤 내 Editor Scene에 최신 위치로 반영된다(Domain Reload 켬/끔 둘 다).
+- [ ] 내가 Scene을 닫아 둔 동안(다른 Scene을 열었거나 Additive Scene을 Unload함) 다른 Editor가 그 Scene의 Object를 옮기면, 그 Scene을 다시 열었을 때 최신 위치로 보인다.
+- [ ] Session Scene 하나를 닫아 둔 채 연결·재연결해도 열린 Scene의 Hierarchy 동기화가 멈추지 않는다.
+- [ ] 닫아 둔 Scene에서 다른 Editor가 Object 이름 변경·부모 변경·삭제를 하면, 그 Scene을 다시 열었을 때 그 변경이 보이고 내 Editor가 옛 상태를 다시 공유하지 않는다(저장하지 않고 닫았다 연 경우 포함).
 - [ ] 저장되지 않은 Object는 Lock/Transform 대상이 되지 않고 안내가 표시된다.
 
 ## K. Phase 2 failure boundaries
@@ -125,7 +129,8 @@
 - [ ] 다중 선택 Gizmo와 Prefab Mode가 Transform Sync를 시작하지 않는다.
 - [ ] 원격 값으로 Dirty가 된 Scene이 Network Reconnect/Script Recompile 뒤 기존 Baseline을 유지한다.
 - [ ] 연결 전에 Dirty였고 Server Snapshot과 다른 Object는 덮어쓰지 않고 `protected conflict`로 표시된다.
-- [ ] Conflict Object는 Deselect/Reselect해도 Lock을 다시 얻지 않으며 Save/Revert 후 Disconnect/Reconnect로만 해소된다.
+- [ ] Conflict Object는 Deselect/Reselect해도 Lock을 다시 얻지 않으며 저장되지 않은 Local Transform 충돌은 Advanced 창의 **Use shared Transform**/**Keep my Transform**으로 재접속 없이 해소되고, 그 밖의 충돌은 Save/Revert 후 Disconnect/Reconnect로만 해소된다.
+- [ ] **Keep my Transform**을 고른 뒤 다른 Editor가 같은 Object를 옮겨도 내 위치가 유지되고, Lock을 얻으면 내 위치가 다른 Editor에 반영된다.
 - [ ] Lease 응답 지연/상실 때 Local Deadline에서 송신과 Lock이 안전 중지된다.
 - [ ] Transform Drag 직후 즉시 Disconnect해도 Observer가 Final 값과 Lock Release를 받는다.
 

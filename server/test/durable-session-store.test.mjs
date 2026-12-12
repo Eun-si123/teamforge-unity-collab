@@ -107,6 +107,38 @@ test("durable retry does not roll back a newer checkpoint and rejects a changed 
   assert.deepEqual(store.findOperation(lookup(1)).result, operation(1).result);
 });
 
+test("consecutive operations share one checkpoint and are written all or nothing (#1143)", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  store.commit(intent(1));
+  const group = { scope, epoch, baseRevision: 1, revision: 3, checkpoint: checkpoint(3), operations: [operation(2), operation(3)] };
+  expectStoreError(() => store.commit({ ...group, revision: 2 }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operations: [] }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operation: operation(2) }), "REVISION_CONFLICT");
+  expectStoreError(() => store.commit({ ...group, operations: [operation(2), operation(2)] }), "OPERATION_CONFLICT");
+  // A recorded identity inside a list is refused and nothing is written.
+  expectStoreError(() => store.commit({ ...group, operations: [operation(1), operation(3)] }), "OPERATION_CONFLICT");
+  assert.equal(store.load(scope).revision, 1);
+  assert.equal(store.findOperation(lookup(2)), null);
+
+  const saved = store.commit(group);
+  assert.equal(saved.revision, 3);
+  assert.deepEqual([2, 3].map(n => store.findOperation(lookup(n)).revision), [2, 3]);
+  store.close();
+  const db = new DatabaseSync(f.filePath, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT base_revision, revision, checkpoint_checksum FROM operation_results " +
+      "WHERE revision > 1 ORDER BY revision").all().map(row => ({ ...row }));
+    assert.deepEqual(rows, [
+      { base_revision: 1, revision: 2, checkpoint_checksum: saved.checksum },
+      { base_revision: 2, revision: 3, checkpoint_checksum: saved.checksum },
+    ]);
+  } finally {
+    db.close();
+  }
+  assert.equal(f.open().load(scope).revision, 3);
+});
+
 test("durable CAS, exact scope and explicit epoch rotation fence stale content", async t => {
   const f = await fixture(t);
   const store = f.open();
@@ -259,6 +291,49 @@ test("warm checkpoint validation still reads SQLite and isolates caller objects"
   } finally {
     store.close();
   }
+});
+
+test("a confirmed edit does not parse its stored checkpoint, yet every reader gets its own copy (#1143)", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  store.commit(intent(1));
+  const parse = t.mock.method(JSON, "parse");
+  const parsedCheckpoints = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const second = store.commit(intent(2));
+  assert.equal(store.findOperation(lookup(2)).revision, 2);
+  assert.equal(parsedCheckpoints(), 0, "commit and receipt lookup read only revision and epoch");
+  assert.deepEqual(second.checkpoint, checkpoint(2));
+  second.checkpoint.hierarchy[0].name = "receiver changed its copy";
+  assert.equal(second.checkpoint.hierarchy[0].name, "receiver changed its copy");
+  const loaded = store.load(scope);
+  assert.deepEqual(loaded.checkpoint, checkpoint(2));
+  loaded.checkpoint = null;
+  assert.equal(loaded.checkpoint, null);
+  const replay = store.commit(intent(2));
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.checkpoint, checkpoint(2));
+  assert.deepEqual({ ...store.load(scope) }, { scope, epoch, revision: 2, checksum: second.checksum, checkpoint: checkpoint(2) });
+});
+
+test("lazy checkpoints remain readable in frozen receipts and writable in sealed receipts", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  const parse = t.mock.method(JSON, "parse");
+  const parses = () => parse.mock.calls.filter(call => call.arguments[0].includes("Cube")).length;
+  const saved = Object.freeze(store.commit(intent(1)));
+  const warm = Object.freeze(store.load(scope));
+  const sealed = Object.seal(store.load(scope));
+  assert.equal(parses(), 0, "freezing or sealing must not eagerly decode the checkpoint");
+  assert.deepEqual(saved.checkpoint, checkpoint(1));
+  assert.equal(saved.checkpoint, saved.checkpoint);
+  assert.equal(parses(), 1, "a frozen receipt still caches its first read");
+  assert.deepEqual(warm.checkpoint, checkpoint(1));
+  assert.notEqual(saved.checkpoint, warm.checkpoint);
+  assert.throws(() => { warm.checkpoint = null; }, TypeError);
+  sealed.checkpoint = null;
+  assert.equal(sealed.checkpoint, null);
+  assert.equal(parses(), 2, "a write before reading does not decode unused JSON");
+  assert.deepEqual(store.load(scope).checkpoint, checkpoint(1));
 });
 
 test("a large Scene checkpoint keeps its warm receipt and still detects stored tampering (#1143)", async t => {

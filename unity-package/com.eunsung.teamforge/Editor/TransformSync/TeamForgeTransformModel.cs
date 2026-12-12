@@ -92,7 +92,19 @@ namespace EunSung.TeamForge
             };
         }
 
-        public static bool ApplyRemote(GameObject target, TeamForgeTransformState state)
+        /// <summary>
+        /// Applies an authoritative Transform without adding a local Undo step.
+        /// A changed value always clears the target's local Undo history, so an
+        /// older local value cannot later overwrite the shared one. An unchanged
+        /// value clears it too, unless <paramref name="keepLocalUndoWhenUnchanged"/>
+        /// says that the shared value is still the local user's own last edit:
+        /// then Ctrl+Z keeps undoing that user's own work, which is sent again
+        /// through the usual Lock path (#650).
+        /// </summary>
+        public static bool ApplyRemote(
+            GameObject target,
+            TeamForgeTransformState state,
+            bool keepLocalUndoWhenUnchanged = false)
         {
             if (target == null || state == null || !target.scene.IsValid() || !target.scene.isLoaded)
             {
@@ -102,9 +114,12 @@ namespace EunSung.TeamForge
             var current = Capture(target.transform);
             if (current != null && current.ApproximatelyEquals(state))
             {
-                using (TeamForgeRemoteApplyScope.Enter())
+                if (!keepLocalUndoWhenUnchanged)
                 {
-                    ClearLocalUndo(target);
+                    using (TeamForgeRemoteApplyScope.Enter())
+                    {
+                        ClearLocalUndo(target);
+                    }
                 }
                 return true;
             }

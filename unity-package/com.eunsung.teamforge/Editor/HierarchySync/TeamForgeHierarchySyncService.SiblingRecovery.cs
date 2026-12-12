@@ -133,11 +133,8 @@ namespace EunSung.TeamForge
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (!TryFindLoadedScene(sceneId, out var scene) || (sceneOnly.IsValid() && sceneOnly != scene)) continue;
-                var states = Authoritative.SceneSnapshot(sceneId);
-                var parents = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var state in states) parents.Add(state.ParentObjectId);
-                foreach (var parentId in parents)
-                    if (!CaptureSiblingGroup(scope, scene, sceneId, parentId, SiblingGroup(states, sceneId, parentId), review, out _, out error)) return false;
+                foreach (var group in Authoritative.SceneSiblingGroups(sceneId))
+                    if (!CaptureSiblingGroup(scope, scene, sceneId, group[0].ParentObjectId, group, review, out _, out error)) return false;
             }
             return true;
         }
@@ -293,7 +290,7 @@ namespace EunSung.TeamForge
             var original = group[previousIndex];
             if (TryRenameTarget(original, out _) && TryFindPlacementParent(sceneId, parentId, out _, out _)) return false;
             if (!TeamForgeObjectIdentity.TryResolveGameObject(original.ObjectId, out var target) || target == null || target.scene != scene ||
-                IsUnsafePrefabContext(target) || ParentLockedByOther(sceneId, original.ObjectId) || ParentLockedByOther(sceneId, parentId)) return false;
+                HasPrefabDefinedPlacement(target) || ParentLockedByOther(sceneId, original.ObjectId) || ParentLockedByOther(sceneId, parentId)) return false;
             var desired = original.Clone();
             desired.SiblingIndex = desiredIndex;
             SendOperation(CreateOperation("reorder_sibling", desired, original));

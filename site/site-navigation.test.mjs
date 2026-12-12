@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./site-navigation.js', import.meta.url), 'utf8');
 
-function fixture(initialDesktop) {
+function fixture(initialDesktop, navHeight = 0, stickyToc = false) {
   const keys = {};
   const changes = {};
   const desktop = {
@@ -18,7 +18,12 @@ function fixture(initialDesktop) {
       doc.activeElement = this;
     },
   };
+  const css = new Map();
   const doc = {
+    documentElement: { style: {
+      setProperty(name, value) { css.set(name, value); },
+      removeProperty(name) { css.delete(name); }
+    } },
     getElementById(id) { return id === '빠른-시작' ? heading : null; },
     activeElement: null,
     addEventListener(name, handler) { keys[name] = handler; },
@@ -28,13 +33,14 @@ function fixture(initialDesktop) {
       if (selector === 'details[open]') return panels.filter(panel => panel.open);
       return [];
     },
-    querySelector(selector) { return selector === '.doc-toc' ? toc : null; },
+    querySelector(selector) { return selector === '.doc-toc' ? toc : selector === '.site-nav' ? header : null; },
   };
   function disclosure(name) {
     const events = {};
     const panel = {
       events,
       open: true,
+      getBoundingClientRect: () => ({height: 46}),
       classList: { contains: value => value === name },
       style: { removeProperty() {} },
       addEventListener(name, listener) { events[name] = listener; },
@@ -49,6 +55,9 @@ function fixture(initialDesktop) {
     panel.link = { ...panel.summary };
     return panel;
   }
+  const header = { getBoundingClientRect: () => ({height: navHeight}) };
+  let observe;
+  const observedBoxes = [];
   const nav = disclosure('site-menu');
   const toc = disclosure('doc-toc');
   const language = disclosure('locale-menu');
@@ -56,12 +65,17 @@ function fixture(initialDesktop) {
   const panels = [nav, toc, language, content];
   runInNewContext(source, {
     document: doc,
+    ResizeObserver: class {
+      constructor(callback) { observe = callback; }
+      observe(_target, options) { observedBoxes.push(options?.box); }
+    },
     window: { addEventListener() {} },
     matchMedia: () => desktop,
-    getComputedStyle: () => ({ position: 'static' }),
+    getComputedStyle: () => ({ position: stickyToc ? 'sticky' : 'static' }),
   });
   return {
-    nav, toc, language, content, heading,
+    nav, toc, language, content, heading, css, observedBoxes,
+    resizeHeader(height) { navHeight = height; observe(); },
     clickToc(overrides = {}, hash = '#' + encodeURIComponent('빠른-시작')) {
       const link = { hash };
       toc.events.click({
@@ -182,4 +196,27 @@ test('mobile contents leave a missing or malformed target to native navigation',
     assert.equal(page.toc.open, true);
     assert.equal(page.active(), page.toc.link);
   }
+});
+
+test('document anchor padding follows actual sticky navigation height independent of TOC position', () => {
+  const page = fixture(false, 106.2);
+  assert.deepEqual(page.observedBoxes, ['border-box', 'border-box']);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '107px');
+  page.resizeHeader(59);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '59px');
+  page.resize(true);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '59px');
+  page.resizeHeader(0);
+  assert.equal(page.css.has('--teamforge-doc-header-height'), false);
+});
+
+test('native mobile link lands below navigation and collapsed sticky contents', () => {
+  const page = fixture(false, 106.2, true);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '153px');
+  page.toc.open = true;
+  page.resizeHeader(106.2);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '107px');
+  page.clickToc();
+  assert.equal(page.toc.open, false);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '153px');
 });

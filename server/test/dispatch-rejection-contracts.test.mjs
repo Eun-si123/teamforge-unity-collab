@@ -182,7 +182,7 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
   return {
     server, publication, baselineFields, databasePath,
     async stop() { await Promise.all(clients.map(client => client.close())); await server.stop(); },
-    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId } = {}) {
+    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -191,6 +191,7 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
         supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
         supportsProjectTransfer: true, supportsComponentPropertySync: capability,
         ...(durableCapability ? { supportsDurableSessionRecovery: true } : {}),
+        ...(batch ? { supportsRealtimeBatch: true } : {}),
       }));
       assert.equal(client.ack.type, "hello_ack", JSON.stringify(client.ack));
       return client;
@@ -516,6 +517,75 @@ test("a durable Component ACK is only published after the exact checkpoint is on
       .find(row => row.componentId === gid(20) && row.propertyPath === "m_IsTrigger");
     assert.equal(stored.value, applied.value);
     assert.equal(stored.serverRevision, applied.serverRevision);
+  } finally {
+    store.close();
+  }
+});
+
+test("a durable batch saves its edits in one checkpoint and acknowledges each after it is on disk", async t => {
+  const f = await fixture(t, { durable: true });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  const revision = await f.bootstrap(a);
+  const epoch = { authorityEpoch: a.ack.authorityEpoch };
+  const locks = [gid(10), gid(11)].map(objectId =>
+    envelope("lock_request", { userId: a.userId, sceneId, objectId, ...epoch }));
+  const moves = [gid(10), gid(11)].map((objectId, index) => envelope("transform_update", {
+    operationId: `operation-${++sequence}`, userId: a.userId, sceneId, objectId, baseRevision: revision,
+    localPosition: { x: index, y: 2, z: 3 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, ...epoch }));
+  a.send(envelope("realtime_batch", { messages: [...locks, ...moves] }));
+  for (const lock of locks)
+    assert.equal((await a.next(reply => reply.requestId === lock.requestId)).type, "lock_granted");
+  const applied = [];
+  for (const move of moves) applied.push(await a.next(reply => reply.requestId === move.requestId));
+  assert.deepEqual(applied.map(reply => [reply.type, reply.serverRevision]),
+    [["transform_applied", revision + 1], ["transform_applied", revision + 2]]);
+
+  await f.stop();
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(f.databasePath, { readOnly: true });
+  try {
+    const checkpoint = db.prepare("SELECT revision, checksum FROM session_checkpoints WHERE session_id = ?").get(sessionId);
+    assert.equal(checkpoint.revision, revision + 2);
+    const rows = db.prepare("SELECT operation_id, base_revision, revision, checkpoint_checksum FROM operation_results " +
+      "WHERE session_id = ? AND revision > ? ORDER BY revision").all(sessionId, revision);
+    // One checkpoint write: both rows name the checkpoint that holds them both.
+    assert.deepEqual(rows.map(row => ({ ...row })), moves.map((move, index) => ({
+      operation_id: move.operationId, base_revision: revision + index, revision: revision + index + 1,
+      checkpoint_checksum: checkpoint.checksum })));
+  } finally {
+    db.close();
+  }
+});
+
+test("in a durable Session every batched item is admitted, committed and acknowledged as if sent alone", async t => {
+  const f = await fixture(t, { durable: true });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  assert.equal(a.ack.realtimeBatchEnabled, true);
+  const revision = await f.bootstrap(a);
+  const epoch = { authorityEpoch: a.ack.authorityEpoch };
+  const lockFor = (objectId, fields) => envelope("lock_request", { userId: a.userId, sceneId, objectId, ...fields });
+
+  // The authority epoch is checked per item: the item without it is refused
+  // alone and the other lock is still granted.
+  const withEpoch = lockFor(gid(10), epoch), withoutEpoch = lockFor(gid(11));
+  a.send(envelope("realtime_batch", { messages: [withEpoch, withoutEpoch] }));
+  assert.equal((await a.next(reply => reply.requestId === withEpoch.requestId)).type, "lock_granted");
+  const refused = await a.next(reply => reply.requestId === withoutEpoch.requestId);
+  assert.equal(refused.code, "authority_epoch_mismatch", JSON.stringify(refused));
+
+  const move = envelope("transform_update", { operationId: `operation-${++sequence}`, userId: a.userId, sceneId,
+    objectId: gid(10), baseRevision: revision, localPosition: { x: 4, y: 5, z: 6 },
+    localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 }, ...epoch });
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  const applied = await a.next(reply => reply.requestId === move.requestId);
+  assert.equal(applied.type, "transform_applied", JSON.stringify(applied));
+  assert.equal(applied.serverRevision, revision + 1);
+
+  await f.stop();
+  const store = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    assert.equal(store.load({ projectId, sessionId, projectUuid }).revision, applied.serverRevision);
   } finally {
     store.close();
   }

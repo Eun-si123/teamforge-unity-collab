@@ -9,7 +9,7 @@ export const MESSAGE_PART_TYPE = "message_part";
 
 // Only these complete messages may be split. Anything else keeps the
 // single-frame budgets it always had.
-export const OUTBOUND_PART_MESSAGE_TYPES = Object.freeze(new Set(["hierarchy_snapshot"]));
+export const OUTBOUND_PART_MESSAGE_TYPES = Object.freeze(new Set(["hierarchy_snapshot", "transform_snapshot"]));
 export const INBOUND_PART_MESSAGE_TYPES = Object.freeze(new Set(["hierarchy_seed"]));
 
 // At least 64 KiB of text per part keeps a split message to a few dozen frames
