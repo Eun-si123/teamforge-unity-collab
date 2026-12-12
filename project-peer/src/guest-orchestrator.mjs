@@ -18,6 +18,7 @@ import {
   writeGuestTrustPin,
 } from "./guest-trust.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
+import { reviewGuestSavedWork } from "./guest-saved-work-review.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { assessWindowsUnityActivePath } from "./cli-policy.mjs";
 
@@ -847,7 +848,9 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           }
           assertAttemptContinuing();
           const diff = active.engine.summarizePublicationChanges(manifest, current.manifest);
-          const approved = await this.#requestProjectUpdate(active, current, descriptor, diff);
+          const savedWork = await reviewGuestSavedWork(current, manifest, attemptSignal);
+          assertAttemptContinuing();
+          const approved = await this.#requestProjectUpdate(active, current, descriptor, diff, savedWork);
           assertAttemptContinuing();
           if (approved) {
             active.state = "receiving";
@@ -1047,7 +1050,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     return { accepted: true, approved };
   }
 
-  #requestProjectUpdate(active, current, descriptor, diff) {
+  #requestProjectUpdate(active, current, descriptor, diff, savedWork) {
     const challengeId = randomUUID();
     const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
@@ -1083,6 +1086,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       modifiedCount: diff.changedCount,
       removedCount: diff.deletedCount,
       changes,
+      savedWork,
     });
     return promise.finally(() => {
       if (active.projectUpdatePending?.challengeId === challengeId) active.projectUpdatePending = null;

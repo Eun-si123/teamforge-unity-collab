@@ -578,6 +578,8 @@ test("Host checkpoint and signed Guest review agree; refresh reuses chunks and k
   assert.equal(review.proposedRevision, 2);
   assert.equal(review.currentManifestHash, fixture.revision1.manifest.manifestHash);
   assert.equal(review.proposedManifestHash, fixture.revision2.manifest.manifestHash);
+  assert.deepEqual(review.savedWork, { state: "compared", localOnly: 1, sameAsHost: 0, differentOnBoth: 1 });
+  assert.ok(!JSON.stringify(review.savedWork).includes("LocalOnly.txt"));
   assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [2, 1, 1]);
   const { baseline: hostBaseline, review: hostReview } = fixture.hostPreview;
   assert.equal(hostBaseline.revision, review.currentRevision);
@@ -633,6 +635,36 @@ test("Host checkpoint and signed Guest review agree; refresh reuses chunks and k
     "guest's unsent local changes\n");
   assert.equal(await readFile(path.join(fixture.first.result.activePath, "Assets", "LocalOnly.txt"), "utf8"),
     "guest's new local asset\n");
+});
+
+test("Guest compares saved additions, deletions and identical Host changes without changing either Project", { timeout: 10_000 }, async t => {
+  const fixture = await updateFixture(t);
+  const root = fixture.first.result.activePath;
+  const assets = path.join(root, "Assets");
+  await writeFile(path.join(assets, "Guest.txt"), "revision 2\n");
+  await rm(path.join(assets, "Removed.txt"));
+  await writeFile(path.join(assets, "Added.txt"), "different local addition");
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  assert.deepEqual(review.savedWork, { state: "compared", localOnly: 1, sameAsHost: 2, differentOnBoth: 1 });
+  await assertNoUpdateWrites(fixture);
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+  await assert.rejects(completion, { code: "project_update_declined" });
+  assert.equal(await readFile(path.join(assets, "Added.txt"), "utf8"), "different local addition");
+  await assert.rejects(access(path.join(assets, "Removed.txt")), { code: "ENOENT" });
+});
+
+test("Guest reports unavailable local comparison rather than zero edits when local packages cannot be scanned", { timeout: 10_000 }, async t => {
+  const fixture = await updateFixture(t);
+  const packageFile = path.join(fixture.first.result.activePath, "Packages", "manifest.json");
+  const local = JSON.parse(await readFile(packageFile, "utf8"));
+  local.dependencies["com.fixture.external"] = "file:../../missing-package";
+  await writeFile(packageFile, JSON.stringify(local));
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  assert.deepEqual(review.savedWork, { state: "unavailable" });
+  await assertNoUpdateWrites(fixture);
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+  await assert.rejects(completion, { code: "project_update_declined" });
+  assert.deepEqual(JSON.parse(await readFile(packageFile, "utf8")), local);
 });
 
 test("declining a revision review after trusting a replacement Publisher keeps the prior pin and Active", { timeout: 10_000 }, async (t) => {

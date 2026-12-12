@@ -712,7 +712,8 @@ internal static class ShutdownTests
     {
         var review = new ProjectUpdateReviewPresentation(
             "135e4567-e89b-42d3-a456-426614174010", 1, 2, 1, 0, 0,
-            Array.Empty<ProjectUpdateDisplayChange>());
+            Array.Empty<ProjectUpdateDisplayChange>())
+        { SavedWork = new GuestSavedWorkReview(2, 0, 1) };
         var dialog = new ProjectUpdateReviewDialog(review);
         try
         {
@@ -722,6 +723,11 @@ internal static class ShutdownTests
                 "Review must not promise that a delayed Coordinator update cannot exist.");
             Require(((Button)dialog.FindName("ReceiveRevisionButton")).Content.ToString() == "Receive revision 2",
                 "Review still identifies the exact signed revision being approved.");
+            var saved = (TextBlock)dialog.FindName("SavedWorkText");
+            Require(saved.Text.Contains("2 changed only on this PC", StringComparison.Ordinal) &&
+                    saved.Text.Contains("1 changed differently on both", StringComparison.Ordinal) &&
+                    saved.Text.Contains("not a Unity merge", StringComparison.Ordinal),
+                "The dialog must distinguish saved local work from signed Host changes and not claim a merge.");
         }
         finally { dialog.Close(); }
     }
