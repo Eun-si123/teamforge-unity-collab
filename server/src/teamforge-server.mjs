@@ -351,22 +351,26 @@ export function createTeamForgeServer(options = {}) {
     try {
       if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
       if (session.operations.has(operationId)) return null;
-      return durable.inspectOperation(connection, session, operationId, fingerprint);
+      const pending = durableGroup?.connection === connection && durableGroup.session === session
+        ? durableGroup.operationIds.length : 0;
+      return durable.inspectOperation(connection, session, operationId, fingerprint, pending);
     } catch (error) {
       faultDurableStorage(error);
       return { error: "durable_storage_unavailable", reason: "The confirmed Session was retained on disk." };
     }
   };
 
+  // operationId: null, one accepted operation's ID, or a list of them.
   function persistDurableResult(connection, session, operationId = null, response = null) {
     try {
       if (durableFaulted || !durable || !session) throw new Error("Durable storage is unavailable.");
-      let operation = null;
-      if (operationId !== null) {
-        const entry = session.operations.get(operationId);
+      const record = id => {
+        const entry = session.operations.get(id);
         if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
-        operation = {operationId,userId:connection.userId,fingerprint:entry.fingerprint,result:response ?? entry.applied};
-      }
+        return {operationId:id,userId:connection.userId,fingerprint:entry.fingerprint,result:response ?? entry.applied};
+      };
+      const operation = operationId === null ? null
+        : Array.isArray(operationId) ? operationId.map(record) : record(operationId);
       durable.commit(connection,session,operation);
       return true;
     } catch (error) {
@@ -530,6 +534,19 @@ export function createTeamForgeServer(options = {}) {
     }
   }
 
+  // While a realtime batch runs, the edits it confirms are saved together in
+  // one checkpoint, and every reply and broadcast it causes waits, in order,
+  // until that checkpoint is on disk (J5). Saving each edit on its own rewrote
+  // the whole Session once per selected object (#1143). A command that runs
+  // later, after asynchronous durable admission, commits on its own.
+  let durableGroup = null;
+
+  function finishDurableGroup(group) {
+    if (group.operationIds.length > 0 &&
+        !persistDurableResult(group.connection, group.session, group.operationIds)) return;
+    executeAuthorityEffects(group.effects);
+  }
+
   function executeAuthorityCommand(command) {
     const session = durable && DURABLE_REALTIME_WRITES.has(command.type) ? authority.activeSession(command.connection)?.session : null;
     if (session && !durableFaulted) {
@@ -548,12 +565,17 @@ export function createTeamForgeServer(options = {}) {
     }
     const revisionBefore = session?.revision;
     const result = authority.dispatch(command);
+    const group = durableGroup?.connection === command.connection ? durableGroup : null;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
         effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent))) {
       const operationId = session.revision !== revisionBefore ? command.message.operationId.trim() : null;
-      if (!persistDurableResult(command.connection,session,operationId)) return {effects:[]};
+      if (group && operationId !== null && (group.session ?? session) === session) {
+        group.session = session;
+        group.operationIds.push(operationId);
+      } else if (!persistDurableResult(command.connection,session,operationId)) return {effects:[]};
     }
-    executeAuthorityEffects(result.effects);
+    if (group) group.effects.push(...result.effects);
+    else executeAuthorityEffects(result.effects);
     return result;
   }
 
@@ -819,12 +841,19 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
-    for (const item of message.messages) {
-      if (socket.readyState !== WebSocket.OPEN) return;
-      if (!admitRealtimeRequest(socket, state, item)) continue;
-      if (item.type === "lock_request") handleLockRequest(socket, state, item);
-      else if (item.type === "lock_release") handleLockRelease(socket, state, item);
-      else handleTransformUpdate(socket, state, item);
+    const group = durable ? {connection: state, session: null, operationIds: [], effects: []} : null;
+    durableGroup = group;
+    try {
+      for (const item of message.messages) {
+        if (socket.readyState !== WebSocket.OPEN) break;
+        if (!admitRealtimeRequest(socket, state, item)) continue;
+        if (item.type === "lock_request") handleLockRequest(socket, state, item);
+        else if (item.type === "lock_release") handleLockRelease(socket, state, item);
+        else handleTransformUpdate(socket, state, item);
+      }
+    } finally {
+      durableGroup = null;
+      if (group) finishDurableGroup(group);
     }
   }
 
@@ -900,12 +929,12 @@ export function createTeamForgeServer(options = {}) {
     state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchySiblingRecovery;
     state.supportsHierarchyActiveState = wants.supportsHierarchySync && wants.supportsHierarchyActiveState;
     state.supportsHierarchyObjectSettings = wants.supportsHierarchySync && wants.supportsHierarchyObjectSettings;
+    // Like message parts, the flag is ignored where it cannot apply.
+    state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
     // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
     // assembled budget may wait in this socket's send buffer, for those two
     // snapshots sent back to back at join (#1143).
-    // Like message parts, the flag is ignored where it cannot apply.
-    state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     state.supportsMessageParts = wants.supportsHierarchySync && wants.supportsMessageParts &&
       hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
     if (state.supportsMessageParts) {

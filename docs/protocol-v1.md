@@ -184,7 +184,9 @@ Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보�
 
 Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대로 처리한다. 검증, 권한 검사, 영속 커밋, 응답이 모두 같고, 배치는 원자적이지 않다. 한 항목의 거부는 그 항목의 `requestId`로만 응답하고 나머지 항목은 계속 처리된다. 반면 항목 중 하나라도 Envelope가 잘못됐거나 허용되지 않은 type(중첩 배치 포함)이거나 개수가 범위를 벗어나면 어떤 항목도 처리하지 않고 `invalid_realtime_batch`로 답한다. 협상하지 않은 연결의 배치는 `realtime_batch_not_negotiated`로 답하고 처리하지 않는다. 빈도 제한에는 항목 8개마다 1개로 계산된다(8개 이하 배치는 1개).
 
-Unity Editor는 Transform 서비스의 한 틱(선택 변경, 매 Update, 연결 종료 직전) 동안 보내는 위 세 type 메시지를 모아 `maxRealtimeBatchItems`와 프레임 크기 한도 안에서 묶어 보낸다. 그 사이 다른 type을 보내면 모인 메시지를 먼저 보내므로 연결 위 순서는 호출 순서와 같다. 한 번에 추적하는 선택 수는 협상한 Server의 `maxLocksPerConnection`(최대 256)이고, 배치를 협상하지 않은 Server와는 예전처럼 8이다.
+Durable Session에서는 한 배치가 확정한 편집을 체크포인트 한 번에 함께 저장한다. 각 편집은 자기 revision과 작업 기록을 그대로 가지며, 배치 안 항목의 응답과 브로드캐스트는 순서대로 모였다가 그 체크포인트가 디스크에 기록된 뒤에 나간다(J5). 저장이 실패하면 그 배치의 응답은 하나도 나가지 않고 Session은 `durable_storage_unavailable`로 멈춘다. 비동기 durable 승인을 기다린 항목은 배치가 끝난 뒤 순서대로 각자 저장된다.
+
+Unity Editor는 Transform 서비스의 한 틱(선택 변경, 매 Update, 연결 종료 직전) 동안 보내는 위 세 type 메시지를 모아 `maxRealtimeBatchItems`와 프레임 크기 한도 안에서 묶어 보낸다. 그 사이 다른 type을 보내면 모인 메시지를 먼저 보내므로 연결 위 순서는 호출 순서와 같다. 한 번에 추적하는 선택 수는 협상한 Server의 `maxLocksPerConnection`(최대 256)이고, 배치를 협상하지 않은 Server와는 예전처럼 8이다. 배치를 협상하면 추적 중인 오브젝트는 공유 틱에만 Transform을 보내고, 틱 간격은 `ceil(N/8)/TransformUpdatesPerSecond`초다(N은 추적 수). 한 틱의 갱신은 빈도 제한에서 `ceil(N/8)`로 계산되므로 초당 비용은 한 오브젝트일 때와 같고, 각 오브젝트는 배치 없이 보낼 때(`N/TransformUpdatesPerSecond`초)보다 최대 8배 자주 갱신된다.
 
 ## Transform Update와 Revision
 

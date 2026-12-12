@@ -60,7 +60,9 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeTransformSyncService
     {
         private const int MaximumRememberedOperations = 2048;
-        private const int MaximumPendingLocalOperations = 64;
+        // Every tracked object may send on one shared tick, so a selection
+        // never waits on its own pending limit.
+        private static int MaximumPendingLocalOperations => Math.Max(64, MaximumTrackedSelection);
         private const double IdentityValidationIntervalSeconds = 0.5;
         private const string BaselineSessionStateKey = "EunSung.TeamForge.TransformBaseline.v1";
         private static readonly TeamForgeNativeHandleVisibilityLease NativeHandleVisibility =
@@ -115,6 +117,12 @@ namespace EunSung.TeamForge
         private static TeamForgeTransformState _hierarchyRecoveryConfirmedState;
         private static TeamForgeTransformState _hierarchyRecoveryLockRequestState;
         private static double _nextTransformSendAt;
+        // With batching, tracked objects send only on a shared tick: the tick's
+        // updates then leave as one batch whose rate cost is a share of the
+        // selection, and the tick advances once something was sent on it.
+        private static double _nextSharedTransformTickAt;
+        private static bool _sharedTransformTickOpen;
+        private static bool _sentOnSharedTransformTick;
         private static double _nextLockRenewalAt;
         private static double _selectedLockExpiresAt;
         private static double _nextIdentityValidationAt;
@@ -1102,8 +1110,22 @@ namespace EunSung.TeamForge
             {
                 return;
             }
-            ForEachTrackedTarget(UpdateTrackedTarget);
+            var now = EditorApplication.timeSinceStartup;
+            _sharedTransformTickOpen = TeamForgeConnectionService.RealtimeBatchAvailable && now >= _nextSharedTransformTickAt;
+            _sentOnSharedTransformTick = false;
+            try
+            {
+                ForEachTrackedTarget(UpdateTrackedTarget);
+            }
+            finally
+            {
+                if (_sentOnSharedTransformTick) _nextSharedTransformTickAt = now + SharedTransformSendInterval();
+                _sharedTransformTickOpen = false;
+            }
         }
+
+        private static bool TransformSendDue(double now) =>
+            TeamForgeConnectionService.RealtimeBatchAvailable ? _sharedTransformTickOpen : now >= _nextTransformSendAt;
 
         private static void UpdateTrackedTarget()
         {
@@ -1196,7 +1218,7 @@ namespace EunSung.TeamForge
                 _nextLockRenewalAt = now + 0.25;
             }
 
-            if ((_dirty || changed) && now >= _nextTransformSendAt)
+            if ((_dirty || changed) && TransformSendDue(now))
             {
                 TrySendCurrentTransform(false);
             }
@@ -1230,7 +1252,7 @@ namespace EunSung.TeamForge
             }
 
             var now = EditorApplication.timeSinceStartup;
-            if (!bypassThrottle && now < _nextTransformSendAt)
+            if (!bypassThrottle && !TransformSendDue(now))
             {
                 return false;
             }
@@ -1281,6 +1303,7 @@ namespace EunSung.TeamForge
             _lastObservedState = current;
             _dirty = false;
             _nextTransformSendAt = now + SharedTransformSendInterval();
+            _sentOnSharedTransformTick |= _sharedTransformTickOpen;
             SetStatus("Transform pending — awaiting Coordinator acceptance.");
             return true;
         }

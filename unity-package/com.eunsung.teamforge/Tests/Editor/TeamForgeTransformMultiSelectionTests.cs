@@ -194,9 +194,15 @@ namespace EunSung.TeamForge.Tests
 
                 AddSecondary(secondary, SecondaryId, TeamForgeTransformState.Capture(secondary.transform), string.Empty);
                 Assert.That((double)Invoke("SharedTransformSendInterval"), Is.EqualTo(2.0 / rate).Within(1e-9));
+
+                // A batch costs one rate unit per eight items, so both objects
+                // fit one unit and each updates as often as a lone object.
+                SetBatching(true);
+                Assert.That((double)Invoke("SharedTransformSendInterval"), Is.EqualTo(1.0 / rate).Within(1e-9));
             }
             finally
             {
+                SetBatching(false);
                 ResetAll();
                 UnityEngine.Object.DestroyImmediate(secondary);
                 UnityEngine.Object.DestroyImmediate(primary);
@@ -349,6 +355,47 @@ namespace EunSung.TeamForge.Tests
         {
             var field = ServiceType.GetField(name, StaticNonPublic) ??
                         throw new MissingFieldException(ServiceType.FullName, name);
+            field.SetValue(null, value);
+        }
+
+        [Test]
+        public void WithBatchingObjectsSendOnlyOnTheSharedTick()
+        {
+            try
+            {
+                SetField("_nextTransformSendAt", 0d);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.True);
+                SetBatching(true);
+                // The object's own schedule no longer opens the gate; only
+                // the shared tick does, for every tracked object at once.
+                SetField("_sharedTransformTickOpen", false);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.False);
+                SetField("_sharedTransformTickOpen", true);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.True);
+            }
+            finally
+            {
+                SetField("_sharedTransformTickOpen", false);
+                SetBatching(false);
+            }
+        }
+
+        private static void SetBatching(bool batching)
+        {
+            foreach (var (name, value) in new (string, object)[]
+                         { ("RealtimeBatchAvailable", batching), ("MaxLocksPerConnection", batching ? 64 : 0) })
+            {
+                var property = typeof(TeamForgeConnectionService).GetProperty(name,
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                Assert.That(property, Is.Not.Null, name);
+                property.SetValue(null, value);
+            }
+        }
+
+        private static void SetField(string name, object value)
+        {
+            var field = ServiceType.GetField(name, StaticNonPublic);
+            Assert.That(field, Is.Not.Null, name);
             field.SetValue(null, value);
         }
 
