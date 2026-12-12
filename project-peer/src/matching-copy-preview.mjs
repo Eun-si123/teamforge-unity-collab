@@ -98,12 +98,13 @@ async function inspectMatchingProjectCopy({
     buffered.set(hash, Buffer.from(buffer));
     bufferedBytes += buffer.length;
   } };
-  let scanned;
+  let scanned, unscannedPaths;
   try {
-    scanned = await scanMatchingManifestFiles({
+    ({ files: scanned, unscannedPaths } = await scanMatchingManifestFiles({
       projectRoot, paths: new Set(target.files.map(file => file.path)), chunkSize: target.chunkSize,
       maximumScanBytes, store, signal,
-    });
+      requiredPathForPartialScan: maximumBufferedBytes > 0 ? VERSION_PATH : undefined,
+    }));
   } catch (error) {
     if (error?.code === "matching_copy_scan_limit" || error?.code === "download_cancelled") throw error;
     fail("matching_copy_scan_failed", "The selected Project could not be safely scanned within the existing publication limits.");
@@ -140,19 +141,29 @@ async function inspectMatchingProjectCopy({
   let matchingChunkBytes = 0;
   let missingChunkCount = 0;
   let missingChunkBytes = 0;
+  let unverifiedChunkCount = 0;
+  let unverifiedChunkBytes = 0;
+  const unscannedHashes = new Set(target.files.filter(file => unscannedPaths.has(file.path))
+    .flatMap(file => file.chunks.map(chunk => chunk.hash)));
   for (const chunk of uniqueManifestChunks(target)) {
     if (localChunks.get(chunk.hash) === chunk.size) {
       matchingChunkCount += 1;
       matchingChunkBytes += chunk.size;
+    } else if (unscannedHashes.has(chunk.hash)) {
+      unverifiedChunkCount += 1;
+      unverifiedChunkBytes += chunk.size;
     } else {
       missingChunkCount += 1;
       missingChunkBytes += chunk.size;
     }
   }
   const preview = Object.freeze({
-    state: "matching_copy_preview",
+    state: unscannedPaths.size > 0 ? "matching_copy_partial_preview" : "matching_copy_preview",
     matchingFileCount,
-    missingOrChangedFileCount: target.totalFiles - matchingFileCount,
+    missingOrChangedFileCount: target.totalFiles - matchingFileCount - unscannedPaths.size,
+    ...(unscannedPaths.size > 0 ? {
+      unscannedFileCount: unscannedPaths.size, unverifiedChunkCount, unverifiedChunkBytes,
+    } : {}),
     matchingChunkCount, matchingChunkBytes, missingChunkCount, missingChunkBytes,
   });
   return { preview, buffered };

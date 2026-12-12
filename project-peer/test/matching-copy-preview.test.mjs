@@ -326,15 +326,23 @@ test("matching-copy receive refuses a static Baseline before creating managed st
   await assert.rejects(stat(managedRoot), { code: "ENOENT" });
 });
 
-test("the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust", { timeout: 25_000 }, async t => {
+test("the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust", { timeout: 25_000 }, t =>
+  assertMatchingCopyCli(t, false));
+
+test("the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB", { timeout: 40_000 }, t =>
+  assertMatchingCopyCli(t, true));
+
+async function assertMatchingCopyCli(t, large) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
-  const run = (args) => promisify(execFile)(process.execPath, [cli, ...args], { timeout: 8000 });
+  const run = (args) => promisify(execFile)(process.execPath, [cli, ...args], { timeout: 15_000 });
   const source = path.join(root, "host-source");
   const donor = path.join(root, "chosen copy");
   const original = Buffer.concat([Buffer.alloc(CHUNK, 4), Buffer.alloc(CHUNK, 5)]);
-  await createUnityProject(source, { assetFiles: { [ASSET]: original } });
+  const oversizedPath = "Assets/A-Large.bin";
+  const oversized = large ? Buffer.alloc(65 * 1024 * 1024, 7) : undefined;
+  await createUnityProject(source, { assetFiles: { [ASSET]: original, ...(large ? { [oversizedPath]: oversized } : {}) } });
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0,
     logger: { info() {}, warn() {}, error() {} } });
   const listening = await server.start();
@@ -371,7 +379,10 @@ test("the real CLI reuses a separately selected signed copy over a live Coordina
   await assert.rejects(run([...prefix, "--managed-root", path.join(root, "awaiting-trust")]), error => {
     const result = asJson(error.stdout);
     return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
-      result.transferredBytes === CHUNK && result.matchingCopy.missingChunkCount === 1 &&
+      result.transferredBytes === CHUNK * (large ? 2 : 1) && result.matchingCopy.missingChunkCount === 1 &&
+      result.matchingCopy.state === (large ? "matching_copy_partial_preview" : "matching_copy_preview") &&
+      (large ? result.matchingCopy.unscannedFileCount === 1 && result.matchingCopy.unverifiedChunkCount === 1
+        : result.matchingCopy.unscannedFileCount === undefined) &&
       result.matchingCopy.copiedChunkCount > 0 && !error.stdout.includes(donor);
   });
   const retryRoot = path.join(root, "awaiting-trust");
@@ -390,8 +401,9 @@ test("the real CLI reuses a separately selected signed copy over a live Coordina
   await assert.rejects(stat(absentRoot), { code: "ENOENT" });
   assert.equal(stdout.includes(donor), false);
   assert.deepEqual(await readFile(path.join(received.activePath, ASSET)), original);
+  if (large) assert.deepEqual(await readFile(path.join(received.activePath, oversizedPath)), oversized);
   assert.deepEqual(await snapshot(donor), donorBefore);
-});
+}
 
 test("cancel after first real donor cache commit stops further writes and permits a verified retry", async t => {
   const { options, root } = await fixture(t);
@@ -516,4 +528,29 @@ test("the bounded donor skips verified cache hits, repairs corrupt bytes and all
     assert.equal(received.peers[0]?.chunkAttempts ?? 0, mode === "warm" ? 0 : 1);
     assert.equal(await has(firstHash, chunk, true), true);
   }
+});
+
+test("receiving may reuse small verified files beyond the full-copy scan budget without calling skipped bytes missing", async t => {
+  const { options, root } = await fixture(t);
+  const selectedBefore = await snapshot(options.selectedProjectRoot);
+  const managedRoot = path.join(root, "guest-bounded");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const maximumScanBytes = CHUNK + 4096;
+  await assert.rejects(previewMatchingProjectCopy({ ...options, maximumScanBytes }), { code: "matching_copy_scan_limit" });
+  const report = await prepareMatchingCopyCache({
+    ...options, maximumScanBytes, managedRoot, cache, maximumBufferedBytes: maximumScanBytes,
+    isSelectedBaselineCurrent: () => true,
+  });
+  const big = options.manifest.files.find(file => file.path === ASSET);
+  assert.equal(report.state, "matching_copy_partial_preview");
+  assert.equal(report.unscannedFileCount, 1);
+  assert.equal(report.unverifiedChunkCount, 1);
+  assert.equal(report.unverifiedChunkBytes, CHUNK);
+  assert.equal(report.missingChunkCount, 0);
+  assert.equal(report.missingOrChangedFileCount, 0);
+  assert.equal(report.matchingFileCount + report.unscannedFileCount, options.manifest.totalFiles);
+  assert.equal(await cache.has(big.chunks[0].hash, CHUNK, true), true);
+  assert.equal(await cache.has(big.chunks[1].hash, CHUNK, true), false);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), selectedBefore);
 });

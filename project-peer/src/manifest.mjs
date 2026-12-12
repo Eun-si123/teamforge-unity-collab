@@ -222,7 +222,9 @@ export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles) 
 // Preview only: hashes exact paths in the independently validated target.
 // Ordinary discovery still enumerates the tree and inspects JSON/package metadata.
 // The byte budget bounds hashing, not those discovery reads or wall time.
-export async function scanMatchingManifestFiles({ projectRoot, paths, chunkSize, maximumScanBytes, store, signal }) {
+export async function scanMatchingManifestFiles({
+  projectRoot, paths, chunkSize, maximumScanBytes, store, signal, requiredPathForPartialScan,
+}) {
   throwIfDownloadCancelled(signal);
   validateChunkSize(chunkSize);
   const discovery = await discoverProjectContent(projectRoot, signal);
@@ -230,22 +232,38 @@ export async function scanMatchingManifestFiles({ projectRoot, paths, chunkSize,
   assertPortableSourceTree(discovery.files);
   const selected = discovery.files.filter(file => paths.has(file.path));
   const budget = BigInt(maximumScanBytes);
-  let plannedBytes = 0n;
-  for (const file of selected) {
-    plannedBytes += file.sourceIdentity.size;
-    if (plannedBytes > budget) {
+  const size = selected.reduce((total, file) => total + file.sourceIdentity.size, 0n);
+  let plan = selected;
+  const unscannedPaths = new Set();
+  if (size > budget) {
+    const required = requiredPathForPartialScan && selected.find(file => file.path === requiredPathForPartialScan);
+    if (!required || required.sourceIdentity.size > budget) {
       fail("matching_copy_scan_limit", "The signed-path files exceed the preview hashing byte budget.");
+    }
+    // Verify the version file first. A too-large file does not stop later files
+    // from fitting, and bytes from skipped files are never treated as inspected.
+    plan = [required];
+    let remaining = budget - required.sourceIdentity.size;
+    for (const file of selected) {
+      if (file === required) continue;
+      const bytes = file.sourceIdentity.size;
+      if (bytes > remaining) {
+        unscannedPaths.add(file.path);
+      } else {
+        plan.push(file);
+        remaining -= bytes;
+      }
     }
   }
   const root = path.resolve(projectRoot);
   const files = [];
-  for (const file of selected) {
+  for (const file of plan) {
     files.push(await hashFile(file, chunkSize, store, root, discovery.canonicalRoot, signal));
   }
   throwIfDownloadCancelled(signal);
   await assertProjectContentUnchanged(projectRoot, discovery, signal);
   throwIfDownloadCancelled(signal);
-  return files;
+  return { files, unscannedPaths };
 }
 
 export async function buildManifest({
