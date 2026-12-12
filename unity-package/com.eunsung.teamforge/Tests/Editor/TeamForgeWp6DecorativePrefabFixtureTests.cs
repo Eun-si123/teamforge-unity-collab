@@ -135,6 +135,17 @@ namespace EunSung.TeamForge.Tests
         [Test]
         public void SavedRepeatedPrefabRootsKeepTheirOwnAliasAcrossReorderAndReload()
         {
+            VerifyRepeatedPlacement(false);
+        }
+
+        [Test]
+        public void SavedRepeatedSceneRootPrefabsKeepDirectInstanceSlotsAcrossReorderAndReload()
+        {
+            VerifyRepeatedPlacement(true);
+        }
+
+        private static void VerifyRepeatedPlacement(bool sceneRoots)
+        {
             var folder = "Assets/__TeamForgeRepeatedPrefab_" + Guid.NewGuid().ToString("N");
             var prefabPath = folder + "/Decoration.prefab";
             var scenePath = folder + "/Repeated.unity";
@@ -151,10 +162,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(prefab, Is.Not.Null);
                 Object.DestroyImmediate(source);
                 source = null;
-                var parent = new GameObject("Parent").transform;
-                var first = (GameObject)PrefabUtility.InstantiatePrefab(prefab, parent);
-                new GameObject("Ordinary sibling").transform.SetParent(parent, false);
-                var second = (GameObject)PrefabUtility.InstantiatePrefab(prefab, parent);
+                var parent = sceneRoots ? null : new GameObject("Parent").transform;
+                GameObject CreateInstance() => (GameObject)(sceneRoots
+                    ? PrefabUtility.InstantiatePrefab(prefab, scene)
+                    : PrefabUtility.InstantiatePrefab(prefab, parent));
+                var first = CreateInstance();
+                var ordinary = new GameObject("Ordinary sibling");
+                if (!sceneRoots) ordinary.transform.SetParent(parent, false);
+                var second = CreateInstance();
                 Assert.That(first, Is.Not.Null);
                 Assert.That(second, Is.Not.Null);
                 first.name = second.name = "Same name";
@@ -171,27 +186,41 @@ namespace EunSung.TeamForge.Tests
                 {
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
-                    parent = scene.GetRootGameObjects().Single().transform;
-                    Assert.That(parent.childCount, Is.EqualTo(3));
-                    Assert.That(parent.GetChild(1).name, Is.EqualTo("Ordinary sibling"));
+                    parent = sceneRoots ? null : scene.GetRootGameObjects().Single().transform;
+                    var siblings = Siblings(scene, parent);
+                    Assert.That(siblings.Length, Is.EqualTo(3));
+                    Assert.That(siblings[1].name, Is.EqualTo("Ordinary sibling"));
                     var yaml = File.ReadAllText(scenePath).Replace("\r\n", "\n");
-                    AssertSavedAlias(parent, 0, pass == 0 ? a : b, prefabPath, yaml);
-                    AssertSavedAlias(parent, 2, pass == 0 ? b : a, prefabPath, yaml);
+                    if (sceneRoots)
+                    {
+                        StringAssert.Contains("\nSceneRoots:\n", yaml);
+                        Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(siblings[0].gameObject),
+                            Is.EqualTo(pass == 0 ? a : b));
+                        Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(siblings[2].gameObject),
+                            Is.EqualTo(pass == 0 ? b : a));
+                    }
+                    else
+                    {
+                        AssertSavedAlias(parent, 0, pass == 0 ? a : b, prefabPath, yaml);
+                        AssertSavedAlias(parent, 2, pass == 0 ? b : a, prefabPath, yaml);
+                    }
                     Assert.That(scene.isDirty, Is.False);
                     if (Application.isBatchMode && Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") >= 0)
                     {
-                        var live = CompareSignedPlacement(parent, folder);
+                        var live = CompareSignedPlacement(scene, parent, folder);
                         if (pass == 0) beforeSwap = live;
                         else
                         {
                             Assert.That(live, Is.Not.EqualTo(beforeSwap),
                                 "Reordering two instances of one Prefab must change the placement, independent of file hashes.");
-                            Debug.Log("TeamForge signed saved/loaded Prefab placement verified before and after reordering.");
+                            Debug.Log(sceneRoots
+                                ? "TeamForge signed SceneRoots Prefab placement verified before and after reordering."
+                                : "TeamForge signed saved/loaded Prefab placement verified before and after reordering.");
                         }
                     }
                     if (pass != 0) break;
-                    parent.GetChild(2).SetSiblingIndex(0);
-                    parent.GetChild(1).SetSiblingIndex(2);
+                    siblings[2].SetSiblingIndex(0);
+                    siblings[0].SetSiblingIndex(2);
                     EditorSceneManager.MarkSceneDirty(scene);
                     Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
                 }
@@ -206,11 +235,17 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        private static Transform[] Siblings(Scene scene, Transform parent)
+        {
+            if (parent != null)
+                return Enumerable.Range(0, parent.childCount).Select(i => parent.GetChild(i)).ToArray();
+            return scene.GetRootGameObjects().Select(go => go.transform).OrderBy(tr => tr.GetSiblingIndex()).ToArray();
+        }
+
         // Only the disposable primary CI fixture. Compare a separately signed
         // publication of these four files, not user input or a remote session.
-        private static string CompareSignedPlacement(Transform parent, string folder)
+        private static string CompareSignedPlacement(Scene scene, Transform parent, string folder)
         {
-            var scene = parent.gameObject.scene;
             var prefab = folder + "/Decoration.prefab";
             var path = folder + "/Repeated.unity";
             var sceneGuid = AssetDatabase.AssetPathToGUID(path);
@@ -222,7 +257,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
                 Assert.That(scene.path, Is.EqualTo(path));
                 Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(sceneGuid));
-                Assert.That(parent.childCount, Is.EqualTo(3));
+                Assert.That(Siblings(scene, parent).Length, Is.EqualTo(3));
             }
             CheckClean();
             var before = Files();
@@ -256,11 +291,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(id.targetPrefabId, Is.Zero);
                 return unchecked((long)id.targetObjectId).ToString(CultureInfo.InvariantCulture);
             }
-            var owner = Id(parent) + "|" + Id(parent.gameObject);
+            var owner = parent == null ? "0|" : Id(parent) + "|" + Id(parent.gameObject);
+            var siblings = Siblings(scene, parent);
             var rows = new string[3];
             for (var i = 0; i < rows.Length; i++)
             {
-                var child = parent.GetChild(i);
+                var child = siblings[i];
+                Assert.That(child.GetSiblingIndex(), Is.EqualTo(i));
                 var prefix = i.ToString(CultureInfo.InvariantCulture) + "|" + owner + "|";
                 if (i == 1)
                 {

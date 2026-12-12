@@ -1,4 +1,4 @@
-// Narrow inventory of modern, parented, text Prefab instances. NOT a YAML
+// Narrow inventory of modern text Prefab placements. NOT a YAML
 // validator, decorative classification, or loaded-state attestation. Never infer
 // a live absolute index from an instance ordinal or matching source GUID.
 import { fail } from "./errors.mjs";
@@ -27,7 +27,8 @@ function parse(bytes) {
     const [, kind, fileId, stripped, name] = match;
     requireShape(!docs.has(id(fileId)) && (!stripped || kind === "4") &&
       (kind === "4") === (name === "Transform") && (kind === "1") === (name === "GameObject") &&
-      (kind === "1001") === (name === "PrefabInstance"));
+      (kind === "1001") === (name === "PrefabInstance") &&
+      (kind === "1660057539") === (name === "SceneRoots"));
     const body = part.slice(match[0].length);
     requireShape(kind === "1001" || !body.includes("m_SourcePrefab"));
     docs.set(fileId, { kind, fileId, stripped, body });
@@ -72,13 +73,48 @@ export function inspectSourceRoot(bytes) {
   return { sourceTransform: roots[0], sourceOwner: owner(model, roots[0]) };
 }
 
+// In modern SceneRoots a root Prefab is placed by the instance itself,
+// not by a stripped Transform. Ordinary roots still use Transform IDs.
+function directRootOrder(model, instances, children) {
+  const expected = new Set(), owners = new Set();
+  let registry;
+  for (const doc of model.docs.values()) {
+    requireShape(doc.kind !== "224" && !doc.body.includes("m_RootOrder"));
+    if (doc.kind === "1660057539") {
+      requireShape(!registry);
+      registry = doc;
+    } else if (doc.kind === "4" && !doc.stripped) {
+      const go = owner(model, doc.fileId);
+      requireShape(!owners.has(go));
+      owners.add(go);
+      const parent = father(doc);
+      if (parent === "0") expected.add(doc.fileId);
+      else requireShape(id(parent) !== doc.fileId && children.get(doc.fileId)?.parent === parent);
+    } else if (instances.get(doc.fileId)?.parent === "0") {
+      expected.add(doc.fileId);
+    }
+  }
+  requireShape(registry && expected.size <= 512);
+  const lines = registry.body.replace(/\n$/u, "").split("\n");
+  requireShape(lines[0] === "  m_ObjectHideFlags: 0" && lines[1] === "  m_Roots:");
+  const order = new Map();
+  for (const line of lines.slice(2)) {
+    const m = /^  - \{fileID: (-?\d+)\}$/u.exec(line);
+    requireShape(m && expected.delete(m[1]) && !children.has(m[1]));
+    order.set(m[1], order.size);
+  }
+  requireShape(expected.size === 0);
+  return order;
+}
+
 export function inspectPrefabSlots(bytes) {
   const model = parse(bytes);
   const instances = new Map(), aliases = new Map(), children = new Map();
   for (const doc of model.docs.values()) {
     if (doc.kind === "1001") {
       const guid = field(doc, "m_SourcePrefab", /^  m_SourcePrefab: \{fileID: 100100000, guid: ([a-f0-9]{32}), type: 3\}$/u);
-      const parent = id(field(doc, "m_TransformParent", /^    m_TransformParent: \{fileID: (-?\d+)\}$/u));
+      const parent = field(doc, "m_TransformParent", /^    m_TransformParent: \{fileID: (-?\d+)\}$/u);
+      if (parent !== "0") id(parent);
       // Legacy hints can conflict with m_Children; do not infer precedence.
       requireShape(!doc.body.includes("m_RootOrder") && guid !== "0".repeat(32) && instances.size < 512);
       instances.set(doc.fileId, { parent, guid });
@@ -93,7 +129,8 @@ export function inspectPrefabSlots(bytes) {
       if (i < 0) continue;
       let slot = 0;
       for (const line of lines.slice(i + 1)) {
-        if (/^  \w+:/u.test(line) || !line) break;
+        if (/^  \w+:/u.test(line)) break;
+        if (!line.trim()) continue;
         const m = /^  - \{fileID: (-?\d+)\}$/u.exec(line);
         requireShape(m && !children.has(id(m[1])) && children.size < 2048);
         children.set(m[1], { parent: doc.fileId, slot: slot++ });
@@ -101,11 +138,18 @@ export function inspectPrefabSlots(bytes) {
       requireShape(slot > 0);
     }
   }
-  requireShape(instances.size > 0 && aliases.size === instances.size);
+  const direct = [...instances.values()].filter(x => x.parent === "0").length;
+  requireShape(instances.size > 0 && aliases.size === instances.size - direct);
+  const roots = direct ? directRootOrder(model, instances, children) : new Map();
   const counts = new Map();
   for (const { parent, slot } of children.values()) counts.set(parent, slot + 1);
   const parents = new Map(), occupied = new Set(), slots = [], ordinarySlots = [];
   for (const [instance, { parent, guid }] of instances) {
+    if (parent === "0") {
+      // No stripped alias to check: only the signed source can supply its root.
+      slots.push({ instance, guid, parent, parentOwner: null, alias: null, slot: roots.get(instance) });
+      continue;
+    }
     const alias = aliases.get(instance);
     requireShape(alias?.guid === guid && children.get(alias.alias)?.parent === parent);
     requireShape(counts.get(parent) <= 512);
@@ -120,6 +164,11 @@ export function inspectPrefabSlots(bytes) {
     const ordinaryOwner = owner(model, ordinaryTransform);
     requireShape(ordinaryTransform !== parent && father(model.docs.get(ordinaryTransform)) === parent);
     ordinarySlots.push({ parent, parentOwner: parents.get(parent), slot, ordinaryTransform, ordinaryOwner });
+  }
+  for (const [ordinaryTransform, slot] of roots) {
+    if (instances.has(ordinaryTransform)) continue;
+    ordinarySlots.push({ parent: "0", parentOwner: null, slot, ordinaryTransform,
+      ordinaryOwner: owner(model, ordinaryTransform) });
   }
   return { slots, ordinarySlots };
 }
