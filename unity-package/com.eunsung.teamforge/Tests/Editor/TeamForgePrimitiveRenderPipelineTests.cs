@@ -170,6 +170,47 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void NativeDuplicateKeepsColliderLayerOverridesLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                foreach (var setting in new[] { "include", "exclude", "priority" })
+                {
+                    original.includeLayers = setting == "include" ? 1 << 8 : 0;
+                    original.excludeLayers = setting == "exclude" ? 1 << 9 : 0;
+                    original.layerOverridePriority = setting == "priority" ? 7 : 0;
+                    copy = Object.Instantiate(source);
+                    var local = copy.GetComponent<Collider>();
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False, setting);
+                    Assert.That(rejected, Is.Empty);
+                    Assert.That(local.includeLayers.value, Is.EqualTo(original.includeLayers.value));
+                    Assert.That(local.excludeLayers.value, Is.EqualTo(original.excludeLayers.value));
+                    Assert.That(local.layerOverridePriority, Is.EqualTo(original.layerOverridePriority));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                        source, template, original), Is.True, "A pending share must still adopt its original Collider.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, source, out var error), Is.True, error);
+                    local.includeLayers = 0;
+                    local.excludeLayers = 0;
+                    local.layerOverridePriority = 0;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                    Assert.That(restored, Is.EqualTo(template));
+                    Object.DestroyImmediate(copy);
+                    copy = null;
+                }
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
         [Test]
         public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
         {
