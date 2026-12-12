@@ -39,6 +39,8 @@ namespace EunSung.TeamForge
         private Button _pingButton;
         private Button _requestLockButton;
         private Button _releaseLockButton;
+        private Button _useSharedTransformButton;
+        private Button _keepLocalTransformButton;
         private Button _importInvitationButton;
         private Button _exportPeerSettingsButton;
         private Button _selectSeedSourceButton;
@@ -220,6 +222,17 @@ namespace EunSung.TeamForge
             };
             AddRowButton(lockButtons, _requestLockButton);
             AddRowButton(lockButtons, _releaseLockButton);
+
+            // Shown for an object whose unsaved local Transform differed from
+            // the shared one when this Editor joined.
+            var conflictButtons = new VisualElement();
+            conflictButtons.style.flexDirection = FlexDirection.Row;
+            conflictButtons.style.marginBottom = 8;
+            scrollView.Add(conflictButtons);
+            _useSharedTransformButton = new Button(UseSharedTransform) { text = "Use shared Transform" };
+            _keepLocalTransformButton = new Button(KeepLocalTransform) { text = "Keep my Transform" };
+            AddRowButton(conflictButtons, _useSharedTransformButton);
+            AddRowButton(conflictButtons, _keepLocalTransformButton);
 
             scrollView.Add(CreateTitle("Team Members", 14));
             _presenceContainer = new VisualElement();
@@ -470,6 +483,12 @@ namespace EunSung.TeamForge
                 selectedLock.ownerConnectionId == TeamForgeConnectionService.ConnectionId;
             _requestLockButton.SetEnabled(hasSelectedTransformTarget && !hasSelectedLock);
             _releaseLockButton.SetEnabled(hasSelectedTransformTarget && ownsSelectedLock);
+            var canUseShared = TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform;
+            var canKeepLocal = TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform;
+            _useSharedTransformButton.parent.style.display =
+                canUseShared || canKeepLocal ? DisplayStyle.Flex : DisplayStyle.None;
+            _useSharedTransformButton.SetEnabled(canUseShared);
+            _keepLocalTransformButton.SetEnabled(canKeepLocal);
 
             var configurationEnabled = TeamForgeHomeWindow.CanEditConnectionConfiguration();
             _ownershipLockNotice.style.display =
@@ -901,6 +920,27 @@ namespace EunSung.TeamForge
                 save();
             }
             field.SetValueWithoutNotify(getter());
+        }
+
+        private void UseSharedTransform()
+        {
+            if (!EditorUtility.DisplayDialog(
+                    "Use shared Transform?",
+                    "Your unsaved local position, rotation and scale of the selected object are replaced by the shared ones.",
+                    "Use shared",
+                    "Cancel"))
+            {
+                return;
+            }
+
+            TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var message);
+            ShowNotification(new GUIContent(message));
+        }
+
+        private void KeepLocalTransform()
+        {
+            TeamForgeTransformSyncService.KeepLocalTransformForActiveSelection(out var message);
+            ShowNotification(new GUIContent(message));
         }
 
         private static void AddRowButton(VisualElement row, Button button)

@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
 {
     internal enum TeamForgeCheckpointPreviewState
     {
-        Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged,
+        Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged, FileListTooLarge,
     }
 
     public static partial class TeamForgeHostFlow
@@ -232,7 +232,7 @@ namespace EunSung.TeamForge
             if (!TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(json, CheckpointReplyBytes, out var fields) ||
                 !TeamForgeColliderPropertyWire.TryReadStringField(fields, "state", out var state)) return null;
 
-            // Only the runtime's two actionable codes select local guidance.
+            // Only allow-listed runtime codes select local guidance.
             // Never display its message or trust a mixed success/failure reply.
             if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review") && !fields.ContainsKey("assetReview"))
             {
@@ -241,6 +241,7 @@ namespace EunSung.TeamForge
                     !TeamForgeColliderPropertyWire.TryReadStringField(failure, "rawCode", out var code)) return null;
                 previewState = code switch
                 {
+                    "metadata_too_large" => TeamForgeCheckpointPreviewState.FileListTooLarge,
                     "source_changed" => TeamForgeCheckpointPreviewState.SourceChanged,
                     "host_preview_baseline_changed" => TeamForgeCheckpointPreviewState.BaselineChanged,
                     _ => TeamForgeCheckpointPreviewState.Failed,

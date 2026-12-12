@@ -976,6 +976,8 @@ namespace EunSung.TeamForge
                         "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
+                        "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
                         "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
                     _ => string.Empty,

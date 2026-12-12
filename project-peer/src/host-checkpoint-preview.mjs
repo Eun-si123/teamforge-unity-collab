@@ -4,6 +4,7 @@ import { fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { buildManifest } from "./manifest.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
+import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { publicPublishReview } from "./publication-plan.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
@@ -117,6 +118,7 @@ export async function previewHostCheckpoint({
     baselineRevision: revision,
     chunkSize: approved.manifest.chunkSize,
     store: discardChunks,
+    checkPublicationBudget: true,
   });
 
   const currentLaunch = await loadLaunchSettings(launch.filePath, { requireSeedSource: true });
@@ -124,6 +126,9 @@ export async function previewHostCheckpoint({
   const after = await capturePreviewSource(currentLaunch, baseline);
   if (after.source.digest !== before.source.digest || !isDeepStrictEqual(after.published, before.published)) changedBaseline();
 
+  // Match the actual publication writer's exact saved-Manifest limit after
+  // the early conservative estimate. Preview stays read-only.
+  assertPublicationManifestFits(manifest);
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const review = engine.summarizePublicationChanges(manifest, approved.manifest);
   review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;

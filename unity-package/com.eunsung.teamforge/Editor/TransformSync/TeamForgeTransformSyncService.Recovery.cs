@@ -97,7 +97,7 @@ namespace EunSung.TeamForge
         }
         private static void PreserveRecoveryBeforeEndingScope()
         {
-            PreserveCurrentRecoveryIntent(true);
+            ForEachTrackedTarget(() => PreserveCurrentRecoveryIntent(true));
             foreach (var row in _transformRecovery.Rows())
             {
                 if (!row.needsReview) { row.needsReview = true; if (!_transformRecovery.Put(row, out var error)) SetStatus(error); }
@@ -116,11 +116,14 @@ namespace EunSung.TeamForge
         { PreserveRecoveryBeforeEndingScope(); PersistBaseline(); }
         private static void OnTransformSceneSaved(Scene scene)
         {
-            if (TeamForgeConnectionService.DurableSessionRecoveryAvailable && _selectedObject != null && _selectedObject.scene == scene)
+            var tracked = TrackedTargetSnapshot();
+            if (TeamForgeConnectionService.DurableSessionRecoveryAvailable && tracked.Length > 0 &&
+                Array.TrueForAll(tracked, target => target.Object.scene == scene))
             {
                 // Saving does not end this selection or flush a late network
                 // write. Revalidate its saved aliases on the next ordinary tick.
-                PreserveCurrentRecoveryIntent(false); _nextIdentityValidationAt = 0; return;
+                ForEachTrackedTarget(() => { PreserveCurrentRecoveryIntent(false); _nextIdentityValidationAt = 0; });
+                return;
             }
             OnSelectionChanged();
         }

@@ -209,11 +209,8 @@ namespace EunSung.TeamForge
                    !p.Boolean && IsZero(p.Vector) && InRange(p.Number, true);
         }
 
-        private static bool InRange(float n, bool nonNegative)
-        {
-            return !float.IsNaN(n) && !float.IsInfinity(n) &&
-                   n <= 100f && n >= (nonNegative ? 0f : -100f);
-        }
+        private static bool InRange(float n, bool nonNegative) =>
+            TeamForgeColliderProperty.InRange(n, nonNegative);
 
         private static bool IsZero(Vector3 vector)
         {

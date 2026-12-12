@@ -1,0 +1,293 @@
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace EunSung.TeamForge.Tests
+{
+    // URP and HDRP are not installed in the CI test Project. A minimal
+    // scriptable pipeline exercises the contract both of them use: the
+    // pipeline asset's defaultMaterial is the material Unity's own
+    // GameObject > 3D Object menu gives a new primitive.
+    public sealed class TeamForgePrimitiveRenderPipelineTests
+    {
+        private sealed class MaterialOnlyPipeline : RenderPipeline
+        {
+            protected override void Render(ScriptableRenderContext context, Camera[] cameras) { }
+        }
+
+        private sealed class MaterialOnlyPipelineAsset : RenderPipelineAsset
+        {
+            internal Material Material;
+            public override Material defaultMaterial => Material;
+            protected override RenderPipeline CreatePipeline() => new MaterialOnlyPipeline();
+        }
+
+        private MaterialOnlyPipelineAsset _asset;
+        private Material _pipelineMaterial;
+        private bool _switched;
+
+        [SetUp]
+        public void SetUp()
+        {
+            if (GraphicsSettings.defaultRenderPipeline != null || QualitySettings.renderPipeline != null)
+                Assert.Ignore("These cases need a Built-in test Project. The configured pipeline was preserved.");
+            var probe = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                _pipelineMaterial = new Material(probe.GetComponent<MeshRenderer>().sharedMaterial)
+                { name = "TeamForge Test Pipeline Default" };
+            }
+            finally { Object.DestroyImmediate(probe); }
+            _asset = ScriptableObject.CreateInstance<MaterialOnlyPipelineAsset>();
+            _asset.Material = _pipelineMaterial;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (_switched) GraphicsSettings.defaultRenderPipeline = null;
+            _switched = false;
+            if (_asset != null) Object.DestroyImmediate(_asset);
+            if (_pipelineMaterial != null) Object.DestroyImmediate(_pipelineMaterial);
+        }
+
+        private void UsePipeline()
+        {
+            GraphicsSettings.defaultRenderPipeline = _asset;
+            _switched = true;
+            Assert.That(GraphicsSettings.currentRenderPipeline, Is.SameAs(_asset));
+        }
+
+        [Test]
+        public void ScriptablePipelineDefaultMaterialIdentifiesAndMaterializesNativePrimitives()
+        {
+            UsePipeline();
+            Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.True);
+            Assert.That(TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var error), Is.True, error);
+
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            GameObject remote = null;
+            Material copy = null;
+            try
+            {
+                // The native menu result in this pipeline.
+                var renderer = cube.GetComponent<MeshRenderer>();
+                renderer.sharedMaterial = _pipelineMaterial;
+                sphere.GetComponent<MeshRenderer>().sharedMaterial = _pipelineMaterial;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True);
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(sphere, out template), Is.True);
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Sphere));
+
+                copy = new Material(_pipelineMaterial) { name = _pipelineMaterial.name };
+                renderer.sharedMaterial = copy;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False,
+                    "A same-named copy is the user's own material, not the pipeline default.");
+                renderer.sharedMaterial = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False);
+
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(
+                    TeamForgePrimitiveTemplateRuntime.Sphere, out remote, out error), Is.True, error);
+                Assert.That(remote.GetComponent<MeshRenderer>().sharedMaterial, Is.SameAs(_pipelineMaterial),
+                    "A remote copy must look like the local native menu result in this pipeline.");
+                Assert.That(remote.GetComponents<Collider>(), Is.Empty,
+                    "The authoritative Collider catalog, not the engine, owns the remote Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                    TeamForgePrimitiveTemplateRuntime.Sphere, remote, out error), Is.True, error);
+            }
+            finally
+            {
+                Object.DestroyImmediate(cube);
+                Object.DestroyImmediate(sphere);
+                if (remote != null) Object.DestroyImmediate(remote);
+                if (copy != null) Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void PipelineWithoutDefaultMaterialOmitsSharedPrimitivesInsteadOfFailingToConnect()
+        {
+            _asset.Material = null;
+            UsePipeline();
+            Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.False);
+            Assert.That(TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var error), Is.False);
+            Assert.That(error, Does.Contain("default 3D material"));
+            TeamForgeConnectionService.ResolveComponentOffers(out _, out _, out var primitive);
+            Assert.That(primitive, Is.False, "Hello must omit the capability rather than offer one it cannot honor.");
+            Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(
+                TeamForgePrimitiveTemplateRuntime.Cube, out var target, out _), Is.False);
+            Assert.That(target, Is.Null);
+        }
+
+        [TestCase(PrimitiveType.Cube, false)]
+        [TestCase(PrimitiveType.Sphere, false)]
+        [TestCase(PrimitiveType.Cube, true)]
+        [TestCase(PrimitiveType.Sphere, true)]
+        public void NativeDuplicatePreservesRendererShadowsUntilDefaultsAreRestored(PrimitiveType shape, bool scriptable)
+        {
+            if (scriptable) UsePipeline();
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var renderer = source.GetComponent<MeshRenderer>();
+                if (scriptable) renderer.sharedMaterial = _pipelineMaterial;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                Assert.That(renderer.shadowCastingMode, Is.EqualTo(ShadowCastingMode.On));
+                Assert.That(renderer.receiveShadows, Is.True);
+                var originalCollider = source.GetComponent<Collider>();
+
+                foreach (var mode in new[] { ShadowCastingMode.Off, ShadowCastingMode.TwoSided,
+                    ShadowCastingMode.ShadowsOnly, ShadowCastingMode.On })
+                {
+                    renderer.shadowCastingMode = mode;
+                    renderer.receiveShadows = mode != ShadowCastingMode.On;
+                    copy = Object.Instantiate(source);
+                    var local = copy.GetComponent<MeshRenderer>();
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                    Assert.That(rejected, Is.Empty);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(source, template,
+                        originalCollider), Is.True, "A local shadow change after submission cannot strand the original Collider.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, source, out var error), Is.True, error);
+                    Assert.That(local.shadowCastingMode, Is.EqualTo(mode));
+                    Assert.That(local.receiveShadows, Is.EqualTo(renderer.receiveShadows));
+
+                    local.shadowCastingMode = ShadowCastingMode.On;
+                    local.receiveShadows = true;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                    Assert.That(restored, Is.EqualTo(template));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(copy, template,
+                        originalCollider), Is.False, "The original Collider does not belong to its duplicate.");
+                    Object.DestroyImmediate(copy);
+                    copy = null;
+                }
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void NativeDuplicateKeepsColliderLayerOverridesLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                foreach (var setting in new[] { "include", "exclude", "priority" })
+                {
+                    original.includeLayers = setting == "include" ? 1 << 8 : 0;
+                    original.excludeLayers = setting == "exclude" ? 1 << 9 : 0;
+                    original.layerOverridePriority = setting == "priority" ? 7 : 0;
+                    copy = Object.Instantiate(source);
+                    var local = copy.GetComponent<Collider>();
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False, setting);
+                    Assert.That(rejected, Is.Empty);
+                    Assert.That(local.includeLayers.value, Is.EqualTo(original.includeLayers.value));
+                    Assert.That(local.excludeLayers.value, Is.EqualTo(original.excludeLayers.value));
+                    Assert.That(local.layerOverridePriority, Is.EqualTo(original.layerOverridePriority));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                        source, template, original), Is.True, "A pending share must still adopt its original Collider.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, source, out var error), Is.True, error);
+                    local.includeLayers = 0;
+                    local.excludeLayers = 0;
+                    local.layerOverridePriority = 0;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                    Assert.That(restored, Is.EqualTo(template));
+                    Object.DestroyImmediate(copy);
+                    copy = null;
+                }
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void NativeDuplicateKeepsProvidesContactsLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(original.providesContacts, Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                original.providesContacts = true;
+                copy = Object.Instantiate(source);
+                var duplicate = copy.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(duplicate.providesContacts, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "Pending receipt must still adopt its original Collider.");
+                Assert.That(original.providesContacts, Is.True);
+                duplicate.providesContacts = false;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, original), Is.False, "A different owner's Collider must never match.");
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        [Test]
+        public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
+        {
+            const int water = 4;
+            var parent = new GameObject("TeamForge layered parent") { layer = water };
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                // What Unity's Hierarchy right-click > 3D Object does with the clicked parent.
+                UnityEditor.GameObjectUtility.SetParentAndAlign(cube, parent);
+                Assert.That(cube.layer, Is.EqualTo(water));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True,
+                    "A child that took its parent's layer is still Unity's unmodified Cube.");
+                Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                cube.layer = 0;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False,
+                    "A layer changed away from Unity's creation default stays local.");
+                cube.transform.SetParent(null, false);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.True);
+                cube.layer = water;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.CreationLayer(parent.transform), Is.EqualTo(water));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.CreationLayer(null), Is.Zero);
+            }
+            finally
+            {
+                Object.DestroyImmediate(cube);
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
+        public void BuiltInPipelineStillRequiresTheEngineDefaultMaterial()
+        {
+            Assert.That(TeamForgePrimitiveTemplateRuntime.SupportsRenderPipeline, Is.True);
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.True);
+                cube.GetComponent<MeshRenderer>().sharedMaterial = _pipelineMaterial;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out _), Is.False,
+                    "Without a scriptable pipeline, only the engine's own default material is native.");
+            }
+            finally { Object.DestroyImmediate(cube); }
+        }
+    }
+}

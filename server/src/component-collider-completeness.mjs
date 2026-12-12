@@ -4,15 +4,8 @@
 import { isPreparedComponentIdentityBaseline, isSavedComponentId } from "./component-foundation.mjs";
 import { isPreparedComponentPropertySnapshot } from "./component-property-foundation.mjs";
 import { seedComponentPropertyTransaction } from "./component-property-transaction.mjs";
+import { COLLIDER_TYPES, colliderProperty, colliderValueInRange } from "./component-collider-contract.mjs";
 
-const TYPES = Object.freeze({
-  "UnityEngine.BoxCollider": Object.freeze([
-    ["m_IsTrigger", "boolean"], ["m_Center", "vector3"], ["m_Size", "vector3"],
-  ]),
-  "UnityEngine.SphereCollider": Object.freeze([
-    ["m_IsTrigger", "boolean"], ["m_Center", "vector3"], ["m_Radius", "float"],
-  ]),
-});
 const MAX_COLLIDERS = 512;
 const SAVED_SCENE_ID = /^GlobalObjectId_V1-2-([0-9a-f]{32})-[1-9][0-9]{0,19}-0$/u;
 const SCENE_GUID = /^[0-9a-f]{32}$/u;
@@ -20,11 +13,6 @@ const ZERO_GUID = "00000000000000000000000000000000";
 
 function denied(error, reason) {
   return Object.freeze({ error, reason });
-}
-
-function finiteInRange(value, nonnegative = false) {
-  return typeof value === "number" && Number.isFinite(value) &&
-    value >= (nonnegative ? 0 : -100) && value <= 100;
 }
 
 function safeSavedId(value, sceneId) {
@@ -36,19 +24,9 @@ function safeSavedId(value, sceneId) {
     isSavedComponentId(value) && value.length <= 512;
 }
 
+// prepareComponentPropertySnapshot deep-freezes and validates vector3 shape.
 function validValue(record) {
-  if (record.valueKind === "boolean") return typeof record.value === "boolean";
-  if (record.valueKind === "float") {
-    return finiteInRange(record.value, record.propertyPath === "m_Radius");
-  }
-  if (record.valueKind !== "vector3") return false;
-  const value = record.value;
-  // prepareComponentPropertySnapshot deep-freezes and validates vector3 shape.
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const nonnegative = record.propertyPath === "m_Size";
-  return finiteInRange(value.x, nonnegative) &&
-    finiteInRange(value.y, nonnegative) &&
-    finiteInRange(value.z, nonnegative);
+  return colliderValueInRange(record.typeName, record.propertyPath, record.valueKind, record.value);
 }
 
 // Do not accept plain JSON, cloneable lookalikes or even frozen records.
@@ -86,14 +64,18 @@ export function inspectCompleteSavedColliderObservation(session, identityBaselin
     return denied("component_collider_observation_incomplete",
       "Collider identity count must be between 1 and 512.");
   }
-  if (!Array.isArray(properties) || properties.length !== components.length * 3) {
+  // An unknown type is refused by the identity check below with its own reason.
+  const knownTypes = components.every(component => Object.hasOwn(COLLIDER_TYPES, component?.typeName));
+  const expectedProperties = knownTypes ? components.reduce((total, component) =>
+    total + COLLIDER_TYPES[component.typeName].length, 0) : null;
+  if (!Array.isArray(properties) || (expectedProperties !== null && properties.length !== expectedProperties)) {
     return denied("component_collider_observation_incomplete",
-      "Each allowed Collider requires exactly three observed properties.");
+      "Each allowed Collider requires exactly its observed properties.");
   }
 
   const expected = new Map();
   for (const component of components) {
-    if (!Object.hasOwn(TYPES, component.typeName) ||
+    if (!Object.hasOwn(COLLIDER_TYPES, component.typeName) ||
         !safeSavedId(component.componentId, identityBaseline.sceneId) ||
         !safeSavedId(component.objectId, identityBaseline.sceneId) ||
         component.componentId === component.objectId ||
@@ -112,16 +94,15 @@ export function inspectCompleteSavedColliderObservation(session, identityBaselin
       return denied("component_collider_property_identity_mismatch",
         "A property references an unknown or mismatched Component owner or type.");
     }
-    const schema = TYPES[record.typeName];
-    const match = schema.find(([name]) => name === record.propertyPath);
-    if (!match || match[1] !== record.valueKind ||
+    const match = colliderProperty(record.typeName, record.propertyPath);
+    if (!match || match.kind !== record.valueKind ||
         target.seen.has(record.propertyPath) || !validValue(record)) {
       return denied("component_collider_property_invalid",
         "Collider property path, value kind, range or uniqueness differs from the exact supported shape.");
     }
     target.seen.add(record.propertyPath);
   }
-  if ([...expected.values()].some(x => x.seen.size !== 3)) {
+  if ([...expected.values()].some(x => x.seen.size !== COLLIDER_TYPES[x.identity.typeName].length)) {
     return denied("component_collider_observation_incomplete",
       "At least one Collider is missing a required allowlisted property.");
   }

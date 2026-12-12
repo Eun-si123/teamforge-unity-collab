@@ -31,7 +31,9 @@ const TARGET_FIELDS = Object.freeze([
 // Separate property-snapshot prototype limits; explicit caller policy may only
 // narrow them. These are not negotiated runtime/protocol promises.
 const ABSOLUTE_MAX_PROPERTIES = 2048;
-const MAX_PROPERTY_SNAPSHOT_BYTES = 256 * 1024;
+// Matches the Collider ledger budget so 1536 valid rows are never refused by
+// bytes before the property-count limit applies (#1143).
+const MAX_PROPERTY_SNAPSHOT_BYTES = 768 * 1024;
 const preparedPropertySnapshots = new WeakMap();
 
 // Only the private preparation registry authenticates a local property seed.

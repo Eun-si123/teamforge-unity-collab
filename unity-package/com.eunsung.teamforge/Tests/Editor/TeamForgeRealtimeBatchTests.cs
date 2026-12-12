@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace EunSung.TeamForge.Tests
+{
+    // #1143: many objects' lock and Transform messages share realtime_batch frames.
+    public sealed class TeamForgeRealtimeBatchTests
+    {
+        private const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
+        private const string MessagesStart = "\"messages\":[";
+
+        [Test]
+        public void NothingOrOneMessageIsNeverWrapped()
+        {
+            Assert.That(TeamForgeRealtimeBatch.Frames(new List<string>(), 16, 64 * 1024), Is.Empty);
+            var single = Message(0);
+            Assert.That(TeamForgeRealtimeBatch.Frames(new[] { single }, 16, 64 * 1024), Is.EqualTo(new[] { single }));
+        }
+
+        [Test]
+        public void FramesKeepTheOrderAndTheItemLimit()
+        {
+            var messages = Enumerable.Range(0, 20).Select(index => Message(index)).ToList();
+            var frames = TeamForgeRealtimeBatch.Frames(messages, 8, 1024 * 1024);
+            Assert.That(frames.Count, Is.EqualTo(3));
+            var requestIds = new HashSet<string>();
+            var carried = 0;
+            foreach (var frame in frames)
+            {
+                var envelope = JsonUtility.FromJson<ProtocolEnvelope>(frame);
+                Assert.That(envelope.type, Is.EqualTo(TeamForgeRealtimeBatch.BatchType));
+                Assert.That(envelope.protocolVersion, Is.EqualTo(TeamForgeProtocol.Version));
+                Assert.That(Guid.TryParseExact(envelope.requestId, "N", out _), Is.True);
+                Assert.That(requestIds.Add(envelope.requestId), Is.True);
+                var count = Math.Min(8, messages.Count - carried);
+                Assert.That(Items(frame), Is.EqualTo(string.Join(",", messages.Skip(carried).Take(count))));
+                carried += count;
+            }
+            Assert.That(carried, Is.EqualTo(messages.Count));
+        }
+
+        [Test]
+        public void EveryFrameFitsTheByteLimitCountedInUtf8()
+        {
+            // Multi-byte names would overrun a limit counted in characters.
+            var messages = Enumerable.Range(0, 30).Select(index => Message(index, "큐브")).ToList();
+            var limit = Encoding.UTF8.GetByteCount(messages[0]) * 4;
+            var frames = TeamForgeRealtimeBatch.Frames(messages, 64, limit);
+            Assert.That(frames.Count, Is.GreaterThan(1));
+            var joined = new List<string>();
+            foreach (var frame in frames)
+            {
+                Assert.That(Encoding.UTF8.GetByteCount(frame), Is.LessThanOrEqualTo(limit));
+                joined.Add(frame.StartsWith("{\"type\":\"realtime_batch\"", StringComparison.Ordinal) ? Items(frame) : frame);
+            }
+            Assert.That(string.Join(",", joined), Is.EqualTo(string.Join(",", messages)));
+        }
+
+        [Test]
+        public void AMessageLargerThanTheLimitStillGoesAloneAndUnchanged()
+        {
+            var large = Message(2, new string('x', 2048));
+            var messages = new[] { Message(0), Message(1), large, Message(3), Message(4) };
+            var frames = TeamForgeRealtimeBatch.Frames(messages, 16, 1024);
+            // The messages around it still share frames; it is never cut or wrapped.
+            Assert.That(frames.Count, Is.EqualTo(3));
+            Assert.That(frames[1], Is.EqualTo(large));
+            Assert.That(Items(frames[0]), Is.EqualTo(string.Join(",", Message(0), Message(1))));
+            Assert.That(Items(frames[2]), Is.EqualTo(string.Join(",", Message(3), Message(4))));
+        }
+
+        [Test]
+        public void OnlyLockAndTransformMessagesAreBatched()
+        {
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable("lock_request"), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable("lock_release"), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable("transform_update"), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable("hierarchy_operation"), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable("transform_recovery"), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsBatchable(null), Is.False);
+        }
+
+        [Test]
+        public void AdvertisedLimitsAreAcceptedOnlyTogetherAndWithinBounds()
+        {
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(false, 0, 0), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(false, 128, 0), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(false, 0, 64), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 128, 64), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 16, 1), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 15, 64), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 128, 0), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 20_001, 64), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidAdvertisement(true, 128, 10_001), Is.False);
+        }
+
+        [Test]
+        public void ABatchingServerRaisesTheSelectionLimitToItsLockLimitUpToTheCap()
+        {
+            try
+            {
+                SetConnection(true, 64);
+                Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection, Is.EqualTo(64));
+                SetConnection(true, 10_000);
+                Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection,
+                    Is.EqualTo(TeamForgeTransformSyncService.MaximumBatchedTrackedSelection));
+                SetConnection(true, 4);
+                Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection, Is.EqualTo(4));
+            }
+            finally
+            {
+                SetConnection(false, 0);
+            }
+            Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection,
+                Is.EqualTo(TeamForgeTransformSyncService.LegacyMaximumTrackedSelection));
+        }
+
+        [Test]
+        public void NestedScopesEndOnlyOnceAndLeaveNothingWaitingOffline()
+        {
+            var depth = typeof(TeamForgeConnectionService).GetField("_realtimeBatchDepth", PrivateStatic);
+            Assert.That(depth, Is.Not.Null);
+            var outer = TeamForgeConnectionService.BatchRealtime();
+            using (TeamForgeConnectionService.BatchRealtime())
+            {
+                Assert.That(depth.GetValue(null), Is.EqualTo(2));
+            }
+            outer.Dispose();
+            outer.Dispose();
+            Assert.That(depth.GetValue(null), Is.EqualTo(0));
+            // Offline, a Transform message is refused, never kept for later.
+            using (TeamForgeConnectionService.BatchRealtime())
+            {
+                Assert.That(TeamForgeConnectionService.SendTransform(new LockReleaseMessage(), "test"), Is.False);
+            }
+            var pending = (List<string>)typeof(TeamForgeConnectionService)
+                .GetField("PendingRealtimeBatch", PrivateStatic).GetValue(null);
+            Assert.That(pending, Is.Empty);
+        }
+
+        private static void SetConnection(bool batching, int locks)
+        {
+            Set("RealtimeBatchAvailable", batching);
+            Set("MaxLocksPerConnection", locks);
+        }
+
+        private static void Set(string property, object value)
+        {
+            var info = typeof(TeamForgeConnectionService).GetProperty(property,
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert.That(info, Is.Not.Null, property);
+            info.SetValue(null, value);
+        }
+
+        private static string Items(string frame)
+        {
+            var start = frame.IndexOf(MessagesStart, StringComparison.Ordinal) + MessagesStart.Length;
+            Assert.That(frame.EndsWith("]}", StringComparison.Ordinal), Is.True);
+            return frame.Substring(start, frame.Length - start - 2);
+        }
+
+        private static string Message(int index) => Message(index, "Cube");
+
+        private static string Message(int index, string name) =>
+            "{\"type\":\"transform_update\",\"protocolVersion\":1,\"requestId\":\"r" + index +
+            "\",\"objectId\":\"" + name + index + "\"}";
+    }
+}

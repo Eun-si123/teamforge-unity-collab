@@ -162,21 +162,28 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 var undoGroup = Undo.GetCurrentGroup();
 
-                box.center = new Vector3(101f, 0f, 0f);
+                box.center = new Vector3(100001f, 0f, 0f);
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(box, out var invalid, out var reason),
                     Is.False);
                 Assert.That(invalid, Is.Null);
                 box.center = Vector3.zero;
-                box.size = new Vector3(101f, 1f, 1f);
+                box.size = new Vector3(100001f, 1f, 1f);
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(box, out invalid, out reason),
                     Is.False);
                 Assert.That(invalid, Is.Null);
                 box.size = Vector3.one;
 
-                sphere.radius = 101f;
+                sphere.radius = 100001f;
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(sphere, out invalid, out reason),
                     Is.False);
                 Assert.That(invalid, Is.Null);
+                // Ordinary large level geometry is inside Unity's precision limit.
+                box.center = new Vector3(-250f, 0.5f, 0f);
+                box.size = new Vector3(500f, 1f, 100000f);
+                Assert.That(TeamForgeWp6InspectorProbe.TryCapture(box, out var floor, out reason), Is.True, reason);
+                Assert.That(floor.Properties.Count, Is.EqualTo(3));
+                box.center = Vector3.zero;
+                box.size = Vector3.one;
                 sphere.radius = 1f;
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(sphere, out var valid, out reason),
                     Is.True, reason);
