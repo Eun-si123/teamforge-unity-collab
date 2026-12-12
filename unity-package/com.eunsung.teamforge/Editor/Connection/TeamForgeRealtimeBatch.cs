@@ -16,6 +16,8 @@ namespace EunSung.TeamForge
         internal const string BatchType = "realtime_batch";
         // The server never offers fewer items per batch than this.
         internal const int MinimumItemLimit = 16;
+        // The server charges one rate unit per this many items in a frame.
+        internal const int ItemsPerRateUnit = 8;
         // Bounds a server's advertised values before they size anything here.
         internal const int MaximumLocksPerConnection = 10_000;
         internal const int MaximumItemLimit = 2 * MaximumLocksPerConnection;

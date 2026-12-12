@@ -522,6 +522,42 @@ test("a durable Component ACK is only published after the exact checkpoint is on
   }
 });
 
+test("a durable batch saves its edits in one checkpoint and acknowledges each after it is on disk", async t => {
+  const f = await fixture(t, { durable: true });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  const revision = await f.bootstrap(a);
+  const epoch = { authorityEpoch: a.ack.authorityEpoch };
+  const locks = [gid(10), gid(11)].map(objectId =>
+    envelope("lock_request", { userId: a.userId, sceneId, objectId, ...epoch }));
+  const moves = [gid(10), gid(11)].map((objectId, index) => envelope("transform_update", {
+    operationId: `operation-${++sequence}`, userId: a.userId, sceneId, objectId, baseRevision: revision,
+    localPosition: { x: index, y: 2, z: 3 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, ...epoch }));
+  a.send(envelope("realtime_batch", { messages: [...locks, ...moves] }));
+  for (const lock of locks)
+    assert.equal((await a.next(reply => reply.requestId === lock.requestId)).type, "lock_granted");
+  const applied = [];
+  for (const move of moves) applied.push(await a.next(reply => reply.requestId === move.requestId));
+  assert.deepEqual(applied.map(reply => [reply.type, reply.serverRevision]),
+    [["transform_applied", revision + 1], ["transform_applied", revision + 2]]);
+
+  await f.stop();
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(f.databasePath, { readOnly: true });
+  try {
+    const checkpoint = db.prepare("SELECT revision, checksum FROM session_checkpoints WHERE session_id = ?").get(sessionId);
+    assert.equal(checkpoint.revision, revision + 2);
+    const rows = db.prepare("SELECT operation_id, base_revision, revision, checkpoint_checksum FROM operation_results " +
+      "WHERE session_id = ? AND revision > ? ORDER BY revision").all(sessionId, revision);
+    // One checkpoint write: both rows name the checkpoint that holds them both.
+    assert.deepEqual(rows.map(row => ({ ...row })), moves.map((move, index) => ({
+      operation_id: move.operationId, base_revision: revision + index, revision: revision + index + 1,
+      checkpoint_checksum: checkpoint.checksum })));
+  } finally {
+    db.close();
+  }
+});
+
 test("in a durable Session every batched item is admitted, committed and acknowledged as if sent alone", async t => {
   const f = await fixture(t, { durable: true });
   const a = await f.connect({ userId: "editor-a", durable: true, batch: true });

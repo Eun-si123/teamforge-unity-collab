@@ -129,11 +129,13 @@ export class DurableSessionRuntime {
     return this.store.hasCapacityFor({projectId:connection.projectId, sessionId:connection.sessionId, projectUuid});
   }
 
-  inspectOperation(connection, session, operationId, fingerprint) {
+  // pending: accepted operations of this Session that wait for one shared
+  // checkpoint; the store is still exact up to the retained revision.
+  inspectOperation(connection, session, operationId, fingerprint, pending = 0) {
     const key = makeSessionKey(connection.projectId, connection.sessionId);
     const retained = this.checkpoints.get(key);
     if (!retained) return null;
-    if (!this.ready || this.authority.sessions.get(key) !== session || retained.revision !== session.revision)
+    if (!this.ready || this.authority.sessions.get(key) !== session || retained.revision + pending !== session.revision)
       throw new Error("The durable Session changed before receipt inspection.");
     try {
       return this.store.findOperation({
@@ -149,6 +151,7 @@ export class DurableSessionRuntime {
     }
   }
 
+  // operation: null, one operation, or a list of consecutive operations.
   commit(connection, session, operation = null) {
     const descriptor = this.approvedProjects.get(connection.projectId);
     const liveDescriptor = this.coordinator.projects.get(connection.projectId)?.baseline;
@@ -162,7 +165,7 @@ export class DurableSessionRuntime {
       publication:publicationRecord(liveDescriptor),
       realtime:captureRealtimeCheckpoint(session), components:this.components?.captureCheckpoint(session) ?? null};
     const saved = this.store.commit({scope, epoch:session.durableEpoch, baseRevision:prior?.revision ?? 0,
-      revision:session.revision, checkpoint, operation});
+      revision:session.revision, checkpoint, ...(Array.isArray(operation) ? {operations:operation} : {operation})});
     this.checkpoints.set(key, {scope, revision:saved.revision});
     session.durableRetained = true;
     return saved;

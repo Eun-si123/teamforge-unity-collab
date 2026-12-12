@@ -458,23 +458,39 @@ export function openDurableSessionStore(options = {}) {
         const revision = integer(input.revision, 'revision');
         const checkpointJson = canonical(input.checkpoint, maxCheckpointBytes);
         const checksum = checkpointChecksum(scope, epoch, revision, checkpointJson);
-        const operation = input.operation ?? null;
-        let nextOperation;
-        if (operation !== null) {
-          if (revision !== baseRevision + 1) refuse('REVISION_CONFLICT', 'An operation must advance exactly one revision.');
-          nextOperation = { project_id: scope.projectId, session_id: scope.sessionId, project_uuid: scope.projectUuid,
-            epoch, operation_id: identity(operation.operationId, 'operation ID'),
+        // One operation, or several consecutive ones saved with the checkpoint
+        // that first contains them all (a realtime batch, #1143). Each keeps
+        // its own revision; together they advance the checkpoint by their count.
+        if (input.operation != null && input.operations !== undefined)
+          refuse('REVISION_CONFLICT', 'Give one operation or a list of operations, not both.');
+        const operations = input.operations ?? (input.operation == null ? [] : [input.operation]);
+        if (!Array.isArray(operations) || (input.operations !== undefined && operations.length === 0))
+          refuse('REVISION_CONFLICT', 'An operation list must hold at least one operation.');
+        if (operations.length > 0 && revision !== baseRevision + operations.length)
+          refuse('REVISION_CONFLICT', 'Operations must each advance exactly one revision.');
+        const nextOperations = operations.map((operation, index) => {
+          const row = { project_id: scope.projectId, session_id: scope.sessionId, project_uuid: scope.projectUuid,
+            epoch, operation_id: identity(operation?.operationId, 'operation ID'),
             user_id: identity(operation.userId, 'user ID'),
             fingerprint: identity(operation.fingerprint, 'operation fingerprint', 32768),
-            base_revision: baseRevision, revision, result_json: canonical(operation.result, maxResultBytes),
-            checkpoint_checksum: checksum };
-          nextOperation.checksum = operationChecksum(nextOperation);
-        }
+            base_revision: baseRevision + index, revision: baseRevision + index + 1,
+            result_json: canonical(operation.result, maxResultBytes), checkpoint_checksum: checksum };
+          row.checksum = operationChecksum(row);
+          return row;
+        });
+        if (new Set(nextOperations.map(row => row.operation_id)).size !== nextOperations.length)
+          refuse('OPERATION_CONFLICT', 'An operation identity appears twice in one commit.');
+        const nextOperation = nextOperations.length === 1 ? nextOperations[0] : null;
         let transaction = false;
         try {
           db.exec('BEGIN IMMEDIATE;');
           transaction = true;
           const current = decodeCheckpoint(checkpointRow(scope));
+          // An exact retry of one recorded operation is a replay. Within a
+          // list, any recorded identity is a conflict: nothing is written.
+          if (nextOperations.length > 1 &&
+              nextOperations.some(row => operationRow(scope, epoch, row.operation_id)))
+            refuse('OPERATION_CONFLICT', 'An operation in this commit is already recorded.');
           const prior = nextOperation && operationRow(scope, epoch, nextOperation.operation_id);
           if (prior) {
             decodeOperation(prior);
@@ -486,12 +502,12 @@ export function openDurableSessionStore(options = {}) {
           if (current ? current.revision !== baseRevision : baseRevision !== 0)
             refuse('REVISION_CONFLICT', 'The durable revision changed before this checkpoint.');
           if (current && current.epoch !== epoch) {
-            if (nextOperation || revision !== baseRevision || input.previousEpoch !== current.epoch)
+            if (nextOperations.length || revision !== baseRevision || input.previousEpoch !== current.epoch)
               refuse('EPOCH_CONFLICT', 'Durable epoch rotation requires the exact previous epoch and an unchanged revision.');
           } else if (input.previousEpoch !== undefined) {
             refuse('EPOCH_CONFLICT', 'The requested durable epoch rotation does not match the current epoch.');
           }
-          if (!nextOperation && (current ? revision !== baseRevision : revision !== 0 && revision !== 1))
+          if (!nextOperations.length && (current ? revision !== baseRevision : revision !== 0 && revision !== 1))
             refuse('REVISION_CONFLICT', 'A checkpoint must retain its revision, except for the first seed.');
           // An expected quota refusal, NOT an unknown storage outcome: the
           // transaction is rolled back below and nothing was written.
@@ -502,10 +518,10 @@ export function openDurableSessionStore(options = {}) {
             epoch=excluded.epoch, revision=excluded.revision,
             checkpoint_json=excluded.checkpoint_json, checksum=excluded.checksum`).run(
             ...scopeArgs(scope), epoch, revision, checkpointJson, checksum);
-          if (nextOperation) db.prepare('INSERT INTO operation_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-            ...scopeArgs(scope), epoch, nextOperation.operation_id, nextOperation.user_id,
-            nextOperation.fingerprint, baseRevision, revision, nextOperation.result_json, checksum,
-            nextOperation.checksum);
+          const insertOperation = db.prepare('INSERT INTO operation_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+          for (const row of nextOperations) insertOperation.run(
+            ...scopeArgs(scope), epoch, row.operation_id, row.user_id,
+            row.fingerprint, row.base_revision, row.revision, row.result_json, checksum, row.checksum);
           db.exec('COMMIT;'); transaction = false;
           // Up to two receipts, bounded together to one checkpoint's byte limit.
           // A Scene near the Editor limits writes a checkpoint of 1 MiB or more on
