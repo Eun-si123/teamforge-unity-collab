@@ -444,12 +444,16 @@ namespace EunSung.TeamForge
 
         private static void OnDisconnecting()
         {
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             PreserveRecoveryBeforeEndingScope();
             FinishTrackingSelection(!TeamForgeConnectionService.DurableSessionRecoveryAvailable);
         }
 
         private static void OnSelectionChanged()
         {
+            // One selection change locks or releases every selected object; with a
+            // server that negotiated it, those messages share frames (#1143).
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             var suppressAutomaticLock = _selectionLockSuppressionDepth > 0;
 
             if (_selectedObject != null &&
@@ -1090,6 +1094,7 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();

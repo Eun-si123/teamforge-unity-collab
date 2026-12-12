@@ -169,6 +169,23 @@ Client는 저장 Scene Object를 편집하기 전에 lock_request를 보낸다. 
 
 lockState는 sceneId, objectId, ownerUserId, ownerConnectionId, ownerDisplayName, ownerColor, expiresAtUnixMs를 포함한다. Server 기본 Lease는 15초이며 설정할 수 있다. User ID가 같아도 현재 Connection ID가 다르면 Lock 소유자가 아니다.
 
+### 여러 오브젝트를 한 프레임에 (#1143)
+
+여러 오브젝트를 선택해 움직이면 Editor는 한 틱에 오브젝트마다 Lock 요청, Transform, 해제를 보낸다. 한 프레임씩 보내면 수십 개 선택만으로 연결별 메시지 빈도 제한(기본 초당 60개)에 걸려 연결이 `rate_limited`로 닫혔다.
+
+Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보낸 Client에게 `hello_ack`은 `realtimeBatchEnabled: true`, `maxRealtimeBatchItems`(연결 Lock 상한의 2배, 최소 16), `maxLocksPerConnection`(이 연결이 동시에 잡을 수 있는 Lock 수)을 알린다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
+
+협상한 Client는 `lock_request`, `lock_release`, `transform_update`를 `realtime_batch` 한 메시지에 담아 보낼 수 있다.
+
+| 필드 | 형식 | 설명 |
+| --- | --- | --- |
+| `requestId` | string ≤128 | 배치 자체의 오류 응답에만 쓰인다 |
+| `messages` | object array | 1~`maxRealtimeBatchItems`개의 위 세 type 메시지. 각 항목은 단독 메시지와 같은 모양이고 자기 `requestId`를 가진다 |
+
+Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대로 처리한다. 검증, 권한 검사, 영속 커밋, 응답이 모두 같고, 배치는 원자적이지 않다. 한 항목의 거부는 그 항목의 `requestId`로만 응답하고 나머지 항목은 계속 처리된다. 반면 항목 중 하나라도 Envelope가 잘못됐거나 허용되지 않은 type(중첩 배치 포함)이거나 개수가 범위를 벗어나면 어떤 항목도 처리하지 않고 `invalid_realtime_batch`로 답한다. 협상하지 않은 연결의 배치는 `realtime_batch_not_negotiated`로 답하고 처리하지 않는다. 빈도 제한에는 항목 8개마다 1개로 계산된다(8개 이하 배치는 1개).
+
+Unity Editor는 Transform 서비스의 한 틱(선택 변경, 매 Update, 연결 종료 직전) 동안 보내는 위 세 type 메시지를 모아 `maxRealtimeBatchItems`와 프레임 크기 한도 안에서 묶어 보낸다. 그 사이 다른 type을 보내면 모인 메시지를 먼저 보내므로 연결 위 순서는 호출 순서와 같다. 한 번에 추적하는 선택 수는 협상한 Server의 `maxLocksPerConnection`(최대 256)이고, 배치를 협상하지 않은 Server와는 예전처럼 8이다.
+
 ## Transform Update와 Revision
 
 transform_update 필드:
@@ -272,7 +289,7 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 
 주요 Phase 4 오류에는 `invalid_hierarchy_seed`, `invalid_hierarchy_operation`, `hierarchy_identity_mismatch`, `hierarchy_sync_not_negotiated`, `hierarchy_sync_required`, `hierarchy_object_deleted`, `hierarchy_object_missing`이 있다.
 
-주요 Presence 오류는 `invalid_presence`, `presence_not_negotiated`, `presence_identity_mismatch`, `presence_not_registered`, `session_superseded`다. Phase 2 오류는 `invalid_lock_request`, `lock_identity_mismatch`, `lock_not_owned`, `invalid_transform`, `transform_identity_mismatch`, `lock_required`, `revision_ahead`, `operation_id_conflict`, `connection_lock_limit`, `session_lock_limit`, `session_object_limit`, `snapshot_size_limit`, `snapshot_too_large`다.
+주요 Presence 오류는 `invalid_presence`, `presence_not_negotiated`, `presence_identity_mismatch`, `presence_not_registered`, `session_superseded`다. Phase 2 오류는 `invalid_lock_request`, `lock_identity_mismatch`, `lock_not_owned`, `invalid_transform`, `transform_identity_mismatch`, `lock_required`, `revision_ahead`, `operation_id_conflict`, `connection_lock_limit`, `session_lock_limit`, `session_object_limit`, `snapshot_size_limit`, `snapshot_too_large`, `invalid_realtime_batch`, `realtime_batch_not_negotiated`다.
 
 ## 제한과 향후 호환
 
@@ -284,7 +301,7 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 - Snapshot 예산과 `maxMessageBytes`는 같은 WebSocket 메시지 한 건을 재는 값이므로, 실제 적용되는 상한은 둘 중 작은 값이다. 예산이 더 큰 설정은 거부되지 않고 기동 시 경고하며, 그 Operation은 작은 상한으로 거부된다(#658).
 - Hello에는 선택 필드 `maxReceivedMessageBytes`(1024~16,777,216)를 실을 수 있다. 서버는 이 연결로 보내는 한 건의 메시지를 `min(maxMessageBytes, 선언값)`으로 제한하고, 넘는 메시지는 보내지 않고 `outbound_message_budget_exceeded` 오류 뒤 1009로 닫는다. 선언이 없으면 Unity Editor 상한 1 MiB를 적용한다. Hello Ack은 `maxInboundMessageBytes`, `maxOutboundMessageBytes`, `maxHierarchySnapshotBytes`, `maxSnapshotBytes`(모두 실제 적용값)를 함께 알린다.
 - Server 연결별 메시지 빈도 기본값: 초당 60개, 설정 가능
-- Session 최신 Transform 512개, Connection Lock 8개, Session Lock 256개가 기본 상한이다.
+- Session 최신 Transform 8,192개, Connection Lock 64개(`TEAMFORGE_MAX_LOCKS_PER_CONNECTION`), Session Lock 256개가 기본 상한이다. 여러 오브젝트 선택을 위해 Connection Lock 기본값이 8개에서 64개로 올랐다(#1143).
 - 느린 Client의 Server 발신 Buffer가 기본 1 MiB를 넘으면 해당 연결을 종료한다.
 - Presence, Phase 2 Transform/Lock, Phase 4 Hierarchy/Tombstone Snapshot은 메모리 전용이다. Server restart recovery는 Phase 5 범위다.
 - 알 수 없는 Server 메시지는 경고 후 무시한다.
