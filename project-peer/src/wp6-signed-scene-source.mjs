@@ -200,6 +200,8 @@ export async function verifyWp6PublishedSceneSource({
     fail("wp6_scene_baseline_mismatch", "Signed manifest and Publisher Baseline revisions differ.");
   }
 
+  // Keep the exact verified pin even if the Coordinator advances during chunk reads.
+  expectedBaseline = { ...expectedBaseline };
   const effectiveMax = Math.min(maxSceneBytes, MAX_SCENE_BYTES);
   const sceneFile = validatedFile(manifest.files, scenePath, effectiveMax);
   const metadataFile = validatedFile(manifest.files, scenePath + ".meta", MAX_META_BYTES);
