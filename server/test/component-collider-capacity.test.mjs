@@ -28,19 +28,26 @@ let sequence = 0;
 const epochOf = client => client.ack.authorityEpoch ? { authorityEpoch: client.ack.authorityEpoch } : {};
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `capacity-${++sequence}`, ...fields });
 
-function colliderScene(count) {
+function colliderScene(count, capsuleCount = 0) {
+  const capsule = "UnityEngine.CapsuleCollider";
   const components = Array.from({ length: count }, (_, index) => ({
-    objectId: gid(objectFileId(index)), componentId: gid(componentFileId(index)), typeName: boxType,
+    objectId: gid(objectFileId(index)), componentId: gid(componentFileId(index)), typeName: index < capsuleCount ? capsule : boxType,
   }));
   const properties = components.flatMap(identity => [
     { ...identity, propertyPath: "m_IsTrigger", valueKind: "boolean", value: false },
     { ...identity, propertyPath: "m_Center", valueKind: "vector3", value: { x: -12.345678, y: 0.000123, z: 98.76543 } },
-    { ...identity, propertyPath: "m_Size", valueKind: "vector3", value: { x: 1.25, y: 2.5, z: 3.75 } },
+    ...(identity.typeName === capsule ? [
+      { ...identity, propertyPath: "m_Radius", valueKind: "float", value: 0.5 },
+      { ...identity, propertyPath: "m_Height", valueKind: "float", value: 2 },
+      { ...identity, propertyPath: "m_Direction", valueKind: "int32", value: 1 },
+    ] : [{ ...identity, propertyPath: "m_Size", valueKind: "vector3", value: { x: 1.25, y: 2.5, z: 3.75 } }]),
   ]);
-  const bytes = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + components.map((_, index) =>
+  const bytes = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + components.map((identity, index) =>
     `--- !u!1 &${objectFileId(index)}\nGameObject:\n${prefabFields}  m_Component:\n  - component: {fileID: ${componentFileId(index)}}\n` +
-    `--- !u!65 &${componentFileId(index)}\nBoxCollider:\n${prefabFields}  m_GameObject: {fileID: ${objectFileId(index)}}\n` +
-    "  m_IsTrigger: 0\n  m_Center: {x: -12.345678, y: 0.000123, z: 98.76543}\n  m_Size: {x: 1.25, y: 2.5, z: 3.75}\n").join(""));
+    `--- !u!${identity.typeName === capsule ? "136" : "65"} &${componentFileId(index)}\n${identity.typeName === capsule ? "CapsuleCollider" : "BoxCollider"}:\n${prefabFields}  m_GameObject: {fileID: ${objectFileId(index)}}\n` +
+    "  m_IsTrigger: 0\n  m_Center: {x: -12.345678, y: 0.000123, z: 98.76543}\n" +
+    (identity.typeName === capsule ? "  m_Radius: 0.5\n  m_Height: 2\n  m_Direction: 1\n" :
+      "  m_Size: {x: 1.25, y: 2.5, z: 3.75}\n")).join(""));
   return { components, properties, bytes };
 }
 
@@ -134,16 +141,17 @@ async function fixture(t, scene) {
       server = createTeamForgeServer(options);
       address = await server.start();
     },
-    async connect(userId, { activeState = false, expected = "hello_ack", maxReceivedMessageBytes } = {}) {
+    async connect(userId, { activeState = false, expected = "hello_ack", maxReceivedMessageBytes, extended=false, supportsMessageParts } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
       client.ack = await client.request(envelope("hello", {
         projectId, sessionId: "collider-capacity-session", userId, userName: userId, userColor: "#AABBCC",
-        maxReceivedMessageBytes,
+        maxReceivedMessageBytes, supportsMessageParts,
         supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
         supportsProjectTransfer: true, supportsComponentPropertySync: true,
         supportsComponentStructureSync: true, supportsDurableSessionRecovery: true,
+        ...(extended ? { supportsExtendedCollider:true } : {}),
         ...(activeState ? { supportsHierarchyActiveState: true } : {}),
       }));
       assert.equal(client.ack.type, expected);
@@ -306,4 +314,129 @@ test("a joined narrow peer bounds structural growth until disconnect, including 
   assert.equal(retried.type, "component_structure_applied");
   assert.equal(retried.serverRevision, restored.serverRevision + 1);
   assert.equal(retried.replayed, false);
+});
+
+for (const capsuleCount of [128, 255, 256, 257, 258, 384, 512]) {
+  test(`signed mixed Collider boundary with ${capsuleCount} capsules`, async t => {
+    const scene = colliderScene(512, capsuleCount);
+    const f = await fixture(t, scene);
+    const a = await f.connect("typed-a", { extended: true });
+    await f.bootstrap(a);
+    assert.equal(a.ack.extendedColliderEnabled, true);
+    const first = await f.join(a);
+    t.diagnostic(JSON.stringify({ capsuleCount, attemptedRows: scene.properties.length,
+      result: first.type, error: first.error, reason: first.reason, receivedBytes: first.frameBytes,
+      components: first.components?.length, rows: first.properties?.length }));
+    if (capsuleCount === 384 || capsuleCount === 512) {
+      assert.equal(first.type, "component_property_rejected");
+      assert.equal(first.error, "component_transaction_seed_size_limit");
+      return;
+    }
+    assert.equal(first.type, "component_snapshot");
+    assert.equal(first.components.length, 512);
+    assert.equal(first.properties.length, scene.properties.length);
+    const b = await f.connect("typed-b", { extended: true });
+    const late = await f.join(b);
+    assert.equal(late.snapshotHash, first.snapshotHash);
+    const target = first.properties.find(row => row.typeName === "UnityEngine.CapsuleCollider" && row.propertyPath === "m_Height");
+    const lock = await a.request(envelope("lock_request", {
+      userId: a.userId, sceneId, objectId: target.objectId, ...epochOf(a),
+    }));
+    assert.equal(lock.type, "lock_granted");
+    const edit = envelope("component_property_set", {
+      operationId: `mixed-height-${capsuleCount}`, epoch: first.epoch, sceneId, objectId: target.objectId,
+      componentId: target.componentId, typeName: target.typeName, propertyPath: "m_Height", valueKind: "float",
+      value: 3, baseRevision: first.serverRevision, expectedRevision: target.serverRevision,
+      expectedValue: 2, compensatesOperationId: "",
+    });
+    const peer = b.next(frame => frame.type === "component_property_applied" && frame.operationId === edit.operationId);
+    const receipt = await a.request(edit);
+    assert.equal(receipt.type, "component_property_applied");
+    assert.equal((await peer).value, 3);
+    await f.restart();
+    const legacy = await f.connect("legacy", { expected: "error" });
+    assert.equal(legacy.ack.code, "extended_collider_editor_required");
+    const resumed = await f.connect("typed-resumed", { extended: true });
+    const after = await f.join(resumed, receipt.serverRevision);
+    assert.equal(after.type, "component_snapshot", JSON.stringify(after).slice(0, 500));
+    assert.notEqual(after.epoch, first.epoch);
+    assert.notEqual(after.snapshotHash, first.snapshotHash);
+    assert.deepEqual(after.components, first.components);
+    assert.equal(after.properties.length, first.properties.length);
+    const row = after.properties.find(item => item.componentId === target.componentId && item.propertyPath === "m_Height");
+    assert.equal(row.value, 3);
+  });
+}
+
+import { prepareComponentIdentityBaseline } from "../src/component-foundation.mjs";
+import { prepareColliderPropertySnapshot, prepareComponentPropertySnapshot } from "../src/component-property-foundation.mjs";
+import { colliderPropertyPolicy } from "../src/component-collider-contract.mjs";
+
+test("typed Collider admission does not expand the generic property budget or trust caller limits", () => {
+  const { components, properties } = colliderScene(512, 258);
+  const session = { revision: 0, hierarchySceneIds: new Set([sceneId]),
+    hierarchyObjects: new Map(components.map(({ objectId }) =>
+      [JSON.stringify([sceneId, objectId]), { sceneId, objectId }])) };
+  const policy = colliderPropertyPolicy();
+  const identity = prepareComponentIdentityBaseline(session, { sceneId, baseRevision: 0, components },
+    { maxComponents: 512, supportedTypes: new Set(policy.allowedProperties.keys()) });
+  assert.equal(identity.error, undefined);
+  const observation = { sceneId, baseRevision: 0, properties };
+  assert.equal(prepareComponentPropertySnapshot(session, identity, observation, policy).error, "component_property_limit_exceeded");
+  assert.equal(prepareColliderPropertySnapshot(session, identity, observation).properties.length, 2052);
+  const changed = properties.map((row, i) => i === 0 ? { ...row, propertyPath: "m_Unshared" } : row);
+  policy.allowedProperties.get("UnityEngine.CapsuleCollider").set("m_Unshared", { kind: "boolean" });
+  assert.ok(prepareColliderPropertySnapshot(session, identity, { ...observation, properties: changed }, policy).error);
+});
+
+test('mixed large typed Scene retains nondefault shape edits through structural undo and restart',async t=>{
+ const scene=colliderScene(512,258), f=await fixture(t,scene), cap=65536;
+ const a=await f.connect("full",{extended:true});
+ await f.bootstrap(a);
+ const first=await f.join(a);
+ assert.equal(first.type,"component_snapshot"); assert.equal(first.properties.length,2052);
+ const narrow=await f.connect("narrow",{maxReceivedMessageBytes:cap,extended:true,supportsMessageParts:true});
+ const denied=await f.join(narrow);
+ assert.equal(denied.error,"component_snapshot_size_limit");
+ const b=await f.connect("fullB",{extended:true});const late=await f.join(b);assert.equal(late.snapshotHash,first.snapshotHash);
+ const save=(key,x)=>{
+   assert.ok(x.frameBytes>cap&&x.frameBytes<=1024*1024);
+   t.diagnostic([key,x.type,x.frameBytes,x.serverRevision,x.properties.length].join(" "));
+ };
+ save("join",late);
+ const {objectId,componentId,typeName}=first.components.find(c=>c.typeName.includes("Capsule"));
+ const {epoch}=first;
+ const lock=await a.request(envelope("lock_request",{userId:a.userId,sceneId,objectId,...epochOf(a)}));assert.equal(lock.type,"lock_granted");
+ let rev=first.serverRevision;
+ const values={m_Direction:2,m_Height:3.75,m_Radius:0.625,m_IsTrigger:true,m_Center:{x:-12.25,y:0.125,z:9}};
+ for (const [propertyPath,value] of Object.entries(values)){
+   const target=first.properties.find(row=>row.componentId===componentId && row.propertyPath===propertyPath);
+   const op=envelope("component_property_set",{operationId:"set-"+propertyPath,epoch,sceneId,objectId,componentId,typeName,propertyPath,valueKind:target.valueKind,value,baseRevision:rev,expectedRevision:target.serverRevision,expectedValue:target.value,compensatesOperationId:""});
+   const result=await a.request(op);
+   assert.equal(result.type,"component_property_applied", JSON.stringify(result).slice(0,400));
+   rev+=1;
+   assert.equal(result.serverRevision,rev);
+   const peer=await b.next(v=>v.operationId===op.operationId);assert.deepEqual(peer.value,value);
+ }
+ const change=(id,kind,baseRevision,expectedComponentRevision,compensatesOperationId="")=>envelope("component_structure_set",{operationId:id,epoch,sceneId,objectId,componentId,typeName,baseRevision,kind,expectedComponentRevision,compensatesOperationId});
+ const stale=await a.request(change("stale","remove_component",rev,0));
+ assert.equal(stale.error,"component_compensation_conflict");
+ const cmd=change("remove","remove_component",rev,rev);
+ const removed=await a.request(cmd);assert.equal(removed.type,"component_structure_applied",JSON.stringify(removed).slice(0,300));
+ const del=await b.next(v=>v.operationId==="remove");save('remove',del);assert.equal(del.snapshotHash,removed.snapshotHash);assert.equal(del.tombstones.length,1);assert.equal(del.properties.length,2047);
+ const undo=change("restore","add_component",removed.serverRevision,removed.serverRevision,"remove");
+ const restored=await a.request(undo);assert.equal(restored.type,"component_structure_applied",JSON.stringify(restored).slice(0,400));
+ const check=x=>assert.deepEqual(Object.fromEntries(x.properties.filter(p=>p.componentId===componentId).map(p=>[p.propertyPath,p.value])),values);
+ const receiver=await b.next(v=>v.operationId==="restore");save('restore',receiver); assert.equal(receiver.snapshotHash,restored.snapshotHash);check(receiver);assert.equal(receiver.tombstones.length,0);
+ const replay=await a.request({...cmd,requestId:"again"});
+ assert.equal(replay.replayed,true);assert.equal(replay.snapshotHash,restored.snapshotHash);check(replay);
+ await f.restart();
+ const old=await f.connect("legacy",{extended:false,expected:"error"});
+ assert.equal(old.ack.code,"extended_collider_editor_required");
+ const c=await f.connect("fullC",{extended:true});
+ const restart=await f.join(c,restored.serverRevision);save('restart',restart);
+ assert.notEqual(restart.epoch,first.epoch);assert.deepEqual(restart.components,restored.components);check(restart);
+ const w=await f.connect('wide-2',{extended:true});const fresh=await f.join(w,restored.serverRevision);
+ assert.equal(fresh.snapshotHash,restart.snapshotHash);
+ assert.deepEqual(restart.properties,restored.properties);
 });

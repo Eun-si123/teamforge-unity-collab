@@ -39,7 +39,7 @@ Want to understand what happens behind the UI when a Host starts, a fresh Guest 
 | Windows path resilience / managed short execution path | 🟡 Implemented / stabilizing |
 | Collider property collaboration (M1) | 🟡 Bounded collaboration implemented, on by default in the Unity Host flow; see STATUS for package and field evidence |
 | Collider add/remove (M2) | 🟡 Bounded component lifecycle implemented, on by default in the Unity Host flow; see STATUS for evidence |
-| Shared Unity Cube/Sphere primitives (M3) | 🟡 Cube and Sphere in Built-in, URP and HDRP Projects, at the Scene root or under a shared non-Prefab parent; other primitive types not yet; see STATUS for evidence |
+| Shared Unity primitives (M3) | 🟡 Cube, Sphere, Capsule and Cylinder in Built-in, URP and HDRP Projects, at the Scene root or under a shared non-Prefab parent; Plane and Quad not yet; see STATUS for evidence |
 | Durable confirmed Session recovery (M4) | 🟡 SQLite-backed recovery implemented, on by default in the Unity Host flow; a changed Baseline archives the previous Session; see STATUS for evidence |
 | Project checkpoint / refresh (M5) | 🟡 Partial implementation; see STATUS for integration boundaries |
 | General Component / Inspector / Prefab / Asset collaboration | ⏳ Arbitrary Components, Inspector, Prefabs and Assets not supported outside M1–M3 |

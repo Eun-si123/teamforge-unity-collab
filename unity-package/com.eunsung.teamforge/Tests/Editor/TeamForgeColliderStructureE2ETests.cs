@@ -21,6 +21,7 @@ namespace EunSung.TeamForge.Tests
         private const string Folder = "Assets/__TeamForgeM2E2E";
         private const string BoxType = "UnityEngine.BoxCollider";
         private const string SphereType = "UnityEngine.SphereCollider";
+        private const string CapsuleType = "UnityEngine.CapsuleCollider";
         private const string InterruptedOwnerName = "M4 unconfirmed name before disconnect";
         private const string RecoveredOwnerName = "M4 reviewed local Hierarchy name";
         private static readonly Vector3 RecoveredChildPosition = new Vector3(0.25f, 0.5f, 0.75f);
@@ -852,6 +853,35 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
                 "Normal Unity Cube exact shared deletion after M3 adoption");
+
+            // Both native shapes use a CapsuleCollider. The signed creation
+            // must preserve each mesh and adopt Unity's exact component.
+            Assert.That(TeamForgeConnectionService.ExtendedColliderAvailable, Is.True);
+            foreach (var shape in new[] { PrimitiveType.Cylinder, PrimitiveType.Capsule })
+            {
+                nativeIds = CatalogIds();
+                var native = GameObject.CreatePrimitive(shape);
+                var collider = native.GetComponent<CapsuleCollider>();
+                Assert.That(collider, Is.Not.Null);
+                var expected = shape == PrimitiveType.Cylinder
+                    ? TeamForgePrimitiveTemplateRuntime.Cylinder : TeamForgePrimitiveTemplateRuntime.Capsule;
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(2), 20, "Native " + shape + " signed Collider admission");
+                var row = NewlyCreatedPrimitive(nativeIds, CapsuleType);
+                Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(native));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(expected, native, out error), Is.True, error);
+                Assert.That(Resolve<CapsuleCollider>(row), Is.SameAs(collider));
+                Assert.That(native.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                Assert.That(collider.radius, Is.EqualTo(0.5f));
+                Assert.That(collider.height, Is.EqualTo(2f));
+                Assert.That(collider.direction, Is.EqualTo(1));
+                Selection.activeGameObject = native;
+                yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " shared deletion lease");
+                Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
+                yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
+                    "Native " + shape + " explicit shared deletion");
+            }
             Selection.activeObject = null;
             yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));

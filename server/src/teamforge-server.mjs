@@ -1,3 +1,4 @@
+import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
@@ -1107,8 +1108,15 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    const session = wants.supportsHierarchySync
+      ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
+    const extendedColliderEnabled = enableComponentPropertySync && wants.supportsExtendedCollider;
+    if (!extendedColliderEnabled && sessionRequiresExtendedCollider(session)) {
+      closeWithProtocolError(socket, "extended_collider_editor_required",
+        "Update the TeamForge Editor package to join this Scene with Capsule Collider state.", message.requestId);
+      return;
+    }
     if (wants.supportsHierarchySync && !wants.supportsHierarchyActiveState) {
-      const session = authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()));
       // Legacy Hierarchy clients cannot apply an explicitly inactive row.
       // Refuse before accepting hello or registering any Project/Presence state.
       for (const row of session?.hierarchyObjects.values() ?? []) {
@@ -1119,8 +1127,7 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
-        Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
-          ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+        Array.from(session?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
       // Same boundary for Tag, Layer or Static values shared in this Session.
       closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
         "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
@@ -1186,6 +1193,12 @@ export function createTeamForgeServer(options = {}) {
       }
       dropProjectCapabilities(state);
     }
+    state.supportsExtendedCollider = state.supportsComponentPropertySync && extendedColliderEnabled;
+    if (extendedColliderEnabled && !state.supportsExtendedCollider && sessionRequiresExtendedCollider(session)) {
+      closeWithProtocolError(socket, "extended_collider_editor_required",
+        "Collider synchronization must be available to join this Scene with Capsule Collider state.", message.requestId);
+      return;
+    }
     const durableSession = state.supportsDurableSessionRecovery
       ? authority.getOrCreateSession(makeSessionKey(state.projectId,state.sessionId)) : null;
     const durableSessionId = durableSession ? durable.lineageFor(durableSession) : null;
@@ -1220,6 +1233,7 @@ export function createTeamForgeServer(options = {}) {
           authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
       } : {}),
       ...(wants.supportsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
+      ...(wants.supportsExtendedCollider ? {extendedColliderEnabled:state.supportsExtendedCollider} : {}),
       ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
       ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
       ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
@@ -1343,6 +1357,7 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyObjectSettings: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
+      supportsExtendedCollider: false,
       supportsComponentStructureSync: false,
       supportsPrimitiveTemplateSync: false,
       supportsProjectTransfer: false,

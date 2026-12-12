@@ -159,6 +159,7 @@ namespace EunSung.TeamForge
         public static bool ComponentPropertySyncAvailable { get; private set; }
         public static bool ComponentStructureSyncAvailable { get; private set; }
         public static bool PrimitiveTemplateSyncAvailable { get; private set; }
+        internal static bool ExtendedColliderAvailable { get; private set; }
         public static bool DurableSessionRecoveryAvailable { get; private set; }
         public static bool HierarchyRenameRecoveryAvailable { get; private set; }
         public static bool HierarchyReparentRecoveryAvailable { get; private set; }
@@ -692,6 +693,8 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrEmpty(acknowledgement.componentPropertySceneId) &&
                  (!acknowledgement.componentPropertySyncEnabled ||
                   !TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentPropertySceneId))) ||
+                (acknowledgement.extendedColliderEnabled &&
+                 (!_componentPropertyOffered || !acknowledgement.componentPropertySyncEnabled)) ||
                 (acknowledgement.primitiveTemplateSyncEnabled &&
                  (!_primitiveTemplateOffered || !acknowledgement.componentStructureSyncEnabled || !acknowledgement.componentPropertySyncEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.componentStructureSyncEnabled &&
@@ -739,6 +742,7 @@ namespace EunSung.TeamForge
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
+            ExtendedColliderAvailable = ComponentPropertySyncAvailable && acknowledgement.extendedColliderEnabled;
             RequiredComponentStructureSceneId = acknowledgement.componentStructureSceneId ?? string.Empty;
             // Pin the requirement before Connected observers can auto-acquire a lock.
             RequiredComponentSceneId = acknowledgement.componentPropertySceneId ?? string.Empty;
@@ -1035,6 +1039,7 @@ namespace EunSung.TeamForge
             ComponentPropertySyncAvailable = false;
             ComponentStructureSyncAvailable = false;
             PrimitiveTemplateSyncAvailable = false;
+            ExtendedColliderAvailable = false;
             _primitiveTemplateOffered = false;
             RequiredComponentStructureSceneId = string.Empty;
             _componentStructureOffered = false;
