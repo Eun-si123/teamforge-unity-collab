@@ -4,7 +4,7 @@ import { isUtf8 } from "node:buffer";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { fail } from "./errors.mjs";
+import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { isPathInsideOrEqual as isInside } from "./filesystem-safety.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -530,7 +530,8 @@ export async function validateUnityPackageMetadataShape(projectRoot, maximumByte
   return lockChecked && manifestChecked;
 }
 
-async function scanProjectContent(projectRoot, expectedFiles = null) {
+async function scanProjectContent(projectRoot, expectedFiles = null, signal) {
+  throwIfDownloadCancelled(signal);
   const absoluteRoot = path.resolve(projectRoot);
   const rootInfo = await lstat(absoluteRoot, { bigint: true }).catch((error) => {
     fail("project_root_unavailable", `Project root is unavailable: ${error.message}`);
@@ -538,6 +539,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
     fail("invalid_project_root", "Project root must be a real directory, not a symbolic link.");
   }
+  throwIfDownloadCancelled(signal);
   const canonicalRoot = await realpath(absoluteRoot);
   if (canonicalRoot !== absoluteRoot && process.platform !== "win32") {
     fail("project_root_alias", "Project root must not resolve through a symbolic-link alias.");
@@ -547,8 +549,11 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
   await requireJsonObject(packageLock, "invalid_packages_lock", "Packages/packages-lock.json");
+  throwIfDownloadCancelled(signal);
   const localRoots = await localPackageRoots(absoluteRoot, packageManifest);
+  throwIfDownloadCancelled(signal);
   const embeddedRoots = await embeddedPackageRoots(absoluteRoot);
+  throwIfDownloadCancelled(signal);
   const packageRoots = new Map();
   for (const candidate of [...localRoots, ...embeddedRoots]) {
     const resolved = path.resolve(candidate.absolutePath);
@@ -568,6 +573,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
     }
   }
   for (const candidate of packageRoots.values()) {
+    throwIfDownloadCancelled(signal);
     candidate.absolutePath = await assertContainedRealPath(
       absoluteRoot,
       canonicalRoot,
@@ -673,6 +679,7 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
   }
 
   async function walk(absolute) {
+    throwIfDownloadCancelled(signal);
     const info = await lstat(absolute, { bigint: true }).catch((error) => {
       if (error.code === "ENOENT") {
         return null;
@@ -757,18 +764,20 @@ async function scanProjectContent(projectRoot, expectedFiles = null) {
       );
     }
   }
+  throwIfDownloadCancelled(signal);
   return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
 }
 
-export function discoverProjectContent(projectRoot) {
-  return scanProjectContent(projectRoot);
+export function discoverProjectContent(projectRoot, signal) {
+  return scanProjectContent(projectRoot, null, signal);
 }
 
 // Reuse the exact include/exclude rules once after hashing. Identical file
 // identities already passed Owner-file checks during discovery.
-export async function assertProjectContentUnchanged(projectRoot, discovery) {
+export async function assertProjectContentUnchanged(projectRoot, discovery, signal) {
   const expectedFiles = new Map(discovery.files.map(file => [file.path, file]));
-  const checked = await scanProjectContent(projectRoot, expectedFiles).catch(() => {
+  const checked = await scanProjectContent(projectRoot, expectedFiles, signal).catch(() => {
+    throwIfDownloadCancelled(signal);
     fail("source_changed", "Publish source changed or could not be verified after hashing. Review the saved Project again.");
   });
   if (path.relative(checked.canonicalRoot, discovery.canonicalRoot) !== "" ||

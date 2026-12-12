@@ -180,6 +180,41 @@ test("cancelled preview never reports partial results and does not change the so
   assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
 });
 
+for (const stopAfter of [1, 2]) {
+  test(`cancel interrupts matching-copy directory traversal in pass ${stopAfter}`, async t => {
+    const { options } = await fixture(t);
+    const before = await snapshot(options.selectedProjectRoot);
+    const assets = path.join(options.selectedProjectRoot, "Assets");
+    const stop = new AbortController();
+    const readdirOriginal = filesystem.readdir;
+    const statOriginal = filesystem.lstat;
+    let passes = 0;
+    let visitsAfterAbort = 0;
+    filesystem.readdir = async (filename, ...args) => {
+      const result = await readdirOriginal(filename, ...args);
+      if (filename === assets && ++passes === stopAfter) stop.abort();
+      return result;
+    };
+    filesystem.lstat = async (filename, ...args) => {
+      if (stop.signal.aborted && typeof filename === "string" &&
+          filename.startsWith(assets + path.sep)) visitsAfterAbort++;
+      return statOriginal(filename, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(previewMatchingProjectCopy({ ...options, signal: stop.signal }),
+        { code: "download_cancelled" });
+      assert.equal(passes, stopAfter);
+      assert.equal(visitsAfterAbort, 0, "do not inspect the next asset once cancellation is observed");
+    } finally {
+      filesystem.readdir = readdirOriginal;
+      filesystem.lstat = statOriginal;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+  });
+}
+
 test("explicit matching-copy preparation writes only signed target chunks to a separate managed cache", async t => {
   const { options, root } = await fixture(t);
   const managedRoot = path.join(root, "Guest");

@@ -225,7 +225,7 @@ export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles) 
 export async function scanMatchingManifestFiles({ projectRoot, paths, chunkSize, maximumScanBytes, store, signal }) {
   throwIfDownloadCancelled(signal);
   validateChunkSize(chunkSize);
-  const discovery = await discoverProjectContent(projectRoot);
+  const discovery = await discoverProjectContent(projectRoot, signal);
   throwIfDownloadCancelled(signal);
   assertPortableSourceTree(discovery.files);
   const selected = discovery.files.filter(file => paths.has(file.path));
@@ -243,7 +243,7 @@ export async function scanMatchingManifestFiles({ projectRoot, paths, chunkSize,
     files.push(await hashFile(file, chunkSize, store, root, discovery.canonicalRoot, signal));
   }
   throwIfDownloadCancelled(signal);
-  await assertProjectContentUnchanged(projectRoot, discovery);
+  await assertProjectContentUnchanged(projectRoot, discovery, signal);
   throwIfDownloadCancelled(signal);
   return files;
 }
