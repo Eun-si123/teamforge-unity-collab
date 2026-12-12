@@ -26,7 +26,12 @@ namespace EunSung.TeamForge.Tests
         public void ReopenedHierarchyDoesNotOverwritePoseProtectedByTransformReplay() =>
             CheckReopening(true, true);
 
-        private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy)
+        [TestCase(false)]
+        [TestCase(true)]
+        public void HierarchyManagedReopenWaitsForCallbacksAndKeepsNewestReceipt(bool lateLocalEdit) =>
+            CheckReopening(lateLocalEdit, true, true);
+
+        private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy, bool coordinated = false)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
@@ -35,6 +40,17 @@ namespace EunSung.TeamForge.Tests
                 GameObject reopenedTarget = null;
                 var sceneId = string.Empty;
                 var objectId = string.Empty;
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                var hierarchyConnected = hierarchy.GetField("_wasConnected", StaticNonPublic);
+                var hierarchySnapshot = hierarchy.GetField("_receivedSnapshot", StaticNonPublic);
+                var hierarchyBlocked = hierarchy.GetField("_recoveryBlocked", StaticNonPublic);
+                var oldConnected = hierarchyConnected.GetValue(null);
+                var oldSnapshot = hierarchySnapshot.GetValue(null);
+                var oldBlocked = hierarchyBlocked.GetValue(null);
+                var knownScenes = (System.Collections.Generic.HashSet<string>)hierarchy
+                    .GetField("AuthoritativeSceneIds", StaticNonPublic).GetValue(null);
+                var pendingScenes = (System.Collections.Generic.HashSet<string>)hierarchy
+                    .GetField("ReopenedSceneIds", StaticNonPublic).GetValue(null);
                 try
                 {
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -62,12 +78,38 @@ namespace EunSung.TeamForge.Tests
 
                     var queue = (System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
                         .GetField("ClosedSceneTransforms", StaticNonPublic).GetValue(null);
-                    var savedQueue = dirtyBeforeReplay ? new System.Collections.Hashtable(queue) : null;
+                    if (coordinated)
+                    {
+                        hierarchyConnected.SetValue(null, true);
+                        hierarchySnapshot.SetValue(null, true);
+                        hierarchyBlocked.SetValue(null, false);
+                        knownScenes.Add(sceneId);
+                    }
+                    var savedQueue = dirtyBeforeReplay && !coordinated ? new System.Collections.Hashtable(queue) : null;
                     if (savedQueue != null) queue.Clear();
                     var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                     reopenedTarget = reopened.GetRootGameObjects().Single(root => root.name == TargetName);
 
                     var expected = newest;
+                    if (coordinated)
+                    {
+                        Assert.That(pendingScenes.Contains(sceneId), Is.True);
+                        Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(new Vector3(2, 3, 5)),
+                            "No remote Transform should run inside sceneOpened for a Hierarchy-managed reopen.");
+                        if (dirtyBeforeReplay)
+                        {
+                            reopenedTarget.transform.localPosition = new Vector3(31, 37, 41);
+                            EditorSceneManager.MarkSceneDirty(reopened);
+                            expected = TeamForgeTransformState.Capture(reopenedTarget.transform);
+                        }
+                        newest = Pose(new Vector3(47, 53, 59));
+                        Receive(Applied(sceneId, objectId, newest, 5));
+                        Assert.That(queue.Count, Is.EqualTo(2), "A newer receipt replaces the held one before replay.");
+                        Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(dirtyBeforeReplay
+                            ? new Vector3(31, 37, 41) : new Vector3(2, 3, 5)));
+                        if (!dirtyBeforeReplay) expected = newest;
+                        ReconcileHierarchyAndAssertProtected(reopened, sceneId, objectId, reopenedTarget, expected, newest);
+                    }
                     if (savedQueue != null)
                     {
                         // Stage an earlier sceneOpened callback without relying on
@@ -84,7 +126,7 @@ namespace EunSung.TeamForge.Tests
                     }
                     Assert.That(TeamForgeTransformState.Capture(reopenedTarget.transform).ApproximatelyEquals(expected),
                         Is.True, "Only a clean local pose can be safely replaced on reopen.");
-                    if (reconcileHierarchy)
+                    if (reconcileHierarchy && !coordinated)
                         ReconcileHierarchyAndAssertProtected(reopened, sceneId, objectId, reopenedTarget, expected, newest);
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.Zero);
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
@@ -94,6 +136,14 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
+                    if (coordinated)
+                    {
+                        knownScenes.Remove(sceneId);
+                        pendingScenes.Remove(sceneId);
+                        hierarchyConnected.SetValue(null, oldConnected);
+                        hierarchySnapshot.SetValue(null, oldSnapshot);
+                        hierarchyBlocked.SetValue(null, oldBlocked);
+                    }
                     if (!string.IsNullOrEmpty(sceneId) && !string.IsNullOrEmpty(objectId))
                     {
                         var registry = (TeamForgeTransformConflictRecoveryRegistry)typeof(TeamForgeTransformSyncService)

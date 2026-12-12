@@ -349,6 +349,10 @@ namespace EunSung.TeamForge
                 // The user kept their pose; it is sent over this one once they hold the lock.
                 RecoverableTransformConflicts.DeferAuthoritativeTransform(message);
             }
+            else if (!ownPending && TeamForgeHierarchySyncService.IsAwaitingReopenTransform(message.sceneId))
+            {
+                HoldAuthoritativeReopenTransform(message, state);
+            }
             else if (!ownPending)
             {
                 ApplyOrDeferAuthoritativeTransform(message, state, false, null);

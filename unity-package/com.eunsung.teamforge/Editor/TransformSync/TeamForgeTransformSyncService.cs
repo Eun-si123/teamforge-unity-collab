@@ -617,7 +617,10 @@ namespace EunSung.TeamForge
             {
                 TeamForgeDiagnostics.Warning($"Scene was not added to the Transform baseline: {error}");
             }
-            ApplyClosedSceneTransforms(scene);
+            if (!TeamForgeHierarchySyncService.CoordinatesReopenTransform(scene))
+            {
+                ApplyClosedSceneTransforms(scene);
+            }
             OnSelectionChanged();
         }
 

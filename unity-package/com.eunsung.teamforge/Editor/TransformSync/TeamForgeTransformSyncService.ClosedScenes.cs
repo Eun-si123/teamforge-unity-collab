@@ -35,13 +35,19 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            HoldAuthoritativeReopenTransform(message, state);
+            return true;
+        }
+
+        private static void HoldAuthoritativeReopenTransform(
+            TransformAppliedMessage message, TeamForgeTransformState state)
+        {
             var objectKey = ObjectKey(message.sceneId, message.objectId);
             if (!ClosedSceneTransforms.TryGetValue(objectKey, out var held) ||
                 held.Message.serverRevision <= message.serverRevision)
             {
                 ClosedSceneTransforms[objectKey] = new DeferredAuthoritativeTransform(message, state.Clone(), false);
             }
-            return true;
         }
 
         private static bool IsSessionSceneLoaded(string sceneId)
