@@ -415,6 +415,7 @@ namespace EunSung.TeamForge
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
                 PlayModeDeferredTransforms.Clear();
+                ClosedSceneTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 SnapshotConflictCount = 0;
@@ -432,6 +433,7 @@ namespace EunSung.TeamForge
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
                 PlayModeDeferredTransforms.Clear();
+                ClosedSceneTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 ResetInitialTransformSnapshotDirtyTracking();
@@ -614,6 +616,10 @@ namespace EunSung.TeamForge
             if (!Baseline.RegisterCleanScene(scene, out var error) && _wasConnected)
             {
                 TeamForgeDiagnostics.Warning($"Scene was not added to the Transform baseline: {error}");
+            }
+            if (!TeamForgeHierarchySyncService.CoordinatesReopenTransform(scene))
+            {
+                ApplyClosedSceneTransforms(scene);
             }
             OnSelectionChanged();
         }
@@ -1343,14 +1349,7 @@ namespace EunSung.TeamForge
         private static bool TryGetSceneId(GameObject target, out string sceneId)
         {
             sceneId = string.Empty;
-            if (target == null || !target.scene.IsValid() || !target.scene.isLoaded ||
-                string.IsNullOrWhiteSpace(target.scene.path))
-            {
-                return false;
-            }
-
-            sceneId = AssetDatabase.AssetPathToGUID(target.scene.path);
-            return !string.IsNullOrWhiteSpace(sceneId);
+            return target != null && TryGetSceneIdOfScene(target.scene, out sceneId);
         }
 
         private static HashSet<Scene> CaptureDirtyScenes()

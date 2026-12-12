@@ -128,6 +128,13 @@ namespace EunSung.TeamForge
             }
 
             var resolution = ResolveTransformSelectionIdentity(selected);
+            // ProtectedConflict is the reason we are here. A different
+            // rejection may still carry IDs, but cannot start safe tracking.
+            if (!resolution.CanTrack &&
+                resolution.Rejection != TeamForgeTransformSelectionRejection.ProtectedConflict)
+            {
+                return false;
+            }
             sceneId = resolution.SceneId;
             objectId = resolution.ObjectId;
             return !string.IsNullOrEmpty(sceneId) && !string.IsNullOrEmpty(objectId);

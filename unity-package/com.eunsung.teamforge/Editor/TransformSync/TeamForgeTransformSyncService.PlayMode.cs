@@ -16,9 +16,9 @@ namespace EunSung.TeamForge
     // Scene write waits.
     public static partial class TeamForgeTransformSyncService
     {
-        private readonly struct PlayModeDeferredTransform
+        private readonly struct DeferredAuthoritativeTransform
         {
-            internal PlayModeDeferredTransform(
+            internal DeferredAuthoritativeTransform(
                 TransformAppliedMessage message,
                 TeamForgeTransformState state,
                 bool fromSnapshot)
@@ -35,8 +35,8 @@ namespace EunSung.TeamForge
 
         // One entry per Session object at most, so the server's object budget
         // bounds it. A new snapshot or connection replaces everything held.
-        private static readonly Dictionary<string, PlayModeDeferredTransform> PlayModeDeferredTransforms =
-            new Dictionary<string, PlayModeDeferredTransform>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, DeferredAuthoritativeTransform> PlayModeDeferredTransforms =
+            new Dictionary<string, DeferredAuthoritativeTransform>(StringComparer.Ordinal);
 
         // Tests stand in for Unity's Play Mode flag, which EditMode tests cannot enter.
         internal static Func<bool> PlayModeOverrideForTests;
@@ -62,7 +62,7 @@ namespace EunSung.TeamForge
                 held.Message.serverRevision <= message.serverRevision)
             {
                 PlayModeDeferredTransforms[objectKey] =
-                    new PlayModeDeferredTransform(message, state.Clone(), fromSnapshot);
+                    new DeferredAuthoritativeTransform(message, state.Clone(), fromSnapshot);
             }
             return true;
         }
@@ -83,7 +83,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var held = new List<PlayModeDeferredTransform>(PlayModeDeferredTransforms.Values);
+            var held = new List<DeferredAuthoritativeTransform>(PlayModeDeferredTransforms.Values);
             PlayModeDeferredTransforms.Clear();
             held.Sort((left, right) =>
                 left.Message.serverRevision.CompareTo(right.Message.serverRevision));
