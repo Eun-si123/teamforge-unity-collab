@@ -15,6 +15,7 @@ import {
 import { createInvite, validateInvite } from "../src/invite.mjs";
 import { generateIdentity, loadIdentity, saveIdentity, signText } from "../src/identity.mjs";
 import { sha256 } from "../src/hash.mjs";
+import { validateLaunchSettings } from "../src/launch-settings.mjs";
 import { cleanup, temporaryRoot } from "./helpers.mjs";
 
 const goldenCompatibility = JSON.parse(await readFile(new URL(
@@ -30,6 +31,25 @@ test("WP1 shared golden fixture validates Descriptor canonical bytes and signed 
   assert.equal(validateInvite(goldenCompatibility.invite), goldenCompatibility.invite);
   assert.equal(goldenCompatibility.invite.projectUuid, descriptor.projectUuid);
   assert.equal(goldenCompatibility.invite.ownerKeyId, descriptor.ownerKeyId);
+});
+
+test("Project Peer launch uses the shared Project UUID contract", () => {
+  const cases = goldenCompatibility.launchProjectUuidCases;
+  assert.equal(cases.length, 12);
+  const settings = {
+    schemaVersion: 1, serverAddress: "https://teamforge.example.com", coordinatorListenHost: "127.0.0.1",
+    realtimePath: "ws", projectId: "golden-project", sessionId: "golden-session",
+    sourceProjectRelativePath: "", projectDescriptorRelativePath: "",
+    managedProjectsRelativePath: "TeamForgeProjects",
+    realtimeProtocolVersion: 1, transferProtocolVersion: 1, manifestSchemaVersion: 1,
+    authenticationTokenEnvironmentVariable: "TEAMFORGE_AUTH_TOKEN",
+    ownerKeyEnvironmentVariable: "TEAMFORGE_OWNER_PRIVATE_KEY", allowCurrentProjectAsSeedSource: false,
+  };
+  for (const { id, projectUuid, accepted } of cases) {
+    const input = { ...settings, projectUuid };
+    if (accepted) assert.equal(validateLaunchSettings(input), input, id);
+    else assert.throws(() => validateLaunchSettings(input), { code: "invalid_launch_settings" }, id);
+  }
 });
 
 test("Ed25519 Owner and authorized Publisher produce a server-compatible signed descriptor", () => {
