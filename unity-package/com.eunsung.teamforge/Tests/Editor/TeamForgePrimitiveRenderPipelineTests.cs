@@ -211,6 +211,39 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        public void NativeDuplicateKeepsProvidesContactsLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(original.providesContacts, Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                original.providesContacts = true;
+                copy = Object.Instantiate(source);
+                var duplicate = copy.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(duplicate.providesContacts, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "Pending receipt must still adopt its original Collider.");
+                Assert.That(original.providesContacts, Is.True);
+                duplicate.providesContacts = false;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, original), Is.False, "A different owner's Collider must never match.");
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
         [Test]
         public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
         {
