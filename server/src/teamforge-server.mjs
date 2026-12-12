@@ -1131,6 +1131,7 @@ export function createTeamForgeServer(options = {}) {
     // Never send a frame larger than this client announced it can receive.
     socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
       clientReceiveBudget(message.maxReceivedMessageBytes));
+    state.componentSnapshotBytes = socket[MAX_OUTBOUND_BYTES];
     state.lastPongAt = performance.now();
     state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
     state.supportsPresence = wants.supportsPresence;

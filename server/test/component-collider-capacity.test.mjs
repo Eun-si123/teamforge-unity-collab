@@ -72,7 +72,7 @@ async function openClient(url) {
       });
     },
     request(value) {
-      const result = client.next(reply => reply.requestId === value.requestId);
+      const result = client.next(reply => reply.requestId === value.requestId || reply.code === "outbound_message_budget_exceeded");
       socket.send(JSON.stringify(value));
       return result;
     },
@@ -134,12 +134,13 @@ async function fixture(t, scene) {
       server = createTeamForgeServer(options);
       address = await server.start();
     },
-    async connect(userId, { activeState = false, expected = "hello_ack" } = {}) {
+    async connect(userId, { activeState = false, expected = "hello_ack", maxReceivedMessageBytes } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
       client.ack = await client.request(envelope("hello", {
         projectId, sessionId: "collider-capacity-session", userId, userName: userId, userColor: "#AABBCC",
+        maxReceivedMessageBytes,
         supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
         supportsProjectTransfer: true, supportsComponentPropertySync: true,
         supportsComponentStructureSync: true, supportsDurableSessionRecovery: true,
@@ -165,15 +166,37 @@ async function fixture(t, scene) {
       }));
       assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded).slice(0, 400));
     },
-    join(client) {
+    join(client, baseRevision = 0) {
       return client.request(envelope("component_scene_join", {
         sceneId, scenePath, sceneFileSha256: sha(scene.bytes), sceneMetaSha256: sha(metaBytes),
-        baseRevision: 0, components: scene.components, properties: scene.properties,
+        baseRevision, components: scene.components, properties: scene.properties,
         ...epochOf(client),
       }));
     },
   };
 }
+
+test("a narrow Editor cannot commit an unreadable Collider Scene or disconnect on rejoin", async t => {
+  const scene = colliderScene(144);
+  const f = await fixture(t, scene);
+  const cap = 128 * 1024;
+  const narrow = await f.connect("narrow", { maxReceivedMessageBytes: cap });
+  assert.equal(narrow.ack.maxOutboundMessageBytes, cap);
+  await f.bootstrap(narrow);
+  const refused = await f.join(narrow);
+  const wide = await f.connect("wide");
+  assert.equal(wide.ack.componentPropertySceneId, "", "No undeliverable admission may persist.");
+  assert.equal(refused.type, "component_property_rejected");
+  assert.equal(refused.error, "component_snapshot_size_limit");
+  assert.equal(refused.epoch, "");
+  const admitted = await f.join(wide);
+  assert.equal(admitted.type, "component_snapshot");
+  assert.ok(admitted.frameBytes > cap);
+  const again = await f.join(narrow);
+  assert.equal(again.error, "component_snapshot_size_limit");
+  assert.equal(again.epoch, admitted.epoch);
+  assert.equal((await f.join(wide)).snapshotHash, admitted.snapshotHash);
+});
 
 test("a saved Scene with the documented 512 Box Colliders and large Unity file IDs is shared (#1143)", async t => {
   const scene = colliderScene(512);
@@ -237,4 +260,50 @@ test("one Collider over the documented capacity is still refused before admissio
   assert.equal(refused.type, "component_property_rejected", JSON.stringify(refused).slice(0, 400));
   // The count limit refuses it, not a byte budget that would hide the real cause.
   assert.equal(refused.error, "component_limit_exceeded");
+});
+
+test("a joined narrow peer bounds structural growth until disconnect, including SQLite recovery", async t => {
+  const scene = colliderScene(4);
+  const f = await fixture(t, scene);
+  const wide = await f.connect("owner");
+  await f.bootstrap(wide);
+  let current = await f.join(wide);
+  const narrow = await f.connect("small", { maxReceivedMessageBytes: 16 * 1024 });
+  assert.equal((await f.join(narrow)).snapshotHash, current.snapshotHash);
+  const objectId = scene.components[0].objectId;
+  const lock = client => client.request(envelope("lock_request", { userId: client.userId, sceneId, objectId, ...epochOf(client) }));
+  assert.equal((await lock(wide)).type, "lock_granted");
+  let refused;
+  for (let i = 1; i <= 12; i++) {
+    const op = envelope("component_structure_set", {
+      operationId: "growth-" + i, epoch: current.epoch, sceneId, objectId,
+      baseRevision: current.serverRevision, kind: "add_component", typeName: boxType,
+      componentId: "tf:c:" + String(i).padStart(32, "0"),
+      expectedComponentRevision: 0, compensatesOperationId: "",
+    });
+    const result = await wide.request(op);
+    if (result.type === "component_property_rejected") {
+      assert.equal(result.error, "component_snapshot_size_limit");
+      assert.equal(result.serverRevision, current.serverRevision);
+      refused = op;
+      break;
+    }
+    assert.equal(result.type, "component_structure_applied");
+    const broadcast = await narrow.next(v => v.operationId === op.operationId || v.type === "error");
+    assert.equal(broadcast.snapshotHash, result.snapshotHash);
+    current = result;
+  }
+  assert.ok(refused && current.serverRevision > 0);
+  const unchanged = await narrow.request(envelope("component_snapshot_request", { sceneId, epoch: current.epoch }));
+  assert.equal(unchanged.snapshotHash, current.snapshotHash);
+  await f.restart();
+  const returned = await f.connect("owner");
+  const restored = await f.join(returned, current.serverRevision);
+  assert.deepEqual(restored.components, current.components);
+  assert.equal(restored.serverRevision, current.serverRevision);
+  assert.equal((await lock(returned)).type, "lock_granted");
+  const retried = await returned.request({ ...refused, epoch: restored.epoch });
+  assert.equal(retried.type, "component_structure_applied");
+  assert.equal(retried.serverRevision, restored.serverRevision + 1);
+  assert.equal(retried.replayed, false);
 });
