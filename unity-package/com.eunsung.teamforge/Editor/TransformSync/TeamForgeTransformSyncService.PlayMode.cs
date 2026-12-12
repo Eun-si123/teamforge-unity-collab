@@ -96,6 +96,11 @@ namespace EunSung.TeamForge
             {
                 var message = item.Message;
                 var objectKey = ObjectKey(message.sceneId, message.objectId);
+                if (RecoverableTransformConflicts.IsKeepingLocal(message.sceneId, message.objectId))
+                {
+                    RecoverableTransformConflicts.DeferAuthoritativeTransform(message);
+                    continue;
+                }
                 if (!LatestObjectRevisions.TryGetValue(objectKey, out var latest) ||
                     latest != message.serverRevision ||
                     ProtectedConflictKeys.Contains(objectKey))

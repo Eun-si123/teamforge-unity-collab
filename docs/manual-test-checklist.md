@@ -126,7 +126,8 @@
 - [ ] 다중 선택 Gizmo와 Prefab Mode가 Transform Sync를 시작하지 않는다.
 - [ ] 원격 값으로 Dirty가 된 Scene이 Network Reconnect/Script Recompile 뒤 기존 Baseline을 유지한다.
 - [ ] 연결 전에 Dirty였고 Server Snapshot과 다른 Object는 덮어쓰지 않고 `protected conflict`로 표시된다.
-- [ ] Conflict Object는 Deselect/Reselect해도 Lock을 다시 얻지 않으며 Save/Revert 후 Disconnect/Reconnect로만 해소된다.
+- [ ] Conflict Object는 Deselect/Reselect해도 Lock을 다시 얻지 않으며 저장되지 않은 Local Transform 충돌은 Advanced 창의 **Use shared Transform**/**Keep my Transform**으로 재접속 없이 해소되고, 그 밖의 충돌은 Save/Revert 후 Disconnect/Reconnect로만 해소된다.
+- [ ] **Keep my Transform**을 고른 뒤 다른 Editor가 같은 Object를 옮겨도 내 위치가 유지되고, Lock을 얻으면 내 위치가 다른 Editor에 반영된다.
 - [ ] Lease 응답 지연/상실 때 Local Deadline에서 송신과 Lock이 안전 중지된다.
 - [ ] Transform Drag 직후 즉시 Disconnect해도 Observer가 Final 값과 Lock Release를 받는다.
 
