@@ -130,6 +130,98 @@ namespace EunSung.TeamForge.Tests
                 if (AssetDatabase.IsValidFolder(folder)) AssetDatabase.DeleteAsset(folder);
             }
         }
+
+        [Test]
+        public void SavedRepeatedPrefabRootsKeepTheirOwnAliasAcrossReorderAndReload()
+        {
+            var folder = "Assets/__TeamForgeRepeatedPrefab_" + Guid.NewGuid().ToString("N");
+            var prefabPath = folder + "/Decoration.prefab";
+            var scenePath = folder + "/Repeated.unity";
+            var previous = EditorSettings.serializationMode;
+            Scene scene = default;
+            GameObject source = null;
+            try
+            {
+                EditorSettings.serializationMode = SerializationMode.ForceText;
+                Assert.That(AssetDatabase.CreateFolder("Assets", Path.GetFileName(folder)), Is.Not.Empty);
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                source = new GameObject("Decoration");
+                var prefab = PrefabUtility.SaveAsPrefabAsset(source, prefabPath);
+                Assert.That(prefab, Is.Not.Null);
+                Object.DestroyImmediate(source);
+                source = null;
+                var parent = new GameObject("Parent").transform;
+                var first = (GameObject)PrefabUtility.InstantiatePrefab(prefab, parent);
+                new GameObject("Ordinary sibling").transform.SetParent(parent, false);
+                var second = (GameObject)PrefabUtility.InstantiatePrefab(prefab, parent);
+                Assert.That(first, Is.Not.Null);
+                Assert.That(second, Is.Not.Null);
+                first.name = second.name = "Same name";
+                PrefabUtility.RecordPrefabInstancePropertyModifications(first);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(second);
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                var a = GlobalObjectId.GetGlobalObjectIdSlow(first);
+                var b = GlobalObjectId.GetGlobalObjectIdSlow(second);
+                Assert.That(a.targetPrefabId, Is.Not.Zero);
+                Assert.That(b.targetPrefabId, Is.Not.Zero);
+                Assert.That(a.targetPrefabId, Is.Not.EqualTo(b.targetPrefabId));
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                    parent = scene.GetRootGameObjects().Single().transform;
+                    Assert.That(parent.childCount, Is.EqualTo(3));
+                    Assert.That(parent.GetChild(1).name, Is.EqualTo("Ordinary sibling"));
+                    var yaml = File.ReadAllText(scenePath).Replace("\r\n", "\n");
+                    AssertSavedAlias(parent, 0, pass == 0 ? a : b, prefabPath, yaml);
+                    AssertSavedAlias(parent, 2, pass == 0 ? b : a, prefabPath, yaml);
+                    Assert.That(scene.isDirty, Is.False);
+                    if (pass != 0) break;
+                    parent.GetChild(2).SetSiblingIndex(0);
+                    parent.GetChild(1).SetSiblingIndex(2);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                }
+            }
+            finally
+            {
+                if (source != null) Object.DestroyImmediate(source);
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                EditorSettings.serializationMode = previous;
+                if (AssetDatabase.IsValidFolder(folder)) AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        // Test-owned ForceText fixture only, not a general YAML reader or admission rule.
+        private static void AssertSavedAlias(Transform parent, int slot, GlobalObjectId expected,
+            string sourcePath, string yaml)
+        {
+            var child = parent.GetChild(slot);
+            Assert.That(child.name, Is.EqualTo("Same name"));
+            Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(child.gameObject), Is.EqualTo(expected));
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(child);
+            Assert.That(AssetDatabase.GetAssetPath(source), Is.EqualTo(sourcePath));
+            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long root), Is.True);
+            var parentId = unchecked((long)GlobalObjectId.GetGlobalObjectIdSlow(parent).targetObjectId);
+            var instance = unchecked((long)expected.targetPrefabId);
+            var documents = yaml.Split(new[] { "\n--- !u!" }, StringSplitOptions.None);
+            var parentDoc = documents.Single(d => d.StartsWith($"4 &{parentId}\n", StringComparison.Ordinal));
+            var lines = parentDoc.Split('\n');
+            var index = Array.IndexOf(lines, "  m_Children:");
+            Assert.That(index, Is.GreaterThan(0));
+            var token = lines[index + 1 + slot];
+            const string prefix = "  - {fileID: ";
+            StringAssert.StartsWith(prefix, token);
+            var alias = token.Substring(prefix.Length).TrimEnd('}');
+            var stub = documents.Single(d => d.StartsWith($"4 &{alias} stripped\n", StringComparison.Ordinal));
+            StringAssert.Contains($"  m_PrefabInstance: {{fileID: {instance}}}", stub);
+            StringAssert.Contains($"  m_CorrespondingSourceObject: {{fileID: {root}, guid: {guid},", stub);
+            var instanceDoc = documents.Single(d => d.StartsWith($"1001 &{instance}\n", StringComparison.Ordinal));
+            StringAssert.Contains($"    m_TransformParent: {{fileID: {parentId}}}", instanceDoc);
+            StringAssert.Contains($"  m_SourcePrefab: {{fileID: 100100000, guid: {guid},", instanceDoc);
+        }
+
         private static string HashMeta(string path)
         {
             using (var sha = SHA256.Create())
