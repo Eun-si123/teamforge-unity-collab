@@ -219,3 +219,16 @@ test("WP6 untrusted ChunkStore adapters and unsupported Scene sizes cannot bypas
       errorCode("wp6_scene_source_config_invalid"));
   } finally { await cleanup(f.root); }
 });
+
+test("WP6 returns the verified Baseline even if the caller advances it during chunk reads", async () => {
+  const f = await fixture();
+  try {
+    const original = { ...f.expectedBaseline };
+    const pending = f.verify();
+    f.expectedBaseline.baselineRevision++;
+    f.expectedBaseline.manifestHash = "0".repeat(64);
+    const result = await pending;
+    assert.equal(result.baselineRevision, original.baselineRevision);
+    assert.equal(result.manifestHash, original.manifestHash);
+  } finally { await cleanup(f.root); }
+});

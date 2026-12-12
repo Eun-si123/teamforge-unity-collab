@@ -545,11 +545,6 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       materializationReader.clear();
     }
     throwIfDownloadCancelled(signal);
-    const latest = await managed.validatedCurrent();
-    if (!latest || latest.manifestHash !== current.manifestHash || latest.descriptorHash !== current.descriptorHash ||
-        latest.baselineRevision !== current.baselineRevision) {
-      fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
-    }
     const report = {
       schemaVersion: 1, state: "unvalidated_recovery_candidate", projectUuid,
       previousRevision, previousManifestHash, previousDescriptorHash,
@@ -575,6 +570,21 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     const reportTemp = path.join(output, "recovery-review.pending.json");
     await writeFile(reportTemp, JSON.stringify(report, null, 2) + "\n",
       { flag: "wx", mode: 0o600, flush: true });
+    throwIfDownloadCancelled(signal);
+    // The report rename is the ready boundary. Recheck both identities after
+    // preparing the candidate and reports, never report a superseded draft.
+    const latest = await managed.validatedCurrent();
+    if (!latest || latest.manifestHash !== current.manifestHash || latest.descriptorHash !== current.descriptorHash ||
+        latest.baselineRevision !== current.baselineRevision) {
+      fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
+    }
+    const retained = await assertNoRedirectedDirectorySegments(path.join(oldPath, "ProjectSettings"))
+      .then(() => readUnityProjectDescriptor(oldPath, {
+        expectedProjectUuid: projectUuid, expectedUnityVersion: previous.descriptor.unityVersion, required: true,
+      })).catch(() => null);
+    if (retained?.digest !== digest) {
+      fail("recovery_source_changed", "The retained Project identity changed during recovery. Select it again.");
+    }
     throwIfDownloadCancelled(signal);
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,

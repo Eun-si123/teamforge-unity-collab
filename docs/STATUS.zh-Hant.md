@@ -1,5 +1,7 @@
 # TeamForge 目前狀態
 
+**2026-12-12 UTC:** 原始碼更新（未納入 r11）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增透過 Unity 原生操作建立 Capsule 和 Cylinder，並支援相應的 Collider 類型。三個 Unity 版本的自動測試驗證了建立、沿用原有的 CapsuleCollider，以及透過 TeamForge 共享刪除。尚未驗證兩種形狀各自編輯、儲存及重新開啟的完整流程、所有原生刪除動作、實際 URP/HDRP 專案或兩台實體電腦。M5 仍為部分實作：[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 預覽中顯示可能移動的資產；[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 在比對成功時向 Guest 顯示已儲存的本機變更數量。啟用前若檢查到檔案變動，會保留原專案並要求重新審查。尚不支援自動合併、執行中的持久化 M4 工作階段就地切換基準版本，以及一般 Prefab 的即時配置共享。最新發佈的 ZIP 仍是 r11，狀態維持 **FIELD BLOCKED**。 不支援此類型的舊版外掛不會收到不相容的狀態。
+
 **2026-12-11 後續原始碼檢查點（不是發行版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍處於開啟狀態。目前的原始碼與測試證據涵蓋以下不同的工作流程：
 
 | 一般 Unity 操作 | 目前支援範圍 | 已驗證範圍 |

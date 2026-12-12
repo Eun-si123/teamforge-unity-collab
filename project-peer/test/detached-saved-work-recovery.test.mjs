@@ -394,6 +394,25 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   return { ...args, args, root, source, engine, stateRoot, guestStateRoot: state.guestRoot, first, second, old, active, managed, pointer: await readFile(managed.currentPath) };
 }
 
+test("recovery refuses to publish when the retained revision disappears after capture", async t => {
+  const d = await fixture(t);
+  const descriptor = path.join(d.old.activePath, "ProjectSettings", "TeamForgeProject.json");
+  const retained = await readFile(descriptor);
+  const validatedCurrent = ManagedProjectStore.prototype.validatedCurrent;
+  let checks = 0;
+  t.mock.method(ManagedProjectStore.prototype, "validatedCurrent", async function () {
+    const current = await validatedCurrent.call(this);
+    if (++checks === 2) await rename(descriptor, descriptor + ".displaced");
+    return current;
+  });
+  await assert.rejects(recoverDetachedSavedWork(d.args), { code: "recovery_source_changed" });
+  assert.equal(checks, 2);
+  assert.deepEqual(await readdir(d.outputParent), []);
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  assert.deepEqual(await readFile(descriptor + ".displaced"), retained);
+  assert.equal(await readFile(path.join(d.old.activePath, "Assets", "Local.mat"), "utf8"), "local material");
+});
+
 test("actual recovery CLI creates a detached candidate, preserves conflict bytes and both Active folders", async t => {
   const d = await fixture(t);
   const { stdout } = await run(process.execPath, [cli, "recover-saved-work", "--managed-root", d.managedRoot,
