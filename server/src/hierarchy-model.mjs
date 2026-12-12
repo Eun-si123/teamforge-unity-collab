@@ -5,6 +5,7 @@ import {
   validateVector3,
 } from "./protocol.mjs";
 import { hierarchyBudgetRefusal, hierarchySnapshotBudget } from "./policy-profile.mjs";
+import { frozenProjection } from "./frozen-projection.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -417,10 +418,11 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
-function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
+function projectHierarchySnapshot(session, requestId, timestamp, ordered,
+    projectRecord = cloneRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
-  const objects = Array.from(session.hierarchyObjects.values(), cloneRecord);
-  const tombstones = Array.from(session.hierarchyTombstones.values(), cloneTombstone);
+  const objects = Array.from(session.hierarchyObjects.values(), record => projectRecord(record));
+  const tombstones = Array.from(session.hierarchyTombstones.values(), record => projectTombstone(record));
   if (ordered) {
     sceneIds.sort((left, right) => left.localeCompare(right));
     objects.sort((left, right) =>
@@ -444,6 +446,17 @@ function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
 
 export function hierarchySnapshotMessage(session, requestId = "", timestamp = Date.now()) {
   return projectHierarchySnapshot(session, requestId, timestamp, true);
+}
+
+// The same snapshot as hierarchySnapshotMessage(session, "", 0), for a durable
+// checkpoint: each object and tombstone is a deeply frozen copy, and the copy
+// of a row that did not change is the one handed out last time (#1143).
+const durableRows = new WeakMap();
+
+export function durableHierarchySnapshot(session) {
+  return projectHierarchySnapshot(session, "", 0, true,
+    record => frozenProjection(durableRows, record, cloneRecord(record)),
+    record => frozenProjection(durableRows, record, cloneTombstone(record)));
 }
 
 export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {

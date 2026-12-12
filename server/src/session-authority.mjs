@@ -13,6 +13,7 @@ import {
   snapshotAdmissionByteLength,
   hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
+  durableHierarchySnapshot,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
   prepareHierarchySeed,
@@ -30,6 +31,7 @@ import {
   transformBudgetRefusal,
   transformSnapshotBudget,
 } from "./policy-profile.mjs";
+import { frozenProjection } from "./frozen-projection.mjs";
 import {
   commitComponentPropertyTransaction,
   readComponentPropertyTransaction,
@@ -63,12 +65,16 @@ export function createSessionState() {
   };
 }
 
+// Unchanged rows come back as the frozen copies handed out last time, so the
+// durable store reuses their canonical text (#1143).
+const durableTransformRows = new WeakMap();
+
 export function captureRealtimeCheckpoint(session) {
   return {
     version: 1,
     revision: session.revision,
-    hierarchy: hierarchySnapshotMessage(session, "", 0),
-    transforms: Array.from(session.transforms.values(), row => ({...row,
+    hierarchy: durableHierarchySnapshot(session),
+    transforms: Array.from(session.transforms.values(), row => frozenProjection(durableTransformRows, row, {...row,
       requestId: "",
       localPosition: copyVector3(row.localPosition),
       localRotation: copyQuaternion(row.localRotation),

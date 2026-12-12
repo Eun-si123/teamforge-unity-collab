@@ -37,6 +37,10 @@ namespace EunSung.TeamForge
         private static long _maxInboundMessageBytes;
         private static long _maxAssembledMessageBytes;
         private static TeamForgeMessagePartAssembler _messageParts;
+        private static int _maxRealtimeBatchItems;
+        private static int _realtimeBatchDepth;
+        private static int _realtimeBatchEpoch;
+        private static readonly List<string> PendingRealtimeBatch = new List<string>();
         private static string _lastHierarchySizeWarning = string.Empty;
         private static int _connectionEpoch;
         private static int _reconnectAttempt;
@@ -163,6 +167,10 @@ namespace EunSung.TeamForge
         public static bool HierarchyObjectSettingsAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
+        // Many objects' lock and Transform messages share frames (#1143).
+        public static bool RealtimeBatchAvailable { get; private set; }
+        // The server's lock limit for this connection; 0 when not advertised.
+        internal static int MaxLocksPerConnection { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -697,7 +705,10 @@ namespace EunSung.TeamForge
                 (acknowledgement.messagePartsEnabled &&
                  (!acknowledgement.hierarchySyncEnabled || acknowledgement.maxAssembledMessageBytes < 16 * 1024 ||
                   acknowledgement.maxAssembledMessageBytes > TeamForgeMessageParts.MaximumAssembledBytes)) ||
-                (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0))
+                (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
+                (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
+                !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -722,6 +733,9 @@ namespace EunSung.TeamForge
             _maxInboundMessageBytes = acknowledgement.maxInboundMessageBytes;
             _maxAssembledMessageBytes = MessagePartsAvailable ? acknowledgement.maxAssembledMessageBytes : 0;
             _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
+            RealtimeBatchAvailable = acknowledgement.transformSyncEnabled && acknowledgement.realtimeBatchEnabled;
+            _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
+            MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -982,6 +996,7 @@ namespace EunSung.TeamForge
         {
             var transport = _transport;
             if (transport == null || epoch != _connectionEpoch) return false;
+            FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
             MessagesSent += 1;
             _ = ObserveSendAsync(transport, epoch, json, operation);
@@ -1007,6 +1022,10 @@ namespace EunSung.TeamForge
             HierarchyActiveStateAvailable = false;
             HierarchyObjectSettingsAvailable = false;
             MessagePartsAvailable = false;
+            RealtimeBatchAvailable = false;
+            MaxLocksPerConnection = 0;
+            _maxRealtimeBatchItems = 0;
+            PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
             _maxAssembledMessageBytes = 0;
             _messageParts = null;
@@ -1415,7 +1434,61 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (_realtimeBatchDepth > 0 && RealtimeBatchAvailable &&
+                message is ProtocolEnvelope envelope && TeamForgeRealtimeBatch.IsBatchable(envelope.type))
+            {
+                if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
+                if (PendingRealtimeBatch.Count == 0) _realtimeBatchEpoch = _connectionEpoch;
+                PendingRealtimeBatch.Add(json);
+                return true;
+            }
             return TrySendPreparedMessage(message, _connectionEpoch, operation);
+        }
+
+        // Lock and Transform messages sent inside this scope, one Editor tick of
+        // the Transform service, wait and leave together in `realtime_batch`
+        // frames when the outermost scope ends (#1143). Any other message sends
+        // what waits first, so the order on the wire is the order of the calls.
+        internal static IDisposable BatchRealtime()
+        {
+            _realtimeBatchDepth += 1;
+            return new RealtimeBatchScope();
+        }
+
+        private sealed class RealtimeBatchScope : IDisposable
+        {
+            private bool _disposed;
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _realtimeBatchDepth = Math.Max(0, _realtimeBatchDepth - 1);
+                if (_realtimeBatchDepth == 0) FlushRealtimeBatch();
+            }
+        }
+
+        private static void FlushRealtimeBatch()
+        {
+            if (PendingRealtimeBatch.Count == 0) return;
+            var transport = _transport;
+            var epoch = _realtimeBatchEpoch;
+            // Messages prepared for a connection that has since ended are
+            // dropped; the Transform service re-sends from its own state.
+            if (transport == null || epoch != _connectionEpoch || !RealtimeBatchAvailable)
+            {
+                PendingRealtimeBatch.Clear();
+                return;
+            }
+            var frameLimit = _maxInboundMessageBytes > 0 ? _maxInboundMessageBytes : 1024 * 1024;
+            var frames = TeamForgeRealtimeBatch.Frames(PendingRealtimeBatch, _maxRealtimeBatchItems, frameLimit);
+            PendingRealtimeBatch.Clear();
+            foreach (var frame in frames)
+            {
+                MessagesSent += 1;
+                _ = ObserveSendAsync(transport, epoch, frame, "Transform batch");
+            }
+            RaiseChanged();
         }
 
         internal static bool SendHierarchy(object message, string operation)
@@ -1433,6 +1506,7 @@ namespace EunSung.TeamForge
 
         internal static bool SendHierarchyJson(string json, string operation)
         {
+            FlushRealtimeBatch();
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
@@ -1538,6 +1612,7 @@ namespace EunSung.TeamForge
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 !envelope.type.StartsWith("component_", StringComparison.Ordinal) ||
                 (envelope.type == "component_structure_set" && !ComponentStructureSyncAvailable)) return false;
+            FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
             MessagesSent += 1;
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
