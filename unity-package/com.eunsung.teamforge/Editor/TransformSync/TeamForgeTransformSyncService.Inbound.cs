@@ -481,8 +481,19 @@ namespace EunSung.TeamForge
             TransformAppliedMessage message,
             TeamForgeTransformState state,
             bool protectInitiallyDirtyScene,
-            HashSet<Scene> initiallyDirtyScenes)
+            HashSet<Scene> initiallyDirtyScenes) =>
+            ReconcileAuthoritativeTransform(message, state, protectInitiallyDirtyScene, initiallyDirtyScenes, out _);
+
+        private static bool ReconcileAuthoritativeTransform(
+            TransformAppliedMessage message,
+            TeamForgeTransformState state,
+            bool protectInitiallyDirtyScene,
+            HashSet<Scene> initiallyDirtyScenes,
+            out bool reconciled)
         {
+            // The ordinary return value is an intake decision; holding or
+            // skipping a missing target is not a reconciled Scene object.
+            reconciled = false;
             if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
                 !TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(message.objectId))
             {
@@ -569,6 +580,7 @@ namespace EunSung.TeamForge
                 return true;
             }
 
+            reconciled = true;
             var trackedTarget = TargetFor(target);
             if (trackedTarget != null)
             {

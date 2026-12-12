@@ -31,6 +31,11 @@ namespace EunSung.TeamForge.Tests
                     var target = new GameObject(TargetName);
                     SceneManager.MoveGameObjectToScene(target, scene);
                     target.transform.localPosition = new Vector3(2, 3, 5);
+                    var laterRemoved = new GameObject("Removed before reopen");
+                    SceneManager.MoveGameObjectToScene(laterRemoved, scene);
+                    Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(laterRemoved, out var missing), Is.True);
+                    UnityEngine.Object.DestroyImmediate(laterRemoved);
                     Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
                     var sceneId = AssetDatabase.AssetPathToGUID(path);
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId), Is.True);
@@ -40,9 +45,10 @@ namespace EunSung.TeamForge.Tests
                     var older = Pose(new Vector3(7, 11, 13));
                     var newest = Pose(new Vector3(17, 19, 23));
                     Receive(Applied(sceneId, objectId, newest, 3));
+                    Receive(Applied(sceneId, missing, newest, 4));
                     Receive(Applied(sceneId, objectId, older, 2));
-                    Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(1),
-                        "Only the newest Transform per object is held while its Scene is closed.");
+                    Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(2),
+                        "One held update each for the present and missing objects.");
 
                     var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                     reopenedTarget = reopened.GetRootGameObjects().Single(root => root.name == TargetName);
@@ -50,6 +56,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeTransformState.Capture(reopenedTarget.transform).ApproximatelyEquals(newest),
                         Is.True, "The reopened Scene shows the latest shared pose, not the saved one.");
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.Zero);
+                    Assert.That(TeamForgeDiagnostics.Snapshot(),
+                        Does.Contain($"Applied 1 Transform change(s) confirmed while {reopened.name} was closed."));
+                    Assert.That(TeamForgeDiagnostics.Snapshot(),
+                        Does.Not.Contain($"Applied 2 Transform change(s) confirmed while {reopened.name} was closed."));
                 }
                 finally
                 {

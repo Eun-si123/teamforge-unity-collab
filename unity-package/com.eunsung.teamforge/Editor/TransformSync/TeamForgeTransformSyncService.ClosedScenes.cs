@@ -87,7 +87,8 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
-                if (ApplyAuthoritativeTransform(message, item.State, false, null))
+                ReconcileAuthoritativeTransform(message, item.State, false, null, out var reconciled);
+                if (reconciled)
                 {
                     applied += 1;
                 }
