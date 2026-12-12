@@ -19,7 +19,14 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ReopenedSceneAppliesHeldTransformOnlyWhenTheLocalPoseIsClean(bool dirtyBeforeReplay)
+        public void ReopenedSceneAppliesHeldTransformOnlyWhenTheLocalPoseIsClean(bool dirtyBeforeReplay) =>
+            CheckReopening(dirtyBeforeReplay, false);
+
+        [Test]
+        public void ReopenedHierarchyDoesNotOverwritePoseProtectedByTransformReplay() =>
+            CheckReopening(true, true);
+
+        private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
@@ -77,6 +84,8 @@ namespace EunSung.TeamForge.Tests
                     }
                     Assert.That(TeamForgeTransformState.Capture(reopenedTarget.transform).ApproximatelyEquals(expected),
                         Is.True, "Only a clean local pose can be safely replaced on reopen.");
+                    if (reconcileHierarchy)
+                        ReconcileHierarchyAndAssertProtected(reopened, sceneId, objectId, reopenedTarget, expected, newest);
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.Zero);
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
                         Does.Contain($"Applied {(dirtyBeforeReplay ? 0 : 1)} Transform change(s) confirmed while {reopened.name} was closed."));
@@ -104,6 +113,36 @@ namespace EunSung.TeamForge.Tests
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
                 }
+            }
+        }
+
+        private static void ReconcileHierarchyAndAssertProtected(
+            Scene scene, string sceneId, string objectId, GameObject target,
+            TeamForgeTransformState localPose, TeamForgeTransformState sharedPose)
+        {
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var registry = (TeamForgeHierarchyRegistry)hierarchy
+                .GetField("Authoritative", StaticNonPublic).GetValue(null);
+            var byKey = (System.Collections.IDictionary)hierarchy
+                .GetField("LocalObjectByKey", StaticNonPublic).GetValue(null);
+            try
+            {
+                registry.Upsert(new TeamForgeHierarchyState
+                {
+                    SceneId = sceneId, ObjectId = objectId, Name = "Teammate rename",
+                    ParentObjectId = string.Empty, SiblingIndex = 0, Transform = sharedPose,
+                });
+                var args = new object[] { scene, sceneId, null };
+                Assert.That(hierarchy.GetMethod("ReconcileReopenedScene", StaticNonPublic)
+                    .Invoke(null, args), Is.EqualTo(true), args[2] as string);
+                Assert.That(target.name, Is.EqualTo("Teammate rename"));
+                Assert.That(TeamForgeTransformState.Capture(target.transform).ApproximatelyEquals(localPose),
+                    Is.True, "Hierarchy replay must not overwrite the pose held for the user choice.");
+            }
+            finally
+            {
+                registry.Remove(sceneId, objectId, false);
+                byKey.Remove(sceneId + "\n" + objectId);
             }
         }
 

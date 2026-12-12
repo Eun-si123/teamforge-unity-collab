@@ -22,6 +22,10 @@ namespace EunSung.TeamForge
 
         internal static int ClosedSceneTransformCount => ClosedSceneTransforms.Count;
 
+        internal static bool HasProtectedUnsavedReopenPose(string sceneId, string objectId) =>
+            ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) &&
+            RecoverableTransformConflicts.IsUnsavedLocal(sceneId, objectId);
+
         private static bool HoldTransformForClosedScene(
             TransformAppliedMessage message,
             TeamForgeTransformState state)
