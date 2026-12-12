@@ -242,6 +242,20 @@ export async function inspectWp6PublishedPrefabSlots({
   const input = checkedSceneInputs({ publication, expectedBaseline, scenePath, sceneGuid,
     maxSceneBytes: 1024 * 1024 });
   const { sceneFile, store, files } = input;
+  const inventory = await readWp6PrefabInventory({ files, scenePath, sceneGuid,
+    read: (_path, file) => verifiedStoredBytes(file, store, true) });
+  return Object.freeze({
+    status: "signed_saved_prefab_slots_only", scenePath, sceneGuid,
+    manifestHash: input.expectedBaseline.manifestHash, descriptorHash: input.expectedBaseline.descriptorHash,
+    sceneFileHash: sceneFile.fileHash, sceneMetaHash: input.metadataFile.fileHash,
+    ...inventory,
+  });
+}
+
+// Shape and budget only. The caller owns Manifest validation and the verified
+// byte reader. This returns no signed status, Coordinator pin or write authority.
+export async function readWp6PrefabInventory({ files, scenePath, sceneGuid, read }) {
+  const sceneFile = validatedFile(files, scenePath, 1024 * 1024);
   const metadata = new Map(), assets = new Map();
   let metaBytes = 0, chunks = 0;
   // Snapshot before any await. Include non-Prefab metadata for ambiguity;
@@ -262,12 +276,12 @@ export async function inspectWp6PublishedPrefabSlots({
   }
   const byGuid = new Map();
   for (const [path, file] of metadata) {
-    const guid = verifiedMetaGuid(await verifiedStoredBytes(file, store, true));
+    const guid = verifiedMetaGuid(await read(path, file));
     if (byGuid.has(guid)) fail("wp6_prefab_guid_ambiguous", "Duplicate GUID in the signed metadata index.");
     byGuid.set(guid, path.slice(0, -5));
   }
   if (byGuid.get(sceneGuid) !== scenePath) fail("wp6_scene_guid_mismatch", "Scene identity differs.");
-  const { slots, ordinarySlots } = inspectPrefabSlots(await verifiedStoredBytes(sceneFile, store, true));
+  const { slots, ordinarySlots } = inspectPrefabSlots(await read(scenePath, sceneFile));
   const roots = new Map();
   let bytes = 0;
   for (const { guid } of slots) {
@@ -281,13 +295,10 @@ export async function inspectWp6PublishedPrefabSlots({
     if (roots.size >= 64 || bytes > 16 * 1024 * 1024) {
       fail("wp6_prefab_inventory_limit", "The referenced Prefabs exceed the inventory budget.");
     }
-    const root = inspectSourceRoot(await verifiedStoredBytes(file, store, true));
+    const root = inspectSourceRoot(await read(path, file));
     roots.set(guid, { path, fileHash: file.fileHash, metaHash: metadata.get(path + ".meta").fileHash, ...root });
   }
   return Object.freeze({
-    status: "signed_saved_prefab_slots_only", scenePath, sceneGuid,
-    manifestHash: input.expectedBaseline.manifestHash, descriptorHash: input.expectedBaseline.descriptorHash,
-    sceneFileHash: sceneFile.fileHash, sceneMetaHash: input.metadataFile.fileHash,
     ordinarySlots: Object.freeze(ordinarySlots.map(slot => Object.freeze(slot))),
     slots: Object.freeze(slots.map(slot => {
       const root = roots.get(slot.guid);
