@@ -43,7 +43,7 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
   let bytes = 0;
   for (const project of destination.projects) {
     throwIfDownloadCancelled(signal);
-    let managed, current;
+    let managed, current, trust;
     try {
       const metadata = path.join(destination.destination, project.projectUuid, "metadata");
       for (const directory of [metadata, path.join(metadata, "manifests"), path.join(metadata, "descriptors"), path.join(metadata, "chunks")])
@@ -52,9 +52,8 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
         chunkStore: new ChunkStore(path.join(metadata, "chunks")) });
       current = await managed.validatedCurrent();
       if (!current) continue;
-      const trust = await readGuestTrustPin(state.guestRoot, project.projectUuid);
+      trust = await readGuestTrustPin(state.guestRoot, project.projectUuid);
       if (trust.state !== "valid" || trust.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
-          trust.pin.publisherKeyId !== current.descriptor.publisherKeyId ||
           current.descriptor.projectId !== project.projectId) {
         result.unavailable++;
         continue;
@@ -83,7 +82,7 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
         const { descriptor } = await readUnityProjectDescriptor(previousPath, { expectedProjectUuid: project.projectUuid, required: true });
         if (descriptor.baselineRevision !== revision || entry.name !== `${revision}-${descriptor.manifestHash.slice(0,12)}`)
           throw new Error("revision mismatch");
-        await validateRetainedRecoveryRevision({ managed, current, previousRevision: revision,
+        await validateRetainedRecoveryRevision({ managed, current, previousRevision: revision, expectedTrust: trust.pin,
           previousManifestHash: descriptor.manifestHash, previousDescriptorHash: descriptor.descriptorHash });
         const row = { projectId: project.projectId, projectUuid: project.projectUuid, previousPath,
           previousRevision: revision, previousDescriptorHash: descriptor.descriptorHash,

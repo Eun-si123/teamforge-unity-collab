@@ -365,7 +365,7 @@ function rejectProjectIdentity(files) {
 
 // The same signed historical identity check is used by discovery and recovery.
 export async function validateRetainedRecoveryRevision({ managed, current, previousRevision,
-  previousManifestHash, previousDescriptorHash }) {
+  previousManifestHash, previousDescriptorHash, expectedTrust }) {
   if (!Number.isSafeInteger(previousRevision) || previousRevision < 1 || previousRevision >= current.baselineRevision ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? ""))
     fail("invalid_recovery_selection", "The retained revision must be older than the current signed revision.");
@@ -394,6 +394,14 @@ export async function validateRetainedRecoveryRevision({ managed, current, previ
     fail("invalid_recovery_selection", "The retained Project folder does not match the selected signed revision.");
   }
 
+  // M5 keeps the first Publisher pin unchanged after a reviewed replacement.
+  // Require that pin to match either the verified Active or this exact signed,
+  // retained revision. A matching Owner alone is not sufficient.
+  if (expectedTrust && (expectedTrust.projectUuid !== projectUuid ||
+      expectedTrust.ownerKeyId !== current.descriptor.ownerKeyId ||
+      (expectedTrust.publisherKeyId !== current.descriptor.publisherKeyId &&
+       expectedTrust.publisherKeyId !== previous.descriptor.publisherKeyId)))
+    fail("recovery_trust_unavailable", "Neither signed revision matches the stored Guest trust.");
   return { oldPath, previous, digest };
 }
 
@@ -424,15 +432,11 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
   if (!current || previousRevision >= current.baselineRevision) {
     fail("invalid_recovery_selection", "Recovery requires a retained older revision and a newer verified Active.");
   }
-  if (expectedTrust && (expectedTrust.projectUuid !== projectUuid ||
-      expectedTrust.ownerKeyId !== current.descriptor.ownerKeyId ||
-      expectedTrust.publisherKeyId !== current.descriptor.publisherKeyId))
-    fail("recovery_trust_unavailable", "The signed current revision differs from the stored Guest trust.");
   if (expectedCurrentDescriptorHash !== undefined && current.descriptorHash !== expectedCurrentDescriptorHash)
     fail("recovery_current_changed", "The current signed revision changed since selection. Refresh the revision list.");
   rejectProjectIdentity(current.manifest.files);
   const { oldPath, previous, digest } = await validateRetainedRecoveryRevision({
-    managed, current, previousRevision, previousManifestHash, previousDescriptorHash,
+    managed, current, previousRevision, previousManifestHash, previousDescriptorHash, expectedTrust,
   });
 
   // Only a new child of an existing ordinary directory, outside the managed
