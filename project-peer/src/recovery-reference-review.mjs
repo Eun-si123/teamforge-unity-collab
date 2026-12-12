@@ -8,7 +8,7 @@ const pointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )
 const prefix = "%YAML 1.1";
 const tag = "%TAG !u! tag:unity3d.com,2011:";
 const maxBytes = 32 * 1024 * 1024;
-const maxEntries = 500_000;
+export const REFERENCE_REVIEW_MAX_ENTRIES = 500_000;
 const sampleLimit = 200;
 const minId = -9223372036854775808n, maxId = 9223372036854775807n;
 const validId = id => BigInt(id) >= minId && BigInt(id) <= maxId;
@@ -105,7 +105,7 @@ async function readProjectLayers(file, store, signal) {
   return rows.map(row=>row.slice(3).trim());
 }
 
-async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null) {
+async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, guestLayers = null) {
   if (!file.chunks.length) return { state: "outside_format" };
   const modelMeta = isModelMeta(file.path);
   if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
@@ -171,7 +171,8 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
     } else if (gameObjectRoot && /^  m_Layer: (?:[0-9]|[12][0-9]|3[01])$/u.test(line)) {
       const layerIndex=Number(line.slice(11));
       const change=layerChanges.get(layerIndex);
-      if (change) refs.push({objectId,line:i+1,kind:"gameObjectLayer",layerIndex,...change});
+      if (change && (!guestLayers || guestLayers.get(BigInt(objectId))===layerIndex))
+        refs.push({objectId,line:i+1,kind:"gameObjectLayer",layerIndex,...change});
     } else if (/\bfileID\s*:/u.test(line)) {
       const lineNumber = i+1;
       let m = pointer.exec(line);
@@ -204,7 +205,7 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
   return {state:partial?"partial":"scanned",ids,refs};
 }
 
-export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal, localFiles, hostFiles}) {
+export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal, localFiles, hostFiles, mergedLayers}) {
   let layerChanges, localByPath, hostByPath;
   const localSettings=localFiles?.find(file=>file.path===tagManagerPath);
   const candidateSettings=localSettings && files.find(file=>file.path===tagManagerPath);
@@ -246,16 +247,21 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (/\.meta$/iu.test(file.path) && (!modelMeta || !modelGuid || !file.chunks.length)) {
       coverage.metadata_excluded++; continue;
     }
-    // Attribute a warning only to an exact saved Guest Scene or Prefab
-    // selected into this draft, not to an unchanged Host file or merged text.
+    // Exact Guest copies retain their whole-file review. In synthesized
+    // files review only the Guest assignments proved in the merge.
     const guestSelected=localByPath && /\.(?:unity|prefab)$/iu.test(file.path) &&
       localByPath.get(file.path)===file.fileHash && hostByPath.get(file.path)!==file.fileHash;
+    const guestLayers=!guestSelected && localByPath && mergedLayers?.get(file);
     let result;
-    if (modelMeta && (file.size>modelMetaMaxBytes || modelMetaReviewedBytes+file.size>modelMetaReviewMaxBytes)) {
+    if (guestLayers === null) {
+      // Provenance exceeded the review budget; never report a clean scan.
+      result={state:"index_budget"};
+    } else if (modelMeta && (file.size>modelMetaMaxBytes || modelMetaReviewedBytes+file.size>modelMetaReviewMaxBytes)) {
       result={state:"file_budget"};
     } else {
       if (modelMeta) modelMetaReviewedBytes += file.size;
-      result=await scan(file,store,signal,maxEntries-entries,guestSelected?layerChanges:null,modelGuid);
+      result=await scan(file,store,signal,REFERENCE_REVIEW_MAX_ENTRIES-entries,
+        (guestSelected || guestLayers) ? layerChanges : null,modelGuid,guestLayers);
     }
     coverage[result.state]++;
     if (result.ids) {

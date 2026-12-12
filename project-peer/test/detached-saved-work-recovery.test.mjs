@@ -55,14 +55,19 @@ const prefabVariant = (x="0",y="0") => {
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
 const tagManagerPath = "ProjectSettings/TagManager.asset";
 const layerScenePath = "Assets/Layers.unity";
-const layers = name => [
+const layers = (name,other="") => [
   "%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:", "--- !u!78 &1", "TagManager:",
   "  serializedVersion: 2", "  tags: []", "  layers:",
-  ...Array.from({length:32},(_,i)=>"  - "+({0:"Default",1:"TransparentFX",2:"Ignore Raycast",4:"Water",5:"UI",9:name}[i]??"")),
+  ...Array.from({length:32},(_,i)=>"  - "+({0:"Default",1:"TransparentFX",2:"Ignore Raycast",4:"Water",5:"UI",8:other,9:name}[i]??"")),
   "  m_SortingLayers:", "  - name: Default", "    uniqueID: 0", "",
 ].join("\n");
 const sceneLayer = (name, layer) => unityText("0","0",name).replace(
   "  m_Name: "+name, "  m_Layer: "+layer+"\n  m_Name: "+name);
+// An unchanged GameObject uses the same layer and a neighboring 64-bit ID.
+// It must not inherit the first object's Guest attribution.
+const layeredPair = (name,layer) => sceneLayer(name,layer) +
+  sceneLayer("Unchanged",9).split("\n").slice(2).join("\n")
+    .replaceAll("9223372036854775807","9223372036854775805").replaceAll("9223372036854775806","9223372036854775804");
 const modelMeta = (remapped = false) => meta("4") + [
   "ModelImporter:", "  serializedVersion: 23",
   ...(remapped ? ["  externalObjects:", "  - first:", "      type: UnityEngine:Material",
@@ -114,7 +119,10 @@ RectTransform:
 async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const layerChoice = semantic === "layer-slot-choice";
   const layerReuse = semantic === "layer-slot-reuse";
-  if (layerChoice || layerReuse) semantic = "layer-slot";
+  const layerSameName = semantic === "layer-slot-unchanged";
+  const layerClash = semantic === "layer-slot-clash";
+  const layerMerge = semantic === "layer-slot-merged" || layerSameName || layerClash;
+  if (layerChoice || layerReuse || layerMerge) semantic = "layer-slot";
   const panelCase = semantic === "opposing-panel";
   if (panelCase) semantic = "prefab-file-conflicts";
   const root = await temporaryRoot("teamforge-detached-recovery-");
@@ -175,7 +183,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
         "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
       } : semantic === "layer-slot" ? {
-        [layerScenePath]: sceneLayer("Fixture",9), [layerScenePath+".meta"]: meta("4"),
+        [layerScenePath]: layerMerge ? layeredPair("Fixture",0) : sceneLayer("Fixture",9), [layerScenePath+".meta"]: meta("4"),
         "Assets/LayerUnchanged.unity": sceneLayer("Other",9), "Assets/LayerUnchanged.unity.meta": meta("5"),
         "Assets/DefaultLayer.unity": sceneLayer("Control",0), "Assets/DefaultLayer.unity.meta": meta("6"),
       } : semantic === "model-remap" ? {
@@ -330,9 +338,14 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await rm(path.join(source,"Assets/Playable.unity"));
     await rm(path.join(source,"Assets/Playable.unity.meta"));
   } else if (semantic === "layer-slot") {
-    await writeFile(path.join(source,tagManagerPath),layers("Cutscene"));
+    await writeFile(path.join(source,tagManagerPath),layerSameName ?
+      layers("Damageable","HUD") : layers("Cutscene"));
     if (layerChoice) await writeFile(path.join(source,layerScenePath),sceneLayer("Host edited",9));
-    await writeFile(path.join(old.activePath,layerScenePath),sceneLayer("Guest edited",9));
+    if (layerMerge) {
+      await writeFile(path.join(source,layerScenePath),layeredPair("Host edited",layerClash ? 10 : 0));
+      await writeFile(path.join(source,"Assets/DefaultLayer.unity"),sceneLayer("Control",9));
+    }
+    await writeFile(path.join(old.activePath,layerScenePath),layerMerge ? layeredPair("Fixture",9) : sceneLayer("Guest edited",9));
     await edit(old.activePath,"DefaultLayer.unity",sceneLayer("Default edited",0));
   } else if (semantic === "model-remap") {
     await edit(old.activePath,"Model.fbx.meta",modelMeta(true));
@@ -1311,6 +1324,41 @@ test("signed recovery warns when a Guest Scene inherits a changed Project layer 
   assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.status,r.layerIndex,r.guestLayer,r.candidateLayer]),[
     [layerScenePath,"gameObjectLayerChanged",9,"Damageable","Cutscene"]]);
   assert.ok(guide.includes('layer 9: "Damageable" → "Cutscene"'));
+});
+
+test("signed recovery warns only for the Guest layer assignment in a merged Scene", async t=>{
+  const d=await fixture(t,false,false,"layer-slot-merged");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.equal(await readFile(path.join(out,"candidate",layerScenePath),"utf8"),layeredPair("Host edited",9));
+  // In the second Scene the Host chose layer 9, and only the name came from the Guest.
+  assert.equal(await readFile(path.join(out,"candidate","Assets/DefaultLayer.unity"),"utf8"),sceneLayer("Default edited",9));
+  assert.equal(await readFile(path.join(out,"candidate",tagManagerPath),"utf8"),layers("Cutscene"));
+  assert.equal(await readFile(path.join(d.old.activePath,layerScenePath),"utf8"),layeredPair("Fixture",9));
+  assert.equal(await readFile(path.join(d.active.activePath,layerScenePath),"utf8"),layeredPair("Host edited",0));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.status,r.layerIndex,r.guestLayer,r.candidateLayer]),[
+    [layerScenePath,"gameObjectLayerChanged",9,"Damageable","Cutscene"]]);
+  assert.equal(report.referenceReview.issueSamples[0].objectId,"9223372036854775807");
+  assert.ok(guide.includes('layer 9: "Damageable" → "Cutscene"'));
+});
+
+test("merged layer review ignores an unchanged slot and retains incompatible choices separately", async t=>{
+  for (const clash of [false,true]) {
+    const d=await fixture(t,false,false,clash?"layer-slot-clash":"layer-slot-unchanged");
+    const {output}=await recoverDetachedSavedWork(d.args);
+    const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+    assert.equal(report.referenceReview.counts.gameObjectLayerChanged,0);
+    assert.equal(await readFile(path.join(output,"candidate",layerScenePath),"utf8"),layeredPair("Host edited",clash?10:9));
+    if (clash) {
+      assert.deepEqual(report.semanticReview.unresolved,[{path:layerScenePath,reason:"property_conflict"}]);
+      assert.equal(await readFile(path.join(output,"unmerged-local",layerScenePath),"utf8"),layeredPair("Fixture",9));
+    } else assert.ok(report.semanticReview.merged.some(row=>row.path===layerScenePath));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
 });
 
 test("explicit Guest Scene choice rechecks layer names against the final signed Host settings", async t=>{

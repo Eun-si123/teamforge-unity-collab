@@ -119,7 +119,7 @@ function mergeFlow(key, base, local, host) {
   return "  " + key + ": {" + merged.join(", ") + "}";
 }
 
-function mergeDocument(base, local, host) {
+function mergeDocument(base, local, host, guestLayers) {
   // Equal documents require no combination. For changed documents, inspect
   // structural bindings even when only one side edited that object; those
   // edits could conflict with another object's changes elsewhere in the file.
@@ -146,6 +146,12 @@ function mergeDocument(base, local, host) {
       base.lines[0] === "Transform:" && ["m_LocalPosition", "m_LocalScale"].includes(key);
     const value = choose(b,l,h) ?? (independentAxes ? mergeFlow(key,b,l,h) : null);
     if (value === null) return null;
+    // Aligned documents only. Do not infer intent for remapped identities,
+    // Host assignments, or two parties choosing the same layer.
+    if (guestLayers && key === "m_Layer" && isGameObject(base) && !base.header.endsWith(" stripped") &&
+        h === b && l !== b && /^  m_Layer: (?:[0-9]|[12][0-9]|3[01])$/u.test(b) &&
+        /^  m_Layer: (?:[89]|[12][0-9]|3[01])$/u.test(l) && base.id.length <= 20)
+      guestLayers.set(BigInt(base.id),Number(l.slice(11)));
     merged.push(value);
   }
   return merged.join("\n");
@@ -576,7 +582,7 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map(), guestLayers } = {}) {
   const parsed = [];
   for (const bytes of [baseBytes,localBytes,hostBytes]) {
     const value = parse(bytes);
@@ -690,7 +696,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
-      } else text=mergeDocument(b,l,h);
+      } else text=mergeDocument(b,l,h,guestLayers);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }

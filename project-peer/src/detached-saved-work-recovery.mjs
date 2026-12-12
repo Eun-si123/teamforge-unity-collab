@@ -16,7 +16,7 @@ import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies
 import { createRecoveryMaterializationReader } from "./recovery-materialization-reader.mjs";
 import { applyRecoverySceneChoices } from "./recovery-scene-choices.mjs";
 import { createRecoveryReviewGuide } from "./recovery-review-guide.mjs";
-import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
+import { REFERENCE_REVIEW_MAX_ENTRIES, reviewRecoveryReferences } from "./recovery-reference-review.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
 // Byte-level comparison, deliberately not a semantic Unity merge. Keep an
@@ -269,6 +269,10 @@ async function hasOtherSceneGuidReference(manifest, scenePath, guid, store, sign
 
 async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal, localManifest) {
   const merged = [], unresolved = [];
+  // Only the exact final file object can use this evidence. No layer
+  // provenance is persisted in manifests or in the semantic review.
+  const mergedLayers = new WeakMap();
+  let layerBudget = REFERENCE_REVIEW_MAX_ENTRIES;
   const replacements = new Map(), recovered = new Set();
   const prefabCache = new Map();
   for (const entry of plan.mergeCandidates) {
@@ -320,8 +324,9 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
         }
       }
     }
+    const guestLayers = new Map();
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, guestLayers });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;
@@ -339,7 +344,12 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       captured.add(hash);
       chunks.push({ hash, size: bytes.length, offset });
     }
-    replacements.set(entry.name, { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks });
+    const file = { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks };
+    replacements.set(entry.name,file);
+    if (guestLayers.size) {
+      mergedLayers.set(file,guestLayers.size <= layerBudget ? guestLayers : null);
+      layerBudget = Math.max(0,layerBudget-guestLayers.size);
+    }
     // A collision split is a proposal, not proof that the two creations
     // were intended as distinct objects. Retain its exact Guest review copy.
     if (!result.remappedFileIds?.length) {
@@ -353,7 +363,7 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
   plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
   plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));
   plan.recovery = plan.recovery.filter(file => !recovered.has(file.path));
-  return { merged, unresolved };
+  return { semanticReview:{ merged, unresolved }, mergedLayers };
 }
 
 function rejectProjectIdentity(files) {
@@ -503,7 +513,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       readFile:file=>readMergeInput(file,combinedStore,signal),signal,
     });
     const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview, signal);
-    const semanticReview = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
+    const { semanticReview, mergedLayers } = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
     // Explicit whole-Scene choices use fresh evidence, not paths or files
     // from a mutable previous report/draft. Eligible means the original
     // same-path merge contract held; a choice does not prove Unity validity.
@@ -530,7 +540,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
         duplicateGuids: duplicateAssetGuids(snapshot.identities),
       }])),
     };
-    const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
+    const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,mergedLayers,
       inputSnapshots:identityReview.snapshots,store:combinedStore,signal,localFiles:local.files,hostFiles:current.manifest.files});
     const materializationReader = createRecoveryMaterializationReader(combinedStore,
       [...plan.files,...plan.recovery,...selectionReview.replacedHost],signal);
