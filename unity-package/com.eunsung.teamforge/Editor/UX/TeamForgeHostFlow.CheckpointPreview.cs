@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -27,6 +28,26 @@ namespace EunSung.TeamForge
             internal TeamForgeRuntimeResolution Runtime;
         }
 
+        [Serializable]
+        internal sealed class CheckpointAssetMove
+        {
+            public string from;
+            public string to;
+        }
+
+        [Serializable]
+        internal sealed class CheckpointAssetReview
+        {
+            public int metaFiles;
+            public int codeFiles;
+            public int packageFiles;
+            public int settingsFiles;
+            public int moveCount;
+            public CheckpointAssetMove[] moves;
+        }
+
+        internal static CheckpointAssetReview CheckpointAssetReviewResult { get; private set; }
+
         private static CheckpointContext _checkpointContext;
         private static CancellationTokenSource _checkpointPreviewCancellation;
         internal static TeamForgeCheckpointPreviewState CheckpointPreviewState { get; private set; }
@@ -50,6 +71,7 @@ namespace EunSung.TeamForge
         {
             _checkpointContext = null;
             CheckpointPreviewResult = null;
+            CheckpointAssetReviewResult = null;
             CheckpointPreviewState = TeamForgeCheckpointPreviewState.Idle;
             _checkpointPreviewCancellation?.Cancel();
         }
@@ -69,6 +91,7 @@ namespace EunSung.TeamForge
             using var cancellation = new CancellationTokenSource();
             _checkpointPreviewCancellation = cancellation;
             CheckpointPreviewResult = null;
+            CheckpointAssetReviewResult = null;
             CheckpointPreviewState = TeamForgeCheckpointPreviewState.Scanning;
             try
             {
@@ -82,7 +105,8 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                CheckpointPreviewResult = DecodeCheckpointPreview(json, context.Baseline, out var previewState);
+                CheckpointPreviewResult = DecodeCheckpointPreview(json, context.Baseline, out var previewState, out var assetReview);
+                CheckpointAssetReviewResult = assetReview;
                 CheckpointPreviewState = previewState;
             }
             catch (OperationCanceledException)
@@ -194,8 +218,13 @@ namespace EunSung.TeamForge
             DecodeCheckpointPreview(json, expected, out _);
 
         internal static Review DecodeCheckpointPreview(string json, BaselinePart expected,
-            out TeamForgeCheckpointPreviewState previewState)
+            out TeamForgeCheckpointPreviewState previewState) =>
+            DecodeCheckpointPreview(json, expected, out previewState, out _);
+
+        internal static Review DecodeCheckpointPreview(string json, BaselinePart expected,
+            out TeamForgeCheckpointPreviewState previewState, out CheckpointAssetReview assetReview)
         {
+            assetReview = null;
             previewState = TeamForgeCheckpointPreviewState.Failed;
             if (expected == null || string.IsNullOrWhiteSpace(json) || Encoding.UTF8.GetByteCount(json) > CheckpointReplyBytes) return null;
             // Unity may allocate nested DTOs for absent fields. Determine which
@@ -205,7 +234,7 @@ namespace EunSung.TeamForge
 
             // Only the runtime's two actionable codes select local guidance.
             // Never display its message or trust a mixed success/failure reply.
-            if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review"))
+            if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review") && !fields.ContainsKey("assetReview"))
             {
                 if (!fields.TryGetValue("failure", out var failureJson) ||
                     !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(failureJson, CheckpointReplyBytes, out var failure) ||
@@ -241,8 +270,57 @@ namespace EunSung.TeamForge
                 !ValidCheckpointPaths(review.addedPreview, review.added, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.changedPreview, review.changed, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.deletedPreview, review.deleted, review.previewTruncated)) return null;
+            // Older bundled runtimes have no asset summary. Preserve the
+            // existing preview without presenting unknown counts as zero.
+            if (fields.TryGetValue("assetReview", out var assetJson) &&
+                !TryDecodeAssetReview(assetJson, review, out assetReview)) return null;
             previewState = TeamForgeCheckpointPreviewState.Ready;
             return review;
+        }
+
+        private static bool TryDecodeAssetReview(string json, Review review, out CheckpointAssetReview result)
+        {
+            result = null;
+            if (!TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(json, CheckpointReplyBytes, out var fields) ||
+                fields.Count != 6 || !fields.TryGetValue("moves", out var movesJson) ||
+                !movesJson.TrimStart().StartsWith("[", StringComparison.Ordinal)) return false;
+            var total = (long)review.added + review.changed + review.deleted;
+            foreach (var name in new[] { "metaFiles", "codeFiles", "packageFiles", "settingsFiles", "moveCount" })
+                if (!fields.TryGetValue(name, out var raw) ||
+                    !int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ||
+                    count < 0 || count > total) return false;
+            CheckpointAssetReview decoded;
+            try { decoded = JsonUtility.FromJson<CheckpointAssetReview>(json); }
+            catch (ArgumentException) { return false; }
+            if (decoded == null || decoded.moves == null || decoded.moves.Length > Math.Min(8, decoded.moveCount) ||
+                2L * decoded.moveCount > Math.Min(review.added, review.deleted) ||
+                2L * decoded.moveCount > decoded.metaFiles) return false;
+            var paths = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var move in decoded.moves)
+                if (move == null || move.from == move.to || !ValidMovePath(move.from) || !ValidMovePath(move.to) ||
+                    !paths.Add(move.from) || !paths.Add(move.to)) return false;
+            result = decoded;
+            return true;
+        }
+
+        private static bool ValidMovePath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                path.EndsWith(".meta", StringComparison.Ordinal) || Encoding.UTF8.GetByteCount(path) > 256) return false;
+            try
+            {
+                if (!TeamForgeProjectValidation.TryValidateRelativeProjectPath(path, false, out _)) return false;
+                for (var index = 0; index < path.Length; index++)
+                {
+                    var category = CharUnicodeInfo.GetUnicodeCategory(path, index);
+                    if (category == UnicodeCategory.Control || category == UnicodeCategory.Format ||
+                        category == UnicodeCategory.LineSeparator || category == UnicodeCategory.ParagraphSeparator ||
+                        category == UnicodeCategory.Surrogate) return false;
+                    if (char.IsSurrogatePair(path, index)) index++;
+                }
+                return true;
+            }
+            catch (ArgumentException) { return false; }
         }
 
         private static bool ValidCheckpointPaths(string[] paths, int total, bool truncated)

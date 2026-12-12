@@ -997,6 +997,22 @@ namespace EunSung.TeamForge
                 var lines = new List<string>();
                 if (review != null)
                 {
+                    var assets = TeamForgeHostFlow.CheckpointAssetReviewResult;
+                    if (assets != null)
+                    {
+                        lines.Add(T($"Changed paths: {assets.metaFiles} metadata · {assets.codeFiles} script/executable · {assets.packageFiles} package · {assets.settingsFiles} project settings",
+                            $"변경 경로: 메타데이터 {assets.metaFiles} · 스크립트/실행 파일 {assets.codeFiles} · 패키지 {assets.packageFiles} · 프로젝트 설정 {assets.settingsFiles}"));
+                        if (assets.codeFiles > 0 || assets.packageFiles > 0)
+                            lines.Add(T("Review trust before receiving changes that can execute code.", "코드를 실행할 수 있는 변경은 수신 전에 신뢰 여부를 검토하세요."));
+                        if (assets.moveCount > 0)
+                        {
+                            lines.Add(T($"Possible asset moves/renames (identical asset and .meta bytes): {assets.moveCount}",
+                                $"에셋 이동/이름 변경 후보 (에셋 및 .meta 바이트 동일): {assets.moveCount}"));
+                            foreach (var move in assets.moves) lines.Add("  " + move.from + " → " + move.to);
+                            if (assets.moves.Length < assets.moveCount)
+                                lines.Add(T("Some move candidates are omitted from this preview.", "일부 이동 후보는 미리보기에서 생략됩니다."));
+                        }
+                    }
                     AddCheckpointPaths(lines, T("Added", "추가"), review.addedPreview);
                     AddCheckpointPaths(lines, T("Changed", "변경"), review.changedPreview);
                     AddCheckpointPaths(lines, T("Deleted", "삭제"), review.deletedPreview);
