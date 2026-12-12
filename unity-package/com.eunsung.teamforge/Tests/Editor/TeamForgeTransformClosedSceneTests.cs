@@ -17,14 +17,17 @@ namespace EunSung.TeamForge.Tests
         private const string Folder = "Assets/__TeamForgeTransformClosedSceneTests";
         private const string TargetName = "Closed Scene Target";
 
-        [Test]
-        public void TransformConfirmedWhileTheSceneIsClosedIsWrittenWhenItReopens()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedSceneAppliesHeldTransformOnlyWhenTheLocalPoseIsClean(bool dirtyBeforeReplay)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
                 if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeTransformClosedSceneTests");
                 var path = $"{Folder}/{Guid.NewGuid():N}.unity";
                 GameObject reopenedTarget = null;
+                var sceneId = string.Empty;
+                var objectId = string.Empty;
                 try
                 {
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -37,8 +40,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(laterRemoved, out var missing), Is.True);
                     UnityEngine.Object.DestroyImmediate(laterRemoved);
                     Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
-                    var sceneId = AssetDatabase.AssetPathToGUID(path);
-                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId), Is.True);
+                    sceneId = AssetDatabase.AssetPathToGUID(path);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out objectId), Is.True);
                     TeamForgeTransformSyncService.SelectionBaseline.Upsert(sceneId, objectId, string.Empty);
 
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -50,19 +53,44 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(2),
                         "One held update each for the present and missing objects.");
 
+                    var queue = (System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
+                        .GetField("ClosedSceneTransforms", StaticNonPublic).GetValue(null);
+                    var savedQueue = dirtyBeforeReplay ? new System.Collections.Hashtable(queue) : null;
+                    if (savedQueue != null) queue.Clear();
                     var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                     reopenedTarget = reopened.GetRootGameObjects().Single(root => root.name == TargetName);
 
-                    Assert.That(TeamForgeTransformState.Capture(reopenedTarget.transform).ApproximatelyEquals(newest),
-                        Is.True, "The reopened Scene shows the latest shared pose, not the saved one.");
+                    var expected = newest;
+                    if (savedQueue != null)
+                    {
+                        // Stage an earlier sceneOpened callback without relying on
+                        // global event subscriber order in the Editor test runner.
+                        reopenedTarget.transform.localPosition = new Vector3(31, 37, 41);
+                        EditorSceneManager.MarkSceneDirty(reopened);
+                        Assert.That(reopened.isDirty, Is.True);
+                        var conflictsBeforeReplay = TeamForgeTransformSyncService.SnapshotConflictCount;
+                        expected = TeamForgeTransformState.Capture(reopenedTarget.transform);
+                        foreach (System.Collections.DictionaryEntry entry in savedQueue) queue.Add(entry.Key, entry.Value);
+                        typeof(TeamForgeTransformSyncService).GetMethod("OnSceneOpened", StaticNonPublic)
+                            .Invoke(null, new object[] { reopened, OpenSceneMode.Single });
+                        Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(conflictsBeforeReplay + 1));
+                    }
+                    Assert.That(TeamForgeTransformState.Capture(reopenedTarget.transform).ApproximatelyEquals(expected),
+                        Is.True, "Only a clean local pose can be safely replaced on reopen.");
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.Zero);
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
-                        Does.Contain($"Applied 1 Transform change(s) confirmed while {reopened.name} was closed."));
+                        Does.Contain($"Applied {(dirtyBeforeReplay ? 0 : 1)} Transform change(s) confirmed while {reopened.name} was closed."));
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
                         Does.Not.Contain($"Applied 2 Transform change(s) confirmed while {reopened.name} was closed."));
                 }
                 finally
                 {
+                    if (!string.IsNullOrEmpty(sceneId) && !string.IsNullOrEmpty(objectId))
+                    {
+                        var registry = (TeamForgeTransformConflictRecoveryRegistry)typeof(TeamForgeTransformSyncService)
+                            .GetField("RecoverableTransformConflicts", StaticNonPublic).GetValue(null);
+                        registry.Remove(sceneId, objectId);
+                    }
                     ((System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
                         .GetField("ClosedSceneTransforms", StaticNonPublic)
                         .GetValue(null)).Clear();
