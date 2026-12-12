@@ -234,6 +234,7 @@ namespace EunSung.TeamForge
             SnapshotConflictCount = 0;
             LatestObjectRevisions.Clear();
             PlayModeDeferredTransforms.Clear();
+            ClosedSceneTransforms.Clear();
             ProtectedConflictKeys.Clear();
             RecoverableTransformConflicts.Clear();
             foreach (var item in validated)
@@ -492,6 +493,10 @@ namespace EunSung.TeamForge
             }
             if (!TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var target))
             {
+                if (HoldTransformForClosedScene(message, state))
+                {
+                    return true;
+                }
                 TeamForgeDiagnostics.Warning(
                     $"Transform target is not loaded or does not match Scene: {ShortId(message.objectId)}.");
                 return true;
