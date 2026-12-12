@@ -1,0 +1,372 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
+
+import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
+const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
+
+test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
+  const result = merge(unityText(), unityText("3","0","Guest"), unityText("0","4","Cube","0"));
+  assert.equal(result.state, "merged");
+  assert.equal(result.bytes.toString(), unityText("3","4","Guest","0"));
+});
+test("same property conflict, rotation components, hierarchy edits and incomplete object deletion remain unresolved", () => {
+  const base = unityText();
+  assert.equal(merge(base, unityText("1"), unityText("2")).state, "property_conflict");
+  const rotate = (x,y) => base.replace("x: 0, y: 0, z: 0, w: 1", "x: " + x + ", y: " + y + ", z: 0, w: 1");
+  assert.equal(merge(base, rotate("1","0"), rotate("0","1")).state, "property_conflict");
+  assert.equal(merge(base, base.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 9}"), unityText("0","0","Host")).state, "structural_conflict");
+  assert.equal(merge(base, base.slice(0,base.indexOf("--- !u!4")), unityText("1")).state, "structural_conflict");
+});
+test("nested property blocks are preserved as whole values, and ambiguous serialization is not guessed", () => {
+  const base = unityText().replace("  m_IsActive: 1", "  m_IsActive: 1\n  custom:\n    values:\n    - 1\n    - 2");
+  const local = base.replace("    - 2","    - 3");
+  const host = base.replace("m_Name: Cube","m_Name: Host");
+  assert.equal(merge(base,local,host).bytes.toString(),local.replace("m_Name: Cube","m_Name: Host"));
+  assert.equal(merge(base, local, base.replace("    - 1","    - 4")).state,"property_conflict");
+  assert.equal(merge(base, base.replace("  m_Name: Cube", '  m_Name: "unterminated'),host).state,"property_conflict");
+  assert.equal(merge(base,base.replace("  m_Name: Cube","  m_Name: Cube\n  m_Name: Other"),host).state,"property_conflict");
+  assert.equal(merge(base,base.replace("&9223372036854775806","&9223372036854775807"),host).state,"unsupported_text");
+});
+test("preserves Host CRLF and BOM; rejects binary and unsupported header", () => {
+  const host = "\uFEFF" + unityText("0","4").replaceAll("\n","\r\n");
+  const result = merge(unityText(),unityText("3"),host);
+  assert.equal(result.bytes.toString(), "\uFEFF" + unityText("3","4").replaceAll("\n","\r\n"));
+  assert.equal(mergeUnityText(Buffer.from([255]),Buffer.from(unityText()),Buffer.from(host)).state,"unsupported_text");
+  assert.equal(merge("not YAML",unityText(),host).state,"unsupported_text");
+});
+
+test("custom numeric maps are atomic even when their shapes resemble vectors", () => {
+  const base = unityText() + "--- !u!114 &42\nMonoBehaviour:\n  m_GameObject: {fileID: 9223372036854775807}\n  angleBounds: {x: 0, y: 10, z: 0}\n  m_LocalPosition: {x: 0, y: 10, z: 0}\n";
+  for (const key of ["angleBounds", "m_LocalPosition"]) {
+    const local = base.replace(key + ": {x: 0, y: 10", key + ": {x: 0, y: 3");
+    const host = base.replace(key + ": {x: 0, y: 10", key + ": {x: 8, y: 10");
+    assert.equal(merge(base, local, host).state, "property_conflict");
+  }
+  const local = base.replace("angleBounds: {x: 0, y: 10", "angleBounds: {x: 0, y: 3");
+  const host = base.replace("m_Name: Cube", "m_Name: Host");
+  assert.equal(merge(base, local, host).bytes.toString(), local.replace("m_Name: Cube", "m_Name: Host"));
+});
+
+test("one-side root insertion and independent surviving-object edits retain the new graph and exact ordering", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const structure = sceneGraphText([a,c,b],["11","31","21"]);
+  const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
+  const expected = sceneGraphText([objectText("10","11","Edited A"),c,b],["11","31","21"]);
+  for (const inputs of [[base,structure,edit],[base,edit,structure]]) {
+    const result = merge(...inputs);
+    assert.equal(result.state,"merged");
+    assert.equal(result.bytes.toString(),expected);
+    assert.equal(result.kind,"object_membership");
+  }
+});
+
+test("one-side child creation and component creation preserve reciprocal parent and owner links", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const c = objectText("30","31","Child",{parent:"11",components:["32"]});
+  const collider = "--- !u!65 &32\nBoxCollider:\n  m_GameObject: {fileID: 30}\n  m_Size: {x: 1, y: 1, z: 1}\n";
+  const parent = objectText("10","11","A",{children:["31"]});
+  const structure = sceneGraphText([parent,c,collider,b],["11","21"]);
+  const editedB = objectText("20","21","Edited B");
+  const edit = sceneGraphText([a,editedB],["11","21"]);
+  const result = merge(base,structure,edit);
+  assert.equal(result.state,"merged");
+  assert.equal(result.bytes.toString(),sceneGraphText([parent,c,collider,editedB],["11","21"]));
+  assert.equal(merge(base,structure.replace("m_GameObject: {fileID: 30}\n  m_Size","m_GameObject: {fileID: 20}\n  m_Size"),edit).state,"structural_conflict");
+  assert.equal(merge(base,structure.replace("m_Father: {fileID: 11}","m_Father: {fileID: 21}"),edit).state,"structural_conflict");
+});
+
+test("one-side deletion combines unrelated edits but rejects delete/edit and newly dangling references", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const deletion = sceneGraphText([a],["11"]);
+  const editedA = objectText("10","11","Edited A");
+  const edit = sceneGraphText([editedA,b],["11","21"]);
+  assert.equal(merge(base, deletion,edit).bytes.toString(),sceneGraphText([editedA],["11"]));
+  const editedB = sceneGraphText([a,objectText("20","21","Edited B")],["11","21"]);
+  assert.equal(merge(base,deletion,editedB).state,"structural_conflict");
+  const newRef = sceneGraphText([a,b],["11","21"]).replace("  m_Name: A","  target: {fileID: 0}\n  m_Name: A");
+  const deletionWithRef = sceneGraphText([a],["11"]).replace("  m_Name: A","  target: {fileID: 0}\n  m_Name: A");
+  const editRef = newRef.replace("target: {fileID: 0}","target: {fileID: 21}");
+  assert.equal(merge(newRef,deletionWithRef,editRef).state,"structural_conflict");
+  const externalRef = newRef.replace("target: {fileID: 0}","target: {fileID: 21, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}");
+  assert.equal(merge(newRef,deletionWithRef,externalRef).state,"merged");
+});
+
+test("structural graph merges independent membership and root reorder but refuses cycles and conflicting parent edits", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const structure = sceneGraphText([a,b,c],["11","21","31"]);
+  const bothStructure = sceneGraphText([a,objectText("40","41","D"),b],["11","41","21"]);
+  const edit = sceneGraphText([objectText("10","11","Edited A"),b],["11","21"]);
+  assert.equal(merge(base,structure,bothStructure).bytes.toString(),
+    sceneGraphText([a,objectText("40","41","D"),b,c],["11","41","21","31"]));
+  assert.equal(merge(base,sceneGraphText([a,b,c],["21","11","31"]),edit).bytes.toString(),sceneGraphText([objectText("10","11","Edited A"),b,c],["21","11","31"]));
+  const cycle = sceneGraphText([objectText("10","11","A",{parent:"31",children:["31"]}),b,
+    objectText("30","31","C",{parent:"11",children:["11"]})],["21"]);
+  assert.equal(merge(base,cycle,edit).state,"structural_conflict");
+  const child = sceneGraphText([objectText("10","11","A",{children:["31"]}),b,objectText("30","31","C",{parent:"11"})],["11","21"]);
+  const movedParent = sceneGraphText([objectText("10","11","A",{position:"5"}),b],["11","21"]);
+  assert.equal(merge(base,child,movedParent).state,"structural_conflict");
+});
+
+test("structural merges do not guess noncanonical reference encodings or stripped Prefab ownership", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const deletion = sceneGraphText([a],["11"]);
+  const baseWithList = base.replace("m_Name: A", "targets: []\n  m_Name: A");
+  const deletionWithList = deletion.replace("m_Name: A", "targets: []\n  m_Name: A");
+  const edited = baseWithList.replace("targets: []", "targets: [{fileID: 21}]");
+  assert.equal(merge(baseWithList,deletionWithList,edited).state,"structural_conflict");
+  const stripped = base.replace("--- !u!4 &21","--- !u!4 &21 stripped");
+  assert.equal(merge(stripped,deletion,stripped.replace("m_Name: A","m_Name: Edited")).state,"structural_conflict");
+});
+
+test("ordinary Prefab component addition and child deletion preserve unrelated property edits without SceneRoots", () => {
+  const root = objectText("10","11","Root",{children:["21"]});
+  const child = objectText("20","21","Child",{parent:"11"});
+  const wrap = docs => "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+docs.join("");
+  const base = wrap([root,child]);
+  const collider = "--- !u!65 &32\nBoxCollider:\n  m_GameObject: {fileID: 10}\n  m_Size: {x: 1, y: 1, z: 1}\n";
+  const attached = objectText("10","11","Root",{children:["21"],components:["32"]});
+  const structure = wrap([attached,child,collider]);
+  const renamedChild = objectText("20","21","Edited Child",{parent:"11"});
+  assert.equal(merge(base,structure,wrap([root,renamedChild])).bytes.toString(),wrap([attached,renamedChild,collider]));
+  const removed = objectText("10","11","Root");
+  const moved = objectText("10","11","Root",{children:["21"],position:"5"});
+  // Both edits affect the same Transform document.
+  assert.equal(merge(base,wrap([removed]),wrap([moved,child])).state,"structural_conflict");
+  const renamed = objectText("10","11","Renamed",{children:["21"]});
+  assert.equal(merge(base,wrap([removed]),wrap([renamed,child])).bytes.toString(),wrap([objectText("10","11","Renamed")]));
+});
+
+test("custom scalar fields with coupled invariants do not auto-compose", () => {
+  const base = unityText() + "--- !u!114 &42\nMonoBehaviour:\n  minAngle: 0\n  maxAngle: 10\n";
+  const local = base.replace("maxAngle: 10","maxAngle: 3");
+  const host = base.replace("minAngle: 0","minAngle: 8");
+  assert.equal(merge(base,local,host).state,"property_conflict");
+  assert.equal(merge(base,local,base.replace("m_Name: Cube","m_Name: Host")).bytes.toString(),
+    local.replace("m_Name: Cube","m_Name: Host"));
+});
+
+test("simultaneous insertions in the same gap retain Host order then Guest order, including child lists", () => {
+  const a = objectText("10","11","A");
+  const b = objectText("20","21","B");
+  const c = objectText("30","31","C");
+  const d = objectText("40","41","D");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const local = sceneGraphText([a,c,b],["11","31","21"]);
+  const host = sceneGraphText([a,d,b],["11","41","21"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([a,d,c,b],["11","41","31","21"]));
+  const childC = objectText("30","31","C",{parent:"11"});
+  const childD = objectText("40","41","D",{parent:"11"});
+  const parentC = objectText("10","11","A",{children:["31"]});
+  const parentD = objectText("10","11","A",{children:["41"]});
+  const parentBoth = objectText("10","11","A",{children:["41","31"]});
+  assert.equal(merge(base,sceneGraphText([parentC,childC,b],["11","21"]),
+    sceneGraphText([parentD,childD,b],["11","21"])).bytes.toString(),
+    sceneGraphText([parentBoth,childD,childC,b],["11","21"]));
+});
+
+test("independent deletions, common deletion, and concurrent add/delete combine without resurrecting IDs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const local = sceneGraphText([a,c],["11","31"]), host = sceneGraphText([b,c],["21","31"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([c],["31"]));
+  assert.equal(merge(base,local,local).bytes.toString(),local);
+  assert.equal(merge(base,local,sceneGraphText([a,b,d,c],["11","21","41","31"])).bytes.toString(),
+    sceneGraphText([a,d,c],["11","41","31"]));
+});
+
+test("simultaneous allocation of identical fileIDs is not collapsed; shared-list component additions stay explicit", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const c = objectText("30","31","C");
+  const d = objectText("30","31","D");
+  assert.equal(merge(base,sceneGraphText([a,b,c],["11","21","31"]),
+    sceneGraphText([a,b,d],["11","21","31"])).state,"structural_conflict");
+  const collider = (id,owner) => "--- !u!65 &"+id+"\nBoxCollider:\n  m_GameObject: {fileID: "+owner+"}\n";
+  const local = sceneGraphText([objectText("10","11","A",{components:["32"]}),collider("32","10"),b],["11","21"]);
+  const host = sceneGraphText([a,objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{components:["32"]}),collider("32","10"),
+    objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]));
+  const sameOwner = sceneGraphText([objectText("10","11","A",{components:["42"]}),collider("42","10"),b],["11","21"]);
+  assert.equal(merge(base,local,sameOwner).state,"structural_conflict");
+});
+
+test("reparent keeps the moved object's local pose with the new parent and combines unrelated edits", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const parent = objectText("10","11","A",{children:["31"]});
+  const child = objectText("30","31","C",{parent:"11",position:"7"});
+  const moved = sceneGraphText([parent,b,child],["11","21"]);
+  const editedB = objectText("20","21","Host B");
+  const other = sceneGraphText([a,editedB,c],["11","21","31"]);
+  const expected = sceneGraphText([parent,editedB,child],["11","21"]);
+  for (const args of [[base,moved,other],[base,other,moved]]) {
+    const result = merge(...args);
+    assert.equal(result.state,"merged");
+    assert.equal(result.kind,"hierarchy");
+    assert.equal(result.bytes.toString(),expected);
+  }
+  const pose = sceneGraphText([a,b,objectText("30","31","C",{position:"9"})],["11","21","31"]);
+  assert.equal(merge(base,moved,pose).state,"structural_conflict");
+  const otherParent = sceneGraphText([a,objectText("20","21","B",{children:["31"]}),
+    objectText("30","31","C",{parent:"21"})],["11","21"]);
+  assert.equal(merge(base,moved,otherParent).state,"structural_conflict");
+  // A child moved back to the root retains its new local pose.
+  assert.equal(merge(moved,base,moved.replace("m_Name: B","m_Name: Host B")).bytes.toString(),
+    base.replace("m_Name: B","m_Name: Host B"));
+});
+
+test("independent reparent operations combine, including different children moved to the same parent", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C"), d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c,d],["11","21","31","41"]);
+  const local = sceneGraphText([objectText("10","11","A",{children:["31"]}),b,objectText("30","31","C",{parent:"11"}),d],["11","21","41"]);
+  const host = sceneGraphText([a,objectText("20","21","B",{children:["41"]}),c,objectText("40","41","D",{parent:"21"})],["11","21","31"]);
+  assert.equal(merge(base,local,host).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{children:["31"]}),objectText("20","21","B",{children:["41"]}),
+    objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"21"})],["11","21"]));
+  const sameParent = sceneGraphText([objectText("10","11","A",{children:["41"]}),b,c,objectText("40","41","D",{parent:"11"})],["11","21","31"]);
+  assert.equal(merge(base,local,sameParent).bytes.toString(),sceneGraphText([
+    objectText("10","11","A",{children:["41","31"]}),b,
+    objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"11"})],["11","21"]));
+});
+
+test("a merge must not create a hierarchy cycle or move into a deleted parent", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const local = sceneGraphText([objectText("10","11","A",{parent:"21"}),
+    objectText("20","21","B",{children:["11"]}),c],["21","31"]);
+  const host = sceneGraphText([objectText("10","11","A",{children:["21"]}),
+    objectText("20","21","B",{parent:"11"}),c],["11","31"]);
+  assert.equal(merge(base,local,host).state,"structural_conflict");
+  assert.equal(merge(base,local,sceneGraphText([a,c],["11","31"])).state,"structural_conflict");
+});
+
+test("root and child reorders combine independent edits but incompatible orders and insertion anchors conflict", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B"), c = objectText("30","31","C"), d = objectText("40","41","D");
+  const base = sceneGraphText([a,b,c],["11","21","31"]);
+  const reordered = sceneGraphText([a,b,c],["31","11","21"]);
+  const edited = base.replace("m_Name: B","m_Name: Edited");
+  assert.equal(merge(base,reordered,edited).bytes.toString(),reordered.replace("m_Name: B","m_Name: Edited"));
+  assert.equal(merge(base,reordered,sceneGraphText([a,b,c],["21","31","11"])).state,"structural_conflict");
+  const added = sceneGraphText([a,b,c,d],["11","21","41","31"]);
+  assert.equal(merge(base,reordered,added).state,"structural_conflict");
+  const parent = objectText("10","11","A",{children:["21","31","41"]});
+  const kids = [objectText("20","21","B",{parent:"11"}),objectText("30","31","C",{parent:"11"}),objectText("40","41","D",{parent:"11"})];
+  const nestedBase = sceneGraphText([parent,...kids],["11"]);
+  const nestedOrder = sceneGraphText([objectText("10","11","A",{children:["41","21","31"]}),...kids],["11"]);
+  assert.equal(merge(nestedBase,nestedOrder,nestedBase.replace("m_Name: B","m_Name: Edited")).bytes.toString(),
+    nestedOrder.replace("m_Name: B","m_Name: Edited"));
+});
+
+test("ordinary Prefab internal reparenting retains a single root and rejects incompatible legacy root-order fields", () => {
+  const a = objectText("10","11","Root",{children:["21","31"]});
+  const b = objectText("20","21","B",{parent:"11"}), c = objectText("30","31","C",{parent:"11"});
+  const wrap = docs => "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+docs.join("");
+  const base = wrap([a,b,c]);
+  const local = wrap([objectText("10","11","Root",{children:["21"]}),
+    objectText("20","21","B",{parent:"11",children:["31"]}),objectText("30","31","C",{parent:"21",position:"2"})]);
+  assert.equal(merge(base,local,base.replace("m_Name: Root","m_Name: Renamed")).bytes.toString(),
+    local.replace("m_Name: Root","m_Name: Renamed"));
+  const legacy = base.replace("m_Father: {fileID: 11}","m_Father: {fileID: 11}\n  m_RootOrder: 0");
+  assert.equal(merge(legacy,legacy.replace("m_RootOrder: 0","m_RootOrder: 1"),legacy.replace("m_Name: Root","m_Name: Renamed")).state,
+    "structural_conflict");
+});
+
+const remap = (base,local,host) => mergeUnityText(...[base,local,host].map(t => Buffer.from(t)),{sceneGuid:"6".repeat(32)});
+
+test("Scene ID collision proposes distinct objects with exact 64-bit IDs and rewrites local PPtrs only", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const guest = objectText("30","31","Guest",{components:["32"]});
+  const host = objectText("30","31","Host",{components:["32"]});
+  const guestScript = "--- !u!114 &32\nMonoBehaviour:\n  m_GameObject: {fileID: 30}\n  target: {fileID: 31}\n  asset: {fileID: 31, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}\n  rawNumber: 31\n";
+  const hostScript = guestScript.replace("rawNumber: 31","rawNumber: 32");
+  const local = sceneGraphText([a,guest,guestScript,b],["11","31","21"])
+    .replace("m_Name: A","m_Name: A\n  target: {fileID: 30}");
+  // Add matching reference fields in base and Host, without changing their values.
+  const original = base.replace("m_Name: A","m_Name: A\n  target: {fileID: 0}");
+  const incoming = sceneGraphText([a,host,hostScript,b],["11","31","21"])
+    .replace("m_Name: A","m_Name: A\n  target: {fileID: 0}");
+  const result = remap(original,local,incoming);
+  assert.equal(result.state,"merged");
+  const [go,tr,component] = ["9223372036854775806","9223372036854775805","9223372036854775804"];
+  assert.deepEqual(result.remappedFileIds,[
+    {previous:"30",replacement:go},{previous:"31",replacement:tr},{previous:"32",replacement:component}]);
+  const expected = sceneGraphText([
+    a.replace("m_Name: A","m_Name: A\n  target: {fileID: "+go+"}"),
+    host,hostScript,objectText(go,tr,"Guest",{components:[component]}),
+    "--- !u!114 &"+component+"\nMonoBehaviour:\n  m_GameObject: {fileID: "+go+"}\n  target: {fileID: "+tr+"}\n  asset: {fileID: 31, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}\n  rawNumber: 31\n",b],["11","31",tr,"21"]);
+  assert.equal(result.bytes.toString(),expected);
+  assert.deepEqual(remap(original,local,incoming).bytes,result.bytes);
+});
+
+test("Scene remap rewrites child-parent links and skips already occupied large IDs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const high = objectText("9223372036854775806","9223372036854775805","Existing");
+  const base = sceneGraphText([a,b,high],["11","21","9223372036854775805"]);
+  const localParent = objectText("-30","-31","Local",{children:["41"]});
+  const child = objectText("40","41","Child",{parent:"-31"});
+  const hostParent = objectText("-30","-31","Host");
+  const local = sceneGraphText([a,b,high,localParent,child],["11","21","9223372036854775805","-31"]);
+  const host = sceneGraphText([a,b,high,hostParent],["11","21","9223372036854775805","-31"]);
+  const result = remap(base,local,host);
+  assert.equal(result.state,"merged");
+  const go="9223372036854775804", tr="9223372036854775803";
+  assert.deepEqual(result.remappedFileIds,[{previous:"-30",replacement:go},{previous:"-31",replacement:tr}]);
+  assert.equal(result.bytes.toString(),sceneGraphText([a,b,high,hostParent,
+    objectText(go,tr,"Local",{children:["41"]}),objectText("40","41","Child",{parent:tr})],
+    ["11","21","9223372036854775805","-31",tr]));
+});
+
+test("remap declines uncertain shared creations, self-GUID pointers, ambiguous text and Prefab graphs", () => {
+  const a = objectText("10","11","A"), b = objectText("20","21","B");
+  const c = objectText("30","31","Guest"), d = objectText("30","31","Host");
+  const base = sceneGraphText([a,b],["11","21"]);
+  const local = sceneGraphText([a,b,c],["11","21","31"]);
+  const host = sceneGraphText([a,b,d],["11","21","31"]);
+  assert.equal(remap(base,local,local.replace("m_Name: A","m_Name: Host A")).state,"structural_conflict");
+  const self = local.replace("m_Name: Guest","m_Name: Guest\n  external: {fileID: 31, guid: "+"6".repeat(32)+", type: 3}");
+  assert.equal(remap(base,self,host).state,"structural_conflict");
+  const quoted = local.replace("m_Name: Guest","m_Name: Guest\n  literal: |\n    target: {fileID: 31}");
+  assert.equal(remap(base,quoted,host).state,"structural_conflict");
+  const unknown = local.replace("m_Name: Guest","m_Name: Guest\n  target: [{fileID: 31}]");
+  assert.equal(remap(base,unknown,host).state,"structural_conflict");
+  const withoutRoots = text => text.slice(0,text.indexOf("--- !u!1660057539"));
+  assert.equal(remap(withoutRoots(base),withoutRoots(local),withoutRoots(host)).state,"structural_conflict");
+});
+
+test("canonical text parsing limits allocation amplification and preserves within-budget bytes",()=>{
+  const base=unityText();
+  const withLine=n=>base.replace("  m_Name: Cube","  m_Name: "+"x".repeat(n-"  m_Name: ".length));
+  const accepted=withLine(UNITY_TEXT_MERGE_LINE_LENGTH);
+  assert.equal(merge(accepted,accepted,accepted).bytes.toString(),accepted);
+  const long=withLine(UNITY_TEXT_MERGE_LINE_LENGTH+1);
+  assert.equal(merge(base,long,base).state,"merge_budget");
+  const excessiveLines=base+"\n".repeat(UNITY_TEXT_MERGE_LINES);
+  assert.equal(merge(excessiveLines,base,base).state,"merge_budget");
+  const excessiveDocs="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+
+    Array.from({length:UNITY_TEXT_MERGE_DOCUMENTS+1},(_,i)=>"--- !u!1 &"+(i+1)+"\nGameObject:\n").join("");
+  assert.equal(merge(base,base,excessiveDocs).state,"merge_budget");
+  assert.equal(indexPlainPrefabSource(Buffer.from(excessiveDocs)),null);
+});
+
+test("a combined output that exceeds the line budget remains an unresolved merge",()=>{
+  const base=unityText(), digits="1".repeat(Math.floor(UNITY_TEXT_MERGE_LINE_LENGTH/2));
+  const local=unityText(digits,"0"),host=unityText("0",digits);
+  assert.equal(merge(base,local,base).state,"merged");
+  assert.equal(merge(base,base,host).state,"merged");
+  assert.equal(merge(base,local,host).state,"merge_budget");
+});

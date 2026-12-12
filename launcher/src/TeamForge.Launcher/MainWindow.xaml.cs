@@ -1137,6 +1137,7 @@ public partial class MainWindow : Window
         PasteNewInviteButton.IsEnabled = CanMutateRecovery;
         EnterAccessCodeButton.IsEnabled = CanMutateRecovery;
         ChooseShorterLocationButton.IsEnabled = CanMutateRecovery;
+        UpdateSavedWorkRecoveryActions();
     }
 
     private void InvalidateReadyProject()

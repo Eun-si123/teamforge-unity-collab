@@ -1,0 +1,676 @@
+import { mergePrefabOverrides } from "./recovery-prefab-overrides.mjs";
+// Source-preserving three-way merge for canonical Unity serialized text.
+// No YAML reserialization (large fileIDs and unknown properties stay exact).
+// This is a recovery candidate, not UnityYAMLMerge or an import validator.
+const header = /^--- !u!([0-9]+) &(-?[1-9][0-9]*)( stripped)?$/u;
+const property = /^  ([A-Za-z_][A-Za-z0-9_]*):(?: |$)/u;
+const structural = /^(?:serializedVersion|m_(?:Script|CorrespondingSourceObject|PrefabInstance|PrefabAsset|GameObject|Father|Children|Component|Roots|RootOrder|TransformParent|Modification|SourcePrefab))$/u;
+const number = "-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?";
+const flowNumber = new RegExp("^([A-Za-z_][A-Za-z0-9_]*): (" + number + ")$","u");
+
+export const UNITY_TEXT_MERGE_BYTES = 32 * 1024 * 1024;
+// Byte size alone does not bound allocations for millions of short lines
+// or document objects. Exceeding these limits retains the original conflict.
+export const UNITY_TEXT_MERGE_LINES = 1_000_000;
+export const UNITY_TEXT_MERGE_DOCUMENTS = 100_000;
+export const UNITY_TEXT_MERGE_LINE_LENGTH = 256 * 1024;
+const parseBudget = Symbol("parse_budget");
+
+function withinTextBudget(text,offset) {
+  // Check line and document counts before allocating per-line strings.
+  // This also bounds the largest regex inputs used later.
+  let count = 2, documents = 0;
+  for (let start = offset; start < text.length;) {
+    const end = text.indexOf("\n",start);
+    if (end < 0 || ++count > UNITY_TEXT_MERGE_LINES || end-start > UNITY_TEXT_MERGE_LINE_LENGTH)
+      return false;
+    if (text.startsWith("---",start) && ++documents > UNITY_TEXT_MERGE_DOCUMENTS)
+      return false;
+    start = end+1;
+  }
+  return true;
+}
+
+function parse(bytes) {
+  if (!Buffer.isBuffer(bytes)) return null;
+  if (bytes.length > UNITY_TEXT_MERGE_BYTES) return parseBudget;
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return null; }
+  const bom = text.startsWith("\uFEFF");
+  if (bom) text = text.slice(1);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  if (eol === "\r\n") text = text.replaceAll("\r\n", "\n");
+  if (/[\u0000-\u0009\u000b-\u001f\u007f]/u.test(text) || !text.endsWith("\n")) return null;
+  const prefix = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  if (!text.startsWith(prefix)) return null;
+  if (!withinTextBudget(text,prefix.length)) return parseBudget;
+  const docs = [];
+  const ids = new Set();
+  let doc;
+  for (let start = prefix.length; start < text.length;) {
+    const end = text.indexOf("\n",start), line = text.slice(start,end);
+    start = end+1;
+    if (line.startsWith("---")) {
+      const match = header.exec(line);
+      if (!match || ids.has(match[2])) return null;
+      ids.add(match[2]);
+      doc = { id: match[2], header: line, lines: [] };
+      docs.push(doc);
+    } else {
+      if (!doc) return null;
+      doc.lines.push(line);
+    }
+  }
+  if (!docs.length || docs.some(d => !/^[A-Za-z_][A-Za-z0-9_]*:$/u.test(d.lines[0] ?? ""))) return null;
+  for (const d of docs) d.text = d.lines.join("\n");
+  return { docs, bom, eol };
+}
+
+// Split only canonical root mapping properties. Nested blocks, lists, object
+// references, and multiline scalar payloads remain indivisible values.
+function fields(doc) {
+  const result = new Map();
+  let key;
+  for (const line of doc.lines.slice(1)) {
+    const m = property.exec(line);
+    if (m) {
+      key = m[1];
+      if (result.has(key)) return null;
+      const value = line.slice(m[0].length);
+      // Reject ambiguous multiline quoted/flow values at the root.
+      if ((value.startsWith('"') && !/^"(?:[^"\\]|\\.)*"$/u.test(value)) ||
+          (value.startsWith("'") && !/^'(?:[^']|'')*'$/u.test(value)) ||
+          (value.startsWith("{") && !value.endsWith("}")) ||
+          (value.startsWith("[") && !value.endsWith("]"))) return null;
+      result.set(key, [line]);
+    } else {
+      if (!key || (line !== "" && !line.startsWith("    ") && !line.startsWith("  - ") && line !== "  -")) return null;
+      result.get(key).push(line);
+    }
+  }
+  return new Map([...result].map(([key, lines]) => [key, lines.join("\n")]));
+}
+
+const choose = (base, local, host) => local === host ? local : local === base ? host : host === base ? local : null;
+function numericFlow(value, key) {
+  const prefix = "  " + key + ": {";
+  if (!value.startsWith(prefix) || !value.endsWith("}") || value.includes("\n")) return null;
+  const tokens = value.slice(prefix.length, -1).split(", ");
+  const map = new Map();
+  for (const token of tokens) {
+    const match = flowNumber.exec(token);
+    if (!match || map.has(match[1])) return null;
+    map.set(match[1], match[2]);
+  }
+  // Never merge numeric object reference fields or unknown flow maps.
+  const keys = [...map.keys()].join(",");
+  return ["x,y", "x,y,z", "r,g,b,a"].includes(keys) ? map : null;
+}
+function mergeFlow(key, base, local, host) {
+  const maps = [base, local, host].map(value => numericFlow(value, key));
+  if (maps.some(m => !m) || maps.some(m => [...m.keys()].join(",") !== [...maps[0].keys()].join(","))) return null;
+  const merged = [];
+  for (const k of maps[0].keys()) {
+    const value = choose(...maps.map(m => m.get(k)));
+    if (value === null) return null;
+    merged.push(k + ": " + value);
+  }
+  return "  " + key + ": {" + merged.join(", ") + "}";
+}
+
+function mergeDocument(base, local, host) {
+  // Equal documents require no combination. For changed documents, inspect
+  // structural bindings even when only one side edited that object; those
+  // edits could conflict with another object's changes elsewhere in the file.
+  if (local.text === host.text) return local.text;
+  const maps = [base, local, host].map(fields);
+  if (maps.some(m => !m)) return null;
+  const keys = [...maps[0].keys()];
+  if (maps.some(m => [...m.keys()].join("\0") !== keys.join("\0"))) return null;
+  // Unknown component schemas can couple even separate scalar fields.
+  // Preserve a one-sided whole-document change; do not compose two
+  // different edits without a known schema.
+  if (!isGameObject(base) && !isTransform(base) && local.text !== base.text && host.text !== base.text)
+    return null;
+  const merged = [base.lines[0]];
+  for (const key of keys) {
+    const [b,l,h] = maps.map(m => m.get(key));
+    // A different component binding, hierarchy or schema is not a
+    // property-independent merge even when other keys don't overlap.
+    if (structural.test(key) && l !== h) return null;
+    const independentAxes = /^--- !u!4 &-?[1-9][0-9]*$/u.test(base.header) &&
+      base.lines[0] === "Transform:" && ["m_LocalPosition", "m_LocalScale"].includes(key);
+    const value = choose(b,l,h) ?? (independentAxes ? mergeFlow(key,b,l,h) : null);
+    if (value === null) return null;
+    merged.push(value);
+  }
+  return merged.join("\n");
+}
+
+const sameOrder = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+const objectId = doc => doc.id;
+const classId = doc => header.exec(doc.header)[1];
+const isGameObject = doc => classId(doc) === "1" && doc.lines[0] === "GameObject:";
+const isTransform = doc => (classId(doc) === "4" && doc.lines[0] === "Transform:") ||
+  (classId(doc) === "224" && doc.lines[0] === "RectTransform:");
+const isSceneRoots = doc => classId(doc) === "1660057539" && doc.lines[0] === "SceneRoots:";
+const sameDocument = (a,b) => a.header === b.header && a.text === b.text;
+const sameIdentity = (a,b) => a.header === b.header && a.lines[0] === b.lines[0];
+
+function reference(fields, key) {
+  const value = fields?.get(key);
+  const match = value && /^  [A-Za-z_][A-Za-z0-9_]*: \{fileID: (0|-?[1-9][0-9]*)\}$/u.exec(value);
+  return match?.[1] ?? null;
+}
+
+function referenceList(fields, key) {
+  const value = fields?.get(key);
+  if (value === "  " + key + ": []") return [];
+  if (!value) return null;
+  const [first, ...lines] = value.split("\n");
+  if (first !== "  " + key + ":" || !lines.length) return null;
+  const refs = [];
+  for (const line of lines) {
+    const match = (key === "m_Component" ? /^  - component: \{fileID: (-?[1-9][0-9]*)\}$/u :
+      /^  - \{fileID: (-?[1-9][0-9]*)\}$/u).exec(line);
+    if (!match) return null;
+    refs.push(match[1]);
+  }
+  return new Set(refs).size === refs.length ? refs : null;
+}
+
+function graph(docs) {
+  const nodes = new Map();
+  for (const doc of docs) {
+    // Stripped Prefab documents and instance modifications have a distinct
+    // ownership model. They require native Unity-aware structural validation.
+    if (doc.header.endsWith(" stripped") || classId(doc) === "1001") return null;
+    const values = fields(doc);
+    if (!values) return null;
+    nodes.set(doc.id, { doc, values });
+  }
+  const owners = new Map(), parents = new Map(), children = new Map(), roots = [];
+  let sceneRoots = null;
+  for (const [id, node] of nodes) {
+    const { doc, values } = node;
+    // Recognized local PPtrs must resolve. External guid/type PPtrs use a
+    // different form and cannot be checked against the file's own IDs.
+    for (const line of doc.lines.slice(1)) {
+      const match = localPointer.exec(line);
+      if (match && match[2] !== "0" && !nodes.has(match[2])) return null;
+      // Do not silently ignore an unknown reference encoding (including
+      // inline sequences). External canonical PPtrs are not local IDs.
+      if (!match && /\bfileID\s*:/u.test(line) &&
+          !externalPointer.test(line))
+        return null;
+    }
+    if (isGameObject(doc)) {
+      const components = referenceList(values, "m_Component");
+      if (!components || components.filter(ref => nodes.has(ref) && isTransform(nodes.get(ref).doc)).length !== 1) return null;
+      for (const ref of components) {
+        if (!nodes.has(ref) || owners.has(ref) || reference(nodes.get(ref).values, "m_GameObject") !== id) return null;
+        owners.set(ref, id);
+      }
+    }
+    if (isTransform(doc)) {
+      const father = reference(values, "m_Father"), kids = referenceList(values, "m_Children");
+      if (father === null || !kids || (father !== "0" && (!nodes.has(father) || !isTransform(nodes.get(father).doc)))) return null;
+      parents.set(id, father);
+      children.set(id, kids);
+      if (father === "0") roots.push(id);
+    }
+    if (isSceneRoots(doc)) {
+      if (sceneRoots !== null) return null;
+      sceneRoots = referenceList(values, "m_Roots");
+      if (!sceneRoots) return null;
+    }
+  }
+  for (const [id, {values}] of nodes) {
+    if (values.has("m_GameObject") && reference(values, "m_GameObject") !== owners.get(id)) return null;
+  }
+  const childOwners = new Map();
+  for (const [parent, kids] of children) {
+    for (const child of kids) {
+      if (parents.get(child) !== parent || childOwners.has(child)) return null;
+      childOwners.set(child, parent);
+    }
+  }
+  for (const [id, father] of parents) {
+    if (!owners.has(id) || (father !== "0" && childOwners.get(id) !== father)) return null;
+  }
+  // Iterative cycle check, linear in the number of transforms.
+  const verified = new Set(["0"]);
+  for (const id of parents.keys()) {
+    const seen = new Set();
+    let next = id;
+    while (!verified.has(next)) {
+      if (seen.has(next) || !parents.has(next)) return null;
+      seen.add(next);
+      next = parents.get(next);
+    }
+    for (const visited of seen) verified.add(visited);
+  }
+  if (sceneRoots !== null && (sceneRoots.length !== roots.length ||
+      sceneRoots.some(id => parents.get(id) !== "0"))) return null;
+  return nodes;
+}
+
+// Unity fileIDs are signed 64-bit values. Never pass them through Number.
+const maxFileId = 9223372036854775807n;
+const minFileId = -9223372036854775808n;
+const localPointer = /^( +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: )(0|-?[1-9][0-9]*)(\})$/u;
+const externalPointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: [0-9]+\}$/u;
+
+function remapSceneCollisions(base, local, host, sceneGuid) {
+  const baseIds = new Set(base.docs.map(objectId));
+  const hostDocs = new Map(host.docs.map(doc => [doc.id,doc]));
+  const collisions = local.docs.filter(doc => !baseIds.has(doc.id) && hostDocs.has(doc.id));
+  if (!collisions.length) return {local, remappedFileIds: []};
+  if (typeof sceneGuid !== "string" || !/^[0-9a-f]{32}$/u.test(sceneGuid) ||
+      ![base,local,host].every(side => side.docs.some(isSceneRoots) && graph(side.docs))) return null;
+  // Without provenance the same newly allocated object could be a shared
+  // creation, not two independent ones. Only propose a split if at least
+  // one colliding document differs; the caller preserves the original
+  // Guest file and reports the mapping as requiring human/Unity review.
+  if (collisions.every(doc => sameDocument(doc,hostDocs.get(doc.id)))) return null;
+  const used = new Set([...base.docs,...local.docs,...host.docs].map(objectId));
+  for (const id of used) {
+    if (id.length > 20) return null;
+    const numeric = BigInt(id);
+    if (numeric < minFileId || numeric > maxFileId) return null;
+  }
+  let next = maxFileId - 1n;
+  const mapping = new Map();
+  for (const doc of collisions) {
+    // Only ordinary owned objects/components may be reassigned.
+    const values = fields(doc);
+    if (!isGameObject(doc) && !reference(values,"m_GameObject")) return null;
+    while (used.has(next.toString())) next--;
+    const id = next.toString();
+    mapping.set(doc.id,id);
+    used.add(id);
+    next--;
+  }
+  const docs = [];
+  for (const doc of local.docs) {
+    let changedReference = false;
+    const lines = [];
+    for (const line of doc.lines) {
+      const match = localPointer.exec(line);
+      if (match && mapping.has(match[2])) {
+        changedReference = true;
+        lines.push(match[1] + mapping.get(match[2]) + match[3]);
+        continue;
+      }
+      const external = externalPointer.exec(line);
+      if (external && mapping.has(external[1]) && external[2].toLowerCase() === sceneGuid) return null;
+      lines.push(line);
+    }
+    // Never rewrite a PPtr-shaped line that might instead be the contents
+    // of a multiline scalar. The ordinary graph check is not a YAML AST.
+    if (changedReference && doc.lines.some(line => {
+      if (/:\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line) ||
+          /^\s*-\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line)) return true;
+      const quote = /(?:^ *- |: )(["'].*)$/u.exec(line);
+      return quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1]));
+    })) return null;
+    const id = mapping.get(doc.id) ?? doc.id;
+    docs.push({...doc,id,header:doc.header.replace(/&-?[1-9][0-9]*(?= |$)/u,"&"+id),
+      lines,text:lines.join("\n")});
+  }
+  if (!graph(docs)) return null;
+  return {local:{...local,docs},remappedFileIds:[...mapping].map(([previous,replacement]) => ({previous,replacement}))};
+}
+
+function structuralListKey(doc, key) {
+  return (isGameObject(doc) && key === "m_Component") ||
+    (isTransform(doc) && key === "m_Children") || (isSceneRoots(doc) && key === "m_Roots");
+}
+
+// Preserve surviving base order. New IDs are placed before the next
+// surviving base ID (or at the end); simultaneous insertions in the same
+// gap use Host order followed by Guest order. No reorder is inferred.
+function mergeMembershipOrder(base, local, host, retained) {
+  const baseSet = new Set(base);
+  const survivors = base.filter(id => retained.has(id));
+  const survivingSet = new Set(survivors);
+  const buckets = new Map();
+  for (const side of [host,local]) {
+    const projected = side.filter(id => baseSet.has(id) && survivingSet.has(id));
+    if (!sameOrder(projected,survivors)) return null;
+    let gap = 0;
+    for (const id of side) {
+      if (survivingSet.has(id)) { gap++; continue; }
+      if (baseSet.has(id) || !retained.has(id)) continue;
+      if (!buckets.has(gap)) buckets.set(gap,[]);
+      buckets.get(gap).push(id);
+    }
+  }
+  const result = [];
+  for (let i = 0; i <= survivors.length; i++) {
+    for (const id of buckets.get(i) ?? []) result.push(id);
+    if (i < survivors.length) result.push(survivors[i]);
+  }
+  return result.length === retained.size && new Set(result).size === result.length ? result : null;
+}
+
+// Hierarchy order is an explicit user edit. Keep a one-sided reorder or
+// an identical reorder. For concurrent insertions, require unambiguous
+// anchors in the chosen surviving order; do not invent a conflicting order.
+function mergeHierarchyOrder(base, local, host, retained) {
+  const survivors = base.filter(id => retained.has(id));
+  const stable = new Set(survivors);
+  const projections = [local,host].map(side => side.filter(id => stable.has(id)));
+  const [left,right] = projections;
+  if (left.length !== survivors.length || right.length !== survivors.length) return null;
+  const order = sameOrder(left,right) ? left : sameOrder(left,survivors) ? right :
+    sameOrder(right,survivors) ? left : null;
+  if (!order) return null;
+  const indexes = new Map(order.map((id,i) => [id,i]));
+  const bySide = [];
+  for (const side of [host,local]) {
+    const buckets = new Map();
+    let previous = null;
+    const filtered = side.filter(id => retained.has(id));
+    const runs = [];
+    let pending = [];
+    for (const id of filtered) {
+      if (!stable.has(id)) { pending.push(id); continue; }
+      if (pending.length) runs.push({previous,next:id,ids:pending});
+      previous = id;
+      pending = [];
+    }
+    if (pending.length) runs.push({previous,next:null,ids:pending});
+    for (const run of runs) {
+      const gap = run.previous === null ? 0 : indexes.get(run.previous)+1;
+      const end = run.next === null ? order.length : indexes.get(run.next);
+      if (gap !== end) return null;
+      buckets.set(gap,run.ids);
+    }
+    bySide.push(buckets);
+  }
+  const result = [];
+  const seen = new Set();
+  for (let i=0;i<=order.length;i++) {
+    const h = bySide[0].get(i) ?? [], l = bySide[1].get(i) ?? [];
+    const hostIds = new Set(h);
+    // The same reparented member may occur in both lists. If its ordering
+    // is disputed, do not resolve by arbitrarily dropping one occurrence.
+    const common = l.some(id => hostIds.has(id));
+    if (common && !sameOrder(h,l)) return null;
+    for (const id of common ? h : [...h,...l]) {
+      if (seen.has(id)) return null;
+      seen.add(id);
+      result.push(id);
+    }
+    if (i<order.length) { seen.add(order[i]); result.push(order[i]); }
+  }
+  return result.length === retained.size && seen.size === retained.size ? result : null;
+}
+
+function renderReferences(key, refs) {
+  if (!refs.length) return "  " + key + ": []";
+  return "  " + key + ":\n" + refs.map(id => key === "m_Component" ?
+    "  - component: {fileID: " + id + "}" : "  - {fileID: " + id + "}").join("\n");
+}
+
+function mergeStructural(base, local, host) {
+  const b = graph(base.docs), l = graph(local.docs), h = graph(host.docs);
+  if (!b || !l || !h) return null;
+  const baseIds = base.docs.map(objectId), localIds = local.docs.map(objectId), hostIds = host.docs.map(objectId);
+  const added = new Set(), deleted = new Set(), retained = new Set();
+  for (const [id, original] of b) {
+    const left = l.get(id), right = h.get(id);
+    if ((left && !sameIdentity(original.doc,left.doc)) || (right && !sameIdentity(original.doc,right.doc))) return null;
+    if (!left || !right) {
+      // Delete versus edit is a conflict, including changed references.
+      const other = left ?? right;
+      if (other && !sameDocument(original.doc,other.doc)) return null;
+      deleted.add(id);
+    } else retained.add(id);
+  }
+  for (const side of [l,h]) {
+    for (const id of side.keys()) {
+      if (b.has(id)) continue;
+      // The same newly allocated ID could be two different objects, even
+      // when their bytes happen to match. Do not collapse them.
+      if (added.has(id)) return null;
+      added.add(id);
+      retained.add(id);
+    }
+  }
+  for (const [ids,nodes] of [[added,null],[deleted,b]]) {
+    for (const id of ids) {
+      const {doc,values} = (nodes ?? (l.has(id) ? l : h)).get(id);
+      if (!isGameObject(doc) && !reference(values,"m_GameObject")) return null;
+      for (const key of ["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"])
+        if (values.has(key) && reference(values,key) !== "0") return null;
+    }
+  }
+  const mergedParents = new Map();
+  for (const id of retained) {
+    const node = l.get(id) ?? h.get(id);
+    if (!isTransform(node.doc)) continue;
+    const parent = added.has(id) ? reference(node.values,"m_Father") :
+      choose(...[b,l,h].map(nodes => reference(nodes.get(id).values,"m_Father")));
+    if (parent === null || (parent !== "0" && !retained.has(parent))) return null;
+    mergedParents.set(id,parent);
+  }
+  // Prefabs without SceneRoots have a single root. Legacy multi-root
+  // Scenes without an explicit root list need a separate ordering contract.
+  if (![...b.values()].some(node => isSceneRoots(node.doc)) &&
+      [b,l,h].some(nodes => [...nodes.values()].filter(node => isTransform(node.doc) &&
+        reference(node.values,"m_Father") === "0").length !== 1)) return null;
+  const order = mergeHierarchyOrder(baseIds,localIds,hostIds,retained);
+  if (!order) return null;
+  const result = [];
+  for (const id of order) {
+    if (added.has(id)) { result.push((l.get(id) ?? h.get(id)).doc); continue; }
+    const original = b.get(id), left = l.get(id), right = h.get(id);
+    const keys = [...original.values.keys()];
+    if (!sameOrder(keys,[...left.values.keys()]) || !sameOrder(keys,[...right.values.keys()])) return null;
+    const replacements = new Map();
+    const fatherChanged = isTransform(original.doc) &&
+      (original.values.get("m_Father") !== left.values.get("m_Father") ||
+       original.values.get("m_Father") !== right.values.get("m_Father"));
+    for (const key of keys) {
+      const before = original.values.get(key), lv = left.values.get(key), hv = right.values.get(key);
+      if (!structural.test(key) || (before === lv && before === hv)) continue;
+      if (key === "m_Father" && fatherChanged) continue;
+      if (!structuralListKey(original.doc,key)) return null;
+      const refs = [original,left,right].map(node => referenceList(node.values,key));
+      if (refs.some(value => !value)) return null;
+      const [br,lr,hr] = refs;
+      const baseRefs = new Set(br);
+      let merged;
+      if (key === "m_Component") {
+        // Do not infer component transfer or concurrent addition order on
+        // one owner: Unity component constraints extend beyond fileIDs.
+        for (const [side,nodes] of [[lr,l],[hr,h]]) {
+          const sideSet = new Set(side);
+          if (!sameOrder(br.filter(ref => sideSet.has(ref)),side.filter(ref => baseRefs.has(ref))) ||
+              br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
+              side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
+        }
+        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
+      } else {
+        const parent = key === "m_Roots" ? "0" : id;
+        const members = new Set([...lr,...hr].filter(ref => mergedParents.get(ref) === parent));
+        merged = mergeHierarchyOrder(br,lr,hr,members);
+      }
+      if (!merged) return null;
+      replacements.set(key,renderReferences(key,merged));
+    }
+    if (replacements.size || fatherChanged) {
+      const ordinary = keys.filter(key => !replacements.has(key));
+      const blocks = [original,left,right].map(node => ordinary.map(key => node.values.get(key)).join("\n"));
+      const [before,lv,hv] = blocks;
+      const chosen = choose(before,lv,hv);
+      if (chosen === null) return null;
+      // Parent and local pose belong together. Preserve the whole change
+      // from its side; a concurrent edit to that same transform conflicts.
+      // Also avoid mixing a changed child/component list with a divergent
+      // edit to that document on the other side.
+      const listChanged = node => [...replacements.keys()].some(key =>
+        node.values.get(key) !== original.values.get(key));
+      if ((listChanged(left) && hv !== before && hv !== lv) ||
+          (listChanged(right) && lv !== before && lv !== hv)) return null;
+      const source = chosen === hv ? right : left;
+      if (fatherChanged && reference(source.values,"m_Father") !== mergedParents.get(id)) return null;
+      const text = [original.doc.lines[0],...keys.map(key => replacements.get(key) ?? source.values.get(key))].join("\n");
+      result.push({...right.doc,text,lines:text.split("\n")});
+    } else {
+      const text = mergeDocument(original.doc,left.doc,right.doc);
+      if (text === null) return null;
+      result.push({...right.doc,text,lines:text.split("\n")});
+    }
+  }
+  if (![...b.values()].some(node => isSceneRoots(node.doc)) &&
+      [...mergedParents.values()].filter(parent => parent === "0").length !== 1) return null;
+  return graph(result) ? result : null;
+}
+
+// The direct source must be an ordinary, validated, non-instance graph.
+export function indexPlainPrefabSource(bytes) {
+  const parsed = parse(bytes);
+  if (!parsed || parsed === parseBudget) return null;
+  const nodes = graph(parsed.docs);
+  if (!nodes) return null;
+  if (parsed.docs.some(isSceneRoots) || [...nodes.values()].filter(({doc,values})=>isTransform(doc) &&
+      reference(values,"m_Father")==="0").length!==1) return null;
+  return new Map(parsed.docs.map(doc=>[doc.id,{
+    kind:isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque",
+    classId:classId(doc), type:doc.lines[0],
+    rootTransform:isTransform(doc)&&reference(nodes.get(doc.id).values,"m_Father")==="0",
+  }]));
+}
+
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
+  const parsed = [];
+  for (const bytes of [baseBytes,localBytes,hostBytes]) {
+    const value = parse(bytes);
+    if (value === parseBudget) return {state:"merge_budget"};
+    if (!value) return {state:"unsupported_text"};
+    parsed.push(value);
+  }
+  const [base, originalLocal, host] = parsed;
+  const remapped = remapSceneCollisions(base,originalLocal,host,sceneGuid);
+  if (!remapped) return { state: "structural_conflict" };
+  const {local,remappedFileIds} = remapped;
+  const matches = other => other.docs.length === base.docs.length &&
+    other.docs.every((d,i) => sameIdentity(d,base.docs[i]));
+  let docs, prefabOverrideMerged = false;
+  const membershipChange = !matches(local) || !matches(host);
+  const hierarchyFields = doc => {
+    const keys = isTransform(doc) ? ["m_Father","m_Children","m_RootOrder"] : isSceneRoots(doc) ? ["m_Roots"] : [];
+    if (!keys.length) return "";
+    const values = fields(doc);
+    return values ? keys.map(key => values.get(key)).join("\0") : doc.text;
+  };
+  const structuralChange = membershipChange || base.docs.some((doc,i) => {
+    const left=local.docs[i],right=host.docs[i];
+    if (doc.text===left.text && doc.text===right.text) return false;
+    const original=hierarchyFields(doc);
+    return (doc.text!==left.text && hierarchyFields(left)!==original) ||
+      (doc.text!==right.text && hierarchyFields(right)!==original);
+  });
+
+  if (structuralChange) {
+    docs = mergeStructural(base,local,host);
+    if (!docs) return { state: "structural_conflict" };
+  } else {
+    docs = [];
+    const localIds = new Set(base.docs.map(objectId));
+    const localDocs = new Map(base.docs.map(doc=>[doc.id,doc]));
+    // Lazily index unchanged stripped bindings once for this merge. Keep
+    // the global rejection of changed or malformed owners even if the
+    // offending placeholder belongs to a different instance.
+    let bindings;
+    function indexBindings() {
+      const indexed=new Map();
+      for (let j=0;j<base.docs.length;j++) {
+        const doc=base.docs[j];
+        if (!doc.header.endsWith(" stripped")) continue;
+        if (doc.text!==local.docs[j].text||doc.text!==host.docs[j].text) return null;
+        const values=fields(doc);
+        if (!values) return null;
+        const instance=reference(values,"m_PrefabInstance"),owner=localDocs.get(instance);
+        if (!owner || classId(owner)!=="1001" || owner.lines[0]!=="PrefabInstance:") return null;
+        if (!indexed.has(instance)) indexed.set(instance,[]);
+        indexed.get(instance).push({doc,values});
+      }
+      return indexed;
+    }
+    for (let i = 0; i < base.docs.length; i++) {
+      const b=base.docs[i], l=local.docs[i], h=host.docs[i];
+      let text;
+      if (classId(b)==="1001" && b.lines[0]==="PrefabInstance:" &&
+          (b.text!==l.text || b.text!==h.text) && l.text!==h.text) {
+        // A stripped placeholder links a source object to its instance.
+        // Keep the bindings unchanged and validate those belonging to this
+        // direct, verified source. Nested source GUIDs need Editor resolution.
+        const baseFields = fields(b);
+        const source = baseFields?.get("m_SourcePrefab")?.match(
+          /^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
+        const guid = source?.[1].toLowerCase();
+        const schema = prefabSources.get(guid);
+        const parent = baseFields?.get("m_Modification")?.match(
+          /^    m_TransformParent: \{fileID: (0|-?[1-9][0-9]*)\}$/mu)?.[1];
+        // A direct placement can refer to an ordinary Transform. A stripped
+        // parent belongs to another instance graph and is not validated here.
+        if (!parent || (parent!=="0" && (!localDocs.has(parent) ||
+            !isTransform(localDocs.get(parent)) || localDocs.get(parent).header.endsWith(" stripped"))))
+          return {state:"prefab_override_conflict"};
+        const boundSourceIds = new Set();
+        let rootPlaceholder = null;
+        if (bindings===undefined) bindings=indexBindings();
+        if (!schema || !bindings) return {state:"prefab_override_conflict"};
+        for (const {doc,values} of bindings.get(b.id)??[]) {
+          const corresponding=values.get("m_CorrespondingSourceObject")?.match(
+            /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
+          const sourceObject=corresponding && schema.get(corresponding[1]);
+          if (!sourceObject || corresponding[2].toLowerCase()!==guid ||
+              sourceObject.classId!==classId(doc) || sourceObject.type!==doc.lines[0] ||
+              boundSourceIds.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0")
+            return {state:"prefab_override_conflict"};
+          boundSourceIds.add(corresponding[1]);
+          if (sourceObject.rootTransform) rootPlaceholder=doc.id;
+        }
+        if (parent!=="0") {
+          // Parent/child reciprocity and an acyclic ordinary ancestor chain
+          // are needed to establish the direct placement. Stripped ancestors
+          // are nested placement, not within this contract.
+          if (!rootPlaceholder || !referenceList(fields(localDocs.get(parent)),"m_Children")?.includes(rootPlaceholder))
+            return {state:"prefab_override_conflict"};
+          const visited=new Set();
+          let ancestor=parent;
+          while (ancestor!=="0") {
+            const doc=localDocs.get(ancestor);
+            if (!doc || !isTransform(doc) || doc.header.endsWith(" stripped") || visited.has(ancestor))
+              return {state:"prefab_override_conflict"};
+            visited.add(ancestor);
+            const next=reference(fields(doc),"m_Father");
+            if (next===null || (next!=="0" &&
+                !referenceList(fields(localDocs.get(next) ?? {lines:[]}),"m_Children")?.includes(ancestor)))
+              return {state:"prefab_override_conflict"};
+            ancestor=next;
+          }
+        }
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
+        if (text===null) return {state:"prefab_override_conflict"};
+        prefabOverrideMerged=true;
+      } else text=mergeDocument(b,l,h);
+      if (text === null) return { state: "property_conflict" };
+      docs.push({...host.docs[i], text});
+    }
+  }
+  const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
+  for (const doc of docs) output.push(doc.header, doc.text);
+  const normalized = output.join("\n")+"\n";
+  if (!withinTextBudget(normalized,output[0].length+output[1].length+2)) return {state:"merge_budget"};
+  const bytes = Buffer.from((host.bom ? "\uFEFF" : "") + normalized.replaceAll("\n",host.eol));
+  return bytes.length <= UNITY_TEXT_MERGE_BYTES ? { state: "merged", bytes, kind: membershipChange ? "object_membership" : structuralChange ? "hierarchy" : prefabOverrideMerged ? "prefab_overrides" : "properties",
+    ...(remappedFileIds.length ? {remappedFileIds} : {}) } : { state: "merge_budget" };
+}
