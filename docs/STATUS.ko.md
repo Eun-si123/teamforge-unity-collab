@@ -21,6 +21,11 @@ _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 
 
 ### main 소스 진척과 미병합 작업
 
+**2026-12-13 KST 소스 체크포인트(r11에는 미포함):**
+- **M3:** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151)에서 Unity 기본 메뉴로 Capsule·Cylinder를 만들고 Collider를 편집할 수 있게 됐습니다. Unity Editor 세 버전의 자동 검사에서 생성, Collider 편집, 저장·재열기, TeamForge의 공유 삭제 동작을 확인했습니다. 해당 상태를 읽지 못하는 구버전 플러그인에는 호환되지 않는 스냅샷을 보내지 않습니다. 모든 기본 Delete 동작, 실제 URP/HDRP 프로젝트, 물리 PC 두 대는 검증하지 않았습니다.
+- **M5는 부분 구현:** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149)는 Host가 게시 전 에셋 이동 후보를 볼 수 있게 합니다. [#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150)은 Guest가 갱신 전에 자기 PC에 저장된 변경을 보여 줍니다. 활성화 전에 다시 저장하면 기존 프로젝트를 보존하고 새 검토를 요구합니다. 자동 병합은 아니며, 실행 중인 영속 M4 세션에서 기준 버전을 바로 바꿀 수는 없습니다.
+- 일반 Prefab을 Unity 기본 조작으로 새로 배치해 실시간 공유하는 기능은 미완료입니다. 마지막 게시 ZIP은 r11이며 현장 검증 전까지 **FIELD BLOCKED** 상태입니다.
+
 **2026-12-11 후속 소스 체크포인트(새 배포판 아님):** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143)은 진행 중이에요. 현재 소스와 검증 범위는 다음과 같습니다.
 
 | 일반 Unity 작업 | 현재 지원 범위 | 검증 근거와 한계 |

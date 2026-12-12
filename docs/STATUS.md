@@ -20,6 +20,11 @@ For exact product/runtime/protocol selections, use [`../release-contract.json`](
 
 ### Mainline source progress and unmerged work
 
+**2026-12-12 UTC source checkpoint (not part of r11):**
+- **M3:** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) adds native Capsule and Cylinder creation and typed Collider editing. Automatic tests on three Unity Editor versions covered creation, Collider editing, save/reopen and removal through TeamForge's shared removal action. A plug-in that cannot read this typed state is not allowed to receive an incompatible snapshot. This does not establish native Delete for all cases, actual URP/HDRP project compatibility, or two physical Editors.
+- **M5, still partial:** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) shows candidate asset moves in the Host preview. [#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) shows the Guest's saved changes before updating. If the Guest saves again before activation, it retains the existing Project and requires a fresh review. It does not automatically merge the Projects. A running durable M4 Session still cannot rotate its Baseline in place.
+- Live native creation of general Prefab instances is still out of scope. r11 remains the last published ZIP and release readiness remains **FIELD BLOCKED**.
+
 **2026-12-11 later source checkpoint (not a release):** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) remains open. The current source and test evidence covers these distinct workflows:
 
 | Ordinary Unity action | Current scope | Verified boundary |

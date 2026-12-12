@@ -31,6 +31,11 @@ _这是与 2026-11-20 源码状态的英文权威文档 `STATUS.md` 对照后的
 
 ## 当前概览
 
+**2026-12-12 UTC 源码进展（不包含在 r11 中）：**
+- **M3：** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增通过 Unity 原生操作创建 Capsule 和 Cylinder，并编辑相应 Collider。三个 Unity Editor 版本的自动化测试覆盖创建、Collider 编辑、保存后重新打开，以及 TeamForge 的共享删除操作。不支持该类型的旧版插件不会收到不兼容的状态。尚未验证所有原生删除操作、实际 URP/HDRP 项目或两台物理电脑。
+- **M5 仍为部分实现：** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 预览中显示可能发生移动的资源。[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 让 Guest 在更新前查看本地已保存的改动；激活前再次保存时，保留原项目并要求重新审查。它不会自动合并两个项目，运行中的持久化 M4 会话仍不能原地切换基准版本。
+- 原生创建普通 Prefab 实例并实时共享仍未实现。r11 仍为最新已发布 ZIP，发布准备状态仍为 **FIELD BLOCKED**。
+
 **2026-11-20 源码状态更新：**M1/M2/M3 和需要显式启用的 M4 Session 持久恢复已经合并至 `main`。**r9/r10 在两台真实 Windows 电脑上的基础协作、重连测试已执行并报告 PASS**；这些历史结果不代表后来 M1–M4 的新功能已在两台物理 Editor 上测试。截至 2026-11-20，r10 是当时的发行候选；它后来已由 r11 取代。发布准备状态仍为 **FIELD BLOCKED**。
 
 - 产品线：`0.5.1`
