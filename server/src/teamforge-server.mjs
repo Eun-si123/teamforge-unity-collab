@@ -11,7 +11,6 @@ import {
   deterministicColor,
   errorMessage,
   validateEnvelope,
-  validateHtmlColor,
   validateText,
 } from "./protocol.mjs";
 import {
@@ -24,7 +23,6 @@ import {
   makeSessionKey,
 } from "./session-authority.mjs";
 import {
-  MAX_INBOUND_MESSAGE_BYTES,
   UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
   assertEditorReceivableBudgets,
   budgetAlignmentWarnings,
@@ -33,6 +31,7 @@ import {
   hierarchySnapshotBudget,
   inboundMessageBudget,
 } from "./policy-profile.mjs";
+import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { hasSessionObjectSettingsChange } from "./hierarchy-model.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -808,6 +807,175 @@ export function createTeamForgeServer(options = {}) {
     }));
   }
 
+  // Without a Project registration this connection cannot use Project
+  // Transfer or anything that needs it.
+  function dropProjectCapabilities(state) {
+    state.supportsProjectTransfer = false;
+    state.supportsComponentPropertySync = false;
+    state.supportsComponentStructureSync = false;
+    state.supportsPrimitiveTemplateSync = false;
+  }
+
+  function handleHello(socket, state, message) {
+    if (state.helloAccepted) {
+      safeSend(socket, errorMessage("hello_already_received", "Hello was already accepted.", message.requestId ?? ""));
+      return;
+    }
+
+    const wants = requestedHelloCapabilities(message);
+    const validationError = helloValidationError(message, wants, { durable: Boolean(durable), enablePrimitiveTemplateSync });
+    if (validationError) {
+      safeSend(socket, errorMessage("invalid_hello", validationError, message.requestId ?? ""));
+      return;
+    }
+
+    if (wants.supportsHierarchySync && !wants.supportsHierarchyActiveState) {
+      const session = authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()));
+      // Legacy Hierarchy clients cannot apply an explicitly inactive row.
+      // Refuse before accepting hello or registering any Project/Presence state.
+      for (const row of session?.hierarchyObjects.values() ?? []) {
+        if (row.activeState !== "inactive") continue;
+        closeWithProtocolError(socket, "hierarchy_active_state_upgrade_required",
+          "This Session has inactive shared GameObjects. Update TeamForge to join Hierarchy Sync.", message.requestId);
+        return;
+      }
+    }
+    if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
+        Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
+          ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+      // Same boundary for Tag, Layer or Static values shared in this Session.
+      closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
+        "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    state.helloAccepted = true;
+    // Never send a frame larger than this client announced it can receive.
+    socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
+      clientReceiveBudget(message.maxReceivedMessageBytes));
+    state.lastPongAt = performance.now();
+    state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
+    state.supportsPresence = wants.supportsPresence;
+    state.supportsTransformSync = wants.supportsTransformSync;
+    state.supportsHierarchySync = wants.supportsHierarchySync;
+    state.supportsComponentRecoveryPreview =
+      enableComponentRecoveryPreview && wants.supportsComponentRecoveryPreview && wants.supportsHierarchySync;
+    state.supportsProjectTransfer = wants.supportsProjectTransfer;
+    state.supportsComponentPropertySync = enableComponentPropertySync && wants.supportsComponentPropertySync;
+    state.supportsComponentStructureSync = enableComponentStructureSync && wants.supportsComponentStructureSync && state.supportsComponentPropertySync;
+    state.supportsPrimitiveTemplateSync = enablePrimitiveTemplateSync && wants.supportsPrimitiveTemplateSync && state.supportsComponentStructureSync;
+    state.supportsDurableSessionRecovery = Boolean(durable && wants.supportsDurableSessionRecovery && wants.supportsTransformSync);
+    state.supportsHierarchyRenameRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchyRenameRecovery;
+    state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchyReparentRecovery;
+    state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchySiblingRecovery;
+    state.supportsHierarchyActiveState = wants.supportsHierarchySync && wants.supportsHierarchyActiveState;
+    state.supportsHierarchyObjectSettings = wants.supportsHierarchySync && wants.supportsHierarchyObjectSettings;
+    // Only Hierarchy snapshots and seeds and the late-join Transform
+    // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
+    // assembled budget may wait in this socket's send buffer, for those two
+    // snapshots sent back to back at join (#1143).
+    state.supportsMessageParts = wants.supportsHierarchySync && wants.supportsMessageParts &&
+      hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+    if (state.supportsMessageParts) {
+      const assembled = hierarchySnapshotBudget(config);
+      state.messageParts = new MessagePartAssembler(assembled);
+      socket[MAX_ASSEMBLED_BYTES] = assembled;
+      socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes + 2 * assembled;
+    }
+    const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
+      state.supportsHierarchySiblingRecovery;
+    state.userId = wants.supportsPresence || wants.supportsProjectTransfer ? message.userId.trim() : state.connectionId;
+    state.userColor = wants.supportsPresence ? message.userColor.toUpperCase() : deterministicColor(state.connectionId);
+    state.userName = message.userName.trim();
+    state.projectId = message.projectId.trim();
+    state.sessionId = message.sessionId.trim();
+    identifyClientRole(state, classifyAcceptedHello(state));
+
+    let projectRegistrationError = wants.supportsProjectTransfer
+      ? projectRegistrationCapacityError(state)
+      : null;
+    // Collider admission and Hierarchy recovery depend on actual
+    // Project registration before the capability is advertised.
+    if (!projectRegistrationError && (state.supportsComponentPropertySync || projectBeforeHierarchy))
+      projectRegistrationError = registerProjectClient(state);
+    if (projectRegistrationError) {
+      if (state.supportsDurableSessionRecovery) {
+        closeWithProtocolError(socket,"project_session_limit",projectRegistrationError,message.requestId);
+        return;
+      }
+      dropProjectCapabilities(state);
+    }
+    const durableSession = state.supportsDurableSessionRecovery
+      ? authority.getOrCreateSession(makeSessionKey(state.projectId,state.sessionId)) : null;
+    const durableSessionId = durableSession ? durable.lineageFor(durableSession) : null;
+
+    safeSend(socket, {
+      type: "hello_ack",
+      protocolVersion: PROTOCOL_VERSION,
+      requestId: message.requestId,
+      connectionId: state.connectionId,
+      serverVersion: SERVER_VERSION,
+      serverTimestampUnixMs: Date.now(),
+      // Effective #658 budgets: the client can plan without guessing, and
+      // none of them can exceed what a Unity Editor receives in one frame.
+      maxInboundMessageBytes: inboundMessageBudget(config),
+      maxOutboundMessageBytes: socket[MAX_OUTBOUND_BYTES],
+      maxHierarchySnapshotBytes: effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"),
+      maxSnapshotBytes: effectiveSnapshotBudget(config, "maxSnapshotBytes"),
+      presenceEnabled: state.supportsPresence,
+      transformSyncEnabled: state.supportsTransformSync,
+      hierarchySyncEnabled: state.supportsHierarchySync,
+      // Do not change legacy hello_ack shape unless this preview is
+      // explicitly requested. Do NOT advertise Component/Inspector sync.
+      ...(wants.supportsComponentRecoveryPreview
+        ? { componentRecoveryPreviewEnabled: state.supportsComponentRecoveryPreview }
+        : {}),
+      ...(wants.supportsComponentPropertySync ? {
+        componentPropertySyncEnabled: state.supportsComponentPropertySync,
+        componentStructureSyncEnabled: state.supportsComponentStructureSync,
+        ...(state.supportsComponentPropertySync && enableComponentStructureSync ? {componentStructureSceneId:
+          authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentStructureSceneId ?? ""} : {}),
+        ...(state.supportsComponentPropertySync ? {componentPropertySceneId:
+          authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
+      } : {}),
+      ...(wants.supportsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
+      ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
+      ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
+      ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
+      ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
+      ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
+      ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
+      ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
+        ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
+      projectTransferEnabled: state.supportsProjectTransfer,
+      userId: state.userId,
+      userColor: state.userColor,
+    });
+
+    // Hierarchy recovery needs the signed Project pin to reconcile the first
+    // Hierarchy snapshot. Transform still depends on that Hierarchy.
+    if (projectBeforeHierarchy) {
+      sendProjectSnapshot(state, message.requestId);
+    }
+    if (state.supportsPresence) {
+      registerPresence(socket, state, message.requestId);
+    }
+    if (state.supportsProjectTransfer && !projectBeforeHierarchy) {
+      if (!state.projectClientRegistered)
+        projectRegistrationError = registerProjectClient(state);
+      if (projectRegistrationError) {
+        dropProjectCapabilities(state);
+        safeSend(socket, errorMessage("project_session_limit", projectRegistrationError, message.requestId));
+      } else {
+        state.projectClientRegistered = true;
+        sendProjectSnapshot(state, message.requestId);
+      }
+    } else if (projectRegistrationError) {
+      safeSend(socket, errorMessage("project_session_limit", projectRegistrationError, message.requestId));
+    }
+    return;
+  }
+
 
   const httpServer = createServer((request, response) => {
     if ((request.method === "GET" || request.method === "HEAD") && requestPath(request) === config.healthPath) {
@@ -991,254 +1159,7 @@ export function createTeamForgeServer(options = {}) {
       }
 
       if (message.type === "hello") {
-        if (state.helloAccepted) {
-          safeSend(socket, errorMessage("hello_already_received", "Hello was already accepted.", message.requestId ?? ""));
-          return;
-        }
-
-        const wantsPresence = message.supportsPresence === true;
-        const wantsTransformSync = message.supportsTransformSync === true;
-        const wantsHierarchySync = message.supportsHierarchySync === true;
-        const wantsComponentRecoveryPreview = message.supportsComponentRecoveryPreview === true;
-        const wantsProjectTransfer = message.supportsProjectTransfer === true;
-        const wantsComponentPropertySync = message.supportsComponentPropertySync === true;
-        const wantsComponentStructureSync = message.supportsComponentStructureSync === true;
-        const wantsPrimitiveTemplateSync = message.supportsPrimitiveTemplateSync === true;
-        const wantsDurableSessionRecovery = message.supportsDurableSessionRecovery === true;
-        const wantsHierarchyRenameRecovery = message.supportsHierarchyRenameRecovery === true;
-        const wantsHierarchyReparentRecovery = message.supportsHierarchyReparentRecovery === true;
-        const wantsHierarchySiblingRecovery = message.supportsHierarchySiblingRecovery === true;
-        const wantsHierarchyActiveState = message.supportsHierarchyActiveState === true;
-        const wantsHierarchyObjectSettings = message.supportsHierarchyObjectSettings === true;
-        const wantsMessageParts = message.supportsMessageParts === true;
-        const validationError =
-          validateText(message.requestId, "requestId", 128) ??
-          validateText(message.userName, "userName", 64) ??
-          validateText(message.projectId, "projectId", 128) ??
-          validateText(message.sessionId, "sessionId", 128) ??
-          (message.supportsPresence === undefined || typeof message.supportsPresence === "boolean"
-            ? null
-            : "supportsPresence must be a boolean.") ??
-          (message.supportsTransformSync === undefined || typeof message.supportsTransformSync === "boolean"
-            ? null
-            : "supportsTransformSync must be a boolean.") ??
-          (message.supportsHierarchySync === undefined || typeof message.supportsHierarchySync === "boolean"
-            ? null
-            : "supportsHierarchySync must be a boolean.") ??
-          (message.supportsProjectTransfer === undefined || typeof message.supportsProjectTransfer === "boolean"
-            ? null
-            : "supportsProjectTransfer must be a boolean.") ??
-          (message.supportsComponentRecoveryPreview === undefined ||
-           typeof message.supportsComponentRecoveryPreview === "boolean"
-            ? null
-            : "supportsComponentRecoveryPreview must be a boolean.") ??
-          (message.supportsComponentPropertySync === undefined || typeof message.supportsComponentPropertySync === "boolean"
-            ? null : "supportsComponentPropertySync must be a boolean.") ??
-          (message.supportsComponentStructureSync === undefined || typeof message.supportsComponentStructureSync === "boolean"
-            ? null : "supportsComponentStructureSync must be a boolean.") ??
-          (message.supportsPrimitiveTemplateSync === undefined || typeof message.supportsPrimitiveTemplateSync === "boolean"
-            ? null : "supportsPrimitiveTemplateSync must be a boolean.") ??
-          (message.supportsDurableSessionRecovery === undefined || typeof message.supportsDurableSessionRecovery === "boolean"
-            ? null : "supportsDurableSessionRecovery must be a boolean.") ??
-          (message.supportsHierarchyRenameRecovery === undefined || typeof message.supportsHierarchyRenameRecovery === "boolean"
-            ? null : "supportsHierarchyRenameRecovery must be a boolean.") ??
-          (message.supportsHierarchyReparentRecovery === undefined || typeof message.supportsHierarchyReparentRecovery === "boolean"
-            ? null : "supportsHierarchyReparentRecovery must be a boolean.") ??
-          (message.supportsHierarchySiblingRecovery === undefined || typeof message.supportsHierarchySiblingRecovery === "boolean"
-            ? null : "supportsHierarchySiblingRecovery must be a boolean.") ??
-          (message.supportsHierarchyActiveState === undefined || typeof message.supportsHierarchyActiveState === "boolean"
-            ? null : "supportsHierarchyActiveState must be a boolean.") ??
-          (message.supportsHierarchyObjectSettings === undefined || typeof message.supportsHierarchyObjectSettings === "boolean"
-            ? null : "supportsHierarchyObjectSettings must be a boolean.") ??
-          (message.supportsMessageParts === undefined || typeof message.supportsMessageParts === "boolean"
-            ? null : "supportsMessageParts must be a boolean.") ??
-          (durable && (wantsHierarchySync || wantsTransformSync) && (!wantsDurableSessionRecovery || !wantsProjectTransfer)
-            ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
-          (wantsPrimitiveTemplateSync && (!wantsComponentStructureSync || !wantsComponentPropertySync || !wantsHierarchySync || !wantsProjectTransfer)
-            ? "Primitive template synchronization requires Component property/structure, Hierarchy and Project Transfer capabilities." : null) ??
-          (enablePrimitiveTemplateSync && (wantsHierarchySync || wantsTransformSync) &&
-              (!wantsPrimitiveTemplateSync || !wantsComponentStructureSync || !wantsComponentPropertySync)
-            ? "This operator-enabled Session requires primitive template and Component structure capabilities for Editor connections." : null) ??
-          (wantsComponentStructureSync && !wantsComponentPropertySync
-            ? "Component structure synchronization requires property synchronization." : null) ??
-          (wantsComponentPropertySync && (!wantsHierarchySync || !wantsProjectTransfer)
-            ? "Collider property synchronization requires Hierarchy and Project Transfer capabilities." : null) ??
-          (wantsTransformSync && !wantsPresence
-            ? "Transform Sync requires Presence capability."
-            : null) ??
-          (wantsHierarchySync && (!wantsPresence || !wantsTransformSync)
-            ? "Hierarchy Sync requires Presence and Transform Sync capabilities."
-            : null) ??
-          (wantsComponentRecoveryPreview && !wantsHierarchySync
-            ? "Read-only Component preview requires Hierarchy Sync capability."
-            : null) ??
-          (wantsPresence || wantsProjectTransfer ? validateText(message.userId, "userId", 128) : null) ??
-          (wantsPresence ? validateHtmlColor(message.userColor) : null) ??
-          // Optional #658 capability: the largest single message this client
-          // can receive. Absent keeps the Editor limit that current clients
-          // honour. It may not exceed the server's inbound read budget.
-          (message.maxReceivedMessageBytes === undefined ||
-           (Number.isSafeInteger(message.maxReceivedMessageBytes) &&
-            message.maxReceivedMessageBytes >= 1_024 &&
-            message.maxReceivedMessageBytes <= MAX_INBOUND_MESSAGE_BYTES)
-            ? null
-            : `maxReceivedMessageBytes must be an integer between 1024 and ${MAX_INBOUND_MESSAGE_BYTES}.`);
-
-        if (validationError) {
-          safeSend(socket, errorMessage("invalid_hello", validationError, message.requestId ?? ""));
-          return;
-        }
-
-        if (wantsHierarchySync && !wantsHierarchyActiveState) {
-          const session = authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()));
-          // Legacy Hierarchy clients cannot apply an explicitly inactive row.
-          // Refuse before accepting hello or registering any Project/Presence state.
-          for (const row of session?.hierarchyObjects.values() ?? []) {
-            if (row.activeState !== "inactive") continue;
-            closeWithProtocolError(socket, "hierarchy_active_state_upgrade_required",
-              "This Session has inactive shared GameObjects. Update TeamForge to join Hierarchy Sync.", message.requestId);
-            return;
-          }
-        }
-        if (wantsHierarchySync && !wantsHierarchyObjectSettings &&
-            Array.from(authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim()))
-              ?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
-          // Same boundary for Tag, Layer or Static values shared in this Session.
-          closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
-            "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
-          return;
-        }
-
-        state.helloAccepted = true;
-        // Never send a frame larger than this client announced it can receive.
-        socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
-          clientReceiveBudget(message.maxReceivedMessageBytes));
-        state.lastPongAt = performance.now();
-        state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
-        state.supportsPresence = wantsPresence;
-        state.supportsTransformSync = wantsTransformSync;
-        state.supportsHierarchySync = wantsHierarchySync;
-        state.supportsComponentRecoveryPreview =
-          enableComponentRecoveryPreview && wantsComponentRecoveryPreview && wantsHierarchySync;
-        state.supportsProjectTransfer = wantsProjectTransfer;
-        state.supportsComponentPropertySync = enableComponentPropertySync && wantsComponentPropertySync;
-        state.supportsComponentStructureSync = enableComponentStructureSync && wantsComponentStructureSync && state.supportsComponentPropertySync;
-        state.supportsPrimitiveTemplateSync = enablePrimitiveTemplateSync && wantsPrimitiveTemplateSync && state.supportsComponentStructureSync;
-        state.supportsDurableSessionRecovery = Boolean(durable && wantsDurableSessionRecovery && wantsTransformSync);
-        state.supportsHierarchyRenameRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyRenameRecovery;
-        state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchyReparentRecovery;
-        state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wantsHierarchySync && wantsHierarchySiblingRecovery;
-        state.supportsHierarchyActiveState = wantsHierarchySync && wantsHierarchyActiveState;
-        state.supportsHierarchyObjectSettings = wantsHierarchySync && wantsHierarchyObjectSettings;
-        // Only Hierarchy snapshots and seeds and the late-join Transform
-        // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
-        // assembled budget may wait in this socket's send buffer, for those two
-        // snapshots sent back to back at join (#1143).
-        state.supportsMessageParts = wantsHierarchySync && wantsMessageParts &&
-          hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
-        if (state.supportsMessageParts) {
-          const assembled = hierarchySnapshotBudget(config);
-          state.messageParts = new MessagePartAssembler(assembled);
-          socket[MAX_ASSEMBLED_BYTES] = assembled;
-          socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes + 2 * assembled;
-        }
-        const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
-          state.supportsHierarchySiblingRecovery;
-        state.userId = wantsPresence || wantsProjectTransfer ? message.userId.trim() : state.connectionId;
-        state.userColor = wantsPresence ? message.userColor.toUpperCase() : deterministicColor(state.connectionId);
-        state.userName = message.userName.trim();
-        state.projectId = message.projectId.trim();
-        state.sessionId = message.sessionId.trim();
-        identifyClientRole(state, classifyAcceptedHello(state));
-
-        let projectRegistrationError = wantsProjectTransfer
-          ? projectRegistrationCapacityError(state)
-          : null;
-        // Collider admission and Hierarchy recovery depend on actual
-        // Project registration before the capability is advertised.
-        if (!projectRegistrationError && (state.supportsComponentPropertySync || projectBeforeHierarchy))
-          projectRegistrationError = registerProjectClient(state);
-        if (projectRegistrationError) {
-          if (state.supportsDurableSessionRecovery) {
-            closeWithProtocolError(socket,"project_session_limit",projectRegistrationError,message.requestId);
-            return;
-          }
-          state.supportsProjectTransfer = false;
-          state.supportsComponentPropertySync = false;
-          state.supportsComponentStructureSync = false;
-          state.supportsPrimitiveTemplateSync = false;
-        }
-        const durableSession = state.supportsDurableSessionRecovery
-          ? authority.getOrCreateSession(makeSessionKey(state.projectId,state.sessionId)) : null;
-        const durableSessionId = durableSession ? durable.lineageFor(durableSession) : null;
-
-        safeSend(socket, {
-          type: "hello_ack",
-          protocolVersion: PROTOCOL_VERSION,
-          requestId: message.requestId,
-          connectionId: state.connectionId,
-          serverVersion: SERVER_VERSION,
-          serverTimestampUnixMs: Date.now(),
-          // Effective #658 budgets: the client can plan without guessing, and
-          // none of them can exceed what a Unity Editor receives in one frame.
-          maxInboundMessageBytes: inboundMessageBudget(config),
-          maxOutboundMessageBytes: socket[MAX_OUTBOUND_BYTES],
-          maxHierarchySnapshotBytes: effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"),
-          maxSnapshotBytes: effectiveSnapshotBudget(config, "maxSnapshotBytes"),
-          presenceEnabled: state.supportsPresence,
-          transformSyncEnabled: state.supportsTransformSync,
-          hierarchySyncEnabled: state.supportsHierarchySync,
-          // Do not change legacy hello_ack shape unless this preview is
-          // explicitly requested. Do NOT advertise Component/Inspector sync.
-          ...(wantsComponentRecoveryPreview
-            ? { componentRecoveryPreviewEnabled: state.supportsComponentRecoveryPreview }
-            : {}),
-          ...(wantsComponentPropertySync ? {
-            componentPropertySyncEnabled: state.supportsComponentPropertySync,
-            componentStructureSyncEnabled: state.supportsComponentStructureSync,
-            ...(state.supportsComponentPropertySync && enableComponentStructureSync ? {componentStructureSceneId:
-              authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentStructureSceneId ?? ""} : {}),
-            ...(state.supportsComponentPropertySync ? {componentPropertySceneId:
-              authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
-          } : {}),
-          ...(wantsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
-          ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
-          ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
-          ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
-          ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
-          ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
-          ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
-          ...(wantsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
-            ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
-          projectTransferEnabled: state.supportsProjectTransfer,
-          userId: state.userId,
-          userColor: state.userColor,
-        });
-
-        // Hierarchy recovery needs the signed Project pin to reconcile the first
-        // Hierarchy snapshot. Transform still depends on that Hierarchy.
-        if (projectBeforeHierarchy) {
-          sendProjectSnapshot(state, message.requestId);
-        }
-        if (state.supportsPresence) {
-          registerPresence(socket, state, message.requestId);
-        }
-        if (state.supportsProjectTransfer && !projectBeforeHierarchy) {
-          if (!state.projectClientRegistered)
-            projectRegistrationError = registerProjectClient(state);
-          if (projectRegistrationError) {
-            state.supportsProjectTransfer = false;
-            state.supportsComponentPropertySync = false;
-            state.supportsComponentStructureSync = false;
-            state.supportsPrimitiveTemplateSync = false;
-            safeSend(socket, errorMessage("project_session_limit", projectRegistrationError, message.requestId));
-          } else {
-            state.projectClientRegistered = true;
-            sendProjectSnapshot(state, message.requestId);
-          }
-        } else if (projectRegistrationError) {
-          safeSend(socket, errorMessage("project_session_limit", projectRegistrationError, message.requestId));
-        }
+        handleHello(socket, state, message);
         return;
       }
 
