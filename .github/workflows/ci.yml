@@ -370,7 +370,10 @@ jobs:
         run: node --test --test-reporter=spec --test-name-pattern="preserves nested empty Asset folders" project-peer/test/project-transfer-integration.test.mjs
 
       - name: Verify opt-in Guest copy reuse and Publisher approval on Windows
-        run: node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust" project-peer/test/matching-copy-preview.test.mjs
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust" project-peer/test/matching-copy-preview.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB" project-peer/test/matching-copy-preview.test.mjs
 
       - name: Verify the Launcher matching-copy receive and stale Host gate on Windows
         run: |
