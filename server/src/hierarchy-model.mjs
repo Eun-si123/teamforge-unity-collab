@@ -4,7 +4,8 @@ import {
   validateTextOrEmpty,
   validateVector3,
 } from "./protocol.mjs";
-import { effectiveSnapshotBudget, snapshotBudgetRefusal } from "./policy-profile.mjs";
+import { hierarchyBudgetRefusal, hierarchySnapshotBudget } from "./policy-profile.mjs";
+import { frozenProjection } from "./frozen-projection.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -13,6 +14,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "reparent_object",
   "reorder_sibling",
   "set_active_state",
+  "set_object_settings",
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -29,6 +31,50 @@ function validateOptionalActiveState(value, name) {
 export function carriesHierarchyActiveState(message) {
   return isHierarchyActiveState(message?.activeState) ||
     (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+}
+
+// A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
+// carries all three only when a capable Editor reported them; a missing tag
+// means "not tracked", never Untagged/Default/not static, so an older Editor's
+// seed cannot reset them elsewhere. Layer and flags are ignored while the tag
+// is absent because Unity's JsonUtility always writes integer fields.
+export const HIERARCHY_MAX_TAG_LENGTH = 128;
+const MAX_STATIC_FLAGS = 0x7fffffff;
+function tracksObjectSettings(source) {
+  return typeof source?.tag === "string" && source.tag !== "";
+}
+export function isHierarchyObjectSettings(source) {
+  return tracksObjectSettings(source) &&
+    validateText(source.tag, "tag", HIERARCHY_MAX_TAG_LENGTH) === null && source.tag === source.tag.trim() &&
+    Number.isSafeInteger(source.layer) && source.layer >= 0 && source.layer <= 31 &&
+    Number.isSafeInteger(source.staticFlags) && source.staticFlags >= 0 && source.staticFlags <= MAX_STATIC_FLAGS;
+}
+function validateOptionalObjectSettings(source, prefix) {
+  if (source?.tag === undefined || source.tag === null || source.tag === "") return null;
+  return isHierarchyObjectSettings(source) ? null :
+    `${prefix}tag, layer and staticFlags must be a canonical tag, a layer from 0 to 31 and non-negative static flags.`;
+}
+export function objectSettingsOf(source) {
+  return isHierarchyObjectSettings(source)
+    ? {tag: source.tag, layer: source.layer, staticFlags: source.staticFlags} : {};
+}
+// Saved Scene values are already in every Editor's copy of the Project. A
+// change made during the Session (set_object_settings), or a new object
+// published with values other than Unity's defaults, is something an older
+// Editor cannot apply: its create path builds the object with the defaults.
+export function hasNonDefaultObjectSettings(source) {
+  return isHierarchyObjectSettings(source) &&
+    (source.tag !== "Untagged" || source.layer !== 0 || source.staticFlags !== 0);
+}
+export function hasSessionObjectSettingsChange(source) {
+  return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
+}
+function objectSettingsChangeOf(source) {
+  return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
+}
+export function carriesHierarchyObjectSettings(message) {
+  return tracksObjectSettings(message) ||
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
@@ -83,6 +129,8 @@ function cloneRecord(record) {
     hierarchyRevision: record.hierarchyRevision,
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
     ...(isHierarchyActiveState(record.activeState) ? {activeState:record.activeState} : {}),
+    ...objectSettingsOf(record),
+    ...objectSettingsChangeOf(record),
   };
 }
 
@@ -108,7 +156,8 @@ function childrenOf(objects, sceneId, parentObjectId, excludeObjectId = "") {
       left.siblingIndex - right.siblingIndex || left.objectId.localeCompare(right.objectId));
 }
 
-function assignSiblingOrder(objects, sceneId, parentObjectId, orderedIds, revision, changedKeys) {
+// `writable` returns the record under a key in a form this edit may change.
+function assignSiblingOrder(objects, sceneId, parentObjectId, orderedIds, revision, changedKeys, writable) {
   orderedIds.forEach((objectId, index) => {
     const key = objectKey(sceneId, objectId);
     const record = objects.get(key);
@@ -116,19 +165,20 @@ function assignSiblingOrder(objects, sceneId, parentObjectId, orderedIds, revisi
       return;
     }
     if (record.siblingIndex !== index) {
-      record.siblingIndex = index;
-      record.hierarchyRevision = revision;
+      const changed = writable(key);
+      changed.siblingIndex = index;
+      changed.hierarchyRevision = revision;
       changedKeys.add(key);
     }
   });
 }
 
-function insertAtCanonicalIndex(objects, record, requestedIndex, revision, changedKeys) {
+function insertAtCanonicalIndex(objects, record, requestedIndex, revision, changedKeys, writable) {
   const siblings = childrenOf(objects, record.sceneId, record.parentObjectId, record.objectId);
   const boundedIndex = Math.max(0, Math.min(requestedIndex, siblings.length));
   const orderedIds = siblings.map((item) => item.objectId);
   orderedIds.splice(boundedIndex, 0, record.objectId);
-  assignSiblingOrder(objects, record.sceneId, record.parentObjectId, orderedIds, revision, changedKeys);
+  assignSiblingOrder(objects, record.sceneId, record.parentObjectId, orderedIds, revision, changedKeys, writable);
 }
 
 function canonicalizeSceneSiblingOrder(objects, sceneId, revision = 0) {
@@ -220,6 +270,7 @@ export function validateHierarchySeed(message, config) {
       validateHierarchyName(record.name, `${prefix}.name`, config.maxHierarchyNameLength) ??
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
+      validateOptionalObjectSettings(record, `${prefix}.`) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -285,6 +336,10 @@ export function validateHierarchyOperation(message, config) {
   if (validateOptionalActiveState(message.activeState, "activeState") ||
       (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
     return "activeState must be active or inactive, on a create_object or set_active_state only.";
+  const settingsError = validateOptionalObjectSettings(message, "");
+  if (settingsError) return settingsError;
+  if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
+    return "tag, layer and staticFlags are allowed on a create_object or set_object_settings only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
       (typeof message.componentEpoch !== "string" || message.componentEpoch.length > 128 ||
        validateText(message.componentEpoch,"componentEpoch",128) || message.componentEpoch !== message.componentEpoch.trim()))
@@ -330,6 +385,8 @@ export function validateHierarchyOperation(message, config) {
       return null;
     case "set_active_state":
       return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
+    case "set_object_settings":
+      return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -357,13 +414,15 @@ export function hierarchyOperationFingerprint(message) {
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
     ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+    ...objectSettingsOf(message),
   });
 }
 
-function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
+function projectHierarchySnapshot(session, requestId, timestamp, ordered,
+    projectRecord = cloneRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
-  const objects = Array.from(session.hierarchyObjects.values(), cloneRecord);
-  const tombstones = Array.from(session.hierarchyTombstones.values(), cloneTombstone);
+  const objects = Array.from(session.hierarchyObjects.values(), record => projectRecord(record));
+  const tombstones = Array.from(session.hierarchyTombstones.values(), record => projectTombstone(record));
   if (ordered) {
     sceneIds.sort((left, right) => left.localeCompare(right));
     objects.sort((left, right) =>
@@ -389,14 +448,117 @@ export function hierarchySnapshotMessage(session, requestId = "", timestamp = Da
   return projectHierarchySnapshot(session, requestId, timestamp, true);
 }
 
+// The same snapshot as hierarchySnapshotMessage(session, "", 0), for a durable
+// checkpoint: each object and tombstone is a deeply frozen copy, and the copy
+// of a row that did not change is the one handed out last time (#1143).
+const durableRows = new WeakMap();
+
+export function durableHierarchySnapshot(session) {
+  return projectHierarchySnapshot(session, "", 0, true,
+    record => frozenProjection(durableRows, record, cloneRecord(record)),
+    record => frozenProjection(durableRows, record, cloneTombstone(record)));
+}
+
 export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
   // JSON array element order does not affect UTF-8 length. Use the same
   // projection and admission envelope but do not sort recovery-only fields.
   return hierarchySnapshotAdmissionByteLength(session) > maximumBytes;
 }
 
+// Measuring the whole Hierarchy snapshot serializes every object, which made
+// each Transform update in a large Scene cost milliseconds (#1143). Hierarchy
+// edits and seeds replace session.hierarchyObjects and hierarchyTombstones,
+// and Scene IDs are only ever added. The one edit made in place, a moved
+// object's Transform, goes through setHierarchyRecordTransform, which adjusts
+// the remembered length by the exact change in that record's JSON. Anything
+// else means the remembered length is not used and the snapshot is measured
+// again. The send boundary still measures the real message.
+//
+// A prepared edit or seed measures its proposed Hierarchy and leaves that
+// length here, keyed by the proposed objects Map. The Map is private until the
+// authority publishes it, so once the Session holds it with the same
+// tombstones and Scene IDs, the length is adopted instead of measured again.
+const hierarchyAdmissionMemo = new WeakMap();
+const preparedAdmissionLengths = new WeakMap();
+
+function admissionMemoMatches(memo, session) {
+  return memo &&
+    memo.objects === session.hierarchyObjects &&
+    memo.tombstones === session.hierarchyTombstones &&
+    memo.sceneIds === session.hierarchySceneIds &&
+    memo.sceneIdCount === (session.hierarchySceneIds?.size ?? 0);
+}
+
+function currentHierarchyAdmissionMemo(session) {
+  const memo = hierarchyAdmissionMemo.get(session);
+  if (admissionMemoMatches(memo, session)) return memo;
+  const prepared = session.hierarchyObjects ? preparedAdmissionLengths.get(session.hierarchyObjects) : undefined;
+  if (!admissionMemoMatches(prepared, session)) return null;
+  preparedAdmissionLengths.delete(session.hierarchyObjects);
+  hierarchyAdmissionMemo.set(session, prepared);
+  return prepared;
+}
+
+function rememberPreparedAdmissionLength(shadow, bytes) {
+  preparedAdmissionLengths.set(shadow.hierarchyObjects, {
+    objects: shadow.hierarchyObjects,
+    tombstones: shadow.hierarchyTombstones,
+    sceneIds: shadow.hierarchySceneIds,
+    sceneIdCount: shadow.hierarchySceneIds?.size ?? 0,
+    bytes,
+  });
+}
+
+function jsonByteLength(value) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+// The change in a JSON array's length when the entries under `keys` go from
+// their values in `before` to those in `after`: each entry's own JSON plus
+// the commas between entries. Every other entry is the same in both.
+function projectedArrayByteDelta(before, after, keys, project) {
+  let delta = 0;
+  for (const key of keys) {
+    const previous = before.get(key);
+    const next = after.get(key);
+    if (previous) delta -= jsonByteLength(project(previous));
+    if (next) delta += jsonByteLength(project(next));
+  }
+  return delta + Math.max(0, after.size - 1) - Math.max(0, before.size - 1);
+}
+
 export function hierarchySnapshotAdmissionByteLength(session) {
-  return snapshotAdmissionByteLength(projectHierarchySnapshot(session, "", 0, false));
+  const memo = currentHierarchyAdmissionMemo(session);
+  if (memo) return memo.bytes;
+  const bytes = snapshotAdmissionByteLength(projectHierarchySnapshot(session, "", 0, false));
+  hierarchyAdmissionMemo.set(session, {
+    objects: session.hierarchyObjects,
+    tombstones: session.hierarchyTombstones,
+    sceneIds: session.hierarchySceneIds,
+    sceneIdCount: session.hierarchySceneIds?.size ?? 0,
+    bytes,
+  });
+  return bytes;
+}
+
+// The JSON of a record's Transform fields as projectHierarchySnapshot writes them.
+function recordTransformByteLength(record) {
+  return Buffer.byteLength(JSON.stringify(copyVector3(record.localPosition))) +
+    Buffer.byteLength(JSON.stringify(copyQuaternion(record.localRotation))) +
+    Buffer.byteLength(JSON.stringify(copyVector3(record.localScale)));
+}
+
+// Replaces the Transform of a record held in session.hierarchyObjects. The
+// caller passes values already in stored form (copied, rotation normalized).
+export function setHierarchyRecordTransform(session, record, transform) {
+  const memo = currentHierarchyAdmissionMemo(session);
+  const tracked = memo !== null && session.hierarchyObjects.get(objectKey(record.sceneId, record.objectId)) === record;
+  const before = tracked ? recordTransformByteLength(record) : 0;
+  record.localPosition = transform.localPosition;
+  record.localRotation = transform.localRotation;
+  record.localScale = transform.localScale;
+  if (tracked) memo.bytes += recordTransformByteLength(record) - before;
+  else if (memo) hierarchyAdmissionMemo.delete(session);
 }
 
 export function hierarchySnapshotByteLength(session) {
@@ -454,7 +616,9 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         !Number.isSafeInteger(row.createdRevision) || row.createdRevision < 0 ||
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
-        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)))
+        (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
+        ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
+        (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
@@ -485,10 +649,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
 
   const result = {hierarchySceneIds, hierarchyObjects, hierarchyTombstones};
   const storedBytes = hierarchySnapshotByteLength({...result, revision});
-  if (storedBytes > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))
+  if (storedBytes > hierarchySnapshotBudget(config))
     throw new Error("Stored Hierarchy cannot fit the configured recovery response budget: " +
       `it needs a ${storedBytes}-byte snapshot message, above the ` +
-      `${effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes")}-byte effective limit.`);
+      `${hierarchySnapshotBudget(config)}-byte effective limit.`);
   return result;
 }
 
@@ -507,6 +671,7 @@ function normalizedSeedObjects(message) {
       createdRevision: 0,
       hierarchyRevision: message.baseRevision,
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
+      ...objectSettingsOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -522,26 +687,100 @@ function sceneFingerprint(records, sceneId) {
   );
 }
 
+// Each object's chain to its root is walked only as far as the first ancestor
+// already measured, so a check costs one pass over the Scene rather than one
+// walk to the root per object (#1143). Objects are visited in the same order
+// and each gets the same verdict as a full walk, so the first error found is
+// the same one.
+const ON_CURRENT_WALK = -1;
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling", "delete_object"]);
+
+const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
+
+// How deep an object under parentObjectId sits, counted the way a full pass
+// counts it. The parent chain is part of an already checked graph, so the
+// walk ends at a root; the limit still bounds it.
+function depthUnder(objects, sceneId, parentObjectId, maximumDepth) {
+  let depth = 0;
+  for (let cursor = parentObjectId; cursor;) {
+    depth += 1;
+    if (depth > maximumDepth) return { error: DEPTH_LIMIT_ERROR };
+    const parent = objects.get(objectKey(sceneId, cursor));
+    if (!parent) return { error: "Hierarchy references a missing parent." };
+    cursor = parent.parentObjectId;
+  }
+  return { depth };
+}
+
+// A moved subtree fitted the limit where it was, so it can only break it when
+// its root lands deeper. Then its height decides, found from one pass over the
+// Scene's parent links rather than a full graph check.
+function movedSubtreeDepthError(objects, sceneId, objectId, depthBefore, maximumDepth) {
+  const record = objects.get(objectKey(sceneId, objectId));
+  const placed = depthUnder(objects, sceneId, record.parentObjectId, maximumDepth);
+  if (placed.error || placed.depth <= depthBefore) return placed.error ?? null;
+  const childrenByParent = new Map();
+  for (const candidate of objects.values()) {
+    if (candidate.sceneId !== sceneId || !candidate.parentObjectId) continue;
+    const children = childrenByParent.get(candidate.parentObjectId);
+    if (children) children.push(candidate.objectId);
+    else childrenByParent.set(candidate.parentObjectId, [candidate.objectId]);
+  }
+  let level = [objectId];
+  for (let depth = placed.depth; level.length > 0; depth += 1) {
+    if (depth > maximumDepth) return DEPTH_LIMIT_ERROR;
+    const below = [];
+    for (const id of level) {
+      const children = childrenByParent.get(id);
+      if (children) below.push(...children);
+    }
+    level = below;
+  }
+  return null;
+}
+
 function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
-  const byId = new Map(sceneRecords(objects, sceneId).map((record) => [record.objectId, record]));
+  const byId = new Map();
+  for (const record of objects.values()) {
+    if (record.sceneId === sceneId) byId.set(record.objectId, record);
+  }
+  // objectId -> parent links to its root, or ON_CURRENT_WALK while it is on
+  // the chain being walked (a parent seen again on that chain is a cycle).
+  const depthOf = new Map();
+  const path = [];
   for (const record of byId.values()) {
-    const visited = new Set([record.objectId]);
+    if (depthOf.has(record.objectId)) continue;
+    path.length = 0;
+    path.push(record.objectId);
+    depthOf.set(record.objectId, ON_CURRENT_WALK);
     let parentObjectId = record.parentObjectId;
     let depth = 0;
     while (parentObjectId) {
+      const measured = depthOf.get(parentObjectId);
+      if (measured !== undefined && measured !== ON_CURRENT_WALK) {
+        depth += 1 + measured;
+        if (depth > maximumDepth) {
+          return "Hierarchy exceeds the configured maximum parent depth.";
+        }
+        break;
+      }
       depth += 1;
       if (depth > maximumDepth) {
         return "Hierarchy exceeds the configured maximum parent depth.";
       }
-      if (visited.has(parentObjectId)) {
+      if (measured === ON_CURRENT_WALK) {
         return "Hierarchy contains a parent cycle.";
       }
-      visited.add(parentObjectId);
       const parent = byId.get(parentObjectId);
       if (!parent) {
         return "Hierarchy references a missing parent.";
       }
+      path.push(parentObjectId);
+      depthOf.set(parentObjectId, ON_CURRENT_WALK);
       parentObjectId = parent.parentObjectId;
+    }
+    for (let index = 0; index < path.length; index += 1) {
+      depthOf.set(path[index], depth - index);
     }
   }
   return null;
@@ -625,13 +864,15 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchyObjects: nextObjects,
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  // Entry order does not change the length, so measure without sorting.
+  const shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  if (shadowBytes > hierarchySnapshotBudget(config, session)) {
     return {
       error: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("The Hierarchy seed",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
+      reason: hierarchyBudgetRefusal("The Hierarchy seed", shadowBytes, config, session),
     };
   }
+  rememberPreparedAdmissionLength(shadow, shadowBytes);
   return { nextObjects, idempotent: false, reconciledCount };
 }
 
@@ -709,16 +950,27 @@ export function prepareHierarchyOperation(
   }
   const key = objectKey(sceneId, objectId);
   const operationRevision = session.revision + 1;
-  const nextObjects = new Map(
-    Array.from(session.hierarchyObjects.entries(), ([entryKey, record]) => [entryKey, cloneRecord(record)]),
-  );
-  const nextTombstones = new Map(
-    Array.from(session.hierarchyTombstones.entries(), ([entryKey, record]) => [entryKey, cloneTombstone(record)]),
-  );
+  // The proposed Hierarchy shares every record this edit leaves alone with the
+  // current one, and copies a record before its first change, so an edit
+  // costs what it touches rather than a copy of the whole Scene (#1143).
+  // Records are only ever changed in place through that copy here and through
+  // setHierarchyRecordTransform on the published Hierarchy; tombstones are
+  // only ever replaced.
+  const nextObjects = new Map(session.hierarchyObjects);
+  const nextTombstones = new Map(session.hierarchyTombstones);
+  const copiedKeys = new Set();
+  const writable = (recordKey) => {
+    if (!copiedKeys.has(recordKey)) {
+      nextObjects.set(recordKey, cloneRecord(nextObjects.get(recordKey)));
+      copiedKeys.add(recordKey);
+    }
+    return nextObjects.get(recordKey);
+  };
   const changedKeys = new Set();
   const deletedObjectIds = [];
   const affectedParentIds = new Set();
   let transformState = null;
+  let reparentedFromDepth = 0;
 
   if (message.baseRevision !== session.revision) {
     return {
@@ -728,7 +980,7 @@ export function prepareHierarchyOperation(
     };
   }
 
-  const existing = authoritativeObject(nextObjects, sceneId, objectId);
+  const existing = nextObjects.has(key) ? writable(key) : null;
   const tombstone = nextTombstones.get(key);
   if (message.kind !== "create_object" && !existing) {
     return {
@@ -777,11 +1029,14 @@ export function prepareHierarchyOperation(
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
+        ...objectSettingsOf(message),
+        ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
       };
       nextObjects.set(key, record);
+      copiedKeys.add(key);
       changedKeys.add(key);
       affectedParentIds.add(parentObjectId);
-      insertAtCanonicalIndex(nextObjects, record, message.siblingIndex, operationRevision, changedKeys);
+      insertAtCanonicalIndex(nextObjects, record, message.siblingIndex, operationRevision, changedKeys, writable);
       transformState = cloneRecord(record);
       break;
     }
@@ -809,6 +1064,7 @@ export function prepareHierarchyOperation(
         siblings.map((record) => record.objectId),
         operationRevision,
         changedKeys,
+        writable,
       );
       break;
     }
@@ -826,6 +1082,7 @@ export function prepareHierarchyOperation(
         return { conflict: "parent_cycle", reason: "The requested parent would create a Hierarchy cycle." };
       }
       const oldParent = existing.parentObjectId;
+      reparentedFromDepth = depthUnder(nextObjects, sceneId, oldParent, config.maxHierarchyDepth).depth;
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&
           (oldParent === parentObjectId || message.siblingIndex > childrenOf(nextObjects, sceneId, parentObjectId, objectId).length)) {
         return {
@@ -850,13 +1107,19 @@ export function prepareHierarchyOperation(
         oldSiblings.map((record) => record.objectId),
         operationRevision,
         changedKeys,
+        writable,
       );
-      insertAtCanonicalIndex(nextObjects, existing, message.siblingIndex, operationRevision, changedKeys);
+      insertAtCanonicalIndex(nextObjects, existing, message.siblingIndex, operationRevision, changedKeys, writable);
       transformState = cloneRecord(existing);
       break;
     }
     case "set_active_state":
       existing.activeState = message.activeState;
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    case "set_object_settings":
+      Object.assign(existing, objectSettingsOf(message), {objectSettingsChanged: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
@@ -871,7 +1134,7 @@ export function prepareHierarchyOperation(
         };
       }
       affectedParentIds.add(existing.parentObjectId);
-      insertAtCanonicalIndex(nextObjects, existing, message.siblingIndex, operationRevision, changedKeys);
+      insertAtCanonicalIndex(nextObjects, existing, message.siblingIndex, operationRevision, changedKeys, writable);
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
@@ -880,12 +1143,33 @@ export function prepareHierarchyOperation(
       return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
   }
 
-  const graphError = validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
-  if (graphError) {
-    return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: existing };
+  // A refusal from here on comes after the edit changed its copy of the
+  // target, so it reports the committed row the client must restore.
+  const committedObject = session.hierarchyObjects.get(key) ?? null;
+  // The current Hierarchy's graph was checked when it was seeded, restored
+  // or edited, so an edit can only break it through the links it changes.
+  // A rename, active state, settings or sibling move changes none. A delete
+  // removes an object with every descendant, so no remaining object points at
+  // a removed one. A new object has no children and its parent exists, so
+  // only its own depth can exceed the limit. A reparent, which moves a
+  // whole subtree, was already refused above if it made a cycle, so only the
+  // subtree's new depth is left to check.
+  let graphError = null;
+  if (message.kind === "create_object") {
+    graphError = depthUnder(nextObjects, sceneId, message.parentObjectId.trim(), config.maxHierarchyDepth).error ?? null;
+  } else if (message.kind === "reparent_object") {
+    graphError = movedSubtreeDepthError(nextObjects, sceneId, objectId, reparentedFromDepth, config.maxHierarchyDepth);
+  } else if (!KEEPS_PARENT_GRAPH.has(message.kind)) {
+    graphError = validateNoCyclesAndDepth(nextObjects, sceneId, config.maxHierarchyDepth);
   }
+  if (graphError) {
+    return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
+  }
+  const evictedTombstoneKeys = [];
   while (nextTombstones.size > config.maxHierarchyTombstones) {
-    nextTombstones.delete(nextTombstones.keys().next().value);
+    const evictedKey = nextTombstones.keys().next().value;
+    nextTombstones.delete(evictedKey);
+    evictedTombstoneKeys.push(evictedKey);
   }
 
   const shadow = {
@@ -894,14 +1178,24 @@ export function prepareHierarchyOperation(
     hierarchyTombstones: nextTombstones,
     revision: operationRevision,
   };
-  if (exceedsSnapshotAdmission(hierarchySnapshotMessage(shadow), effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"))) {
+  // Re-serializing every object made each edit in a large Scene cost
+  // milliseconds (#1143). Only the entries this edit touched can differ, and
+  // the revision is not part of the measured envelope, so add their change
+  // to the current length.
+  const deletedKeys = deletedObjectIds.map((deletedObjectId) => objectKey(sceneId, deletedObjectId));
+  const shadowBytes = hierarchySnapshotAdmissionByteLength(session) +
+    projectedArrayByteDelta(session.hierarchyObjects, nextObjects,
+      new Set([key, ...changedKeys, ...deletedKeys]), cloneRecord) +
+    projectedArrayByteDelta(session.hierarchyTombstones, nextTombstones,
+      new Set([...deletedKeys, ...evictedTombstoneKeys]), cloneTombstone);
+  if (shadowBytes > hierarchySnapshotBudget(config, session)) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
-      reason: snapshotBudgetRefusal("This edit",
-        snapshotAdmissionByteLength(hierarchySnapshotMessage(shadow)), config, "maxHierarchySnapshotBytes"),
-      authoritativeObject: existing,
+      reason: hierarchyBudgetRefusal("This edit", shadowBytes, config, session),
+      authoritativeObject: committedObject,
     };
   }
+  rememberPreparedAdmissionLength(shadow, shadowBytes);
 
   const result = {
     nextObjects,

@@ -125,6 +125,7 @@ async function connectPeer(url) {
   const acknowledgement = await connected.request(envelope("hello", {
     projectId, sessionId, userId, userName: "CI M2 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     supportsComponentStructureSync: true,
     ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true } : {}),

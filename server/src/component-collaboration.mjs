@@ -22,7 +22,7 @@ import { inspectCurrentSignedProjectForRecoveryPreview }
 import { validateText } from "./protocol.mjs";
 import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
 import { colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
-import { effectiveSnapshotBudget } from "./policy-profile.mjs";
+import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_LEDGERS = 128;
@@ -234,7 +234,7 @@ export class ComponentCollaboration {
     return Object.freeze({message:receipt, connectionIds});
   }
 
-  snapshot(state, requestId = "", projectedView = null, hierarchyObjects = state.session.hierarchyObjects) {
+  snapshot(state, requestId = "", projectedView = null, hierarchyObjects = state.session.hierarchyObjects, joining = null) {
     const view = projectedView ?? readComponentPropertyTransaction(state.session);
     if (view.error) return view;
     for (const row of view.properties) {
@@ -249,8 +249,13 @@ export class ComponentCollaboration {
       properties:view.properties, source:state.source, snapshotHash,
       ...(view.structureVersion === 1 ? {structureVersion:1,structureRevision:view.structureRevision,components:view.components,tombstones:view.tombstones} : {}),
       serverCommitted:true, editorApplyVerified:false, diskSaved:false };
+    // Collider snapshots are single-frame even when generic parts are negotiated.
+    // A joining client bounds its admission; only joined recipients constrain edits.
+    let ceiling = Math.min(this.maximumBytes, joining?.componentSnapshotBytes ?? this.maximumBytes);
+    for (const id of this.recipientConnectionIds(state))
+      ceiling = Math.min(ceiling, this.connections.get(id)?.state.componentSnapshotBytes ?? this.maximumBytes);
     if (Buffer.byteLength(JSON.stringify({...response,requestId:"\uffff".repeat(128)})) +
-        (view.structureVersion === 1 ? MAX_STRUCTURE_RESULT_OVERHEAD : 0) > this.maximumBytes)
+        (view.structureVersion === 1 ? MAX_STRUCTURE_RESULT_OVERHEAD : 0) > ceiling)
       return denied("component_snapshot_size_limit", "The Collider recovery snapshot exceeds the configured message budget.");
     return response;
   }
@@ -310,7 +315,7 @@ export class ComponentCollaboration {
           !Array.isArray(message.components) || message.components.length > 512 ||
           !Array.isArray(message.properties) || message.properties.length > 1536)
         return denied("component_join_source_mismatch", "Runtime recovery must retain the verified Scene source pin and bounded observation shape.");
-      const reply = this.snapshot(context.state,message.requestId);
+      const reply = this.snapshot(context.state,message.requestId,null,session.hierarchyObjects,connection);
       if (reply.error) return reply;
       this.joined.set(connection,context.state);
       session.componentPropertyConnections.add(connection.connectionId);
@@ -340,7 +345,7 @@ export class ComponentCollaboration {
         return denied("component_join_identity_mismatch", "Runtime recovery requires exactly the admitted Collider owners and types.");
       // A saved runtime edit legitimately differs from the original source bytes.
       // The Editor must preserve differing local values before applying recovery.
-      const reply = this.snapshot(context.state,message.requestId);
+      const reply = this.snapshot(context.state,message.requestId,null,session.hierarchyObjects,connection);
       if (reply.error) return reply;
       this.joined.set(connection, context.state);
       session.componentPropertyConnections.add(connection.connectionId);
@@ -401,7 +406,7 @@ export class ComponentCollaboration {
         sceneRequirementPending:true,epoch:session.durableEpoch ?? randomUUID(),identities:canonicalIdentities(identity.records),results:new Map(),
         reports:new Map(), source:Object.freeze({...pin,scenePath:source.scenePath,
           sceneFileSha256:source.sceneFileSha256,sceneMetaSha256:source.sceneMetaSha256})};
-      const reply = this.snapshot(state,message.requestId);
+      const reply = this.snapshot(state,message.requestId,null,session.hierarchyObjects,connection);
       if (reply.error || Buffer.byteLength(JSON.stringify(reply)) > this.maximumBytes) {
         retireComponentPropertyTransaction(session);
         return reply.error ? reply : denied("component_snapshot_size_limit", "The full Collider snapshot exceeds the configured message budget.");
@@ -565,7 +570,9 @@ export class ComponentCollaboration {
     const hierarchyView = hierarchySnapshotMessage({...session,hierarchyObjects:prepared.nextObjects,
       hierarchyTombstones:prepared.nextTombstones,revision:prepared.serverRevision},"\uffff".repeat(128),Number.MAX_SAFE_INTEGER);
     const hierarchyResult = {...applied,componentTopologyChanged:true,requestId:"\uffff".repeat(128),serverTimestampUnixMs:Number.MAX_SAFE_INTEGER};
-    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > Math.min(this.maximumBytes,effectiveSnapshotBudget(this.authority.config,"maxHierarchySnapshotBytes")) ||
+    // The recovery view is a Hierarchy snapshot, so it has the Session's
+    // Hierarchy budget (sent in parts when every Editor can take them).
+    if (Buffer.byteLength(JSON.stringify(hierarchyView)) > hierarchySnapshotBudget(this.authority.config,session) ||
         Buffer.byteLength(JSON.stringify(hierarchyResult)) > this.maximumBytes)
       return denied("primitive_hierarchy_snapshot_size_limit","The complete primitive Hierarchy result/recovery view exceeds its message budget.");
     const topology = Object.freeze({...snapshot,type:"component_topology_changed",requestId:""});

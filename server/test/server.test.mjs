@@ -992,6 +992,92 @@ test("Phase 2-only clients cannot transform a Scene once authoritative Phase 4 H
   }
 });
 
+test("GameObject Tag, Layer and Static flags are shared only between Editors that negotiated them (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "hierarchy-object-settings-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const rootId = "GlobalObjectId_V1-2-scene-guid-100-0";
+  const capable = { supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true };
+  try {
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.hierarchyObjectSettingsEnabled, true);
+    const b = await join("editor-b", capable);
+    const transformOnly = await join("transform-only", { supportsHierarchySync: false, supportsHierarchyObjectSettings: true });
+    assert.equal(Object.hasOwn(transformOnly.ack, "hierarchyObjectSettingsEnabled"), false,
+      "the capability needs Hierarchy Sync");
+
+    a.socket.send(JSON.stringify(hierarchySeed({
+      requestId: "settings-seed",
+      objects: [
+        hierarchyRecord({ tag: "Untagged", layer: 0, staticFlags: 0 }),
+        hierarchyRecord({ objectId: "GlobalObjectId_V1-2-scene-guid-200-0", name: "Other Root", siblingIndex: 1 }),
+      ],
+    })));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_seed_accepted")).idempotent, false);
+    const seeded = await nextOfType(b.inbox, "hierarchy_snapshot");
+    assert.equal(seeded.objects.find((item) => item.objectId === rootId).tag, "Untagged");
+    assert.equal(Object.hasOwn(seeded.objects.find((item) => item.name === "Other Root"), "tag"), false);
+
+    a.socket.send(JSON.stringify(hierarchyOperation("set_object_settings", {
+      requestId: "tag-root",
+      operationId: "tag-root",
+      objectId: rootId,
+      tag: "Player",
+      layer: 8,
+      staticFlags: 4,
+    })));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    assert.equal(applied.kind, "set_object_settings");
+    const relayed = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === rootId);
+    assert.deepEqual([relayed.tag, relayed.layer, relayed.staticFlags], ["Player", 8, 4]);
+
+    const incompatible = await openWebSocket(url);
+    editors.push(incompatible);
+    const incompatibleInbox = createJsonInbox(incompatible);
+    try {
+      incompatible.send(JSON.stringify(hierarchyHello({
+        requestId: "editor-c-late", sessionId, userId: "editor-c", supportsHierarchyActiveState: true,
+      })));
+      const refusal = await incompatibleInbox.next();
+      assert.equal(refusal.type, "error", "an Editor that cannot apply the flags must not join Hierarchy Sync");
+      assert.equal(refusal.code, "hierarchy_object_settings_upgrade_required");
+      assert.equal(refusal.requestId, "editor-c-late");
+    } finally {
+      incompatibleInbox.dispose();
+    }
+
+    const invalid = await openWebSocket(url);
+    editors.push(invalid);
+    const invalidInbox = createJsonInbox(invalid);
+    try {
+      invalid.send(JSON.stringify(hierarchyHello({
+        requestId: "editor-d-invalid", sessionId, userId: "editor-d", supportsHierarchyObjectSettings: "yes",
+      })));
+      const refusal = await invalidInbox.next();
+      assert.equal(refusal.code, "invalid_hello");
+    } finally {
+      invalidInbox.dispose();
+    }
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";
