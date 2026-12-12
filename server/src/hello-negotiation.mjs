@@ -10,6 +10,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsProjectTransfer",
   "supportsComponentRecoveryPreview",
   "supportsComponentPropertySync",
+  "supportsExtendedCollider",
   "supportsComponentStructureSync",
   "supportsPrimitiveTemplateSync",
   "supportsDurableSessionRecovery",
@@ -55,6 +56,8 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
     (enablePrimitiveTemplateSync && editor && (!wants.supportsPrimitiveTemplateSync ||
         !wants.supportsComponentStructureSync || !wants.supportsComponentPropertySync)
       ? "This operator-enabled Session requires primitive template and Component structure capabilities for Editor connections." : null) ??
+    (wants.supportsExtendedCollider && !wants.supportsComponentPropertySync
+      ? "Extended Collider support requires Component property synchronization." : null) ??
     (wants.supportsComponentStructureSync && !wants.supportsComponentPropertySync
       ? "Component structure synchronization requires property synchronization." : null) ??
     (wants.supportsComponentPropertySync && (!wants.supportsHierarchySync || !wants.supportsProjectTransfer)

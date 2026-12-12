@@ -11,7 +11,30 @@ namespace EunSung.TeamForge
     {
         internal const string Cube = "cube-v1";
         internal const string Sphere = "sphere-v1";
-        internal static bool IsTemplate(string value) => value == Cube || value == Sphere;
+        internal const string Capsule = "capsule-v1";
+        internal const string Cylinder = "cylinder-v1";
+        internal static bool IsTemplate(string value) =>
+            value == Cube || value == Sphere || value == Capsule || value == Cylinder;
+
+        // Unity's own Collider for each built-in shape. Cylinder has no
+        // cylinder Collider in Unity; its primitive gets a CapsuleCollider.
+        internal static string ColliderTypeName(string template) =>
+            template == Cube ? TeamForgeColliderContract.Box :
+            template == Sphere ? TeamForgeColliderContract.Sphere :
+            template == Capsule || template == Cylinder ? TeamForgeColliderContract.Capsule : null;
+
+        internal static string DisplayName(string template) =>
+            template == Cube ? "Cube" : template == Sphere ? "Sphere" :
+            template == Capsule ? "Capsule" : template == Cylinder ? "Cylinder" : "Primitive";
+
+        private static PrimitiveType PrimitiveFor(string template) =>
+            template == Cube ? PrimitiveType.Cube : template == Sphere ? PrimitiveType.Sphere :
+            template == Capsule ? PrimitiveType.Capsule : PrimitiveType.Cylinder;
+
+        // Unity's built-in mesh resource names for each primitive.
+        private static string MeshResource(string template) =>
+            template == Cube ? "Cube.fbx" : template == Sphere ? "New-Sphere.fbx" :
+            template == Capsule ? "New-Capsule.fbx" : "New-Cylinder.fbx";
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
         // A Project property: every Editor of the same Project agrees on it, so a
@@ -36,7 +59,7 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             { error = "Shared primitives are available in Edit Mode only."; return false; }
             if (!SupportsRenderPipeline)
-            { error = "Shared Cube/Sphere needs a render pipeline with a default 3D material. The active custom pipeline defines none."; return false; }
+            { error = "Shared primitives need a render pipeline with a default 3D material. The active custom pipeline defines none."; return false; }
             return true;
         }
 
@@ -62,9 +85,9 @@ namespace EunSung.TeamForge
             GameObject created = null;
             try
             {
-                created = GameObject.CreatePrimitive(template == Cube ? PrimitiveType.Cube : PrimitiveType.Sphere);
+                created = GameObject.CreatePrimitive(PrimitiveFor(template));
                 var generated = created.GetComponents<Collider>();
-                var expectedCollider = template == Cube ? typeof(BoxCollider) : typeof(SphereCollider);
+                var expectedCollider = TeamForgeColliderContract.ComponentType(ColliderTypeName(template));
                 if (generated.Length != 1 || generated[0] == null || generated[0].GetType() != expectedCollider)
                     throw new InvalidOperationException("Unexpected built-in Collider topology.");
                 // M2's subsequent authoritative catalog owns the Collider. The
@@ -117,16 +140,21 @@ namespace EunSung.TeamForge
                 colliders.Length != 1 || filters[0] == null || renderers[0] == null ||
                 colliders[0] == null || target.GetComponents<Transform>().Length != 1)
                 return false;
-            var candidate = colliders[0].GetType() == typeof(BoxCollider) ? Cube :
-                colliders[0].GetType() == typeof(SphereCollider) ? Sphere : string.Empty;
+            // A CapsuleCollider belongs to both Capsule and Cylinder; the
+            // built-in mesh tells them apart.
+            var colliderType = TeamForgeColliderContract.TypeNameOf(colliders[0]);
+            var candidate = colliderType == TeamForgeColliderContract.Box ? Cube :
+                colliderType == TeamForgeColliderContract.Sphere ? Sphere :
+                colliderType == TeamForgeColliderContract.Capsule
+                    ? (ValidateExisting(Capsule, target, out _) ? Capsule : Cylinder) : string.Empty;
             if (string.IsNullOrEmpty(candidate) ||
                 !ValidateExisting(candidate, target, out _) ||
                 !DefaultNativeCollider(colliders[0], candidate))
                 return false;
-            // Duplicate retains Collider collision filtering, but a new fixed
-            // template cannot carry it. Do not block adoption of the original
+            // Duplicate retains contact reporting and filtering, but a fixed
+            // template cannot carry them. Do not block adoption of the original
             // Collider if a local override appeared after submission.
-            if (forNewShare && (colliders[0].includeLayers.value != 0 ||
+            if (forNewShare && (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
                 colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0))
                 return false;
             // Only the material Unity's own menu gives a new 3D object in this
@@ -167,6 +195,14 @@ namespace EunSung.TeamForge
                 var sphere = (SphereCollider)component;
                 return sphere.center == Vector3.zero && Mathf.Approximately(sphere.radius, 0.5f);
             }
+            // Capsule and Cylinder meshes are both 2 units tall with radius 0.5
+            // along Y, so Unity fits the same capsule to each.
+            if ((template == Capsule || template == Cylinder) && component.GetType() == typeof(CapsuleCollider))
+            {
+                var capsule = (CapsuleCollider)component;
+                return capsule.center == Vector3.zero && Mathf.Approximately(capsule.radius, 0.5f) &&
+                    Mathf.Approximately(capsule.height, 2f) && capsule.direction == 1;
+            }
             return false;
         }
 
@@ -186,7 +222,7 @@ namespace EunSung.TeamForge
             {
                 var filters = target.GetComponents<MeshFilter>();
                 var renderers = target.GetComponents<MeshRenderer>();
-                var expected = Resources.GetBuiltinResource<Mesh>(template == Cube ? "Cube.fbx" : "New-Sphere.fbx");
+                var expected = Resources.GetBuiltinResource<Mesh>(MeshResource(template));
                 if (expected == null || filters.Length != 1 || renderers.Length != 1 ||
                     filters[0] == null || renderers[0] == null || filters[0].sharedMesh != expected)
                 {

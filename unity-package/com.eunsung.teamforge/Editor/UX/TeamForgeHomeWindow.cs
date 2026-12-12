@@ -976,6 +976,8 @@ namespace EunSung.TeamForge
                         "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
+                        "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
                         "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
                     _ => string.Empty,
@@ -997,6 +999,22 @@ namespace EunSung.TeamForge
                 var lines = new List<string>();
                 if (review != null)
                 {
+                    var assets = TeamForgeHostFlow.CheckpointAssetReviewResult;
+                    if (assets != null)
+                    {
+                        lines.Add(T($"Changed paths: {assets.metaFiles} metadata · {assets.codeFiles} script/executable · {assets.packageFiles} package · {assets.settingsFiles} project settings",
+                            $"변경 경로: 메타데이터 {assets.metaFiles} · 스크립트/실행 파일 {assets.codeFiles} · 패키지 {assets.packageFiles} · 프로젝트 설정 {assets.settingsFiles}"));
+                        if (assets.codeFiles > 0 || assets.packageFiles > 0)
+                            lines.Add(T("Review trust before receiving changes that can execute code.", "코드를 실행할 수 있는 변경은 수신 전에 신뢰 여부를 검토하세요."));
+                        if (assets.moveCount > 0)
+                        {
+                            lines.Add(T($"Possible asset moves/renames (identical asset and .meta bytes): {assets.moveCount}",
+                                $"에셋 이동/이름 변경 후보 (에셋 및 .meta 바이트 동일): {assets.moveCount}"));
+                            foreach (var move in assets.moves) lines.Add("  " + move.from + " → " + move.to);
+                            if (assets.moves.Length < assets.moveCount)
+                                lines.Add(T("Some move candidates are omitted from this preview.", "일부 이동 후보는 미리보기에서 생략됩니다."));
+                        }
+                    }
                     AddCheckpointPaths(lines, T("Added", "추가"), review.addedPreview);
                     AddCheckpointPaths(lines, T("Changed", "변경"), review.changedPreview);
                     AddCheckpointPaths(lines, T("Deleted", "삭제"), review.deletedPreview);
