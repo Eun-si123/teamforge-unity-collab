@@ -96,7 +96,10 @@ namespace EunSung.TeamForge
         // A native Unity GameObject menu creation may use the authenticated M3
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
-        internal static bool TryIdentifyNativeDefault(GameObject target, out string template)
+        internal static bool TryIdentifyNativeDefault(GameObject target, out string template) =>
+            TryIdentifyNativePrimitive(target, out template, forNewShare: true);
+
+        private static bool TryIdentifyNativePrimitive(GameObject target, out string template, bool forNewShare)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
@@ -126,6 +129,12 @@ namespace EunSung.TeamForge
             var materials = renderer.sharedMaterials;
             var material = renderer.sharedMaterial;
             if (materials.Length != 1 || !renderer.enabled || !IsPipelineDefaultMaterial(material))
+                return false;
+            // Duplicate copies these Inspector overrides; the fixed template
+            // does not. Do not start a new share that would lose them. After
+            // submission a local shadow edit must not strand the already
+            // submitted object's native Collider during receipt/adoption.
+            if (forNewShare && (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows))
                 return false;
             template = candidate;
             return true;
@@ -157,7 +166,7 @@ namespace EunSung.TeamForge
 
         internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template, Component candidate) =>
             target != null && candidate != null && candidate.gameObject == target &&
-            TryIdentifyNativeDefault(target, out var actual) && actual == template &&
+            TryIdentifyNativePrimitive(target, out var actual, forNewShare: false) && actual == template &&
             target.GetComponents<Collider>().Length == 1 &&
             target.GetComponent<Collider>() == candidate;
 

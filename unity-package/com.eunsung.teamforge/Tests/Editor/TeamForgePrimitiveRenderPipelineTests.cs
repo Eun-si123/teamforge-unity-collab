@@ -120,6 +120,56 @@ namespace EunSung.TeamForge.Tests
             Assert.That(target, Is.Null);
         }
 
+        [TestCase(PrimitiveType.Cube, false)]
+        [TestCase(PrimitiveType.Sphere, false)]
+        [TestCase(PrimitiveType.Cube, true)]
+        [TestCase(PrimitiveType.Sphere, true)]
+        public void NativeDuplicatePreservesRendererShadowsUntilDefaultsAreRestored(PrimitiveType shape, bool scriptable)
+        {
+            if (scriptable) UsePipeline();
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var renderer = source.GetComponent<MeshRenderer>();
+                if (scriptable) renderer.sharedMaterial = _pipelineMaterial;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                Assert.That(renderer.shadowCastingMode, Is.EqualTo(ShadowCastingMode.On));
+                Assert.That(renderer.receiveShadows, Is.True);
+                var originalCollider = source.GetComponent<Collider>();
+
+                foreach (var mode in new[] { ShadowCastingMode.Off, ShadowCastingMode.TwoSided,
+                    ShadowCastingMode.ShadowsOnly, ShadowCastingMode.On })
+                {
+                    renderer.shadowCastingMode = mode;
+                    renderer.receiveShadows = mode != ShadowCastingMode.On;
+                    copy = Object.Instantiate(source);
+                    var local = copy.GetComponent<MeshRenderer>();
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                    Assert.That(rejected, Is.Empty);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(source, template,
+                        originalCollider), Is.True, "A local shadow change after submission cannot strand the original Collider.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, source, out var error), Is.True, error);
+                    Assert.That(local.shadowCastingMode, Is.EqualTo(mode));
+                    Assert.That(local.receiveShadows, Is.EqualTo(renderer.receiveShadows));
+
+                    local.shadowCastingMode = ShadowCastingMode.On;
+                    local.receiveShadows = true;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                    Assert.That(restored, Is.EqualTo(template));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(copy, template,
+                        originalCollider), Is.False, "The original Collider does not belong to its duplicate.");
+                    Object.DestroyImmediate(copy);
+                    copy = null;
+                }
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
         [Test]
         public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
         {
