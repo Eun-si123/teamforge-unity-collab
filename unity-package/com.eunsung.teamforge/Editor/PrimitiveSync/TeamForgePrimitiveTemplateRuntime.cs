@@ -123,10 +123,10 @@ namespace EunSung.TeamForge
                 !ValidateExisting(candidate, target, out _) ||
                 !DefaultNativeCollider(colliders[0], candidate))
                 return false;
-            // Duplicate retains Collider collision filtering, but a new fixed
-            // template cannot carry it. Do not block adoption of the original
+            // Duplicate retains contact reporting and filtering, but a fixed
+            // template cannot carry them. Do not block adoption of the original
             // Collider if a local override appeared after submission.
-            if (forNewShare && (colliders[0].includeLayers.value != 0 ||
+            if (forNewShare && (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
                 colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0))
                 return false;
             // Only the material Unity's own menu gives a new 3D object in this
