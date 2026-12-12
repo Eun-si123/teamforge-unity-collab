@@ -257,6 +257,9 @@ function aggregateSessionCount(authoritySessions, coordinatorSessions) {
   return new Set([...authoritySessions.keys(), ...coordinatorSessions.keys()]).size;
 }
 
+const COMPONENT_MESSAGE_TYPES = Object.freeze(["component_scene_join", "component_snapshot_request",
+  "component_property_set", "component_structure_set", "component_apply_report", "component_ledger_retire"]);
+
 export function createTeamForgeServer(options = {}) {
   const config = { ...configFromEnv({}), ...options };
   const logger = options.logger ?? NOOP_LOGGER;
@@ -847,9 +850,8 @@ export function createTeamForgeServer(options = {}) {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;
         if (!admitRealtimeRequest(socket, state, item)) continue;
-        if (item.type === "lock_request") handleLockRequest(socket, state, item);
-        else if (item.type === "lock_release") handleLockRelease(socket, state, item);
-        else handleTransformUpdate(socket, state, item);
+        // The batch was validated to hold only lock and Transform items.
+        messageHandlers.get(item.type)(socket, state, item);
       }
     } finally {
       durableGroup = null;
@@ -865,6 +867,223 @@ export function createTeamForgeServer(options = {}) {
       nowUnixMs: Date.now(),
     }));
   }
+
+  function handlePresenceUpdate(socket, state, message) {
+    executeAuthorityCommand({type:"presence_update",connection:state,message,nowUnixMs:Date.now()});
+  }
+
+  function handleComponentMessage(socket, state, message) {
+    const rejectComponent = result => {
+      const live = authority.activeSession(state)?.session;
+      const ledger = live && componentCollaboration?.ledgers.get(live);
+      safeSend(socket, componentRejectedMessage(state, message, {error:result.error,
+        reason:result.reason,repair:result.repair,epoch:ledger?.epoch ?? "",
+        ledger:result.ledger,stale:result.stale}));
+    };
+    if (!componentCollaboration || !state.supportsComponentPropertySync) {
+      rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
+      return;
+    }
+    if (message.type === "component_ledger_retire") {
+      // Retiring a retained ledger releases accepted work and reclaims a
+      // capacity slot. It stays off unless the operator opts in, and a
+      // durable Session is never released behind its SQLite checkpoint.
+      if (!enableComponentLedgerRetirement) {
+        rejectComponent({error:"component_ledger_retire_not_enabled",
+          reason:"Collider ledger retirement is not enabled on this Coordinator."});
+        return;
+      }
+      if (durable) {
+        rejectComponent({error:"component_ledger_retire_durable_session",
+          reason:"A durable Session retains its Collider ledger on disk; retire it only through its durable Project checkpoint transition."});
+        return;
+      }
+    }
+    const deliverComponent = result => {
+      if (!isLiveRealtimeConnection(socket, state)) return;
+      if (result.error) { rejectComponent(result); return; }
+      if (message.type === "component_scene_join") {
+        const current = authority.activeSession(state)?.session;
+        const ledger = current && componentCollaboration.ledgers.get(current);
+        if (ledger?.sceneRequirementPending) {
+          ledger.sceneRequirementPending = false;
+          // Existing compatible Editors must gate this Scene's lock/edit
+          // requests before applying their own Collider join snapshot.
+          const required = {type:"component_scene_required",protocolVersion:PROTOCOL_VERSION,
+            sceneId:ledger.sceneId,serverRevision:current.revision,
+            ...(current.componentStructureSceneId ? {requiresStructure:true} : {})};
+          for (const member of current.members.values()) {
+            const peer = clientsByConnectionId.get(member.connectionId);
+            if (member.supportsComponentPropertySync && peer?.state.supportsComponentPropertySync)
+              safeSend(peer.socket,required);
+          }
+        }
+      }
+      if (["component_property_set","component_structure_set"].includes(message.type) && !result.replayed) {
+        const current = authority.activeSession(state)?.session;
+        const ledger = current && componentCollaboration.ledgers.get(current);
+        if (ledger) for (const id of componentCollaboration.recipientConnectionIds(ledger)) {
+          const peer = clientsByConnectionId.get(id);
+          if (peer) safeSend(peer.socket, id === state.connectionId ? result : {...result,requestId:""});
+        }
+      } else safeSend(socket,result);
+    };
+    if (message.type === "component_scene_join") {
+      withDurableSource(socket, state, message, () => componentCollaboration
+        .join(state, message, () => isLiveRealtimeConnection(socket, state))
+        .then(deliverComponent).catch(() => {
+          rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
+        }));
+    } else inConnectionOrder(socket, state, message, () => {
+      if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
+      if (message.type === "component_ledger_retire") {
+        const retired = componentCollaboration.retire(state,message,Date.now());
+        if (!retired.message) { rejectComponent(retired); return; }
+        // Every other Editor that still points at the released ledger must
+        // stop using it; the receipt names exactly what was released.
+        for (const id of retired.connectionIds) {
+          if (id === state.connectionId) continue;
+          const peer = clientsByConnectionId.get(id);
+          if (peer) safeSend(peer.socket, {...retired.message,requestId:""});
+        }
+        safeSend(socket, retired.message);
+        return;
+      }
+      const result = message.type === "component_property_set"
+        ? componentCollaboration.commit(state,message,Date.now())
+        : message.type === "component_structure_set"
+          ? componentCollaboration.structure(state,message,Date.now())
+        : message.type === "component_apply_report"
+          ? componentCollaboration.report(state,message)
+          : componentCollaboration.recover(state,message);
+      if (durable && !result.error && !result.replayed && ["component_property_set","component_structure_set"].includes(message.type) &&
+          !persistDurableResult(state,authority.activeSession(state)?.session,message.operationId,result)) return;
+      deliverComponent(result);
+    });
+  }
+
+  // WP6 Test Lab: bounded one-time freshness probe for future signed
+  // Active Scene handoff. Echo is intentionally NOT an attestation,
+  // an Inspector apply, or an authorization to write Scene/Component data.
+  function handleComponentSourceChallenge(socket, state, message) {
+    if (!state.supportsComponentRecoveryPreview) {
+      safeSend(socket, errorMessage("unsupported_message",
+        "Read-only WP6 challenge was not explicitly negotiated.",
+        typeof message.requestId === "string" ? message.requestId : ""));
+      return;
+    }
+    const isIssue = message.type === "component_source_challenge_request";
+    const fields = isIssue
+      ? ["type", "protocolVersion", "requestId", "sceneId"]
+      : ["type", "protocolVersion", "requestId", "sceneId", "nonce"];
+    if (Object.keys(message).length !== fields.length ||
+        Object.keys(message).some(field => !fields.includes(field))) {
+      safeSend(socket, errorMessage(
+        "component_source_challenge_invalid", "Exact WP6 challenge fields are required.",
+        typeof message.requestId === "string" ? message.requestId : ""));
+      return;
+    }
+    const result = isIssue
+      ? issueComponentSourceChallenge(
+          coordinator, authority, state, message.sceneId)
+      : consumeComponentSourceChallenge(
+          coordinator, authority, state, message.sceneId, message.nonce);
+    if (result.error) {
+      safeSend(socket, errorMessage(result.error, result.reason,
+        typeof message.requestId === "string" ? message.requestId : ""));
+      return;
+    }
+    safeSend(socket, {
+      ...result,
+      type: isIssue ? "component_source_challenge" : "component_source_challenge_echo_result",
+      protocolVersion: PROTOCOL_VERSION,
+      requestId: message.requestId,
+    });
+  }
+
+  function handleComponentRecoveryPreview(socket, state, message) {
+    // Never grant Component reads to legacy or spoofed clients. No
+    // network-provided seed or write/Undo operation exists here.
+    if (!state.supportsComponentRecoveryPreview) {
+      safeSend(socket, errorMessage(
+        "unsupported_message", "Component recovery preview was not negotiated.",
+        typeof message.requestId === "string" ? message.requestId : "",
+      ));
+      return;
+    }
+    const fields = [
+      "type", "protocolVersion", "requestId", "sceneId",
+      "knownRevision", "knownFingerprint",
+    ];
+    if (Object.keys(message).length !== fields.length ||
+        Object.keys(message).some(field => !fields.includes(field))) {
+      safeSend(socket, errorMessage(
+        "component_recovery_request_invalid",
+        "Component recovery requests require exactly the six defined fields.",
+        typeof message.requestId === "string" ? message.requestId : "",
+      ));
+      return;
+    }
+    const request = {
+      requestId: message.requestId,
+      sceneId: message.sceneId,
+      knownRevision: message.knownRevision,
+      knownFingerprint: message.knownFingerprint,
+    };
+    // The current realtime Session alone is not enough. The Editor must
+    // ALSO be the exact live Project member with a still-valid Owner/
+    // Publisher signed Baseline. Otherwise a raw WS client could bypass
+    // the opt-in Unity Editor's local Project source check.
+    const projectGate = inspectCurrentSignedProjectForRecoveryPreview(
+      coordinator, authority, state,
+    );
+    if (projectGate.error) {
+      safeSend(socket, errorMessage(
+        projectGate.error, projectGate.reason,
+        typeof message.requestId === "string" ? message.requestId : "",
+      ));
+      return;
+    }
+    const result = authority.inspectComponentRecoveryPreview(
+      state, request, Math.min(64 * 1024, config.maxMessageBytes),
+    );
+    if (result.error) {
+      safeSend(socket, errorMessage(
+        result.error, result.reason, typeof message.requestId === "string" ? message.requestId : "",
+      ));
+      return;
+    }
+    const response = {
+      ...result,
+      type: "component_recovery_preview",
+      protocolVersion: PROTOCOL_VERSION,
+    };
+    if (Buffer.byteLength(JSON.stringify(response), "utf8") > config.maxMessageBytes) {
+      safeSend(socket, errorMessage(
+        "component_recovery_snapshot_size_limit",
+        "The Component recovery preview exceeds the configured wire message limit.",
+        message.requestId,
+      ));
+      return;
+    }
+    safeSend(socket, response);
+  }
+
+  // Every message type admitted after Hello, ping and realtime batches.
+  const messageHandlers = new Map([
+    ...COMPONENT_MESSAGE_TYPES.map(type => [type, handleComponentMessage]),
+    ["presence_update", handlePresenceUpdate],
+    ["hierarchy_seed", handleHierarchySeed],
+    ["hierarchy_operation", handleHierarchyOperation],
+    ["lock_request", handleLockRequest],
+    ["lock_release", handleLockRelease],
+    ["transform_update", handleTransformUpdate],
+    ["component_source_challenge_request", handleComponentSourceChallenge],
+    ["component_source_challenge_echo", handleComponentSourceChallenge],
+    ["component_recovery_preview_request", handleComponentRecoveryPreview],
+    ["project_peer_announce", handleProjectPeerAnnounce],
+    ["project_baseline_publish", handleProjectBaselinePublish],
+  ]);
 
   // Without a Project registration this connection cannot use Project
   // Transfer or anything that needs it.
@@ -1259,241 +1478,9 @@ export function createTeamForgeServer(options = {}) {
         return;
       }
 
-      if (["component_scene_join", "component_snapshot_request", "component_property_set", "component_structure_set", "component_apply_report", "component_ledger_retire"].includes(message.type)) {
-        const rejectComponent = result => {
-          const live = authority.activeSession(state)?.session;
-          const ledger = live && componentCollaboration?.ledgers.get(live);
-          safeSend(socket, componentRejectedMessage(state, message, {error:result.error,
-            reason:result.reason,repair:result.repair,epoch:ledger?.epoch ?? "",
-            ledger:result.ledger,stale:result.stale}));
-        };
-        if (!componentCollaboration || !state.supportsComponentPropertySync) {
-          rejectComponent({error:"component_sync_not_negotiated",reason:"Collider property synchronization was not negotiated."});
-          return;
-        }
-        if (message.type === "component_ledger_retire") {
-          // Retiring a retained ledger releases accepted work and reclaims a
-          // capacity slot. It stays off unless the operator opts in, and a
-          // durable Session is never released behind its SQLite checkpoint.
-          if (!enableComponentLedgerRetirement) {
-            rejectComponent({error:"component_ledger_retire_not_enabled",
-              reason:"Collider ledger retirement is not enabled on this Coordinator."});
-            return;
-          }
-          if (durable) {
-            rejectComponent({error:"component_ledger_retire_durable_session",
-              reason:"A durable Session retains its Collider ledger on disk; retire it only through its durable Project checkpoint transition."});
-            return;
-          }
-        }
-        const deliverComponent = result => {
-          if (!isLiveRealtimeConnection(socket, state)) return;
-          if (result.error) { rejectComponent(result); return; }
-          if (message.type === "component_scene_join") {
-            const current = authority.activeSession(state)?.session;
-            const ledger = current && componentCollaboration.ledgers.get(current);
-            if (ledger?.sceneRequirementPending) {
-              ledger.sceneRequirementPending = false;
-              // Existing compatible Editors must gate this Scene's lock/edit
-              // requests before applying their own Collider join snapshot.
-              const required = {type:"component_scene_required",protocolVersion:PROTOCOL_VERSION,
-                sceneId:ledger.sceneId,serverRevision:current.revision,
-                ...(current.componentStructureSceneId ? {requiresStructure:true} : {})};
-              for (const member of current.members.values()) {
-                const peer = clientsByConnectionId.get(member.connectionId);
-                if (member.supportsComponentPropertySync && peer?.state.supportsComponentPropertySync)
-                  safeSend(peer.socket,required);
-              }
-            }
-          }
-          if (["component_property_set","component_structure_set"].includes(message.type) && !result.replayed) {
-            const current = authority.activeSession(state)?.session;
-            const ledger = current && componentCollaboration.ledgers.get(current);
-            if (ledger) for (const id of componentCollaboration.recipientConnectionIds(ledger)) {
-              const peer = clientsByConnectionId.get(id);
-              if (peer) safeSend(peer.socket, id === state.connectionId ? result : {...result,requestId:""});
-            }
-          } else safeSend(socket,result);
-        };
-        if (message.type === "component_scene_join") {
-          withDurableSource(socket, state, message, () => componentCollaboration
-            .join(state, message, () => isLiveRealtimeConnection(socket, state))
-            .then(deliverComponent).catch(() => {
-              rejectComponent({error:"component_admission_failed",reason:"Signed Scene admission could not complete."});
-            }));
-        } else inConnectionOrder(socket, state, message, () => {
-          if (durableFaulted || stopping || socket.readyState !== WebSocket.OPEN) return;
-          if (message.type === "component_ledger_retire") {
-            const retired = componentCollaboration.retire(state,message,Date.now());
-            if (!retired.message) { rejectComponent(retired); return; }
-            // Every other Editor that still points at the released ledger must
-            // stop using it; the receipt names exactly what was released.
-            for (const id of retired.connectionIds) {
-              if (id === state.connectionId) continue;
-              const peer = clientsByConnectionId.get(id);
-              if (peer) safeSend(peer.socket, {...retired.message,requestId:""});
-            }
-            safeSend(socket, retired.message);
-            return;
-          }
-          const result = message.type === "component_property_set"
-            ? componentCollaboration.commit(state,message,Date.now())
-            : message.type === "component_structure_set"
-              ? componentCollaboration.structure(state,message,Date.now())
-            : message.type === "component_apply_report"
-              ? componentCollaboration.report(state,message)
-              : componentCollaboration.recover(state,message);
-          if (durable && !result.error && !result.replayed && ["component_property_set","component_structure_set"].includes(message.type) &&
-              !persistDurableResult(state,authority.activeSession(state)?.session,message.operationId,result)) return;
-          deliverComponent(result);
-        });
-        return;
-      }
-
-      if (message.type === "presence_update") {
-        executeAuthorityCommand({
-          type: "presence_update",
-          connection: state,
-          message,
-          nowUnixMs: Date.now(),
-        });
-        return;
-      }
-
-      if (message.type === "hierarchy_seed") {
-        handleHierarchySeed(socket, state, message);
-        return;
-      }
-      if (message.type === "hierarchy_operation") {
-        handleHierarchyOperation(socket, state, message);
-        return;
-      }
-      if (message.type === "lock_request") {
-        handleLockRequest(socket, state, message);
-        return;
-      }
-      if (message.type === "lock_release") {
-        handleLockRelease(socket, state, message);
-        return;
-      }
-      if (message.type === "transform_update") {
-        handleTransformUpdate(socket, state, message);
-        return;
-      }
-      // WP6 Test Lab: bounded one-time freshness probe for future signed
-      // Active Scene handoff. Echo is intentionally NOT an attestation,
-      // an Inspector apply, or an authorization to write Scene/Component data.
-      if (message.type === "component_source_challenge_request" ||
-          message.type === "component_source_challenge_echo") {
-        if (!state.supportsComponentRecoveryPreview) {
-          safeSend(socket, errorMessage("unsupported_message",
-            "Read-only WP6 challenge was not explicitly negotiated.",
-            typeof message.requestId === "string" ? message.requestId : ""));
-          return;
-        }
-        const isIssue = message.type === "component_source_challenge_request";
-        const fields = isIssue
-          ? ["type", "protocolVersion", "requestId", "sceneId"]
-          : ["type", "protocolVersion", "requestId", "sceneId", "nonce"];
-        if (Object.keys(message).length !== fields.length ||
-            Object.keys(message).some(field => !fields.includes(field))) {
-          safeSend(socket, errorMessage(
-            "component_source_challenge_invalid", "Exact WP6 challenge fields are required.",
-            typeof message.requestId === "string" ? message.requestId : ""));
-          return;
-        }
-        const result = isIssue
-          ? issueComponentSourceChallenge(
-              coordinator, authority, state, message.sceneId)
-          : consumeComponentSourceChallenge(
-              coordinator, authority, state, message.sceneId, message.nonce);
-        if (result.error) {
-          safeSend(socket, errorMessage(result.error, result.reason,
-            typeof message.requestId === "string" ? message.requestId : ""));
-          return;
-        }
-        safeSend(socket, {
-          ...result,
-          type: isIssue ? "component_source_challenge" : "component_source_challenge_echo_result",
-          protocolVersion: PROTOCOL_VERSION,
-          requestId: message.requestId,
-        });
-        return;
-      }
-      if (message.type === "component_recovery_preview_request") {
-        // Never grant Component reads to legacy or spoofed clients. No
-        // network-provided seed or write/Undo operation exists here.
-        if (!state.supportsComponentRecoveryPreview) {
-          safeSend(socket, errorMessage(
-            "unsupported_message", "Component recovery preview was not negotiated.",
-            typeof message.requestId === "string" ? message.requestId : "",
-          ));
-          return;
-        }
-        const fields = [
-          "type", "protocolVersion", "requestId", "sceneId",
-          "knownRevision", "knownFingerprint",
-        ];
-        if (Object.keys(message).length !== fields.length ||
-            Object.keys(message).some(field => !fields.includes(field))) {
-          safeSend(socket, errorMessage(
-            "component_recovery_request_invalid",
-            "Component recovery requests require exactly the six defined fields.",
-            typeof message.requestId === "string" ? message.requestId : "",
-          ));
-          return;
-        }
-        const request = {
-          requestId: message.requestId,
-          sceneId: message.sceneId,
-          knownRevision: message.knownRevision,
-          knownFingerprint: message.knownFingerprint,
-        };
-        // The current realtime Session alone is not enough. The Editor must
-        // ALSO be the exact live Project member with a still-valid Owner/
-        // Publisher signed Baseline. Otherwise a raw WS client could bypass
-        // the opt-in Unity Editor's local Project source check.
-        const projectGate = inspectCurrentSignedProjectForRecoveryPreview(
-          coordinator, authority, state,
-        );
-        if (projectGate.error) {
-          safeSend(socket, errorMessage(
-            projectGate.error, projectGate.reason,
-            typeof message.requestId === "string" ? message.requestId : "",
-          ));
-          return;
-        }
-        const result = authority.inspectComponentRecoveryPreview(
-          state, request, Math.min(64 * 1024, config.maxMessageBytes),
-        );
-        if (result.error) {
-          safeSend(socket, errorMessage(
-            result.error, result.reason, typeof message.requestId === "string" ? message.requestId : "",
-          ));
-          return;
-        }
-        const response = {
-          ...result,
-          type: "component_recovery_preview",
-          protocolVersion: PROTOCOL_VERSION,
-        };
-        if (Buffer.byteLength(JSON.stringify(response), "utf8") > config.maxMessageBytes) {
-          safeSend(socket, errorMessage(
-            "component_recovery_snapshot_size_limit",
-            "The Component recovery preview exceeds the configured wire message limit.",
-            message.requestId,
-          ));
-          return;
-        }
-        safeSend(socket, response);
-        return;
-      }
-      if (message.type === "project_peer_announce") {
-        handleProjectPeerAnnounce(socket, state, message);
-        return;
-      }
-      if (message.type === "project_baseline_publish") {
-        handleProjectBaselinePublish(socket, state, message);
+      const handler = messageHandlers.get(message.type);
+      if (handler) {
+        handler(socket, state, message);
         return;
       }
 
