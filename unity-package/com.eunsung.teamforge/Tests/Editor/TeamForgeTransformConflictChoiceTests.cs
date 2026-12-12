@@ -79,6 +79,36 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ConflictingParentCannotConsumeTheUnsavedPoseChoice()
+        {
+            using (var scene = new ConflictScene())
+            {
+                var local = Capture(scene.Target);
+                scene.ReceiveSnapshot(Pose(new Vector3(7, 11, 13)), 4);
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                var identity = TeamForgeTransformSyncService.ResolveTransformSelectionIdentity(scene.Target);
+                Assert.That(identity.Rejection, Is.EqualTo(TeamForgeTransformSelectionRejection.ProtectedConflict));
+                var baseline = TeamForgeTransformSyncService.SelectionBaseline;
+                baseline.Upsert(identity.SceneId, identity.ObjectId, "other-parent");
+                try
+                {
+                    Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.False);
+                    Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform, Is.False);
+                    Assert.That(TeamForgeTransformSyncService.KeepLocalTransformForActiveSelection(out _), Is.False);
+                    Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out _), Is.False);
+                    Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+                    Assert.That(Capture(scene.Target).ApproximatelyEquals(local), Is.True);
+                }
+                finally
+                {
+                    baseline.Upsert(identity.SceneId, identity.ObjectId, identity.ParentObjectId);
+                }
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform, Is.True);
+            }
+        }
+
+        [Test]
         public void KeepLocalTransformHoldsRemoteMovesAndMeasuresTheLocalPoseAgainstSharedOnLockGrant()
         {
             using (var scene = new ConflictScene())
