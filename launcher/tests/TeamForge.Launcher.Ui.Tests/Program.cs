@@ -64,6 +64,11 @@ internal static class Program
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
             ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
+            ("diagnostics save dialog never offers overwrite", DiagnosticsSaveTests.DialogNeverOffersOverwrite),
+            ("diagnostics save refuses an existing destination", DiagnosticsSaveTests.TakenDestinationsAreRefused),
+            ("diagnostics save keeps the original bundle and guides a new name", DiagnosticsSaveTests.ExistingDestinationKeepsOriginalAndGuidesNewName),
+            ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
+            ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
             ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
@@ -601,7 +606,7 @@ internal static class Program
         task.GetAwaiter().GetResult();
     }
 
-    private static void WithMainWindow(Action<MainWindow> test)
+    internal static void WithMainWindow(Action<MainWindow> test)
     {
         // Do not Show: runtime verification/bridge startup is independently
         // covered; these cases execute the real UI's cleanup handlers only.
@@ -618,7 +623,7 @@ internal static class Program
         }
     }
 
-    private static AccessCodeInput SeedMainWindow(MainWindow window)
+    internal static AccessCodeInput SeedMainWindow(MainWindow window)
     {
         var input = (AccessCodeInput)window.FindName("AccessCodeBox");
         ((CheckBox)window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = true;

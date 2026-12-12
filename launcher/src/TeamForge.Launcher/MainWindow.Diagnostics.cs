@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using System.IO;
 using System.Windows;
 using TeamForge.Launcher.Core;
@@ -9,35 +8,36 @@ public partial class MainWindow
 {
     private void SaveDiagnosticsBundle_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new SaveFileDialog
-        {
-            Title = "Save TeamForge support bundle (new file only)",
-            Filter = "TeamForge support bundle (*.zip)|*.zip",
-            DefaultExt = ".zip",
-            AddExtension = true,
-            OverwritePrompt = false,
-            FileName = $"TeamForge-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
-        };
+        var dialog = DiagnosticsBundleSaveDialog.Create(DateTime.Now);
 
         // Keep the dialog open on an existing destination; CreateNew remains
         // the authoritative race-safe no-overwrite guard at the actual write.
         dialog.FileOk += (_, args) =>
         {
-            if (!File.Exists(dialog.FileName) && !Directory.Exists(dialog.FileName)) return;
+            if (!DiagnosticsBundleSavePolicy.IsTaken(dialog.FileName))
+            {
+                return;
+            }
+
             args.Cancel = true;
-            MessageBox.Show(this, "That destination already exists. Choose a new file name.",
-                "Save TeamForge support bundle", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, DiagnosticsBundleSavePolicy.CollisionMessage,
+                DiagnosticsBundleSavePolicy.Title, MessageBoxButton.OK, MessageBoxImage.Information);
         };
 
-        if (dialog.ShowDialog(this) != true)
+        if (dialog.ShowDialog(this) == true)
         {
-            return;
+            SaveDiagnosticsBundleTo(dialog.FileName);
         }
+    }
 
+    // Split from the native dialog so the post-selection save contract (refusal,
+    // preserved original, redacted output, fixed guidance) is testable directly.
+    internal void SaveDiagnosticsBundleTo(string destination)
+    {
         try
         {
             var result = DiagnosticSupportBundle.Create(
-                dialog.FileName,
+                destination,
                 _diagnosticContext,
                 _diagnosticHistory,
                 _pendingAccessCode,
