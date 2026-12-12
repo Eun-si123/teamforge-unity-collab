@@ -131,12 +131,100 @@ test("reference review scopes importer remaps to canonical FBX material rows and
     "Assets/Other.asset.meta":head+body,
     "Assets/Big.fbx.meta":head+"# "+ "x".repeat(256*1024),
     "Assets/Moved Paint.mat":material,
-  },[["Assets/Moved Paint.mat.meta",target]],[["Assets/Paint.mat.meta",target],["Assets/Gone.mat.meta",gone],["Assets/Decoy.mat.meta",decoy]]);
+  },[["Assets/Moved Paint.mat.meta",target],["Assets/Model.FBX.meta",model],["Assets/Poison.fbx.meta",model],["Assets/Big.fbx.meta",model]],[["Assets/Paint.mat.meta",target],["Assets/Gone.mat.meta",gone],["Assets/Decoy.mat.meta",decoy]]);
   const r=await reviewRecoveryReferences(data);
-  assert.deepEqual(r.coverage,{scanned:2,partial:0,outside_format:0,unsupported_text:1,file_budget:1,index_budget:0,metadata_excluded:1});
+  assert.deepEqual(r.coverage,{scanned:1,partial:1,outside_format:0,unsupported_text:0,file_budget:1,index_budget:0,metadata_excluded:2});
   assert.equal(r.counts.externalAnchorPresent,1);
   assert.equal(r.potentialIssues,1);
   assert.deepEqual(r.issueSamples.map(x=>[x.source,x.kind,x.status,x.priorPaths]),[
     ["Assets/Model.FBX.meta","modelMaterialRemap","knownGuidNotIndexed",["Assets/Gone.mat"]]]);
   assert.equal(r.requiresUnityReview,true);
+});
+
+test("canonical wrapped Unity asset pointers preserve the warning and opening line", async () => {
+  const oneLine = source([["m_Shader",pptr("-64655",guid("b"),"3")]]);
+  const wrapped = oneLine.replace(", type: 3}","\u002c\n    type: 3}");
+  const expected = oneLine.split("\n").findIndex(line=>line.includes("m_Shader"))+1;
+  const data = fixture({"Assets/Mat.mat":wrapped.replaceAll("\n","\r\n")},[],[["Assets/Removed.shadergraph.meta",guid("b")]]);
+  const result = await reviewRecoveryReferences(data);
+  assert.equal(result.coverage.scanned,1);
+  assert.equal(result.potentialIssues,1);
+  assert.equal(result.issueSamples[0].status,"knownGuidNotIndexed");
+  assert.equal(result.issueSamples[0].line,expected);
+  assert.equal(result.requiresUnityReview,true);
+});
+
+test("unknown wrap, comments and text blocks do not claim asset references", async () => {
+  const wrapped = pptr("41",guid("b"),"3").replace(", type: 3}","\u002c\n    type: 3}");
+  const data = fixture({
+    "Assets/Malformed.mat":source([["m_Shader",wrapped.replace("    type:","  type:")]]),
+    "Assets/TooLong.mat":source([["m_Shader",wrapped.replace("type: 3}","type: "+ "1".repeat(260*1024)+"}")]]),
+    "Assets/Comment.mat":source([["m_Shader",wrapped]]).replace("  m_Shader:", "  # m_Shader:"),
+    "Assets/Text.asset":source([["literal","|\n    m_Shader: "+wrapped.replace("\n    ","\n      ")]]),
+  },[],[["Assets/Removed.shadergraph.meta",guid("b")]]);
+  const result=await reviewRecoveryReferences(data);
+  assert.equal(result.potentialIssues,0);
+  assert.equal(result.coverage.partial,2);
+  assert.equal(result.coverage.file_budget,1);
+  assert.equal(result.coverage.unsupported_text,1);
+  assert.equal(result.requiresUnityReview,true);
+});
+
+const importer = (referenceGuid = guid("b")) => [
+  "fileFormatVersion: 2", "guid: "+guid("a"), "ModelImporter:", "  serializedVersion: 27",
+  "  externalObjects:", "  - first:", "      type: UnityEngine:Material",
+  "      assembly: UnityEngine.CoreModule", "      name: Sample",
+  "    second: "+pptr("42",referenceGuid), "  materials:", "    importMaterials: 1", "",
+].join("\n");
+
+test("verified FBX importer Material remaps provide bounded partial review", async () => {
+  const path = "Assets/Boat.fbx.meta";
+  const material = unityText().replace("&9223372036854775807","&42");
+  const removed = fixture({[path]:importer().replaceAll("\n","\r\n")},[[path,guid("a")]],[
+    ["Assets/Deleted.mat.meta",guid("b")],
+  ]);
+  const result = await reviewRecoveryReferences(removed);
+  assert.equal(result.coverage.partial,1);
+  assert.equal(result.coverage.metadata_excluded,0);
+  assert.deepEqual(result.issueSamples.map(x=>[x.source,x.line,x.status]),[[path,10,"knownGuidNotIndexed"]]);
+  assert.equal(result.requiresUnityReview,true);
+  const restored = fixture({[path]:importer(),"Assets/Restored.mat":material},[
+    [path,guid("a")],["Assets/Restored.mat.meta",guid("b")],
+  ]);
+  assert.equal((await reviewRecoveryReferences(restored)).counts.externalAnchorPresent,1);
+  removed.files[0].fileHash = guid("b").repeat(2);
+  await assert.rejects(reviewRecoveryReferences(removed),{code:"file_verification_failed"});
+});
+
+test("FBX metadata scope excludes ambiguous fields and enforces scan bounds", async () => {
+  const asMap = [
+    ["Assets/Scalar.fbx.meta", importer().replace("  externalObjects:","  custom: |\n  externalObjects:")],
+    ["Assets/Duplicate.fbx.meta", importer().replace("  materials:","  externalObjects:\n  materials:")],
+    ["Assets/Unknown.fbx.meta", importer().replace("UnityEngine:Material","UnityEngine:Mesh")],
+    ["Assets/NonCanonical.fbx.meta", importer().replace("    second:","      second:")],
+    ["Assets/Long.fbx.meta", importer()+"x".repeat(130*1024)],
+    ["Assets/Other.png.meta", importer()],
+  ];
+  const result = await reviewRecoveryReferences(fixture(Object.fromEntries(asMap),
+    asMap.map(([path])=>[path,guid("a")]),[["Assets/Removed.mat.meta",guid("b")]]));
+  assert.equal(result.potentialIssues,0);
+  assert.equal(result.coverage.partial,0);
+  assert.equal(result.coverage.metadata_excluded,5);
+  assert.equal(result.coverage.file_budget,1);
+  assert.equal(result.requiresUnityReview,true);
+});
+
+test("combined FBX sidecar reads cannot exceed the importer review budget", async () => {
+  const text = importer()+"  note: "+"x".repeat(120*1024)+"\n";
+  const entries = Array.from({length:71},(_,index)=>["Assets/Boat"+index+".fbx.meta",text]);
+  const data = fixture(Object.fromEntries(entries),entries.map(([path])=>[path,guid("a")]),
+    [["Assets/Removed.mat.meta",guid("b")]]);
+  let readBytes = 0;
+  const read = data.store.read;
+  data.store.read = async (hash,size) => { readBytes += size; return read(hash,size); };
+  const result = await reviewRecoveryReferences(data);
+  assert.ok(readBytes <= 8*1024*1024);
+  assert.ok(result.coverage.file_budget > 0);
+  assert.equal(result.coverage.partial+result.coverage.file_budget,entries.length);
+  assert.equal(result.potentialIssues,result.coverage.partial);
 });

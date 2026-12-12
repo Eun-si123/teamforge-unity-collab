@@ -496,7 +496,10 @@ function mergeStructural(base, local, host) {
               br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
               side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
         }
-        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        // Different membership edits on the same owner can invalidate
+        // an unknown dependency, including a script's RequireComponent.
+        if ((!sameOrder(br,lr) && !sameOrder(br,hr) && !sameOrder(lr,hr)) ||
+            (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref)))) return null;
         merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
       } else {
         const parent = key === "m_Roots" ? "0" : id;
@@ -634,7 +637,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
           const corresponding=values.get("m_CorrespondingSourceObject")?.match(
             /^  m_CorrespondingSourceObject: \{fileID: (-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: 3\}$/u);
           const sourceObject=corresponding && schema.get(corresponding[1]);
-          if (!sourceObject || corresponding[2].toLowerCase()!==guid ||
+          if (!sourceObject || sourceObject.kind==="opaque" || corresponding[2].toLowerCase()!==guid ||
               sourceObject.classId!==classId(doc) || sourceObject.type!==doc.lines[0] ||
               boundSourceIds.has(corresponding[1]) || reference(values,"m_PrefabAsset")!=="0")
             return {state:"prefab_override_conflict"};

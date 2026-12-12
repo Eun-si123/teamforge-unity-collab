@@ -16,27 +16,29 @@ const nativeGuids = new Set(["0000000000000000e000000000000000","000000000000000
 
 // FBX ModelImporter metadata has no Unity document header. Inspect only the
 // canonical material-remap rows, not arbitrary .meta text or imported IDs.
-const isModelMeta = path => /\.fbx\.meta$/iu.test(path);
-const modelMetaMaxBytes = 256 * 1024;
+const isModelMeta = path => /^Assets\/.+\.fbx\.meta$/iu.test(path);
+const modelMetaMaxBytes = 128 * 1024;
+const modelMetaReviewMaxBytes = 8 * 1024 * 1024;
 const modelMaterialPointer = /^    second: \{fileID: (-?[1-9][0-9]{0,18}), guid: ([0-9a-fA-F]{32}), type: ([23])\}$/u;
 
-function scanModelMaterialRemaps(text, remaining) {
+function scanModelMaterialRemaps(text, remaining, modelGuid) {
   const lines = text.split("\n");
-  if (lines[0] !== "fileFormatVersion: 2" || !/^guid: [0-9a-fA-F]{32}$/u.test(lines[1] ?? "") ||
+  if (lines[0] !== "fileFormatVersion: 2" || lines[1]?.toLowerCase() !== "guid: "+modelGuid ||
       lines[2] !== "ModelImporter:" || lines.slice(3).some(line => /^ModelImporter:/u.test(line)) ||
+      /:\s*[|>][0-9+-]*(?:\s*#.*)?$/mu.test(text) ||
       /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(text))
-    return {state:"unsupported_text"};
+    return {state:"metadata_excluded"};
   let begin = -1;
   const end = lines.findIndex((line, index) => index > 2 && /^[^ ]/u.test(line));
   const importerEnd = end < 0 ? lines.length : end;
   for (let i=3;i<importerEnd;i++) {
     if (!/^  externalObjects:/u.test(lines[i])) continue;
-    if (begin !== -1) return {state:"unsupported_text"};
+    if (begin !== -1) return {state:"metadata_excluded"};
     begin = i;
   }
   const ids = new Set(), refs = [];
-  if (begin === -1 || lines[begin] === "  externalObjects: {}") return {state:"scanned",ids,refs};
-  if (lines[begin] !== "  externalObjects:") return {state:"unsupported_text"};
+  if (begin === -1 || lines[begin] === "  externalObjects: {}") return {state:"metadata_excluded"};
+  if (lines[begin] !== "  externalObjects:") return {state:"metadata_excluded"};
   let row = null, partial = false;
   for (let i=begin+1;i<importerEnd;i++) {
     const line = lines[i];
@@ -64,7 +66,7 @@ function scanModelMaterialRemaps(text, remaining) {
       if (refs.length > remaining) return {state:"index_budget"};
     } else if (row && !/^      assembly: [^|>].*$/u.test(line)) row.invalid = true;
   }
-  return {state:partial||row?"partial":"scanned",ids,refs};
+  return partial||row||!refs.length ? {state:"metadata_excluded"} : {state:"partial",ids,refs};
 }
 
 async function verifiedReferenceText(file, store, signal, first) {
@@ -103,7 +105,7 @@ async function readProjectLayers(file, store, signal) {
   return rows.map(row=>row.slice(3).trim());
 }
 
-async function scan(file, store, signal, remaining, layerChanges = null) {
+async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null) {
   if (!file.chunks.length) return { state: "outside_format" };
   const modelMeta = isModelMeta(file.path);
   if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
@@ -114,7 +116,7 @@ async function scan(file, store, signal, remaining, layerChanges = null) {
   if (file.size > maxBytes) return {state:"file_budget"};
   const normalized = await verifiedReferenceText(file,store,signal,first);
   if (normalized === null) return {state:"unsupported_text"};
-  if (modelMeta) return scanModelMaterialRemaps(normalized,remaining);
+  if (modelMeta) return scanModelMaterialRemaps(normalized,remaining,modelGuid);
   if (!normalized.startsWith(prefix+"\n"+tag+"\n") ||
       /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(normalized))
     return {state:"unsupported_text"};
@@ -171,9 +173,29 @@ async function scan(file, store, signal, remaining, layerChanges = null) {
       const change=layerChanges.get(layerIndex);
       if (change) refs.push({objectId,line:i+1,kind:"gameObjectLayer",layerIndex,...change});
     } else if (/\bfileID\s*:/u.test(line)) {
-      const m = pointer.exec(line);
+      const lineNumber = i+1;
+      let m = pointer.exec(line);
+      // Unity wraps canonical asset pointers before the type field. Accept
+      // only that bounded continuation and reapply the complete pointer shape.
+      if (!m && objectId && line.endsWith(",") && startOffset<normalized.length) {
+        const followingNewline = normalized.indexOf("\n",startOffset);
+        const followingEnd = followingNewline<0 ? normalized.length : followingNewline;
+        if (followingEnd-startOffset<=64) {
+          const next = normalized.slice(startOffset,followingEnd);
+          const indent = /^ +/u.exec(line)?.[0];
+          const tail = /^( +)(type: [0-9]{1,3}\})$/u.exec(next);
+          if (indent && tail?.[1] === indent+"  ") {
+            const wrapped = pointer.exec(line+" "+tail[2]);
+            if (wrapped?.[2]) {
+              m = wrapped;
+              startOffset = followingEnd+1;
+              i++;
+            }
+          }
+        }
+      }
       if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
-      if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
+      if (m[1] !== "0") refs.push({objectId,line:lineNumber,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
     }
     if (ids.size+refs.length > remaining) return {state:"index_budget"};
   }
@@ -215,22 +237,32 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     scanned:0,partial:0,outside_format:0,unsupported_text:0,file_budget:0,index_budget:0,metadata_excluded:0,
   };
   const coverageSamples = [];
-  let entries = 0;
+  let entries = 0, modelMetaReviewedBytes = 0;
   for (const file of files) {
     throwIfDownloadCancelled(signal);
     if (!/^(Assets|Packages|ProjectSettings)\//u.test(file.path)) continue;
-    if (/\.meta$/iu.test(file.path) && !isModelMeta(file.path)) {coverage.metadata_excluded++; continue;}
+    const modelMeta=isModelMeta(file.path);
+    const modelGuid=modelMeta ? candidateIdentities.get(file.path) : null;
+    if (/\.meta$/iu.test(file.path) && (!modelMeta || !modelGuid || !file.chunks.length)) {
+      coverage.metadata_excluded++; continue;
+    }
     // Attribute a warning only to an exact saved Guest Scene or Prefab
     // selected into this draft, not to an unchanged Host file or merged text.
     const guestSelected=localByPath && /\.(?:unity|prefab)$/iu.test(file.path) &&
       localByPath.get(file.path)===file.fileHash && hostByPath.get(file.path)!==file.fileHash;
-    const result = await scan(file,store,signal,maxEntries-entries,guestSelected?layerChanges:null);
+    let result;
+    if (modelMeta && (file.size>modelMetaMaxBytes || modelMetaReviewedBytes+file.size>modelMetaReviewMaxBytes)) {
+      result={state:"file_budget"};
+    } else {
+      if (modelMeta) modelMetaReviewedBytes += file.size;
+      result=await scan(file,store,signal,maxEntries-entries,guestSelected?layerChanges:null,modelGuid);
+    }
     coverage[result.state]++;
     if (result.ids) {
       entries += result.ids.size+result.refs.length;
       scans.set(file.path,result);
     }
-    if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
+    if (!["scanned","outside_format","metadata_excluded"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
   const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
