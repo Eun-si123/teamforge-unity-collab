@@ -1,0 +1,125 @@
+// Narrow inventory of modern, parented, text Prefab instances. NOT a YAML
+// validator, decorative classification, or loaded-state attestation. Never infer
+// a live absolute index from an instance ordinal or matching source GUID.
+import { fail } from "./errors.mjs";
+
+function requireShape(ok) {
+  if (!ok) fail("wp6_prefab_shape", "Unsupported or inconsistent saved Prefab placement.");
+}
+function id(s) {
+  requireShape(typeof s === "string" && /^-?[1-9]\d{0,18}$/u.test(s) &&
+    BigInt(s) >= -(1n << 63n) && BigInt(s) < 1n << 63n);
+  return s;
+}
+function parse(bytes) {
+  requireShape(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 4 * 1024 * 1024);
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replaceAll("\r\n", "\n"); }
+  catch { requireShape(false); }
+  requireShape(text.startsWith("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- ") &&
+    !/[\0\t\r]/u.test(text) && text.split("\n").every(line => line.length <= 8192));
+  const docs = new Map(), claims = new Map();
+  const parts = text.split(/^--- /mu);
+  requireShape(parts.length > 1 && parts.length <= 2049);
+  for (const part of parts.slice(1)) {
+    const match = /^!u!([1-9]\d{0,9}) &(-?[1-9]\d{0,18})( stripped)?\n(\w+):\n/u.exec(part);
+    requireShape(match);
+    const [, kind, fileId, stripped, name] = match;
+    requireShape(!docs.has(id(fileId)) && (!stripped || kind === "4") &&
+      (kind === "4") === (name === "Transform") && (kind === "1") === (name === "GameObject") &&
+      (kind === "1001") === (name === "PrefabInstance"));
+    const body = part.slice(match[0].length);
+    requireShape(kind === "1001" || !body.includes("m_SourcePrefab"));
+    docs.set(fileId, { kind, fileId, stripped, body });
+    if (kind !== "1") continue;
+    for (const [, ref] of body.matchAll(/^  - component: \{fileID: (-?\d+)\}$/gmu)) {
+      requireShape(!claims.has(id(ref)));
+      claims.set(ref, fileId);
+    }
+  }
+  return { docs, claims };
+}
+function field(doc, key, format) {
+  const hits = doc.body.split("\n").filter(line => line.trimStart().startsWith(key + ":"));
+  requireShape(hits.length === 1);
+  const m = format.exec(hits[0]);
+  requireShape(m);
+  return m[1];
+}
+function owner(model, transform) {
+  const tr = model.docs.get(transform);
+  requireShape(tr?.kind === "4" && !tr.stripped);
+  const go = id(field(tr, "m_GameObject", /^  m_GameObject: \{fileID: (-?\d+)\}$/u));
+  requireShape(model.docs.get(go)?.kind === "1" && model.claims.get(transform) === go);
+  for (const doc of [tr, model.docs.get(go)]) {
+    for (const key of ["m_PrefabInstance", "m_PrefabAsset", "m_CorrespondingSourceObject"]) {
+      field(doc, key, /^  \w+: \{fileID: 0\}$/u);
+    }
+  }
+  return go;
+}
+function father(doc) {
+  return field(doc, "m_Father", /^  m_Father: \{fileID: (-?\d+)\}$/u);
+}
+export function inspectSourceRoot(bytes) {
+  const model = parse(bytes);
+  const roots = [];
+  for (const doc of model.docs.values()) {
+    requireShape(!doc.stripped && doc.kind !== "1001");
+    if (doc.kind === "4" && father(doc) === "0") roots.push(doc.fileId);
+  }
+  requireShape(roots.length === 1);
+  return { sourceTransform: roots[0], sourceOwner: owner(model, roots[0]) };
+}
+
+export function inspectPrefabSlots(bytes) {
+  const model = parse(bytes);
+  const instances = new Map(), aliases = new Map(), children = new Map();
+  for (const doc of model.docs.values()) {
+    if (doc.kind === "1001") {
+      const guid = field(doc, "m_SourcePrefab", /^  m_SourcePrefab: \{fileID: 100100000, guid: ([a-f0-9]{32}), type: 3\}$/u);
+      const parent = id(field(doc, "m_TransformParent", /^    m_TransformParent: \{fileID: (-?\d+)\}$/u));
+      // Legacy hints can conflict with m_Children; do not infer precedence.
+      requireShape(!doc.body.includes("m_RootOrder") && guid !== "0".repeat(32) && instances.size < 512);
+      instances.set(doc.fileId, { parent, guid });
+    } else if (doc.stripped) {
+      const alias = /^  m_CorrespondingSourceObject: \{fileID: (-?\d+), guid: ([0-9a-f]{32}),(?: |\n    )type: 3\}\n  m_PrefabInstance: \{fileID: (-?\d+)\}\n  m_PrefabAsset: \{fileID: 0\}\n?$/u.exec(doc.body);
+      requireShape(alias && !aliases.has(id(alias[3])));
+      aliases.set(alias[3], { alias: doc.fileId, guid: alias[2], sourceTransform: id(alias[1]) });
+    } else if (doc.kind === "4") {
+      field(doc, "m_Children", /^  m_Children:(?: \[\])?$/u);
+      const lines = doc.body.split("\n");
+      const i = lines.indexOf("  m_Children:");
+      if (i < 0) continue;
+      let slot = 0;
+      for (const line of lines.slice(i + 1)) {
+        if (/^  \w+:/u.test(line) || !line) break;
+        const m = /^  - \{fileID: (-?\d+)\}$/u.exec(line);
+        requireShape(m && !children.has(id(m[1])) && children.size < 2048);
+        children.set(m[1], { parent: doc.fileId, slot: slot++ });
+      }
+      requireShape(slot > 0);
+    }
+  }
+  requireShape(instances.size > 0 && aliases.size === instances.size);
+  const counts = new Map();
+  for (const { parent, slot } of children.values()) counts.set(parent, slot + 1);
+  const parents = new Map(), occupied = new Set(), slots = [], ordinarySlots = [];
+  for (const [instance, { parent, guid }] of instances) {
+    const alias = aliases.get(instance);
+    requireShape(alias?.guid === guid && children.get(alias.alias)?.parent === parent);
+    requireShape(counts.get(parent) <= 512);
+    if (!parents.has(parent)) parents.set(parent, owner(model, parent));
+    occupied.add(alias.alias);
+    slots.push({ instance, ...alias, parent, parentOwner: parents.get(parent), slot: children.get(alias.alias).slot });
+  }
+  // Ordinary siblings also take absolute positions. Never silently skip one
+  // whose reverse parent or ordinary GameObject ownership does not agree.
+  for (const [ordinaryTransform, { parent, slot }] of children) {
+    if (!parents.has(parent) || occupied.has(ordinaryTransform)) continue;
+    const ordinaryOwner = owner(model, ordinaryTransform);
+    requireShape(ordinaryTransform !== parent && father(model.docs.get(ordinaryTransform)) === parent);
+    ordinarySlots.push({ parent, parentOwner: parents.get(parent), slot, ordinaryTransform, ordinaryOwner });
+  }
+  return { slots, ordinarySlots };
+}

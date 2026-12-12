@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using NUnit.Framework;
@@ -165,6 +166,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(a.targetPrefabId, Is.Not.Zero);
                 Assert.That(b.targetPrefabId, Is.Not.Zero);
                 Assert.That(a.targetPrefabId, Is.Not.EqualTo(b.targetPrefabId));
+                string beforeSwap = null;
                 for (var pass = 0; pass < 2; pass++)
                 {
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -176,6 +178,17 @@ namespace EunSung.TeamForge.Tests
                     AssertSavedAlias(parent, 0, pass == 0 ? a : b, prefabPath, yaml);
                     AssertSavedAlias(parent, 2, pass == 0 ? b : a, prefabPath, yaml);
                     Assert.That(scene.isDirty, Is.False);
+                    if (Application.isBatchMode && Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") >= 0)
+                    {
+                        var live = CompareSignedPlacement(parent, folder);
+                        if (pass == 0) beforeSwap = live;
+                        else
+                        {
+                            Assert.That(live, Is.Not.EqualTo(beforeSwap),
+                                "Reordering two instances of one Prefab must change the placement, independent of file hashes.");
+                            Debug.Log("TeamForge signed saved/loaded Prefab placement verified before and after reordering.");
+                        }
+                    }
                     if (pass != 0) break;
                     parent.GetChild(2).SetSiblingIndex(0);
                     parent.GetChild(1).SetSiblingIndex(2);
@@ -191,6 +204,85 @@ namespace EunSung.TeamForge.Tests
                 EditorSettings.serializationMode = previous;
                 if (AssetDatabase.IsValidFolder(folder)) AssetDatabase.DeleteAsset(folder);
             }
+        }
+
+        // Only the disposable primary CI fixture. Compare a separately signed
+        // publication of these four files, not user input or a remote session.
+        private static string CompareSignedPlacement(Transform parent, string folder)
+        {
+            var scene = parent.gameObject.scene;
+            var prefab = folder + "/Decoration.prefab";
+            var path = folder + "/Repeated.unity";
+            var sceneGuid = AssetDatabase.AssetPathToGUID(path);
+            string Files() => string.Join("|", HashFile(path), HashFile(path + ".meta"),
+                HashFile(prefab), HashFile(prefab + ".meta"));
+            void CheckClean()
+            {
+                Assert.That(scene.IsValid() && scene.isLoaded && !scene.isDirty, Is.True);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
+                Assert.That(scene.path, Is.EqualTo(path));
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(sceneGuid));
+                Assert.That(parent.childCount, Is.EqualTo(3));
+            }
+            CheckClean();
+            var before = Files();
+            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
+            var start = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(root, "test-results", "host-bridge-node", "node"),
+                WorkingDirectory = Path.GetDirectoryName(Application.dataPath),
+                Arguments = "../project-peer/scripts/ci-wp6-repeated-prefab.mjs " + folder + " " + sceneGuid,
+                UseShellExecute = false,
+                RedirectStandardOutput = true
+            };
+            start.EnvironmentVariables.Clear();
+            string output;
+            using (var child = System.Diagnostics.Process.Start(start))
+            {
+                var read = child.StandardOutput.ReadToEndAsync();
+                if (!child.WaitForExit(30000))
+                {
+                    child.Kill();
+                    Assert.Fail("Signed placement fixture timed out.");
+                }
+                Assert.That(child.ExitCode, Is.Zero);
+                output = read.GetAwaiter().GetResult().Replace("\r\n", "\n").TrimEnd('\n');
+            }
+            CheckClean();
+            string Id(Object obj)
+            {
+                var id = GlobalObjectId.GetGlobalObjectIdSlow(obj);
+                Assert.That(id.assetGUID.ToString(), Is.EqualTo(sceneGuid));
+                Assert.That(id.targetPrefabId, Is.Zero);
+                return unchecked((long)id.targetObjectId).ToString(CultureInfo.InvariantCulture);
+            }
+            var owner = Id(parent) + "|" + Id(parent.gameObject);
+            var rows = new string[3];
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var child = parent.GetChild(i);
+                var prefix = i.ToString(CultureInfo.InvariantCulture) + "|" + owner + "|";
+                if (i == 1)
+                {
+                    rows[i] = prefix + "||||" + Id(child) + "|" + Id(child.gameObject);
+                    continue;
+                }
+                var instance = GlobalObjectId.GetGlobalObjectIdSlow(child.gameObject);
+                Assert.That(instance.assetGUID.ToString(), Is.EqualTo(sceneGuid));
+                var source = PrefabUtility.GetCorrespondingObjectFromSource(child);
+                Assert.That(AssetDatabase.GetAssetPath(source), Is.EqualTo(prefab));
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long tr), Is.True);
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source.gameObject, out string goGuid, out long go), Is.True);
+                Assert.That(goGuid, Is.EqualTo(guid));
+                rows[i] = prefix + unchecked((long)instance.targetPrefabId).ToString(CultureInfo.InvariantCulture)
+                    + "|" + guid + "|" + tr.ToString(CultureInfo.InvariantCulture)
+                    + "|" + go.ToString(CultureInfo.InvariantCulture) + "||";
+            }
+            CheckClean();
+            Assert.That(Files(), Is.EqualTo(before));
+            var live = string.Join("\n", rows);
+            Assert.That(output, Is.EqualTo(before + "\n" + live));
+            return live;
         }
 
         // Test-owned ForceText fixture only, not a general YAML reader or admission rule.
@@ -222,10 +314,12 @@ namespace EunSung.TeamForge.Tests
             StringAssert.Contains($"  m_SourcePrefab: {{fileID: 100100000, guid: {guid},", instanceDoc);
         }
 
-        private static string HashMeta(string path)
+        private static string HashMeta(string path) => HashFile(path + ".meta");
+
+        private static string HashFile(string path)
         {
             using (var sha = SHA256.Create())
-            using (var file = File.OpenRead(path + ".meta"))
+            using (var file = File.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", string.Empty).ToLowerInvariant();
         }
     }
