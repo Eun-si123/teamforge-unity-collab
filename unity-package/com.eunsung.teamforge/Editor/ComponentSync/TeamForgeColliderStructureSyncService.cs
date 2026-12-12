@@ -150,6 +150,8 @@ namespace EunSung.TeamForge
             if (!TeamForgeAuthorityView.Current.Locks.TryGet(row.sceneId, row.objectId, out var lease) ||
                 lease.ownerConnectionId != TeamForgeConnectionService.ConnectionId)
             { error = "Select the Component's GameObject and acquire its shared lock before adding or removing it."; SetStatus(error); return false; }
+            if (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "Update the Coordinator to share Capsule Collider changes."; return false; }
             var intent = new TeamForgeComponentStructureSet
             {
                 type = "component_structure_set", protocolVersion = TeamForgeProtocol.Version,
@@ -528,6 +530,7 @@ namespace EunSung.TeamForge
                 foreach (var row in list)
                 {
                     if (row == null || !row.IsValid || row.sceneId != message.sceneId || row.serverRevision > message.structureRevision ||
+                        (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable) ||
                         !ids.Add(row.componentId) || (prior != null && string.CompareOrdinal(prior, row.componentId) >= 0)) return false;
                     prior = row.componentId;
                 }

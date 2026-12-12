@@ -85,7 +85,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void PropertyWireKeepsItsIndependent1536RowLimit()
+        public void PropertyWireUsesTypedContractRowLimitIndependentlyOfBytes()
         {
             const string scene = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             string Properties(int count)
@@ -103,11 +103,12 @@ namespace EunSung.TeamForge.Tests
                 return builder.Append("]}").ToString();
             }
 
-            var accepted = Properties(1536);
-            var refused = Properties(1537);
-            Assert.That(System.Text.Encoding.UTF8.GetByteCount(refused), Is.LessThan(512 * 1024));
+            var max = TeamForgeColliderContract.MaximumProperties;
+            var accepted = Properties(max);
+            var refused = Properties(max + 1);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(refused), Is.LessThan(1024 * 1024));
             Assert.That(TeamForgeColliderPropertyWire.TryParseRows(accepted, out var rows, out var error), Is.True, error);
-            Assert.That(rows, Has.Count.EqualTo(1536));
+            Assert.That(rows, Has.Count.EqualTo(max));
             Assert.That(TeamForgeColliderPropertyWire.TryParseRows(refused, out _, out _), Is.False);
         }
 

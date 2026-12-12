@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "./component-collider-compatibility.mjs";
 // Atomic property ledger shared by the original offline WP6 experiments and
 // signed production Collider admission. Seed inputs MUST be trusted prepared
 // observations; client JSON alone is not a trusted seed. Runtime activation
@@ -151,7 +152,7 @@ export function seedComponentPropertyTransaction(session, identityBaseline, snap
     pinSeededPropertyPolicy(policy, candidate, pinnedPolicy);
   }
   if (snapshotSize(snapshotRows(ledger)) > MAX_LEDGER_BYTES) {
-    return rejected("component_transaction_seed_size_limit", "The initial ledger exceeds 256 KiB.", session);
+    return rejected("component_transaction_seed_size_limit", `The initial ledger exceeds the ${MAX_LEDGER_BYTES / 1024} KiB limit.`, session);
   }
   // All writes below are private until the entire seed is validated.
   transactions.set(session, {
@@ -213,6 +214,19 @@ export function readComponentPropertyTransaction(session) {
     ...(tx.structure ? { structureVersion: 1, structureRevision: tx.structureRevision,
       components: Object.freeze(catalogRows(tx.catalog)), tombstones: Object.freeze(catalogRows(tx.tombstones)) } : {}),
   });
+}
+
+export function sessionRequiresExtendedCollider(session) {
+  if (!session) return false;
+  const tx = transactions.get(session);
+  if (tx?.continuous && requiresExtendedColliderRows({
+    components: tx.catalog?.values(), tombstones: tx.tombstones?.values(), properties: tx.ledger.values(),
+  })) return true;
+  // Explicit retirement of a non-durable Collider ledger leaves native
+  // Hierarchy objects intact. Their template types must still be negotiated.
+  for (const row of session.hierarchyObjects.values())
+    if (primitiveRequiresExtendedCollider(row.primitiveTemplate)) return true;
+  return false;
 }
 
 export function captureColliderCheckpoint(session) {
@@ -387,7 +401,7 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
       "The shared operation history is full; refuse rather than evict another operation.", session);
   }
   if (snapshotSize(snapshotRows(next)) > MAX_LEDGER_BYTES) {
-    return rejected("component_transaction_snapshot_size_limit", "Commit would exceed the 256 KiB ledger ceiling.", session);
+    return rejected("component_transaction_snapshot_size_limit", `Commit would exceed the ${MAX_LEDGER_BYTES / 1024} KiB ledger ceiling.`, session);
   }
   const applied = Object.freeze({
     type: "component_property_applied",
