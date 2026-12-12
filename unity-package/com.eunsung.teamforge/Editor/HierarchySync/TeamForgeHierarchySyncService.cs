@@ -810,7 +810,9 @@ namespace EunSung.TeamForge
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
 
-                // Delete a missing subtree root first. One server operation deletes the full subtree.
+                // Check every missing root in this Scene before sending the first ordinary delete.
+                TeamForgeHierarchyState firstMissingRoot = null;
+                HashSet<string> missingRootIds = null;
                 foreach (var state in previous)
                 {
                     if (currentById.ContainsKey(state.ObjectId))
@@ -829,14 +831,36 @@ namespace EunSung.TeamForge
                             state.ObjectId);
                         return;
                     }
-                    if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable &&
-                        previous.Exists(candidate => !string.IsNullOrEmpty(candidate.PrimitiveTemplate) &&
-                            IsWithinSubtree(candidate, state.ObjectId, previousById)))
+                    if (firstMissingRoot == null)
                     {
-                        PauseHierarchyRecovery("Restore the native deletion and use Delete Selected Shared Primitive for the shared shape.");
-                        return;
+                        firstMissingRoot = state;
+                        missingRootIds = new HashSet<string>();
                     }
-                    SendOperation(CreateOperation("delete_object", state, null));
+                    missingRootIds.Add(state.ObjectId);
+                }
+                if (firstMissingRoot != null)
+                {
+                    if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+                    {
+                        // A shared ancestor cannot need checking twice within this frozen snapshot.
+                        var visited = new HashSet<string>();
+                        foreach (var row in previous)
+                        {
+                            if (string.IsNullOrEmpty(row.PrimitiveTemplate)) continue;
+                            var ancestor = row;
+                            while (ancestor != null && visited.Add(ancestor.ObjectId))
+                            {
+                                if (missingRootIds.Contains(ancestor.ObjectId))
+                                {
+                                    PauseHierarchyRecovery("Restore the native deletion and use Delete Selected Shared Primitive for the shared shape.");
+                                    return;
+                                }
+                                if (string.IsNullOrEmpty(ancestor.ParentObjectId)) break;
+                                previousById.TryGetValue(ancestor.ParentObjectId, out ancestor);
+                            }
+                        }
+                    }
+                    SendOperation(CreateOperation("delete_object", firstMissingRoot, null));
                     return;
                 }
 
