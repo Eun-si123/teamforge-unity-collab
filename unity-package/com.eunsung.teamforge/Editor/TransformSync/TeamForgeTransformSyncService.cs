@@ -832,9 +832,10 @@ namespace EunSung.TeamForge
                     break;
                 case TeamForgeTransformSelectionRejection.ProtectedConflict:
                     _syncBlocked = true;
-                    SetStatus(
-                        "This object has an unresolved local Transform conflict. " +
-                        "Review/save or revert it, then disconnect and reconnect.");
+                    SetStatus(RecoverableTransformConflicts.IsUnsavedLocal(resolution.SceneId, resolution.ObjectId)
+                        ? "This object's unsaved local Transform differs from the shared one. " + UnsavedLocalConflictChoice
+                        : "This object has an unresolved local Transform conflict. " +
+                          "Review/save or revert it, then disconnect and reconnect.");
                     break;
                 default:
                     SetStatus("Save the Scene before synchronizing this object.");
@@ -1662,12 +1663,21 @@ namespace EunSung.TeamForge
                         TryRecoverSelectedLockRequiredConflict();
                     }
                 }
+                else if (RecoverableTransformConflicts.IsUnsavedLocal(message.sceneId, message.objectId))
+                {
+                    RecoverableTransformConflicts.DeferAuthoritativeTransform(message);
+                }
                 else
                 {
                     TeamForgeDiagnostics.Warning(
                         $"Protected unresolved local Transform conflict from live overwrite: {ShortId(message.objectId)}. " +
                         "Save or revert the local Scene, then disconnect and reconnect.");
                 }
+            }
+            else if (!ownPending && RecoverableTransformConflicts.IsKeepingLocal(message.sceneId, message.objectId))
+            {
+                // The user kept their pose; it is sent over this one once they hold the lock.
+                RecoverableTransformConflicts.DeferAuthoritativeTransform(message);
             }
             else if (!ownPending)
             {
@@ -1865,9 +1875,10 @@ namespace EunSung.TeamForge
                 var localState = TeamForgeTransformState.Capture(target.transform);
                 if (localState != null && !localState.ApproximatelyEquals(state))
                 {
+                    RecoverableTransformConflicts.MarkUnsavedLocal(message);
                     TeamForgeDiagnostics.Warning(
                         $"Protected local unsaved Transform from snapshot overwrite: {target.name}. " +
-                        "Review/save the Scene and reconnect to resolve.");
+                        UnsavedLocalConflictChoice);
                     return false;
                 }
             }
@@ -1939,6 +1950,7 @@ namespace EunSung.TeamForge
             _pendingLockRequestId = string.Empty;
             _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
             ScheduleLockRenewal(lockState, message.serverTimestampUnixMs);
+            MeasureKeptLocalTransformAgainstShared();
             _dirty = true;
             SetStatus("Lock owned.");
         }
