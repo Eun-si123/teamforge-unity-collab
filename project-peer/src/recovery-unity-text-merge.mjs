@@ -131,7 +131,10 @@ function mergeDocument(base, local, host) {
   // Unknown component schemas can couple even separate scalar fields.
   // Preserve a one-sided whole-document change; do not compose two
   // different edits without a known schema.
-  if (!isGameObject(base) && !isTransform(base) && local.text !== base.text && host.text !== base.text)
+  // RectTransform anchors, offsets and sizes form one layout. Two independent
+  // document edits must not silently produce a layout neither side created.
+  if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
+      local.text !== base.text && host.text !== base.text)
     return null;
   const merged = [base.lines[0]];
   for (const key of keys) {

@@ -46,9 +46,70 @@ const prefabVariant = (x="0",y="0") => {
 };
 
 const meta = guid => "fileFormatVersion: 2\nguid: " + guid.repeat(32) + "\n";
+const tagManagerPath = "ProjectSettings/TagManager.asset";
+const layerScenePath = "Assets/Layers.unity";
+const layers = name => [
+  "%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:", "--- !u!78 &1", "TagManager:",
+  "  serializedVersion: 2", "  tags: []", "  layers:",
+  ...Array.from({length:32},(_,i)=>"  - "+({0:"Default",1:"TransparentFX",2:"Ignore Raycast",4:"Water",5:"UI",9:name}[i]??"")),
+  "  m_SortingLayers:", "  - name: Default", "    uniqueID: 0", "",
+].join("\n");
+const sceneLayer = (name, layer) => unityText("0","0",name).replace(
+  "  m_Name: "+name, "  m_Layer: "+layer+"\n  m_Name: "+name);
+const modelMeta = (remapped = false) => meta("4") + [
+  "ModelImporter:", "  serializedVersion: 23",
+  ...(remapped ? ["  externalObjects:", "  - first:", "      type: UnityEngine:Material",
+    "      assembly: UnityEngine.CoreModule", "      name: Blinn",
+    "    second: {fileID: 2100000, guid: "+"1".repeat(32)+", type: 2}"] : ["  externalObjects: {}"]),
+  "  materials:", "    importMaterials: 1", "",
+].join("\n");
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const run = promisify(execFile);
+const buildSettings = (enabled = false) => [
+  "%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:", "--- !u!1045 &1", "EditorBuildSettings:",
+  "  m_ObjectHideFlags: 0", "  serializedVersion: 2",
+  ...(enabled ? ["  m_Scenes:", "  - enabled: 1", "    path: Assets/Playable.unity", "    guid: "+"e".repeat(32)] : ["  m_Scenes: []"]),
+  "  m_configObjects: {}", "  m_UseUCBPForAssetBundles: 0", ""
+].join("\n");
+const buildPath = "ProjectSettings/EditorBuildSettings.asset";
+const make=(min=0,max=1,name='Panel')=>Buffer.from(`%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &101
+GameObject:
+  m_Component:
+  - component: {fileID: 102}
+  m_Name: ${name}
+--- !u!224 &102
+RectTransform:
+  m_GameObject: {fileID: 101}
+  m_Father: {fileID: 0}
+  m_Children:
+  - {fileID: 202}
+  m_AnchorMin: {x: 0, y: 0}
+  m_AnchorMax: {x: 0, y: 0}
+  m_SizeDelta: {x: 100, y: 100}
+--- !u!1 &201
+GameObject:
+  m_Component:
+  - component: {fileID: 202}
+  m_Name: Child
+--- !u!224 &202
+RectTransform:
+  m_GameObject: {fileID: 201}
+  m_Father: {fileID: 102}
+  m_Children: []
+  m_AnchorMin: {x: ${min}, y: 0}
+  m_AnchorMax: {x: ${max}, y: 1}
+  m_SizeDelta: {x: 0, y: 0}
+`);
+  const span=b=>{const s=b.toString().split('--- !u!224 &202')[1]; return 100*(Number(s.match(/m_AnchorMax: \{x: ([^,]+)/)[1])-Number(s.match(/m_AnchorMin: \{x: ([^,]+)/)[1]));};
+
 async function fixture(t, extra = false, guidCases = false, semantic = false) {
+  const layerChoice = semantic === "layer-slot-choice";
+  const layerReuse = semantic === "layer-slot-reuse";
+  if (layerChoice || layerReuse) semantic = "layer-slot";
+  const panelCase = semantic === "opposing-panel";
+  if (panelCase) semantic = "prefab-file-conflicts";
   const root = await temporaryRoot("teamforge-detached-recovery-");
   t.after(() => cleanup(root));
   const source = path.join(root, "Host");
@@ -71,6 +132,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/LargeA.bin":Buffer.concat([Buffer.alloc(1024*1024,81),Buffer.alloc(1024*1024,82)]),
         "Assets/LargeB.bin":Buffer.concat([Buffer.alloc(1024*1024,81),Buffer.alloc(1024*1024,82)]),
       } : semantic === "prefab-file-conflicts" ? {
+        ...(panelCase ? { "Assets/Panel.unity": make().toString(), "Assets/Panel.unity.meta": "fileFormatVersion: 2\nguid: 34aca9b18c3de321334b308ea31b9542\n" } : {}),
         "Assets/Models.meta":meta("1")+"folderAsset: yes\n",
         "Assets/Models/Source.prefab":prefabSource(), "Assets/Models/Source.prefab.meta":meta("8"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("4"),
@@ -105,6 +167,15 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/InvalidBinding.unity":invalidPrefabBinding(), "Assets/InvalidBinding.unity.meta":meta("7"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
         "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
+      } : semantic === "layer-slot" ? {
+        [layerScenePath]: sceneLayer("Fixture",9), [layerScenePath+".meta"]: meta("4"),
+        "Assets/LayerUnchanged.unity": sceneLayer("Other",9), "Assets/LayerUnchanged.unity.meta": meta("5"),
+        "Assets/DefaultLayer.unity": sceneLayer("Control",0), "Assets/DefaultLayer.unity.meta": meta("6"),
+      } : semantic === "model-remap" ? {
+        "Assets/Model.fbx": "test importer payload",
+        "Assets/Model.fbx.meta": modelMeta(),
+        "Assets/Painted.mat": "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Paint\n",
+        "Assets/Painted.mat.meta": meta("1"),
       } : semantic === "references" ? {
         "Assets/Review.unity": referenceScene(), "Assets/Review.unity.meta": meta("4"),
         "Assets/Gone.asset": unityText(), "Assets/Gone.asset.meta": meta("1"),
@@ -147,6 +218,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   await writeFile(path.join(source, "Packages/com.eunsung.teamforge/package.json"),
     JSON.stringify({ name: "com.eunsung.teamforge", version: "0.5.1" }));
   const engine = new ProjectPeerEngine({ managedRoot });
+  if (semantic === "layer-slot") await writeFile(path.join(source,tagManagerPath),layers(layerReuse ? "" : "Damageable"));
+  if (semantic === "build-scene") {
+    await writeFile(path.join(source,buildPath),buildSettings());
+    await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
+    await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
+  }
   const first = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture", baselineRevision: 1 });
   const projectUuid = first.descriptor.projectUuid;
   const managed = new ManagedProjectStore({ managedRoot, projectUuid, chunkStore: first.store });
@@ -205,6 +282,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   if (semantic === "capture-storage") {
     await edit(old.activePath,"LocalLarge.bin",Buffer.concat([Buffer.alloc(1024*1024,83),Buffer.alloc(1024*1024,83)]));
   } else if (semantic === "prefab-file-conflicts") {
+    if (panelCase) { await edit(old.activePath,"Panel.unity",make(.75,1)); await edit(source,"Panel.unity",make(0,.25)); }
     await edit(source,"Models.meta",meta("2")+"folderAsset: yes\n");
     await edit(old.activePath,"Models/Source.prefab",prefabSource().replace("m_Name: Child","m_Name: Guest Child"));
     await edit(old.activePath,"Dependent.unity",prefabRoom("3","0","4".repeat(32)));
@@ -239,6 +317,19 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
     await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
     await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
+  } else if (semantic === "build-scene") {
+    await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
+    await rm(path.join(source,"Assets/Playable.unity"));
+    await rm(path.join(source,"Assets/Playable.unity.meta"));
+  } else if (semantic === "layer-slot") {
+    await writeFile(path.join(source,tagManagerPath),layers("Cutscene"));
+    if (layerChoice) await writeFile(path.join(source,layerScenePath),sceneLayer("Host edited",9));
+    await writeFile(path.join(old.activePath,layerScenePath),sceneLayer("Guest edited",9));
+    await edit(old.activePath,"DefaultLayer.unity",sceneLayer("Default edited",0));
+  } else if (semantic === "model-remap") {
+    await edit(old.activePath,"Model.fbx.meta",modelMeta(true));
+    await rm(path.join(source,"Assets/Painted.mat"));
+    await rm(path.join(source,"Assets/Painted.mat.meta"));
   } else if (semantic === "references") {
     await edit(old.activePath,"Review.unity",referenceScene(true));
     await edit(source,"Review.unity",referenceScene(false,"0"));
@@ -1110,4 +1201,109 @@ test("selecting a Guest Scene reruns the reference audit on its actual final byt
   assert.ok(after.referenceReview.issueSamples.some(row=>row.source==="Assets/Clash.unity"&&
     row.fileId==="999999"&&row.status==="localAnchorAbsent"));
   assert.equal(after.requiresUnityReview,true);
+});
+
+test("Guest build list still enables a Scene the signed Host removed: review points to that row",async t=>{
+  const d=await fixture(t,false,false,"build-scene");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
+  for (const suffix of ["",".meta"]) await assert.rejects(access(path.join(out,"candidate/Assets/Playable.unity"+suffix)),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(d.old.activePath,buildPath),"utf8"),buildSettings(true));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Playable.unity"),"utf8"),originalGraph());
+  assert.equal(await readFile(path.join(d.active.activePath,buildPath),"utf8"),buildSettings());
+  assert.equal(await readFile(path.join(d.source,buildPath),"utf8"),buildSettings());
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(frame.result.referenceReview.potentialIssues,1);
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.line,r.status,r.priorPaths]),[
+    [buildPath,10,"knownGuidNotIndexed",["Assets/Playable.unity"]]]);
+  assert.ok(guide.includes("EditorBuildSettings.asset\":10 [knownGuidNotIndexed; enabled build scene]"));
+});
+
+test("Guest recovery preserves opposing RectTransform anchors as a conflict alongside independent Prefab dependency decisions", async t=>{
+ const d=await fixture(t,false,false,"opposing-panel");
+ const bridge=openRecoveryBridge(t);
+ const frame=await bridge.send(recoveryFrame(d));
+ assert.equal(frame.event,"complete",JSON.stringify(frame));
+ const output=frame.result.output, panel="Assets/Panel.unity";
+ const candidate=await readFile(path.join(output,"candidate",panel));
+ const local=await readFile(path.join(d.old.activePath,panel)),host=await readFile(path.join(d.active.activePath,panel));
+ const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+ const panelConflict=report.semanticReview.unresolved.find(r=>r.path===panel);
+ assert.deepEqual([span(local),span(host),span(candidate)],[25,25,25]);
+ assert.deepEqual(candidate,host); assert.deepEqual(await readFile(path.join(output,"unmerged-local",panel)),local);
+ assert.equal(panelConflict.reason,"property_conflict"); assert.equal(report.requiresUnityReview,true);
+ assert.equal(report.prefabDependencyReview.blockedAssetUnits,2); assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed recovery warns when a retained FBX material remap points to a Host-deleted asset", async t=>{
+  const d=await fixture(t,false,false,"model-remap");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  const fbx="Assets/Model.fbx.meta";
+  assert.equal(await readFile(path.join(out,"candidate",fbx),"utf8"),modelMeta(true));
+  for (const suffix of ["",".meta"]) await assert.rejects(access(path.join(out,"candidate/Assets/Painted.mat"+suffix)),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(d.old.activePath,fbx),"utf8"),modelMeta(true));
+  assert.equal(await readFile(path.join(d.active.activePath,fbx),"utf8"),modelMeta());
+  assert.equal(await readFile(path.join(d.source,fbx),"utf8"),modelMeta());
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.line,r.kind,r.status,r.priorPaths]),[
+    [fbx,10,"modelMaterialRemap","knownGuidNotIndexed",["Assets/Painted.mat"]]]);
+  assert.ok(guide.includes("Model.fbx.meta\":10 [knownGuidNotIndexed; FBX material remap]"));
+});
+
+test("signed recovery warns when a Guest Scene inherits a changed Project layer slot", async t=>{
+  const d=await fixture(t,false,false,"layer-slot");
+  const bridge=openRecoveryBridge(t);
+  const frame=await bridge.send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.equal(await readFile(path.join(out,"candidate",layerScenePath),"utf8"),sceneLayer("Guest edited",9));
+  assert.equal(await readFile(path.join(out,"candidate",tagManagerPath),"utf8"),layers("Cutscene"));
+  assert.equal(await readFile(path.join(d.old.activePath,tagManagerPath),"utf8"),layers("Damageable"));
+  assert.equal(await readFile(path.join(d.active.activePath,layerScenePath),"utf8"),sceneLayer("Fixture",9));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.status,r.layerIndex,r.guestLayer,r.candidateLayer]),[
+    [layerScenePath,"gameObjectLayerChanged",9,"Damageable","Cutscene"]]);
+  assert.ok(guide.includes('layer 9: "Damageable" → "Cutscene"'));
+});
+
+test("explicit Guest Scene choice rechecks layer names against the final signed Host settings", async t=>{
+  const d=await fixture(t,false,false,"layer-slot-choice");
+  const initial=await recoverDetachedSavedWork(d.args);
+  const before=JSON.parse(await readFile(path.join(initial.output,"recovery-review.json"),"utf8"));
+  assert.ok(!before.referenceReview.issueSamples.some(row=>row.kind==="gameObjectLayer"));
+  const {token}=before.sceneChoiceReview.offers.find(row=>row.path===layerScenePath);
+  const selected=await recoverDetachedSavedWork({...d.args,takeGuestTokens:[token]});
+  const after=JSON.parse(await readFile(path.join(selected.output,"recovery-review.json"),"utf8"));
+  assert.equal(await readFile(path.join(selected.output,"candidate",layerScenePath),"utf8"),sceneLayer("Guest edited",9));
+  assert.equal(await readFile(path.join(selected.output,"replaced-host",layerScenePath),"utf8"),sceneLayer("Host edited",9));
+  assert.deepEqual(after.referenceReview.issueSamples.filter(row=>row.kind==="gameObjectLayer").map(r=>[
+    r.source,r.layerIndex,r.guestLayer,r.candidateLayer]),[[layerScenePath,9,"Damageable","Cutscene"]]);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed recovery warns when a Guest Scene numeric layer gains a name from the signed Host", async t=>{
+  const d=await fixture(t,false,false,"layer-slot-reuse");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.equal(await readFile(path.join(out,"candidate",layerScenePath),"utf8"),sceneLayer("Guest edited",9));
+  assert.equal(await readFile(path.join(d.old.activePath,tagManagerPath),"utf8"),layers(""));
+  assert.deepEqual(await readFile(path.join(d.managed.currentPath)),d.pointer);
+  assert.deepEqual(report.referenceReview.issueSamples.filter(row=>row.kind==="gameObjectLayer").map(r=>[
+    r.source,r.layerIndex,r.guestLayer,r.candidateLayer]),[[layerScenePath,9,"","Cutscene"]]);
+  assert.ok(guide.includes('layer 9: (unnamed) → "Cutscene"'),guide);
 });

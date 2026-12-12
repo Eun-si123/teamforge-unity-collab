@@ -14,13 +14,60 @@ const minId = -9223372036854775808n, maxId = 9223372036854775807n;
 const validId = id => BigInt(id) >= minId && BigInt(id) <= maxId;
 const nativeGuids = new Set(["0000000000000000e000000000000000","0000000000000000f000000000000000"]);
 
-async function scan(file, store, signal, remaining) {
-  if (!file.chunks.length) return { state: "outside_format" };
-  throwIfDownloadCancelled(signal);
-  const first = await store.read(file.chunks[0].hash,file.chunks[0].size);
-  const start = first.subarray(0,128).toString("utf8").replace(/^\uFEFF/u,"");
-  if (!start.startsWith(prefix)) return {state:"outside_format"};
-  if (file.size > maxBytes) return {state:"file_budget"};
+// FBX ModelImporter metadata has no Unity document header. Inspect only the
+// canonical material-remap rows, not arbitrary .meta text or imported IDs.
+const isModelMeta = path => /\.fbx\.meta$/iu.test(path);
+const modelMetaMaxBytes = 256 * 1024;
+const modelMaterialPointer = /^    second: \{fileID: (-?[1-9][0-9]{0,18}), guid: ([0-9a-fA-F]{32}), type: ([23])\}$/u;
+
+function scanModelMaterialRemaps(text, remaining) {
+  const lines = text.split("\n");
+  if (lines[0] !== "fileFormatVersion: 2" || !/^guid: [0-9a-fA-F]{32}$/u.test(lines[1] ?? "") ||
+      lines[2] !== "ModelImporter:" || lines.slice(3).some(line => /^ModelImporter:/u.test(line)) ||
+      /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(text))
+    return {state:"unsupported_text"};
+  let begin = -1;
+  const end = lines.findIndex((line, index) => index > 2 && /^[^ ]/u.test(line));
+  const importerEnd = end < 0 ? lines.length : end;
+  for (let i=3;i<importerEnd;i++) {
+    if (!/^  externalObjects:/u.test(lines[i])) continue;
+    if (begin !== -1) return {state:"unsupported_text"};
+    begin = i;
+  }
+  const ids = new Set(), refs = [];
+  if (begin === -1 || lines[begin] === "  externalObjects: {}") return {state:"scanned",ids,refs};
+  if (lines[begin] !== "  externalObjects:") return {state:"unsupported_text"};
+  let row = null, partial = false;
+  for (let i=begin+1;i<importerEnd;i++) {
+    const line = lines[i];
+    if (/^  [A-Za-z]/u.test(line) || line === "") break;
+    if (line === "  - first:") {
+      if (row) partial = true;
+      row = {material:false,named:false,seenType:false,invalid:false};
+    } else if (row && line.startsWith("      type: ")) {
+      if (row.seenType) row.invalid = true;
+      row.seenType = true;
+      row.material = line === "      type: UnityEngine:Material";
+    } else if (row && /^      name: [^|>].*$/u.test(line)) {
+      if (row.named) row.invalid = true;
+      row.named = true;
+    } else if (row && line.startsWith("    second: ")) {
+      const m = modelMaterialPointer.exec(line);
+      if (row.invalid || !row.seenType || !row.named) partial = true;
+      else if (row.material) {
+        if (line !== "    second: {fileID: 0}") {
+          if (!m || !validId(m[1])) partial = true;
+          else refs.push({objectId:null,line:i+1,kind:"modelMaterialRemap",fileId:m[1],guid:m[2].toLowerCase(),type:m[3]});
+        }
+      }
+      row = null;
+      if (refs.length > remaining) return {state:"index_budget"};
+    } else if (row && !/^      assembly: [^|>].*$/u.test(line)) row.invalid = true;
+  }
+  return {state:partial||row?"partial":"scanned",ids,refs};
+}
+
+async function verifiedReferenceText(file, store, signal, first) {
   const buffer = Buffer.alloc(file.size);
   const hash = createHash("sha256");
   let offset = 0;
@@ -35,13 +82,48 @@ async function scan(file, store, signal, remaining) {
     fail("file_verification_failed","Reference review input did not match its manifest.");
   let text;
   try { text = new TextDecoder("utf-8",{fatal:true}).decode(buffer); }
-  catch { return {state:"unsupported_text"}; }
-  const normalized = text.replaceAll("\r\n","\n");
+  catch { return null; }
+  return text.replaceAll("\r\n","\n");
+}
+
+const tagManagerPath = "ProjectSettings/TagManager.asset";
+async function readProjectLayers(file, store, signal) {
+  if (!file || !file.chunks.length || file.size > 64*1024) return null;
+  throwIfDownloadCancelled(signal);
+  const bytes = await store.read(file.chunks[0].hash,file.chunks[0].size);
+  const text = await verifiedReferenceText(file,store,signal,bytes);
+  if (!text?.startsWith(prefix+"\n"+tag+"\n--- !u!78 &1\nTagManager:\n")) return null;
+  const lines=text.split("\n");
+  if (lines.slice(4).some(line=>line.startsWith("---"))) return null;
+  const at=lines.indexOf("  layers:");
+  if (at<0 || lines.lastIndexOf("  layers:")!==at) return null;
+  const rows=lines.slice(at+1,at+33);
+  if (rows.length!==32 || !rows.every(row=>/^  -(?: [\p{L}\p{N}\p{M} _.-]*)?$/u.test(row)) ||
+      /^  -/u.test(lines[at+33]??"")) return null;
+  return rows.map(row=>row.slice(3).trim());
+}
+
+async function scan(file, store, signal, remaining, layerChanges = null) {
+  if (!file.chunks.length) return { state: "outside_format" };
+  const modelMeta = isModelMeta(file.path);
+  if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
+  throwIfDownloadCancelled(signal);
+  const first = await store.read(file.chunks[0].hash,file.chunks[0].size);
+  const start = first.subarray(0,128).toString("utf8").replace(/^\uFEFF/u,"");
+  if (!modelMeta && !start.startsWith(prefix)) return {state:"outside_format"};
+  if (file.size > maxBytes) return {state:"file_budget"};
+  const normalized = await verifiedReferenceText(file,store,signal,first);
+  if (normalized === null) return {state:"unsupported_text"};
+  if (modelMeta) return scanModelMaterialRemaps(normalized,remaining);
   if (!normalized.startsWith(prefix+"\n"+tag+"\n") ||
       /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(normalized))
     return {state:"unsupported_text"};
   const ids = new Set(), refs = [];
-  let objectId = null, partial = false;
+  let objectId = null, partial = false, gameObject = false, gameObjectRoot = false;
+  // EditorBuildSettings uses GUID-only Scene rows, not fileID pointers.
+  // Scope this to the canonical class, root and list in the exact settings file.
+  const buildSettings = file.path === "ProjectSettings/EditorBuildSettings.asset";
+  let buildState = null, enabled = false;
   // Avoid interpreting quoted or block scalar contents as references. The
   // scanner deliberately declines a file with an ambiguous multiline value.
   let startOffset = prefix.length+tag.length+2;
@@ -57,11 +139,37 @@ async function scan(file, store, signal, remaining) {
     const quote = /(?:^ *- |: )(["'].*)$/u.exec(line);
     if (quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1])))
       return {state:"unsupported_text"};
+    if (buildSettings) {
+      if (buildState === "path" || buildState === "guid") {
+        if (buildState === "path" && line.startsWith("    path: ")) buildState = "guid";
+        else {
+          const guid = buildState === "guid" && /^    guid: ([0-9a-fA-F]{32})$/u.exec(line);
+          if (!guid) partial = true;
+          else if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",guid:guid[1].toLowerCase()});
+          buildState = "rows";
+        }
+      }
+      if (line.startsWith("---")) buildState = /^--- !u!1045 &[1-9][0-9]*$/u.test(line) ? "root" : null;
+      else if (buildState === "root") buildState = line === "EditorBuildSettings:" ? "fields" : null;
+      else if (buildState === "fields" && line === "  m_Scenes:") buildState = "rows";
+      else if (buildState === "rows" && /^  - enabled: [01]$/u.test(line)) {
+        enabled = line.endsWith("1");
+        buildState = "path";
+      } else if (buildState === "rows" && /^  [a-zA-Z_]/u.test(line)) buildState = "fields";
+    }
     if (line.startsWith("---")) {
       const m = header.exec(line);
       if (!m || !validId(m[1]) || ids.has(m[1])) return {state:"unsupported_text"};
       objectId = m[1];
       ids.add(objectId);
+      gameObject = !!layerChanges && /^--- !u!1 /u.test(line) && !line.endsWith(" stripped");
+      gameObjectRoot = false;
+    } else if (gameObject && line === "GameObject:") {
+      gameObjectRoot = true;
+    } else if (gameObjectRoot && /^  m_Layer: (?:[0-9]|[12][0-9]|3[01])$/u.test(line)) {
+      const layerIndex=Number(line.slice(11));
+      const change=layerChanges.get(layerIndex);
+      if (change) refs.push({objectId,line:i+1,kind:"gameObjectLayer",layerIndex,...change});
     } else if (/\bfileID\s*:/u.test(line)) {
       const m = pointer.exec(line);
       if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
@@ -69,11 +177,29 @@ async function scan(file, store, signal, remaining) {
     }
     if (ids.size+refs.length > remaining) return {state:"index_budget"};
   }
+  if (buildState === "path" || buildState === "guid") partial = true;
   if (!ids.size) return {state:"unsupported_text"};
   return {state:partial?"partial":"scanned",ids,refs};
 }
 
-export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal}) {
+export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal, localFiles, hostFiles}) {
+  let layerChanges, localByPath, hostByPath;
+  const localSettings=localFiles?.find(file=>file.path===tagManagerPath);
+  const candidateSettings=localSettings && files.find(file=>file.path===tagManagerPath);
+  if (hostFiles && candidateSettings && candidateSettings.fileHash!==localSettings.fileHash) {
+    const guest=await readProjectLayers(localSettings,store,signal);
+    const candidate=guest && await readProjectLayers(candidateSettings,store,signal);
+    if (candidate) {
+      layerChanges=new Map();
+      for (let i=8;i<32;i++)
+        if (guest[i]!==candidate[i])
+          layerChanges.set(i,{guestLayer:guest[i],candidateLayer:candidate[i]});
+      if (layerChanges.size) {
+        localByPath=new Map(localFiles.map(file=>[file.path,file.fileHash]));
+        hostByPath=new Map(hostFiles.map(file=>[file.path,file.fileHash]));
+      }
+    }
+  }
   const paths = new Set(files.map(file => file.path));
   const guidPaths = new Map(), historical = new Map();
   for (const [meta,guid] of candidateIdentities) {
@@ -93,8 +219,12 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   for (const file of files) {
     throwIfDownloadCancelled(signal);
     if (!/^(Assets|Packages|ProjectSettings)\//u.test(file.path)) continue;
-    if (file.path.endsWith(".meta")) {coverage.metadata_excluded++; continue;}
-    const result = await scan(file,store,signal,maxEntries-entries);
+    if (/\.meta$/iu.test(file.path) && !isModelMeta(file.path)) {coverage.metadata_excluded++; continue;}
+    // Attribute a warning only to an exact saved Guest Scene or Prefab
+    // selected into this draft, not to an unchanged Host file or merged text.
+    const guestSelected=localByPath && /\.(?:unity|prefab)$/iu.test(file.path) &&
+      localByPath.get(file.path)===file.fileHash && hostByPath.get(file.path)!==file.fileHash;
+    const result = await scan(file,store,signal,maxEntries-entries,guestSelected?layerChanges:null);
     coverage[result.state]++;
     if (result.ids) {
       entries += result.ids.size+result.refs.length;
@@ -103,16 +233,17 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
-  const counts = { localAnchorPresent:0, externalAnchorPresent:0, knownGuidNotIndexed:0,
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
-    localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
+    localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0, gameObjectLayerChanged:0 };
   const issueSamples = [], unverifiedSamples = [];
-  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent"]);
+  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","gameObjectLayerChanged"]);
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
       let status, target;
-      if (ref.guid === null) {
+      if (ref.kind === "gameObjectLayer") status = "gameObjectLayerChanged";
+      else if (ref.guid === null) {
         status = result.ids.has(ref.fileId) ? "localAnchorPresent" : "localAnchorAbsent";
       } else if (nativeGuids.has(ref.guid) || /^0{32}$/u.test(ref.guid) || ref.type === "0") {
         status = "builtinOrNonAsset";
@@ -123,6 +254,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
         else {
           target = targets[0];
           if (!paths.has(target)) status = "targetPayloadUnverified";
+          else if (ref.kind === "enabledBuildScene") status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
           else if (!scans.has(target)) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
@@ -132,14 +264,14 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
         }
       }
       counts[status]++;
-      if (!["localAnchorPresent","externalAnchorPresent","builtinOrNonAsset"].includes(status)) {
+      if (!["localAnchorPresent","externalAnchorPresent","buildSceneGuidPresent","builtinOrNonAsset"].includes(status)) {
         const samples = issueStatuses.has(status) ? issueSamples : unverifiedSamples;
         if (samples.length < sampleLimit) samples.push({source,...ref,status,...(target?{target}:{}),
           ...(status==="knownGuidNotIndexed"?{priorPaths:[...historical.get(ref.guid)].slice(0,5)}:{})});
       }
     }
   }
-  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent;
+  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.gameObjectLayerChanged;
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
     issueSamples,unverifiedSamples,

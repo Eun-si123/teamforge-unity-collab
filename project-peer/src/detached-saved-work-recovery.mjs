@@ -527,7 +527,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       }])),
     };
     const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
-      inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
+      inputSnapshots:identityReview.snapshots,store:combinedStore,signal,localFiles:local.files,hostFiles:current.manifest.files});
     const materializationReader = createRecoveryMaterializationReader(combinedStore,
       [...plan.files,...plan.recovery,...selectionReview.replacedHost],signal);
     try {
