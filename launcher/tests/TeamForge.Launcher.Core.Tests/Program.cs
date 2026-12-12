@@ -364,7 +364,7 @@ static Task TestProjectUpdateReviewAsync()
     }
 
     var previous = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = @"C:\TF\active" };
-    foreach (var code in new[] { "project_update_declined", "project_update_stale" })
+    foreach (var code in new[] { "project_update_declined", "project_update_stale", "guest_saved_work_changed" })
     {
         var recovery = RecoveryUx.Resolve(code, previous);
         True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));

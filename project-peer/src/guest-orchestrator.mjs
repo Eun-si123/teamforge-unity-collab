@@ -182,6 +182,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "Project update declined. Your existing Project was kept.",
     "Open the existing Project or receive again when ready to review the update.",
   ],
+  guest_saved_work_changed: [
+    "Saved work changed. Your existing Project was kept.",
+    "Receive again to review the current saved work with the incoming revision.",
+  ],
   project_update_stale: [
     "The Project revision changed during the review.",
     "Receive again to review the latest approved revision.",
@@ -832,6 +836,17 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       // Each retry owns its original AbortSignal; late callbacks from an aborted
       // attempt must not update a resumed receive with the same operationId.
       const transferSignal = active.controller.signal;
+      let recheckSavedWork;
+      const verifyReviewedSavedWork = async () => {
+        if (!recheckSavedWork) return;
+        assertAttemptContinuing();
+        try { await recheckSavedWork(attemptSignal); }
+        catch {
+          assertAttemptContinuing();
+          fail("guest_saved_work_changed", "Saved work changed after this update was reviewed. Review it again.");
+        }
+        assertAttemptContinuing();
+      };
       const synced = await active.engine.syncFromSnapshot({
         ...this.syncOptions,
         projectId: projectInvite.projectId,
@@ -841,6 +856,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         signal: active.controller.signal,
         requireLaunchableProject: true,
         trustApproval: ensureTrust,
+        verifyReviewedSavedWork: active.reviewProjectUpdate ? verifyReviewedSavedWork : undefined,
         reviewProjectUpdate: active.reviewProjectUpdate ? async ({ current, descriptor, manifest }) => {
           const summary = trustSummaryFromResult({ projectInvite, descriptor, manifest });
           if (!(await ensureTrust(summary, { deferPersistence: true }))) {
@@ -848,11 +864,12 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           }
           assertAttemptContinuing();
           const diff = active.engine.summarizePublicationChanges(manifest, current.manifest);
-          const savedWork = await reviewGuestSavedWork(current, manifest, attemptSignal);
+          const savedWork = await reviewGuestSavedWork(current, manifest, attemptSignal, check => { recheckSavedWork = check; });
           assertAttemptContinuing();
           const approved = await this.#requestProjectUpdate(active, current, descriptor, diff, savedWork);
           assertAttemptContinuing();
           if (approved) {
+            await verifyReviewedSavedWork();
             active.state = "receiving";
             this.#event(active, { event: "state", state: "Receiving" });
             assertAttemptContinuing();

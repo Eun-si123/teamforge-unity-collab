@@ -540,6 +540,7 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
     fail("invalid_project_root", "Project root must be a real directory, not a symbolic link.");
   }
+  signal?.throwIfAborted();
   const canonicalRoot = await realpath(absoluteRoot);
   if (canonicalRoot !== absoluteRoot && process.platform !== "win32") {
     fail("project_root_alias", "Project root must not resolve through a symbolic-link alias.");
@@ -549,8 +550,11 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageManifest, "Packages/manifest.json");
   await assertContainedRealPath(absoluteRoot, canonicalRoot, packageLock, "Packages/packages-lock.json");
   await requireJsonObject(packageLock, "invalid_packages_lock", "Packages/packages-lock.json");
+  signal?.throwIfAborted();
   const localRoots = await localPackageRoots(absoluteRoot, packageManifest);
+  signal?.throwIfAborted();
   const embeddedRoots = await embeddedPackageRoots(absoluteRoot);
+  signal?.throwIfAborted();
   const packageRoots = new Map();
   for (const candidate of [...localRoots, ...embeddedRoots]) {
     const resolved = path.resolve(candidate.absolutePath);

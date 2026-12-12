@@ -5,6 +5,8 @@ import { PassThrough } from "node:stream";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import filesystem from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -12,6 +14,7 @@ import {
   access,
   mkdir,
   readFile,
+  realpath,
   readdir,
   rm,
   writeFile,
@@ -1500,3 +1503,79 @@ for (const [scenario, name] of Object.entries({
     await assertNoUpdateWrites(fixture);
   });
 }
+test("Guest refuses to activate after saved work changes during inbound staging", { timeout: 10_000 }, async t => {
+  const fixture = await updateFixture(t);
+  const originalActive = fixture.first.result.activePath;
+  const edited = path.join(originalActive, "Assets", "Guest.txt");
+  const saved = "Unity saved new local work during staging\n";
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  let wrote = false;
+  const listener = event => {
+    if (event.event === "progress" && event.state === "Activating" && !wrote) {
+      wrote = true;
+      writeFileSync(edited, saved);
+    }
+  };
+  orchestrator.on("guestEvent", listener);
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+  try { await assert.rejects(completion, { code: "guest_saved_work_changed" }); }
+  finally { orchestrator.removeListener("guestEvent", listener); }
+  assert.equal(wrote, true, "the edit really happened after transfer and staging");
+  assert.ok(fixture.chunkReads.size > 0, "this is not an early refusal before download");
+  assert.deepEqual(await readFile(fixture.currentPath), fixture.currentBefore);
+  assert.equal(await readFile(edited, "utf8"), saved);
+  assert.equal((await readdir(path.dirname(originalActive))).length, 1);
+
+  const accepted = await startUpdate(t, fixture);
+  assert.equal(accepted.review.savedWork.state, "compared");
+  assert.notEqual(accepted.review.challengeId, review.challengeId);
+  accepted.orchestrator.reviewProjectUpdate({ challengeId: accepted.review.challengeId, approved: true });
+  const result = await accepted.completion;
+  assert.equal(result.baselineRevision, 2);
+  assert.notEqual(result.activePath, originalActive);
+  assert.equal(await readFile(edited, "utf8"), saved);
+});
+
+test("Guest cancellation during the final saved-work scan preserves the active project", { timeout: 10_000 }, async t => {
+  const fixture = await updateFixture(t);
+  const originalActive = fixture.first.result.activePath;
+  const assets = await realpath(path.join(originalActive, "Assets"));
+  const { orchestrator, events, review, completion } = await startUpdate(t, fixture);
+  const originalRead = filesystem.readdir;
+  const originalStat = filesystem.lstat;
+  let activating = false, cancellation, subsequentAssetStats = 0;
+  const onEvent = event => {
+    if (event.event === "progress" && event.state === "Activating") activating = true;
+  };
+  orchestrator.on("guestEvent", onEvent);
+  filesystem.readdir = async function(file, ...args) {
+    const result = await originalRead(file, ...args);
+    if (activating && !cancellation && file === assets) cancellation = orchestrator.cancel();
+    return result;
+  };
+  filesystem.lstat = async function(file, ...args) {
+    if (cancellation && typeof file === "string" && file.startsWith(assets + path.sep)) subsequentAssetStats++;
+    return originalStat(file, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+    await assert.rejects(completion, { code: "guest_cancelled" });
+  } finally {
+    filesystem.readdir = originalRead;
+    filesystem.lstat = originalStat;
+    syncBuiltinESMExports();
+    orchestrator.removeListener("guestEvent", onEvent);
+  }
+  assert.equal(cancellation?.accepted, true, "the final scan must reach the original Assets directory");
+  assert.equal(subsequentAssetStats, 0, "do not start another asset stat after cancellation");
+  assert.deepEqual(await readFile(fixture.currentPath), fixture.currentBefore);
+  assert.equal(await readFile(path.join(assets, "LocalOnly.txt"), "utf8"), "guest's new local asset\n");
+  assert.equal(events.some(event => event.state === "Complete"), false);
+  assert.equal((await readdir(path.dirname(originalActive))).length, 1);
+  const retry = await startUpdate(t, fixture);
+  retry.orchestrator.reviewProjectUpdate({ challengeId: retry.review.challengeId, approved: true });
+  const received = await retry.completion;
+  assert.equal(received.baselineRevision, 2, "the activation lock must be released for a fresh review");
+  assert.notEqual(received.activePath, originalActive);
+});

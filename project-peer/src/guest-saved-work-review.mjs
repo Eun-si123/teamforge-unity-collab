@@ -4,17 +4,18 @@ import { throwIfDownloadCancelled } from "./errors.mjs";
 // Compare saved bytes only. Local file permissions may differ on Windows;
 // a path-level match is not proof of equivalent Unity GUIDs or dependencies.
 // Never write the local scan to the signed metadata or chunk cache.
-export async function reviewGuestSavedWork(current, incoming, signal) {
+export async function reviewGuestSavedWork(current, incoming, signal, captureRecheck) {
   throwIfDownloadCancelled(signal);
-  let local;
+  let local, recheck;
   try {
-    ({ manifest: local } = await buildManifest({
+    ({ manifest: local, assertSourceUnchanged: recheck } = await buildManifest({
       projectRoot: current.activePath,
       projectUuid: current.projectUuid,
       baselineRevision: current.baselineRevision,
       chunkSize: current.manifest.chunkSize,
       checkPublicationBudget: true,
       signal,
+      retainSourceCheck: typeof captureRecheck === "function",
       store: { put() {} },
     }));
   } catch {
@@ -44,5 +45,6 @@ export async function reviewGuestSavedWork(current, incoming, signal) {
   }
   // Only counts cross the local bridge: private, unpublished filenames
   // and content are not included in transfer diagnostics or review events.
+  captureRecheck?.(recheck);
   return { state: "compared", localOnly, sameAsHost, differentOnBoth };
 }

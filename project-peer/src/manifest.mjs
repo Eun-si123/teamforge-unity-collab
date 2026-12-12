@@ -231,6 +231,7 @@ export async function buildManifest({
   store,
   checkPublicationBudget = false,
   signal,
+  retainSourceCheck = false,
 }) {
   if (!UUID_PATTERN.test(projectUuid ?? "")) {
     fail("invalid_project_uuid", "projectUuid must be a canonical UUID.");
@@ -300,7 +301,9 @@ export async function buildManifest({
     }
     return { ...embedded, fileCount, totalBytes, totalChunks };
   });
-  return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages };
+  return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages,
+    ...(retainSourceCheck ? { assertSourceUnchanged: signal => assertProjectContentUnchanged(projectRoot, discovery, signal) } : {}),
+  };
 }
 
 function validInteger(value, minimum = 0) {
