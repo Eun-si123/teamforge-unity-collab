@@ -335,3 +335,30 @@ test("Guest Prefab diagnostics reject a saved change in the last Active validati
     assert.equal((await inspect()).distinctPrefabFiles, 1);
   }
 });
+
+test("Guest diagnostic follows signed direct root Prefab placements", async t => {
+  const { assets, a, guid, scenePath, sceneGuid, meta, source, preamble, ordinary } = fixtureData;
+  const rootScene = preamble + ordinary(1, 2, 0) +
+    "--- !u!1001 &" + a + "\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n" +
+    "  m_SourcePrefab: {fileID: 100100000, guid: " + guid + ", type: 3}\n" +
+    "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n  m_Roots:\n" +
+    "  - {fileID: " + a + "}\n  - {fileID: 2}\n";
+  const f = await fixture({ ...assets, [scenePath]: rootScene });
+  t.after(() => cleanup(f.root));
+  const current = await f.managed.validatedCurrent();
+  const inspect = () => inspectWp6ActivePrefabSource({ managed: f.managed, scenePath, sceneGuid });
+  const confirmed = await inspect();
+  assert.equal(confirmed.manifestHash, current.manifestHash);
+  assert.equal(confirmed.directPrefabInstances, 1);
+  assert.equal(confirmed.distinctPrefabFiles, 1);
+  assert.equal(confirmed.ordinarySiblings, 1);
+  const sourceMeta = path.join(current.activePath, source + ".meta");
+  const edited = meta("c".repeat(32));
+  await writeFile(sourceMeta, edited);
+  assert.equal((await inspectWp6ActiveSceneProvenance({ managed: f.managed, scenePath, sceneGuid }))
+    .signedActiveFileBytesVerified, true);
+  await assert.rejects(inspect(), { code: "wp6_active_prefab_files_changed" });
+  assert.equal(await readFile(sourceMeta, "utf8"), edited);
+  await writeFile(sourceMeta, meta(guid));
+  assert.deepEqual(await inspect(), confirmed);
+});

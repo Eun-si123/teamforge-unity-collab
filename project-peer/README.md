@@ -93,8 +93,9 @@ apply succeeded. See
 
 To also diagnose a changed Prefab in a Guest copy, use the same arguments with
 `wp6-prefab-source` in place of `wp6-scene-source`. It checks a saved Scene
-(up to 1 MiB) with direct, parented text Prefab instances, their source files
-and metadata against the signed Active Manifest. The separate local result
+(up to 1 MiB) with direct text Prefab instances under an ordinary parent or
+listed directly in modern Unity SceneRoots, their source files and metadata
+against the signed Active Manifest. The separate local result
 counts instances, distinct source files and ordinary siblings; it is not input
 for the Editor comparison field. Missing, changed or ambiguous metadata and
 unsupported shapes (including nested Prefabs) can prevent this check. Large
