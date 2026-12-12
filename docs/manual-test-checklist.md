@@ -108,6 +108,8 @@
 - [ ] Play Mode에서는 Transform Sync가 비활성화된다.
 - [ ] Play Mode 중 다른 Editor가 옮긴 Object는 Play Mode를 끝낸 뒤 내 Editor Scene에 최신 위치로 반영된다(Domain Reload 켬/끔 둘 다).
 - [ ] 내가 Scene을 닫아 둔 동안(다른 Scene을 열었거나 Additive Scene을 Unload함) 다른 Editor가 그 Scene의 Object를 옮기면, 그 Scene을 다시 열었을 때 최신 위치로 보인다.
+- [ ] Session Scene 하나를 닫아 둔 채 연결·재연결해도 열린 Scene의 Hierarchy 동기화가 멈추지 않는다.
+- [ ] 닫아 둔 Scene에서 다른 Editor가 Object 이름 변경·부모 변경·삭제를 하면, 그 Scene을 다시 열었을 때 그 변경이 보이고 내 Editor가 옛 상태를 다시 공유하지 않는다(저장하지 않고 닫았다 연 경우 포함).
 - [ ] 저장되지 않은 Object는 Lock/Transform 대상이 되지 않고 안내가 표시된다.
 
 ## K. Phase 2 failure boundaries
