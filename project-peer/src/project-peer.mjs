@@ -39,10 +39,11 @@ import {
   assertProjectTransferSource,
   transferSourceErrorInfo,
 } from "./transfer-source.mjs";
+import { prepareMatchingCopyCache, validateMatchingCopySource } from "./matching-copy-preview.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { CoordinatorClient } from "./coordinator-client.mjs";
 import { SEED_AUDIT_INTERVAL_MS, SeedAvailability } from "./seed-availability.mjs";
-import { DOWNLOAD_STATES, PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
+import { DOWNLOAD_STATES, MAXIMUM_CHUNK_SIZE, PRODUCT_VERSION, UUID_PATTERN } from "./constants.mjs";
 import {
   assertUnityProjectDescriptorUnchanged,
   readUnityProjectDescriptor,
@@ -978,6 +979,7 @@ export class ProjectPeerEngine {
     snapshot,
     trustApproval,
     reviewProjectUpdate = undefined,
+    selectedMatchingCopy = undefined,
     requireLaunchableProject = false,
     host = LEGACY_TRANSFER_DEFAULTS.host,
     port = LEGACY_TRANSFER_DEFAULTS.port,
@@ -1008,11 +1010,39 @@ export class ProjectPeerEngine {
     if (!snapshot?.baseline || !Array.isArray(snapshot.peers)) {
       throw new TeamForgePeerError("baseline_unavailable", "Coordinator has no published baseline or direct peer.");
     }
+    const reuse = selectedMatchingCopy !== undefined;
+    const selectedCopyRoot = reuse
+      ? await validateMatchingCopySource(selectedMatchingCopy, this.managedRoot)
+      : undefined;
+    throwIfDownloadCancelled(signal);
+    if (reuse && !coordinator?.snapshot) {
+      fail("matching_copy_live_required", "Local copy reuse requires a live Host Baseline.");
+    }
     const baseline = snapshot.baseline;
     const effectiveSessionId = sessionId ?? coordinator?.sessionId;
     const projectUuid = baseline.projectUuid ?? snapshot.projectUuid;
+    let selectedInvite;
+    if (reuse) {
+      // These directories can receive writes before scanning or activation.
+      const projectRoot = this.projectRoot(projectUuid);
+      const metadata = this.metadataRoot(projectUuid);
+      await validateMatchingCopySource(selectedCopyRoot, projectRoot, metadata,
+        ...["manifests", "descriptors", "chunks"].map(name => path.join(metadata, name)),
+        ...["active", "staging"].map(name => path.join(projectRoot, name)));
+      selectedInvite = await this.storedInvite(projectUuid);
+      if (!selectedInvite || selectedInvite.projectId !== projectId ||
+          selectedInvite.projectUuid !== projectUuid || selectedInvite.sessionId !== effectiveSessionId ||
+          coordinator.sessionId !== effectiveSessionId) {
+        fail("matching_copy_invite_required", "Local copy reuse requires the verified signed invite for this live Project session.");
+      }
+    }
     const project = await this.ensureProject({ projectId, projectUuid });
     const invite = await this.storedInvite(project.projectUuid);
+    if (reuse && (!invite || invite.ownerKeyId !== selectedInvite.ownerKeyId ||
+        invite.sessionId !== selectedInvite.sessionId || invite.projectUuid !== selectedInvite.projectUuid ||
+        invite.projectId !== selectedInvite.projectId)) {
+      fail("matching_copy_invite_required", "The verified signed Project invite changed during local copy preparation.");
+    }
     if (invite && invite.ownerKeyId !== baseline.ownerKeyId) {
       fail("untrusted_owner", "Coordinator baseline conflicts with the signed invite Owner key.");
     }
@@ -1193,7 +1223,7 @@ export class ProjectPeerEngine {
     const verifyActivationPublication = () => assertSelectedBaseline(coordinator ? coordinator.snapshot : snapshot);
     let expectedCurrent;
     let verifyReviewedBaseline;
-    if (reviewProjectUpdate) {
+    if (reviewProjectUpdate || reuse) {
       expectedCurrent = await managed.validatedCurrent();
       throwIfDownloadCancelled(signal);
       if (expectedCurrent && !matchesSelectedBaseline(expectedCurrent.descriptor)) {
@@ -1201,6 +1231,9 @@ export class ProjectPeerEngine {
             expectedCurrent.descriptor.ownerKeyId !== descriptor.ownerKeyId ||
             descriptor.baselineRevision <= expectedCurrent.baselineRevision) {
           fail("project_update_stale", "The approved Baseline is not newer than the verified current Project.");
+        }
+        if (!reviewProjectUpdate) {
+          fail("matching_copy_review_required", "Review the Project update before reusing a local copy.");
         }
         if (!(await reviewProjectUpdate({ current: expectedCurrent, descriptor, manifest }))) {
           fail("project_update_declined", "The Guest declined the Project update.");
@@ -1213,6 +1246,22 @@ export class ProjectPeerEngine {
         };
         await verifyReviewedBaseline();
       }
+    }
+    let matchingCopy;
+    if (reuse) {
+      matchingCopy = await prepareMatchingCopyCache({
+        selectedProjectRoot: selectedCopyRoot, managedRoot: this.managedRoot, cache: store,
+        trustedOwnerKeyId: invite.ownerKeyId, expectedBaseline: descriptor, descriptor, manifest,
+        maximumScanBytes: 16 * MAXIMUM_CHUNK_SIZE,
+        maximumBufferedBytes: 2 * MAXIMUM_CHUNK_SIZE,
+        isSelectedBaselineCurrent: () => {
+          verifyActivationPublication();
+          return true;
+        },
+        signal,
+      });
+      throwIfDownloadCancelled(signal);
+      verifyActivationPublication();
     }
     await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
     await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
@@ -1296,7 +1345,10 @@ export class ProjectPeerEngine {
         signal,
         sourcePeers: download.peers.filter((peer) => peer.successes > 0).map((peer) => peer.id),
       });
-      return { project, descriptor, manifest, download, activation, partialServer, endpoint, transferToken };
+      return {
+        project, descriptor, manifest, download, activation, partialServer, endpoint, transferToken,
+        ...(reuse ? { matchingCopy } : {}),
+      };
     } catch (error) {
       stopPartialUpdates();
       const existingStagingPath = error instanceof TeamForgePeerError

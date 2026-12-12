@@ -139,6 +139,20 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "matching_copy_path_unavailable":
+            case "matching_copy_descriptor_unavailable":
+            case "matching_copy_identity_mismatch":
+            case "matching_copy_version_mismatch":
+            case "matching_copy_identity_changed":
+            case "matching_copy_scan_limit":
+            case "matching_copy_scan_failed":
+                title = "The selected copy could not be reused";
+                message = stableCode == "matching_copy_scan_limit"
+                    ? "The selected copy exceeds the amount TeamForge can verify. Retry without using the selected copy."
+                    : "Retry without using the selected copy, or choose a different copy of this exact published revision in Advanced.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "project_destination_name_too_long":
                 title = "A Project path is too long for this drive";
                 message = "Try a shorter Projects folder. If a file or folder name is too long for this drive, ask the Host to shorten it in Unity and publish again.";

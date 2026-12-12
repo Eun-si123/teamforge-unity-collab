@@ -3,15 +3,20 @@ import { PassThrough } from "node:stream";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import filesystem from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import {
   access,
+  cp,
   mkdir,
   readFile,
   readdir,
+  realpath,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -1410,3 +1415,172 @@ for (const [scenario, name] of Object.entries({
     await assertNoUpdateWrites(fixture);
   });
 }
+
+test("Guest bridge preflights a transient chosen copy before any Guest state writes and retains trust and handoff", { timeout: 20_000 }, async (t) => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const reader = createInterface({ input: output });
+  let seed;
+  let bridge;
+  t.after(async () => {
+    input.end();
+    await bridge?.catch(() => {});
+    reader.close();
+    output.destroy();
+    await seed?.stop();
+    await server.stop();
+    await cleanup(root);
+  });
+  const endpoint = await server.start();
+  const serverAddress = "http://127.0.0.1:" + endpoint.port;
+  const realtimePath = endpoint.wsPath;
+  const sessionId = "guest-matching-copy";
+  const host = await createHost(root);
+  const asset = "Assets/Selected.bin";
+  const chunk = 65_536;
+  const exact = Buffer.concat([Buffer.alloc(chunk, 12), Buffer.alloc(chunk, 34)]);
+  await writeFile(path.join(host.sourceRoot, asset), exact);
+  const publication = await publish(host, 1, "matching revision\n");
+  const seen = [];
+  const read = publication.store.read.bind(publication.store);
+  t.mock.method(publication.store, "read", async (hash, ...args) => {
+    seen.push(hash);
+    return await read(hash, ...args);
+  });
+  seed = await host.engine.startSeed({ publication, sessionId, publish: true,
+    coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId,
+      userId: "donor-owner", userName: "Host" } });
+  const { bootstrapInvite } = signedSessionInvite(publication, sessionId, serverAddress, realtimePath);
+  const selectedMatchingCopy = path.join(root, "선택한 로컬 복사본");
+  await cp(host.sourceRoot, selectedMatchingCopy, { recursive: true });
+  await writeFile(path.join(selectedMatchingCopy, "ProjectSettings", "TeamForgeProject.json"),
+    JSON.stringify(unityProjectDescriptorFromBaseline(publication.descriptor)));
+  const edited = Buffer.from(exact);
+  edited[chunk] = 56;
+  const donorFile = path.join(selectedMatchingCopy, asset);
+  await writeFile(donorFile, edited);
+  const donorBefore = await stat(donorFile);
+  const managedRoot = path.join(root, "Managed Projects");
+  const stateRoot = path.join(root, "Launcher state");
+  const start = { type: "start", invite: JSON.stringify(bootstrapInvite), managedRoot, stateRoot,
+    selectedMatchingCopy, reviewProjectUpdate: true };
+  const send = (frame) => input.write(JSON.stringify(frame) + "\n");
+  const events = new EventEmitter();
+  const frames = [];
+  reader.on("line", line => {
+    const frame = JSON.parse(line);
+    frames.push(frame);
+    events.emit("frame");
+  });
+  bridge = runGuestBridge({ input, output });
+  const next = async predicate => {
+    const signal = AbortSignal.timeout(10_000);
+    for (;;) {
+      const frame = frames.find(predicate);
+      if (frame) return frame;
+      await once(events, "frame", { signal });
+    }
+  };
+  send({ ...start, id: "bad-type", selectedMatchingCopy: true });
+  assert.equal((await next(f => f.event === "error")).error.code, "invalid_guest_request");
+  send({ ...start, id: "overlap", stateRoot: path.join(selectedMatchingCopy, "not-created") });
+  const overlap = await next(f => f.event === "error" && f.id === "overlap");
+  assert.equal(overlap.error.code, "matching_copy_path_unavailable");
+  await assert.rejects(access(managedRoot), { code: "ENOENT" });
+  await assert.rejects(access(path.join(selectedMatchingCopy, "not-created")), { code: "ENOENT" });
+  assert.deepEqual(seen, []);
+  send({ ...start, id: "receive" });
+  const trust = await next(f => f.id === "receive" && ["trust", "error"].includes(f.event));
+  assert.equal(trust.event, "trust", JSON.stringify(trust.error));
+  const changedHash = publication.manifest.files.find(file => file.path === asset).chunks[1].hash;
+  assert.deepEqual(seen, [changedHash]);
+  await assert.rejects(access(path.join(managedRoot, host.projectUuid, "metadata", "current.json")), { code: "ENOENT" });
+  send({ id: "confirm", type: "trust", challengeId: trust.challengeId, approved: true });
+  const finished = await next(f => f.id === "receive" && ["complete", "error"].includes(f.event));
+  assert.equal(finished.event, "complete", JSON.stringify(finished.error));
+  const handoff = JSON.parse(await readFile(finished.result.handoffPath, "utf8"));
+  assert.equal(handoff.descriptorHash, publication.descriptor.descriptorHash);
+  assert.deepEqual(await readFile(path.join(finished.result.activePath, asset)), exact);
+  assert.deepEqual(await readFile(donorFile), edited);
+  assert.equal((await stat(donorFile)).mtimeMs, donorBefore.mtimeMs);
+  assert.equal(JSON.stringify(frames).includes(selectedMatchingCopy), false);
+  assert.equal((await readdir(selectedMatchingCopy)).includes("not-created"), false);
+});
+
+test("a real Host republish while the selected copy is being read blocks cache reuse and activation", { timeout: 20_000 }, async t => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const seeds = [];
+  const previousOpen = filesystem.open;
+  const endpoint = await server.start();
+  const serverAddress = "http://127.0.0.1:" + endpoint.port;
+  const realtimePath = endpoint.wsPath;
+  const sessionId = "matching-copy-live-republish";
+  const host = await createHost(root);
+  const publishLive = async (revision) => {
+    const publication = await publish(host, revision, "revision " + revision + "\n");
+    seeds.push(await host.engine.startSeed({
+      publication, sessionId, publish: true,
+      coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId,
+        userId: "host-" + revision, userName: "Host" },
+    }));
+    return publication;
+  };
+  t.after(async () => {
+    filesystem.open = previousOpen;
+    syncBuiltinESMExports();
+    for (const seed of seeds.reverse()) await seed.stop();
+    await server.stop();
+    await cleanup(root);
+  });
+  const first = await publishLive(1);
+  const { bootstrapInvite } = signedSessionInvite(first, sessionId, serverAddress, realtimePath);
+  const managedRoot = path.join(root, "Managed");
+  const stateRoot = path.join(root, "State");
+  const selectedMatchingCopy = path.join(root, "Selected");
+  await cp(host.sourceRoot, selectedMatchingCopy, { recursive: true });
+  await writeFile(path.join(selectedMatchingCopy, "ProjectSettings", "TeamForgeProject.json"),
+    JSON.stringify(unityProjectDescriptorFromBaseline(first.descriptor)));
+  const sourceAsset = path.join(selectedMatchingCopy, "Assets", "Guest.txt");
+  const canonicalAsset = await realpath(sourceAsset);
+  const sourceBefore = await stat(sourceAsset);
+  let coordinator, advanced = false, trustCount = 0;
+  const orchestrator = new TeamForgeGuestOrchestrator({
+    coordinatorFactory: (options) => {
+      coordinator = new CoordinatorClient(options);
+      return coordinator;
+    },
+  });
+  orchestrator.on("guestEvent", event => { if (event.event === "trust") trustCount++; });
+  filesystem.open = async function(file, ...args) {
+    const handle = await previousOpen(file, ...args);
+    if (file !== canonicalAsset) return handle;
+    const read = handle.read.bind(handle);
+    handle.read = async (...readArgs) => {
+      const receipt = await read(...readArgs);
+      if (advanced) return receipt;
+      advanced = true;
+      const [second, [message]] = await Promise.all([
+        publishLive(2),
+        once(coordinator, "project_baseline_changed", { signal: AbortSignal.timeout(10_000) }),
+      ]);
+      assert.equal(message.baseline.descriptorHash, second.descriptor.descriptorHash);
+      return receipt;
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(orchestrator.start({
+    invite: JSON.stringify(bootstrapInvite), managedRoot, stateRoot, selectedMatchingCopy, reviewProjectUpdate: true,
+  }), { code: "project_update_stale" });
+  assert.equal(advanced, true);
+  assert.equal(trustCount, 0);
+  const metadata = path.join(managedRoot, first.project.projectUuid, "metadata");
+  await assert.rejects(access(path.join(metadata, "current.json")), { code: "ENOENT" });
+  await assert.rejects(access(path.join(metadata, "published.json")), { code: "ENOENT" });
+  await assert.rejects(access(path.join(metadata, "chunks")), { code: "ENOENT" });
+  assert.equal(await readFile(sourceAsset, "utf8"), "revision 1\n");
+  assert.equal((await stat(sourceAsset)).mtimeMs, sourceBefore.mtimeMs);
+});

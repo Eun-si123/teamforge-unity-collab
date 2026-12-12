@@ -12,6 +12,7 @@ internal static class ShutdownTests
     private const string ProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174000";
     private const string ResumedProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174001";
     private const string RetryFixtureInvite = "public synthetic same-invite retry";
+    private const string RetryFixtureCopy = @"C:\public-synthetic-transient-copy";
     private const string RetryFixtureCode = "public-synthetic-same-invite-code";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -27,7 +28,7 @@ internal static class ShutdownTests
         var trustRequestNumber = 0;
         var retryInspectionCount = 0;
         var retryStartCount = 0;
-        var retryMode = args[4] is "retry-keep" or "retry-retire";
+        var retryMode = args[4] is "retry-keep" or "retry-retire" or "retry-copy";
         var normalCancel = args[4] is "normal-cancel-ack-first" or "normal-cancel-unconfirmed-first";
         string? normalCancelReceiveId = null;
         string? invalidTrustReceiveId = null;
@@ -77,7 +78,8 @@ internal static class ShutdownTests
                 var id = body.GetProperty("id").GetString();
                 var hasCode = body.TryGetProperty("authenticationToken", out var code);
                 var sameInvite = body.GetProperty("invite").GetString() == RetryFixtureInvite;
-                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode)
+                var hasCopy = body.TryGetProperty("selectedMatchingCopy", out var copy);
+                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode && !hasCopy)
                 {
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
@@ -88,11 +90,13 @@ internal static class ShutdownTests
                 if (type == "start" && ++retryStartCount == retryInspectionCount && retryStartCount <= 2 && sameInvite)
                 {
                     var expectCode = retryStartCount == 1 || args[4] == "retry-keep";
-                    if (expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode)
+                    var expectCopy = args[4] == "retry-copy" && retryStartCount == 1;
+                    if ((expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode) &&
+                        (expectCopy ? hasCopy && copy.GetString() == RetryFixtureCopy : !hasCopy))
                     {
                         Console.WriteLine(JsonSerializer.Serialize(new
                         {
-                            id, @event = "error", code = "coordinator_timeout",
+                            id, @event = "error", code = expectCopy ? "matching_copy_descriptor_unavailable" : "coordinator_timeout",
                             message = $"Verified synthetic start attempt {retryStartCount}.",
                         }));
                         continue;
@@ -982,6 +986,44 @@ internal static class ShutdownTests
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         }
+    }
+
+    public static void MatchingCopyIsNotSentOnAutomaticRetry(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-copy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: "retry-copy");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = RetryFixtureInvite;
+            ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            ((CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = false;
+            ((AccessCodeInput)fixture.Window.FindName("AccessCodeBox")).Password = RetryFixtureCode;
+            var choice = (Button)fixture.Window.FindName("ReceiveUsingCopyButton");
+            var retry = (Button)fixture.Window.FindName("RetryButton");
+            var status = (TextBlock)fixture.Window.FindName("StatusText");
+            Require(choice.IsEnabled, "Copy choice must be available before starting a ready receive.");
+            var first = (Task)Invoke(fixture.Window, "ReceiveWithMatchingCopyAsync", RetryFixtureCopy)!;
+            Require(!choice.IsEnabled, "Copy picker must be disabled while receiving.");
+            WaitUntil(() => first.IsCompleted, pump, "Copy receive did not settle.");
+            first.GetAwaiter().GetResult();
+            Require(status.Text == "Verified synthetic start attempt 1." && !File.Exists(paths.StateFile),
+                "A checked one-shot copy must not write Launcher preferences ahead of the runtime.");
+            Require(retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+                    ((TextBlock)fixture.Window.FindName("FailureMessageText")).Text.Contains(
+                        "Retry without using the selected copy", StringComparison.Ordinal),
+                "An unusable copy must offer a direct ordinary Retry and explain what it does.");
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => !(bool)GetField(fixture.Window, "_receiving")! &&
+                status.Text == "Verified synthetic start attempt 2.", pump,
+                "Ordinary retry must inspect and start without persisting or sending the old copy selection.");
+            Require(choice.IsEnabled && PendingCount(fixture.Bridge) == 0,
+                "The completed retry must retire the old request and permit an explicit new selection.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
     public static void FailedReceiveRedactsOptOutSecret(Action pump)

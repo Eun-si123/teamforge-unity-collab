@@ -8,7 +8,7 @@ const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
-  start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "stateRoot", "type"],
+  start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "selectedMatchingCopy", "stateRoot", "type"],
   trust: ["approved", "challengeId", "id", "type"],
   review_project_update: ["approved", "challengeId", "id", "type"],
   pause: ["id", "type"],
@@ -16,7 +16,7 @@ const FRAME_KEYS = Object.freeze({
   cancel: ["id", "type"],
   shutdown: ["id", "type"],
 });
-const OPTIONAL_START_KEYS = new Set(["authenticationToken", "reviewProjectUpdate"]);
+const OPTIONAL_START_KEYS = new Set(["authenticationToken", "reviewProjectUpdate", "selectedMatchingCopy"]);
 
 function exactKeys(frame, expected) {
   return Object.keys(frame).every((key) => expected.includes(key)) &&
@@ -37,6 +37,11 @@ function validateFrame(frame) {
   if (frame.type === "start" && Object.hasOwn(frame, "reviewProjectUpdate") &&
       typeof frame.reviewProjectUpdate !== "boolean") {
     fail("invalid_guest_request", "Guest Project update review option must be a boolean.");
+  }
+  if (frame.type === "start" && Object.hasOwn(frame, "selectedMatchingCopy") &&
+      (typeof frame.selectedMatchingCopy !== "string" || !frame.selectedMatchingCopy.length ||
+       frame.selectedMatchingCopy.length > 4096 || /[\u0000-\u001f\u007f]/u.test(frame.selectedMatchingCopy))) {
+    fail("invalid_guest_request", "Guest matching Project copy path is invalid.");
   }
   if (["trust", "review_project_update"].includes(frame.type) &&
       (typeof frame.challengeId !== "string" || typeof frame.approved !== "boolean")) {
@@ -158,10 +163,11 @@ export async function runGuestBridge({
         stateRoot: frame.stateRoot,
         authenticationToken: frame.authenticationToken ?? "",
         reviewProjectUpdate: frame.reviewProjectUpdate ?? false,
+        ...(frame.selectedMatchingCopy !== undefined ? { selectedMatchingCopy: frame.selectedMatchingCopy } : {}),
       }).then((result) => {
         write({ id, event: "complete", result });
       }).catch((error) => {
-        terminalError(id, error, [frame.authenticationToken ?? ""]);
+        terminalError(id, error, [frame.authenticationToken ?? "", frame.selectedMatchingCopy ?? ""]);
       }).finally(() => {
         if (activeStartId === id) activeStartId = "";
       });

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseGuestInvite } from "./bootstrap-invite.mjs";
+import { validateMatchingCopySource } from "./matching-copy-preview.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { CoordinatorClient } from "./coordinator-client.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
@@ -29,6 +30,19 @@ const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 const FRIENDLY_ERRORS = Object.freeze({
+  matching_copy_path_unavailable: [
+    "The selected copy must use a separate local Project folder.",
+    "Select a different copy or retry without reusing local files.",
+  ],
+  matching_copy_identity_mismatch: [
+    "The selected copy is not the exact signed Project revision.",
+    "Choose a copy of the signed revision or retry without reusing local files.",
+  ],
+  matching_copy_scan_limit: [
+    "The selected copy exceeded the pilot's verification budget.",
+    "Retry without reusing local files.",
+  ],
+
   active_teamforge_package_invalid: [
     "The received revision has damaged TeamForge package metadata.",
     "Ask the Host to repair the TeamForge package and publish a new revision.",
@@ -563,7 +577,10 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     };
   }
 
-  async start({ invite, managedRoot, stateRoot, authenticationToken = "", reviewProjectUpdate = false }) {
+  async start({
+    invite, managedRoot, stateRoot, authenticationToken = "", reviewProjectUpdate = false,
+    selectedMatchingCopy = undefined,
+  }) {
     if (this.active) fail("guest_operation_busy", "Another Guest receive operation is already running.");
     const parsed = parseGuestInvite(invite);
     const token = validateAuthenticationToken(authenticationToken);
@@ -600,6 +617,12 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       previousVerifiedActiveAvailable: false,
     });
     try {
+      if (selectedMatchingCopy !== undefined) {
+        active.selectedMatchingCopy = await validateMatchingCopySource(
+          selectedMatchingCopy, managedRoot, stateRoot, ...this.forbiddenRoots,
+        );
+        if (active.cancelled) fail("guest_cancelled", "Guest receive was cancelled.");
+      }
       await assertManagedRootIsNotProjectDirectory({
         destinationRoot: managedRoot,
         expectedProject: parsed.projectInvite,
@@ -838,6 +861,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         sessionId: projectInvite.sessionId,
         coordinator,
         signal: active.controller.signal,
+        ...(active.selectedMatchingCopy ? { selectedMatchingCopy: active.selectedMatchingCopy } : {}),
         requireLaunchableProject: true,
         trustApproval: ensureTrust,
         reviewProjectUpdate: active.reviewProjectUpdate ? async ({ current, descriptor, manifest }) => {
