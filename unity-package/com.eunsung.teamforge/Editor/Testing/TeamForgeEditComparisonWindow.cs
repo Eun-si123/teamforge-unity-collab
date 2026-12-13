@@ -1,0 +1,249 @@
+using System;
+using System.Globalization;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace EunSung.TeamForge
+{
+    public sealed class TeamForgeEditComparisonWindow : EditorWindow
+    {
+        private TextField _candidate;
+        private TextField _peerCode;
+        private Label _result;
+        private string _observedConnection;
+        private long _observedRevision;
+
+        private void OnEnable()
+        {
+            TeamForgeAuthorityView.Changed += InvalidateIfStale;
+            Selection.selectionChanged += InvalidateResult;
+        }
+
+        private void OnDisable()
+        {
+            TeamForgeAuthorityView.Changed -= InvalidateIfStale;
+            Selection.selectionChanged -= InvalidateResult;
+            _observedConnection = null;
+        }
+
+        private void InvalidateIfStale()
+        {
+            var authority = TeamForgeAuthorityView.Current;
+            if (_observedConnection != null && (!authority.IsConnected ||
+                _observedConnection != authority.ConnectionId || _observedRevision != authority.SessionRevision))
+                InvalidateResult();
+        }
+
+        private void InvalidateResult()
+        {
+            _observedConnection = null;
+            if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
+        }
+
+        private void TrackObservation()
+        {
+            _observedConnection = TeamForgeAuthorityView.Current.ConnectionId;
+            _observedRevision = TeamForgeAuthorityView.Current.SessionRevision;
+        }
+
+        [MenuItem("Window/TeamForge/Test Lab: Compare Edits", priority = 132)]
+        public static void Open()
+        {
+            var window = GetWindow<TeamForgeEditComparisonWindow>();
+            window.titleContent = new GUIContent("Compare Edits");
+            window.minSize = new Vector2(480, 330);
+        }
+
+        public void CreateGUI()
+        {
+            var root = rootVisualElement;
+            root.Clear();
+            var content = new ScrollView();
+            root.Add(content);
+            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
+            _candidate = new TextField("Candidate label") { maxLength = 80 };
+            _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
+            content.Add(_candidate);
+            content.Add(new Button(CopyCode) { text = "Copy selected observation" });
+            _peerCode = new TextField("Other Editor's code") { maxLength = TeamForgeEditComparison.MaxCodeLength, isPasswordField = true };
+            _peerCode.RegisterValueChangedCallback(_ => InvalidateResult());
+            content.Add(_peerCode);
+            content.Add(new Button(Compare) { text = "Compare with current selection" });
+            _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
+            _result.style.whiteSpace = WhiteSpace.Normal;
+            content.Add(_result);
+        }
+
+        private void CopyCode()
+        {
+            if (TryCapture(Selection.activeGameObject, _candidate.value, out var receipt, out var error))
+            {
+                TrackObservation();
+                EditorGUIUtility.systemCopyBuffer = TeamForgeEditComparison.Encode(receipt);
+                _result.text = "COPIED — paste into Compare Edits on the other Editor. Copy again after another edit or reconnect.";
+            }
+            else _result.text = error;
+        }
+
+        private void Compare()
+        {
+            if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var remote))
+            {
+                _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
+                return;
+            }
+            if (!TryCapture(Selection.activeGameObject, _candidate.value, out var local, out var error))
+            {
+                _result.text = error;
+                return;
+            }
+            TrackObservation();
+            _result.text = TeamForgeEditComparison.Compare(local, remote, IsCurrentPeer);
+        }
+
+        private static bool IsCurrentPeer(string connection)
+        {
+            foreach (var member in TeamForgePresenceService.RemoteMembers())
+                if (!string.IsNullOrEmpty(member.connectionId) &&
+                    TeamForgeEditComparison.Fingerprint("connection", member.connectionId) == connection) return true;
+            return false;
+        }
+
+        internal static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt, out string error)
+        {
+            receipt = null;
+            if (string.IsNullOrWhiteSpace(label) || label.Trim().Length > 80)
+            {
+                error = "NOT READY — enter the same candidate label in both Editors.";
+                return false;
+            }
+            var authority = TeamForgeAuthorityView.Current;
+            if (EditorApplication.isPlayingOrWillChangePlaymode || !authority.IsConnected ||
+                !authority.PresenceAvailable || !authority.TransformSyncAvailable || !authority.HierarchySyncAvailable ||
+                string.IsNullOrEmpty(authority.ConnectionId) || !TeamForgeHierarchySyncService.SnapshotReady)
+            {
+                error = "NOT READY — connect both Editors in Edit Mode and wait for Hierarchy.";
+                return false;
+            }
+            if (selected == null || !selected.scene.IsValid() || !selected.scene.isLoaded ||
+                string.IsNullOrEmpty(selected.scene.path) || PrefabStageUtility.GetPrefabStage(selected) != null)
+            {
+                error = "NOT READY — select an object in a saved shared Scene, outside Prefab Mode.";
+                return false;
+            }
+            var settings = TeamForgeConnectionService.Settings;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(TeamForgeEditComparisonWindow).Assembly);
+            var sceneId = AssetDatabase.AssetPathToGUID(selected.scene.path);
+            if (string.IsNullOrEmpty(sceneId) || string.IsNullOrEmpty(package?.version) ||
+                string.IsNullOrWhiteSpace(settings.ProjectId) || string.IsNullOrWhiteSpace(settings.SessionId) ||
+                !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(selected, out var objectId) ||
+                !TeamForgeHierarchySyncService.TryGetComparisonPlacement(sceneId, objectId, selected, out var parentId) ||
+                TeamForgeTransformSyncService.ComparisonTransformPending(sceneId, objectId) ||
+                (TeamForgeColliderSyncService.Pending && TeamForgeColliderSyncService.SceneId == sceneId))
+            {
+                error = "NOT READY — wait for the selected shared object and its edits to settle.";
+                return false;
+            }
+
+            var baseline = "no-current-publication";
+            if (TeamForgeProjectService.RegistrySnapshotReceived && TeamForgeProjectService.Registry.Baseline != null)
+            {
+                if (!TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out _) || !pin.DescriptorMatchesBaseline)
+                {
+                    error = "NOT READY — wait for the current published Project to match the local descriptor.";
+                    return false;
+                }
+                baseline = TeamForgeEditComparison.Fingerprint(pin.ProjectUuid,
+                    pin.BaselineRevision.ToString(CultureInfo.InvariantCulture), pin.ManifestHash, pin.DescriptorHash);
+            }
+            var tr = selected.transform;
+            var q = tr.localRotation;
+            if (!Finite(tr.localPosition) || !Finite(tr.localScale) || !Finite(new Vector3(q.x, q.y, q.z)) || !Finite(q.w))
+            {
+                error = "NOT READY — the selected Transform contains a non-finite value.";
+                return false;
+            }
+            if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
+                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            var filter = selected.GetComponent<MeshFilter>();
+            var renderer = selected.GetComponent<MeshRenderer>();
+            receipt = new TeamForgeEditComparison.Receipt
+            {
+                Context = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
+                    settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
+                    TeamForgeConnectionService.AuthorityEpoch, baseline, sceneId, objectId),
+                Connection = TeamForgeEditComparison.Fingerprint("connection", authority.ConnectionId),
+                Revision = authority.SessionRevision,
+                Hierarchy = TeamForgeEditComparison.Fingerprint(selected.name, parentId,
+                    tr.GetSiblingIndex().ToString(CultureInfo.InvariantCulture), Flag(selected.activeSelf), selected.tag,
+                    selected.layer.ToString(CultureInfo.InvariantCulture),
+                    ((int)GameObjectUtility.GetStaticEditorFlags(selected)).ToString(CultureInfo.InvariantCulture)),
+                Pose = TeamForgeEditComparison.Fingerprint(Vec(tr.localPosition),
+                    Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
+                Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(filter != null && filter.sharedMesh != null),
+                    Flag(renderer != null), Flag(renderer != null && renderer.enabled)),
+                Collider = ColliderFingerprint(selected),
+            };
+            error = string.Empty;
+            return true;
+        }
+
+        internal static string ColliderFingerprint(GameObject selected)
+        {
+            var colliders = selected.GetComponents<Collider>();
+            if (colliders.Length == 0) return TeamForgeEditComparison.Fingerprint("none");
+            if (colliders.Length != 1) return "-";
+            switch (colliders[0])
+            {
+                case BoxCollider box when Finite(box.center) && Finite(box.size):
+                    return TeamForgeEditComparison.Fingerprint("box", Flag(box.enabled), Flag(box.isTrigger), ExactVec(box.center), ExactVec(box.size));
+                case SphereCollider sphere when Finite(sphere.center) && Finite(sphere.radius):
+                    return TeamForgeEditComparison.Fingerprint("sphere", Flag(sphere.enabled), Flag(sphere.isTrigger), ExactVec(sphere.center), Exact(sphere.radius));
+                case CapsuleCollider capsule when Finite(capsule.center) && Finite(capsule.radius) && Finite(capsule.height):
+                    return TeamForgeEditComparison.Fingerprint("capsule", Flag(capsule.enabled), Flag(capsule.isTrigger), ExactVec(capsule.center),
+                        Exact(capsule.radius), Exact(capsule.height), capsule.direction.ToString(CultureInfo.InvariantCulture));
+                default: return "-";
+            }
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+        private static bool Finite(Vector3 value) => Finite(value.x) && Finite(value.y) && Finite(value.z);
+        private static string Flag(bool value) => value ? "1" : "0";
+        private static string Scalar(float value)
+        {
+            var rounded = Math.Round(value, 5, MidpointRounding.ToEven);
+            return (rounded == 0 ? 0 : rounded).ToString("R", CultureInfo.InvariantCulture);
+        }
+        private static string Vec(Vector3 value) => Scalar(value.x) + "," + Scalar(value.y) + "," + Scalar(value.z);
+        private static string Exact(float value) => (value == 0 ? 0 : value).ToString("R", CultureInfo.InvariantCulture);
+        private static string ExactVec(Vector3 value) => Exact(value.x) + "," + Exact(value.y) + "," + Exact(value.z);
+    }
+
+    public static partial class TeamForgeHierarchySyncService
+    {
+        internal static bool TryGetComparisonPlacement(string sceneId, string objectId, GameObject target, out string parentId)
+        {
+            parentId = string.Empty;
+            if (!_wasConnected || !SnapshotReady || !AuthoritativeSceneIds.Contains(sceneId) ||
+                !Authoritative.TryGet(sceneId, objectId, out var observed) ||
+                !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var resolved) || resolved != target ||
+                IsReconciliationPendingFor(sceneId, objectId, target) ||
+                (observed.Transform == null ||
+                 !observed.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)))) return false;
+            parentId = observed.ParentObjectId;
+            return true;
+        }
+    }
+
+    public static partial class TeamForgeTransformSyncService
+    {
+        internal static bool ComparisonTransformPending(string sceneId, string objectId) =>
+            _awaitingInitialTransformSnapshot || HasPendingTransformForObject(sceneId, objectId) ||
+            HasProtectedUnsavedReopenPose(sceneId, objectId) ||
+            ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) ||
+            HierarchyBlockedKeys.Contains(ObjectKey(sceneId, objectId)) ||
+            RecoverableTransformConflicts.IsKeepingLocal(sceneId, objectId);
+    }
+}

@@ -23,6 +23,7 @@ namespace EunSung.TeamForge
         private double _twoPcNextStatusAt;
         private string _twoPcCheckConnectionId = string.Empty;
         private TeamForgeConnectionService.PingProbe _twoPcPingProbe;
+        private TeamForgeConnectionService.PingProbe _twoPcPassedProbe;
 
         [MenuItem("Window/TeamForge/Test Lab", priority = 130)]
         public static void Open()
@@ -34,6 +35,7 @@ namespace EunSung.TeamForge
 
         public void CreateGUI()
         {
+            CancelTwoPcCheck();
             rootVisualElement.Clear();
             rootVisualElement.style.paddingLeft = 12;
             rootVisualElement.style.paddingRight = 12;
@@ -137,10 +139,10 @@ namespace EunSung.TeamForge
             _content.Add(note);
 
             var visualNote = new HelpBox(
-                "Live-created remote Hierarchy objects currently receive identity/name/Transform only. " +
-                "MeshFilter, MeshRenderer, Collider, materials and other Components are NOT copied. " +
-                "Use a saved, shared baseline for visible primitives until Component Sync is supported. " +
-                "Inspect selection visuals below on each PC to confirm the difference.",
+                "A Hierarchy match does not prove a visual match. Supported shared primitives can be reconstructed " +
+                "with their expected components. Other objects may have only identity, name and Transform. " +
+                "Custom materials and components are not generally copied. " +
+                "Inspect the selected object on each PC using the actual package and session capabilities.",
                 HelpBoxMessageType.Warning);
             visualNote.style.marginTop = 5;
             _content.Add(visualNote);
@@ -182,6 +184,7 @@ namespace EunSung.TeamForge
             {
                 text = "Inspect selected object's visuals (local)"
             });
+            AddFlexButton(visualRow, new Button(TeamForgeEditComparisonWindow.Open) { text = "Compare edits between Editors" });
             _twoPcVisualStatus = new Label("NOT RUN — select the same Scene object on each PC to compare Inspector components.");
             _twoPcVisualStatus.style.whiteSpace = WhiteSpace.Normal;
             _twoPcVisualStatus.style.marginTop = 4;
@@ -361,8 +364,11 @@ namespace EunSung.TeamForge
             var report = TeamForgeTwoPcSmokeCheck.Capture(_twoPcPingProbe);
             if (report.Passed)
             {
-                _twoPcStatus.text = "PASS (connection smoke only) — " + report.Detail;
+                var passedProbe = _twoPcPingProbe;
                 CancelTwoPcCheck();
+                _twoPcPassedProbe = passedProbe;
+                TeamForgeConnectionService.Changed += InvalidatePassedTwoPcCheck;
+                _twoPcStatus.text = "PASS (connection smoke only) — " + report.Detail;
                 return;
             }
 
@@ -376,11 +382,28 @@ namespace EunSung.TeamForge
             _twoPcVisualStatus.text = report.Detail;
         }
 
+        private void InvalidatePassedTwoPcCheck()
+        {
+            if (_twoPcPassedProbe == null || _twoPcPassedProbe.IsCurrent) return;
+            ClearPassedTwoPcCheck();
+            // An unrelated action (such as copying an invite) may already
+            // have replaced the label; do not overwrite that feedback.
+            if (_twoPcStatus != null && _twoPcStatus.text.StartsWith("PASS (connection smoke only)", StringComparison.Ordinal))
+                _twoPcStatus.text = "NOT RUN — the connection changed after the last check. Run checks on the current session.";
+        }
+
+        private void ClearPassedTwoPcCheck()
+        {
+            TeamForgeConnectionService.Changed -= InvalidatePassedTwoPcCheck;
+            _twoPcPassedProbe = null;
+        }
+
         private void CancelTwoPcCheck()
         {
             _twoPcCheckActive = false;
             _twoPcPingProbe = null;
             EditorApplication.update -= UpdateTwoPcCheck;
+            ClearPassedTwoPcCheck();
         }
 
         private void OnDisable()
