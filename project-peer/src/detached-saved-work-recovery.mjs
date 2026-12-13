@@ -607,7 +607,8 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       referenceReview: {scanned:referenceReview.coverage.scanned,partial:referenceReview.coverage.partial,
         outsideFormat:referenceReview.coverage.outside_format,metadataExcluded:referenceReview.coverage.metadata_excluded,
         skipped:referenceReview.coverage.unsupported_text+referenceReview.coverage.file_budget+referenceReview.coverage.index_budget,
-        potentialIssues:referenceReview.potentialIssues,unverified:referenceReview.unverified},
+        potentialIssues:referenceReview.potentialIssues,unverified:referenceReview.unverified,
+        tagDefinitionCoverage:referenceReview.tagDefinitionCoverage},
       guidReview: { checkedMetadata: guidReview.checkedMetadata,
         unidentifiedMetadata: guidReview.unidentifiedMetadata.length, duplicateGuids: guidReview.duplicateGuids.length } };
   } catch (error) {

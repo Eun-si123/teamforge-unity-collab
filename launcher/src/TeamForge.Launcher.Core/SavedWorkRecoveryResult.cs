@@ -91,10 +91,25 @@ public sealed record SavedWorkRecoveryResult(
             throw new InvalidDataException("The reference review is invalid.");
         var summary = new SavedWorkReferenceSummary(
             ReadCount(review, "scanned"), ReadCount(review, "partial"), ReadCount(review, "outsideFormat"), ReadCount(review, "metadataExcluded"),
-            ReadCount(review, "skipped"), ReadCount(review, "potentialIssues"), ReadCount(review, "unverified"));
+            ReadCount(review, "skipped"), ReadCount(review, "potentialIssues"), ReadCount(review, "unverified"))
+        {
+            TagDefinitionCoverage = ReadTagDefinitionCoverage(review),
+        };
         if (summary.Scanned == 0 && summary.Partial == 0 && (summary.PotentialIssues > 0 || summary.Unverified > 0))
             throw new InvalidDataException("Reference findings require scanned text.");
         return summary;
+    }
+
+    private static SavedWorkTagDefinitionCoverage ReadTagDefinitionCoverage(JsonElement review)
+    {
+        if (!review.TryGetProperty("tagDefinitionCoverage", out var value))
+            return SavedWorkTagDefinitionCoverage.NotReported;
+        return (value.ValueKind == JsonValueKind.String ? value.GetString() : null) switch
+        {
+            "not_applicable" => SavedWorkTagDefinitionCoverage.NotApplicable,
+            "canonical_settings_compared" => SavedWorkTagDefinitionCoverage.CanonicalSettingsCompared,
+            _ => SavedWorkTagDefinitionCoverage.Unverified,
+        };
     }
 
     private static long ReadCount(JsonElement source, string key, long minimum = 0)
@@ -108,7 +123,13 @@ public sealed record SavedWorkRecoveryResult(
 
 
 public sealed record SavedWorkReferenceSummary(long Scanned, long Partial, long OutsideFormat, long MetadataExcluded,
-    long Skipped, long PotentialIssues, long Unverified);
+    long Skipped, long PotentialIssues, long Unverified)
+{
+    public SavedWorkTagDefinitionCoverage TagDefinitionCoverage { get; init; }
+    public bool RequiresTagDefinitionReview => TagDefinitionCoverage == SavedWorkTagDefinitionCoverage.Unverified;
+}
+
+public enum SavedWorkTagDefinitionCoverage { NotReported, NotApplicable, CanonicalSettingsCompared, Unverified }
 
 
 public enum SavedWorkReviewTarget { Review, Candidate, Preserved }

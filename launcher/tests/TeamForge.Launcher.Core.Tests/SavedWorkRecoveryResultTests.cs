@@ -54,6 +54,27 @@ internal static class SavedWorkRecoveryResultTests
             payload["referenceReview"] = new { scanned = 2, partial = 1, outsideFormat = 6, metadataExcluded = 4, skipped = 1, potentialIssues = 3, unverified = 5 };
             if (Decode().ReferenceReview != new SavedWorkReferenceSummary(2, 1, 6, 4, 1, 3, 5))
                 throw new Exception("Offline reference counts must be distinct from merge conflicts.");
+            foreach (var (value, expected) in new (object? Value, SavedWorkTagDefinitionCoverage Expected)[]
+            {
+                ("canonical_settings_compared", SavedWorkTagDefinitionCoverage.CanonicalSettingsCompared),
+                ("not_applicable", SavedWorkTagDefinitionCoverage.NotApplicable),
+                ("unverified_settings", SavedWorkTagDefinitionCoverage.Unverified),
+                ("future_status", SavedWorkTagDefinitionCoverage.Unverified),
+                (null, SavedWorkTagDefinitionCoverage.Unverified),
+            })
+            {
+                var before = payload["referenceReview"];
+                payload["referenceReview"] = new
+                {
+                    scanned = 2, partial = 0, outsideFormat = 0, metadataExcluded = 0,
+                    skipped = 0, potentialIssues = 0, unverified = 0, tagDefinitionCoverage = value,
+                };
+                var refs = Decode().ReferenceReview!;
+                if (refs.TagDefinitionCoverage != expected ||
+                    refs.RequiresTagDefinitionReview != (expected == SavedWorkTagDefinitionCoverage.Unverified))
+                    throw new Exception("Zero reference findings must not hide unavailable tag-definition coverage.");
+                payload["referenceReview"] = before;
+            }
             foreach (var (key, invalid) in new (string Key, object? Value)[]
             {
                 ("reviewGuideAvailable", "true"),

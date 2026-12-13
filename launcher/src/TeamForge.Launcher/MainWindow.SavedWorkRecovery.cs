@@ -146,6 +146,9 @@ public partial class MainWindow
                 ? $"\nOffline reference review: {refs.PotentialIssues:N0} possible issues, {refs.Unverified:N0} unverified references.\n" +
                   $"Text files scanned: {refs.Scanned:N0}; partial: {refs.Partial:N0}; outside format: {refs.OutsideFormat:N0}; skipped: {refs.Skipped:N0}. Importer metadata not scanned: {refs.MetadataExcluded:N0}. See recovery-review.json."
                 : "\nOffline reference review unavailable";
+            // No reported missing tags does not prove that settings were readable.
+            if (result.ReferenceReview?.RequiresTagDefinitionReview == true)
+                referenceSummary += "\nGuest and candidate tag definitions could not be compared. Verify them in Unity before using this draft.";
             StatusText.Text = $"Recovery draft created: {result.Applied:N0} file changes applied, {(result.SemanticMerged?.ToString("N0") ?? "unknown")} text merges, {result.Conflicts:N0} conflicting paths preserved. Review before using it.";
             AppendDiagnostic("saved_work_recovery_candidate_created");
             var review = new SavedWorkReviewDialog(result,

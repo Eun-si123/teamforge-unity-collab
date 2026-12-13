@@ -240,8 +240,10 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   let layerChanges, removedTags, localByPath, hostByPath;
   let tagDefinitionCoverage="not_applicable";
   const localSettings=localFiles?.find(file=>file.path===tagManagerPath);
-  const candidateSettings=localSettings && files.find(file=>file.path===tagManagerPath);
-  if (hostFiles && candidateSettings && candidateSettings.fileHash!==localSettings.fileHash) {
+  const candidateSettings=localFiles && files.find(file=>file.path===tagManagerPath);
+  if (hostFiles && localFiles && Boolean(localSettings)!==Boolean(candidateSettings))
+    tagDefinitionCoverage="unverified_settings";
+  if (hostFiles && candidateSettings && localSettings && candidateSettings.fileHash!==localSettings.fileHash) {
     tagDefinitionCoverage="unverified_settings";
     const guest=await readProjectTagManager(localSettings,store,signal);
     const candidate=guest && await readProjectTagManager(candidateSettings,store,signal);

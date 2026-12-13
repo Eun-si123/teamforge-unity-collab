@@ -133,7 +133,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const layerSameName = semantic === "layer-slot-unchanged";
   const quotedTagControl = semantic === "tag-removal-ambiguous";
   const duplicateTagControl = semantic === "tag-removal-duplicate";
-  if (quotedTagControl || duplicateTagControl) semantic = "tag-removal";
+  const missingTagSettings = semantic === "tag-removal-settings-deleted";
+  if (quotedTagControl || duplicateTagControl || missingTagSettings) semantic = "tag-removal";
   const layerClash = semantic === "layer-slot-clash";
   const layerMerge = semantic === "layer-slot-merged" || layerSameName || layerClash;
   if (layerChoice || layerReuse || layerMerge) semantic = "layer-slot";
@@ -359,7 +360,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await rm(path.join(source,"Assets/Playable.unity"));
     await rm(path.join(source,"Assets/Playable.unity.meta"));
   } else if (semantic === "tag-removal") {
-    await writeFile(path.join(source,tagManagerPath),duplicateTagControl?
+    if (missingTagSettings) await rm(path.join(source,tagManagerPath));
+    else await writeFile(path.join(source,tagManagerPath),duplicateTagControl?
       tagSettings([]).replace("  m_SortingLayers:",'  "tags":\n  - Loot\n  m_SortingLayers:'):
       tagSettings(quotedTagControl?["Door",'"Loot"']:["Door"]));
     await edit(source,"RootTagged.unity",structuralTagScene("Untagged","Host"));
@@ -1357,6 +1359,7 @@ test("signed recovery warns for Guest-only tags absent from the candidate settin
   const mergedRoots=await readFile(path.join(out,"candidate","Assets/RootTagged.unity"),"utf8");
   for (const name of ["Original","Host","Guest"]) assert.ok(mergedRoots.includes("  m_Name: "+name));
   assert.equal((mergedRoots.match(/m_TagString: Loot/g)??[]).length,2);
+  assert.equal(frame.result.referenceReview.tagDefinitionCoverage,"canonical_settings_compared");
   assert.equal(report.referenceReview.tagDefinitionCoverage,"canonical_settings_compared");
   const warnings=report.referenceReview.issueSamples.filter(r=>r.status==="gameObjectGuestTagMissing");
   assert.deepEqual(warnings.map(r=>[r.source,r.objectId,r.guestTag]).sort(),[
@@ -1368,7 +1371,11 @@ test("signed recovery warns for Guest-only tags absent from the candidate settin
 
 test("signed recovery does not claim missing tags from ambiguous quoted settings", async t=>{
   const d=await fixture(t,false,false,"tag-removal-ambiguous");
-  const {output}=await recoverDetachedSavedWork(d.args);
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  assert.equal(frame.result.referenceReview.potentialIssues,0);
+  assert.equal(frame.result.referenceReview.tagDefinitionCoverage,"unverified_settings");
+  const {output}=frame.result;
   const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
   const settings=await readFile(path.join(output,"candidate",tagManagerPath),"utf8");
   assert.equal(settings,tagSettings(["Door",'"Loot"']));
@@ -1384,6 +1391,18 @@ test("signed recovery does not certify tags when a quoted duplicate settings key
   assert.match(await readFile(path.join(output,"candidate",tagManagerPath),"utf8"), /"tags":/);
   assert.equal(report.referenceReview.counts.gameObjectGuestTagMissing,0);
   assert.equal(report.referenceReview.requiresUnityReview,true);
+});
+
+test("signed recovery marks deleted tag settings unverified rather than showing a clean review", async t=>{
+  const d=await fixture(t,false,false,"tag-removal-settings-deleted");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const {output,referenceReview}=frame.result;
+  assert.equal(referenceReview.potentialIssues,0);
+  assert.equal(referenceReview.tagDefinitionCoverage,"unverified_settings");
+  await assert.rejects(access(path.join(output,"candidate",tagManagerPath)),{code:"ENOENT"});
+  assert.equal(await readFile(path.join(d.old.activePath,tagManagerPath),"utf8"),tagSettings(["Loot","Door"]));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 
 test("signed recovery warns when a Guest Scene inherits a changed Project layer slot", async t=>{
