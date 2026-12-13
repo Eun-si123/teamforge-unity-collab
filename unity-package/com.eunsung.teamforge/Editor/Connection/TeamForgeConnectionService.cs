@@ -468,7 +468,14 @@ namespace EunSung.TeamForge
             ResolveComponentOffers(out _componentPropertyOffered, out _componentStructureOffered,
                 out _primitiveTemplateOffered);
             if (_primitiveTemplateOffered && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var primitiveError))
-            { HandleConnectionLoss(epoch, transport, primitiveError, false); return; }
+            {
+                // An automatic socket can finish opening after Play starts.
+                // Keep its normal retry policy, but never downgrade Hello or
+                // turn an explicit Connect into a deferred request.
+                var retryAfterPlay = _reconnectAttempt > 0 && EditorApplication.isPlayingOrWillChangePlaymode;
+                HandleConnectionLoss(epoch, transport, primitiveError, retryAfterPlay);
+                return;
+            }
             HelloMessage hello = _primitiveTemplateOffered
                 ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
                 : _componentPropertyOffered
@@ -1858,8 +1865,15 @@ namespace EunSung.TeamForge
 
             if (_connectionDesired && State == TeamForgeConnectionState.Reconnecting && DateTime.UtcNow >= _nextReconnectUtc)
             {
-                BeginConnect(true);
+                if (!PrimitiveOfferRequiresEditMode()) BeginConnect(true);
             }
+        }
+
+        internal static bool PrimitiveOfferRequiresEditMode()
+        {
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) return false;
+            ResolveComponentOffers(out _, out _, out var primitive);
+            return primitive;
         }
 
         private static void BeforeAssemblyReload()
@@ -1906,18 +1920,14 @@ namespace EunSung.TeamForge
 
             // Primitive collaboration is Edit-only. Opening a socket now faults
             // before Hello, while dropping the offer could join with wrong capabilities.
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (PrimitiveOfferRequiresEditMode())
             {
-                ResolveComponentOffers(out _, out _, out var primitive);
-                if (primitive)
+                if (!WaitingForEditMode)
                 {
-                    if (!WaitingForEditMode)
-                    {
-                        WaitingForEditMode = true;
-                        EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
-                    }
-                    return;
+                    WaitingForEditMode = true;
+                    EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
                 }
+                return;
             }
 
             ClearPendingReloadResume();
