@@ -378,8 +378,14 @@ namespace EunSung.TeamForge
                 if (nativeIndex != i)
                 {
                     // The receipt only shifts this sibling; it cannot also
-                    // overwrite a name typed locally while approval was pending.
-                    if (existing.name != state.Name) return false;
+                    // overwrite a local name, checkbox or settings edit made
+                    // while the native creation was awaiting approval.
+                    if (existing.name != state.Name ||
+                        (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                         TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var desired) &&
+                         existing.activeSelf != desired) ||
+                        (TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+                         state.ObjectSettingsDiffer(existing))) return false;
                     var expected = state.Clone();
                     expected.SiblingIndex = nativeIndex;
                     shifted.Add(state.ObjectId, expected);
@@ -398,6 +404,8 @@ namespace EunSung.TeamForge
                 if (state.SceneId != origin.SceneId || !shifted.TryGetValue(state.ObjectId, out var expected) ||
                     state.CreatedRevision != expected.CreatedRevision ||
                     state.HierarchyRevision != message.serverRevision || !expected.StructuralEquals(state) ||
+                    expected.ActiveState != state.ActiveState || expected.Tag != state.Tag ||
+                    expected.Layer != state.Layer || expected.StaticFlags != state.StaticFlags ||
                     !expected.Transform.ApproximatelyEquals(state.Transform)) return false;
                 shifted.Remove(state.ObjectId);
             }
