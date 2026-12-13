@@ -109,7 +109,7 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.") { name = "comparison-result" };
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
-            content.Add(new HelpBox("Single-object batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Single-object batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Record keeps the latest discrepancy for each step, even after a matching retry. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
             _batchSummary = new Label();
             _batchSummary.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_batchSummary);
@@ -119,6 +119,8 @@ namespace EunSung.TeamForge
             content.Add(new Button(() =>
             {
                 _batch = new TeamForgeEditComparisonBatch();
+                _peerCode.SetValueWithoutNotify(string.Empty);
+                InvalidateResult();
                 _reopenPath = null;
                 _reopenGuid = null;
                 _observedSave = false;
@@ -200,8 +202,8 @@ namespace EunSung.TeamForge
                     _observedReopen = false;
                 }
                 _peerCode.SetValueWithoutNotify(string.Empty);
-                RefreshBatch();
             }
+            RefreshBatch();
             _result.text = detail;
         }
 

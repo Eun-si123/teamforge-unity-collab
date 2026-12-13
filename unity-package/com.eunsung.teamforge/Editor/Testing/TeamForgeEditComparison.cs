@@ -121,8 +121,14 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        internal static string Compare(Receipt local, Receipt other, Func<string, bool> isRemoteMember)
+        internal enum Outcome { NotComparable, Different, Match }
+
+        internal static string Compare(Receipt local, Receipt other, Func<string, bool> isRemoteMember) =>
+            Compare(local, other, isRemoteMember, out _);
+
+        internal static string Compare(Receipt local, Receipt other, Func<string, bool> isRemoteMember, out Outcome outcome)
         {
+            outcome = Outcome.NotComparable;
             if (other.Connection == local.Connection || !isRemoteMember(other.Connection))
                 return "NOT COMPARABLE — use a code from a different Editor currently in this session.";
             if (other.Context != local.Context || other.SelectionSize != local.SelectionSize)
@@ -140,7 +146,8 @@ namespace EunSung.TeamForge
             var scope = local.SelectionSize == 1 ? string.Empty : " (" + local.SelectionSize.ToString(CultureInfo.InvariantCulture) + " objects)";
             var coverage = !colliderObserved ? " Collider configuration not covered." :
                 local.PartialCollider || other.PartialCollider ? " Some Collider configurations are not covered." : string.Empty;
-            return (differences.Length == 0 ? "MATCH — selected live observation only" + scope + "." : "DIFFERENT —" + differences + scope) + coverage;
+            outcome = differences.Length == 0 ? Outcome.Match : Outcome.Different;
+            return (outcome == Outcome.Match ? "MATCH — selected live observation only" + scope + "." : "DIFFERENT —" + differences + scope) + coverage;
         }
     }
 }

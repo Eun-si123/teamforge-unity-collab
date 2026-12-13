@@ -128,6 +128,93 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void BatchReportsComparableDifferencesAndRetainsThemAcrossMatchingRetries()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("original-host");
+            var peer = Receipt("original-guest");
+            bool Record(bool reopened = false, bool present = true, string key = "private case") =>
+                batch.TryRecord(batch.Next, key, local, peer, _ => present, reopened, out _);
+            void Copy() => peer.CopyId = System.Guid.NewGuid().ToString("N");
+
+            Copy();
+            peer.Pose = "private different pose";
+            Assert.That(Record(present: false), Is.False);
+            peer.Revision--;
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("Before edit: NOT RUN"));
+            peer.Revision++;
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("Before edit: DIFFERENT").And.Contain("Transform"));
+            peer.Pose = local.Pose;
+            Assert.That(Record(), Is.False, "A recorded discrepancy consumes that copy, too.");
+            Copy();
+            Assert.That(Record(key: "another selection"), Is.False);
+            Assert.That(Record(), Is.True);
+            peer.Revision = ++local.Revision;
+            Copy();
+            peer.Hierarchy = "private different hierarchy";
+            peer.Connection = "replacement";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After edit: NOT RUN"));
+            peer.Connection = Receipt("original-guest").Connection;
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After edit: DIFFERENT").And.Contain("Hierarchy"));
+            local.Hierarchy = peer.Hierarchy;
+            Copy();
+            Assert.That(Record(), Is.True);
+
+            Copy();
+            local.Hierarchy = "another state";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local save/reopen: NOT RUN"));
+            Assert.That(Record(reopened: true), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local save/reopen: DIFFERENT — Hierarchy"));
+            peer.Hierarchy = local.Hierarchy;
+            Copy();
+            Assert.That(Record(reopened: true), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local save/reopen: STATE CHANGED"));
+            peer.Hierarchy = local.Hierarchy = "private different hierarchy";
+            Copy();
+            Assert.That(Record(reopened: true), Is.True);
+            Copy();
+            peer.Collider = "-";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: NOT RUN"));
+            local.Connection = "reconnected-host";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: DIFFERENT").And.Contain("Collider coverage"));
+            peer.Collider = local.Collider;
+            Copy();
+            Assert.That(Record(), Is.True);
+            Assert.That(batch.Complete, Is.True);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED")
+                .And.Contain("Transform").And.Contain("Hierarchy").And.Contain("STATE CHANGED").And.Contain("Collider coverage")
+                .And.Not.Contain("private").And.Not.Contain(peer.CopyId).And.Not.Contain(peer.Connection).And.Not.Contain(local.Connection));
+        }
+
+        [Test]
+        public void BatchBoundsRetriesAndDoesNotAdvanceOnDisagreement()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("original-host");
+            var peer = Receipt("original-guest");
+            peer.Visual = "different";
+            for (var i = 0; i < 128; i++)
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var detail), Is.False);
+                Assert.That(detail, Does.StartWith("DIFFERENT"));
+            }
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
+            peer.Visual = local.Visual;
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var limit), Is.False);
+            Assert.That(limit, Does.Contain("reset"));
+            Assert.That(batch.Next, Is.EqualTo(TeamForgeEditComparisonBatch.Checkpoint.BeforeEdit));
+            Assert.That(batch.Summary(), Does.Contain("renderer/mesh presence").And.Not.Contain("MATCH OBSERVED"));
+        }
+
+        [Test]
         public void ComparisonCodeCarriesOnlyFingerprintsAndRoundTripsLargeRevision()
         {
             var original = Receipt("private peer name");

@@ -434,6 +434,11 @@ created its code:
 4. Reconnect only the recording Editor to the same live session and compare with
    the same peer. Use **Copy batch summary** to copy the four outcomes together.
 
+A comparable mismatch stays in the batch, even after a matching retry. If both
+Editors agree after reopen or reconnect but no longer show the recorded edit, the
+step reports **STATE CHANGED**. Missing or invalid observations are not mismatches.
+After 128 recorded attempts, copy the summary and reset before starting another batch.
+
 This does not save, reopen or reconnect for you. It observes the recording
 Editor's save and subsequent clean Scene-open events, plus the live value. It does not
 read the saved bytes or prove persistence without the server. It also does not
