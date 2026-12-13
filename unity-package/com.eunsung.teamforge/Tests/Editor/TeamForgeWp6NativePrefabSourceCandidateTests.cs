@@ -28,7 +28,15 @@ namespace EunSung.TeamForge.Tests
                 var asset = PrefabUtility.SaveAsPrefabAsset(authoring, path);
                 Assert.That(asset, Is.Not.Null);
                 Object.DestroyImmediate(authoring);
+                authoring = new GameObject("Alternate Source");
+                SceneManager.MoveGameObjectToScene(authoring, scene);
+                var alternatePath = folder + "/Alternate.prefab";
+                var alternate = PrefabUtility.SaveAsPrefabAsset(authoring, alternatePath);
+                Assert.That(alternate, Is.Not.Null);
+                Object.DestroyImmediate(authoring);
                 authoring = null;
+                var alternateGuid = AssetDatabase.AssetPathToGUID(alternatePath);
+                Assert.That(alternateGuid, Is.Not.Empty);
                 var first = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
                 var second = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
                 Assert.That(first, Is.Not.Null);
@@ -51,6 +59,23 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(sameSource.Guid, Is.EqualTo(original.Guid));
                 Assert.That(sameSource.Owner, Is.EqualTo(original.Owner));
                 Assert.That(sameSource.Transform, Is.EqualTo(original.Transform));
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    path, original.Guid, original.Owner, original.Transform, out var receiverSource), Is.True);
+                Assert.That(receiverSource, Is.SameAs(asset));
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    path, original.Guid, original.Transform, original.Owner, out var mismatched), Is.False);
+                Assert.That(mismatched, Is.Null);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    folder + "/Missing.prefab", original.Guid, original.Owner, original.Transform, out var missing), Is.False);
+                Assert.That(missing, Is.Null);
+                Assert.That(alternateGuid, Is.Not.EqualTo(original.Guid));
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    path, alternateGuid, original.Owner, original.Transform, out var wrongAsset), Is.False);
+                Assert.That(wrongAsset, Is.Null);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    folder + "/source.prefab", original.Guid, original.Owner, original.Transform, out var wrongSpelling), Is.False);
+                Assert.That(wrongSpelling, Is.Null);
+                Assert.That(scene.rootCount, Is.EqualTo(2));
                 Assert.That(EditorSceneManager.CloseScene(scene, removeScene: true), Is.True);
                 scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
 
