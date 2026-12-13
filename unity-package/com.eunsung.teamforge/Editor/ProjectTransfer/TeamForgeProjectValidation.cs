@@ -317,7 +317,7 @@ namespace EunSung.TeamForge
                 !TeamForgeHostEndpointPolicy.TryValidateListenHost(settings.coordinatorListenHost, out error) ||
                 !TryValidateText(settings.projectId, "Project ID", 128, false, out error) ||
                 !TryValidateText(settings.sessionId, "Session ID", 128, false, out error) ||
-                !TryValidateCanonicalProjectUuid(settings.projectUuid, out error) ||
+                !TryValidateProjectPeerLaunchUuid(settings.projectUuid, out error) ||
                 !TryValidateRelativeProjectPath(settings.managedProjectsRelativePath, false, out error) ||
                 !TryValidateEnvironmentVariableName(
                     settings.authenticationTokenEnvironmentVariable,
@@ -416,6 +416,19 @@ namespace EunSung.TeamForge
             }
 
             error = string.Empty;
+            return true;
+        }
+
+        // Keep local descriptor inspection independent of executable launch settings.
+        // Project Peer requires a lowercase RFC-variant UUID of version 1–8 to launch.
+        private static bool TryValidateProjectPeerLaunchUuid(string value, out string error)
+        {
+            if (!TryValidateCanonicalProjectUuid(value, out error)) return false;
+            if (value[14] < '1' || value[14] > '8' || "89ab".IndexOf(value[19]) < 0)
+            {
+                error = "Project UUID uses a version or variant that Project Peer cannot launch.";
+                return false;
+            }
             return true;
         }
 

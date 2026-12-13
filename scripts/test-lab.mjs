@@ -544,6 +544,11 @@ function observeSource() {
   const [commit, tree, ...extra] = identity.trimEnd().split(/\r?\n/u);
   const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
   if (extra.length || !objectId.test(commit) || !objectId.test(tree) || commit.length !== tree.length) return null;
+  // Git status can suppress evidence for sparse files or stat-ignore hints.
+  // We cannot certify a full checkout with these index flags, even if an
+  // otherwise passing command did not touch those paths.
+  const tracked = git("ls-files", "-v", "-z");
+  if (tracked === null || /(?:^|\0)[a-zS] /u.test(tracked)) return null;
   const changes = git("status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none");
   return changes === null ? null : { commit, tree, clean: changes.length === 0 };
 }
@@ -574,6 +579,26 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
   for (const [index, step] of steps.entries()) {
     const membership = batch ? { requestedBy: step.requestedBy } : {};
     const blocked = keepGoing && [...predecessors.get(step)].some(prior => blockedSteps.has(prior));
+    if (step.kind !== "command") {
+      // These steps never execute. Preserve the required follow-up and its
+      // instructions even when a failed command interrupts local execution.
+      if (stopBatch || blocked) blockedSteps.add(step);
+      incomplete = true;
+      results.push({
+        id: step.id,
+        ownerScenario: step.ownerScenario,
+        kind: step.kind,
+        ...membership,
+        status: "not-run",
+        reference: step.reference,
+        reason: step.reason,
+      });
+      printStepName(step);
+      console.log(`[${step.kind}] NOT RUN: ${step.reference}`);
+      console.log(step.reason);
+      continue;
+    }
+
     if (stopBatch || blocked) {
       blockedSteps.add(step);
       results.push({
@@ -587,34 +612,17 @@ async function runScenario({ scenarioId, scenarioIds, description, steps, predec
       continue;
     }
 
-    if (step.kind === "command") {
-      const logName = batch ? `${index + 1}-${step.id}.log` : undefined;
-      const result = await runCommandStep(step, directory, keepLogs, logName);
-      results.push({ ...result, ...membership });
-      if (result.status !== "passed") {
-        commandFailed = true;
-        blockedSteps.add(step);
-        // After timeout, interruption or an abnormal process exit, leave remaining checks unrun.
-        stopBatch = !keepGoing || result.timedOut || Boolean(
-          result.interruptedSignal || result.signal || result.spawnError || result.logWriteError || result.exitCode === null
-        );
-      }
-      continue;
+    const logName = batch ? `${index + 1}-${step.id}.log` : undefined;
+    const result = await runCommandStep(step, directory, keepLogs, logName);
+    results.push({ ...result, ...membership });
+    if (result.status !== "passed") {
+      commandFailed = true;
+      blockedSteps.add(step);
+      // After timeout, interruption or an abnormal process exit, leave remaining checks unrun.
+      stopBatch = !keepGoing || result.timedOut || Boolean(
+        result.interruptedSignal || result.signal || result.spawnError || result.logWriteError || result.exitCode === null
+      );
     }
-
-    incomplete = true;
-    results.push({
-      id: step.id,
-      ownerScenario: step.ownerScenario,
-      kind: step.kind,
-      ...membership,
-      status: "not-run",
-      reference: step.reference,
-      reason: step.reason,
-    });
-    printStepName(step);
-    console.log(`[${step.kind}] NOT RUN: ${step.reference}`);
-    console.log(step.reason);
   }
 
   const endedAt = new Date();

@@ -31,7 +31,7 @@ namespace EunSung.TeamForge.Tests
                 child.transform.SetParent(parent.transform);
                 var sphere = child.AddComponent<SphereCollider>();
                 sphere.radius = 2.25f;
-                child.AddComponent<CapsuleCollider>(); // intentionally outside this allowlist
+                child.AddComponent<MeshCollider>(); // intentionally outside this allowlist
                 var unrelatedRoot = new GameObject("unrelated root without allowed Colliders");
                 SceneManager.MoveGameObjectToScene(unrelatedRoot, scene);
 
@@ -105,7 +105,7 @@ namespace EunSung.TeamForge.Tests
                 var sphere = bad.AddComponent<SphereCollider>();
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
 
-                sphere.radius = 101f; // existing WP6 probe rejects values above 100
+                sphere.radius = 100001f; // past Unity's 100,000-unit precision limit
                 Assert.That(TeamForgeWp6SceneInventory.TryCapture(scene, out var failed, out _),
                     Is.False);
                 Assert.That(failed, Is.Null, "No prefix of the Scene is returned on failure.");

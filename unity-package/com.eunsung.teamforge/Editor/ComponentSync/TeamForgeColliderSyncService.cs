@@ -18,7 +18,7 @@ namespace EunSung.TeamForge
     internal static partial class TeamForgeColliderSyncService
     {
         private const string StateKey = "EunSung.TeamForge.ColliderSync.Session.v1";
-        private const int MaximumRecovery = 1536;
+        private const int MaximumRecovery = TeamForgeColliderContract.MaximumProperties;
         private const int MaximumSendAttempts = 3;
         private static readonly Dictionary<string, TeamForgeColliderProperty> Authoritative =
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
@@ -44,6 +44,20 @@ namespace EunSung.TeamForge
         private static string _reportedEpoch = string.Empty;
         private static bool _rejoinRequested;
         private static bool _manualRetryRequired;
+        // Ordinary users never open the Collider window: a connected Editor
+        // joins its clean saved active Scene by itself. Each connection, Scene
+        // and save/open is tried once; only admission races are retried.
+        internal static bool AutomaticAdmission = true;
+        private const int MaximumJoinRetries = 5;
+        private static string _automaticAdmissionKey = string.Empty;
+        // The admission key of the Scene the in-flight join was sent for. A
+        // refusal marks that Scene as tried, not whichever Scene is active when
+        // the refusal arrives (the user may have switched Scenes meanwhile).
+        private static string _joinAdmissionKey = string.Empty;
+        private static string _extendedAdmissionWaitingKey = string.Empty;
+        private static int _admissionEpoch;
+        private static int _joinRetries;
+        private static double _nextJoinAttempt;
         private static PendingOperation _pending;
         private static bool _ready;
         private static bool _awaitingJoinSnapshot;
@@ -110,6 +124,7 @@ namespace EunSung.TeamForge
             Restore();
             TeamForgeConnectionService.ComponentMessageReceived += OnMessage;
             TeamForgeConnectionService.ProtocolErrorReceived += OnError;
+            TeamForgeConnectionService.PresenceMessageReceived += OnPresenceForColliderAdmission;
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.Disconnecting += PreserveBeforeDisconnect;
             EditorApplication.update += Update;
@@ -119,6 +134,7 @@ namespace EunSung.TeamForge
             Undo.undoRedoPerformed += OnUndoRedo;
             Undo.postprocessModifications += modifications => { _nextObservation = 0; return modifications; };
             EditorSceneManager.sceneSaved += OnSceneSaved;
+            EditorSceneManager.sceneOpened += (_, __) => _admissionEpoch++;
             EditorSceneManager.sceneClosing += (scene, _) => { if (scene.path == _scenePath) PreserveBeforeDisconnect(); };
         }
 
@@ -138,6 +154,27 @@ namespace EunSung.TeamForge
                 _stateProjectId == projectId &&
                 _stateSessionId == sessionId &&
                 !EditorApplication.isPlayingOrWillChangePlaymode;
+        }
+
+        private static bool CanJoinExtendedColliderScene(TeamForgeWp6SceneInventory.Snapshot inventory, bool continuing, out string error)
+        {
+            error = string.Empty;
+            if (TeamForgeConnectionService.ExtendedColliderAvailable) return true;
+            bool RequiresUpgrade(string type) => type == TeamForgeColliderContract.Capsule;
+            if (inventory != null)
+                foreach (var observation in inventory.Observations)
+                    if (RequiresUpgrade(observation.TypeName))
+                    { error = "Update the Coordinator to share this Scene's Capsule Collider state."; return false; }
+            if (continuing)
+            {
+                foreach (var row in Authoritative.Values)
+                    if (RequiresUpgrade(row.TypeName))
+                    { error = "Update the Coordinator to recover this Scene's Capsule Collider state."; return false; }
+                foreach (var row in Tombstones.Values)
+                    if (RequiresUpgrade(row.typeName))
+                    { error = "Update the Coordinator to recover this Scene's Capsule Collider state."; return false; }
+            }
+            return true;
         }
 
         internal static bool JoinActiveScene(out string error)
@@ -177,6 +214,7 @@ namespace EunSung.TeamForge
                 if (!TryUseRetainedStructureSource(scene, pin, out var verified) &&
                     !TeamForgeWp6PreviewSourceGate.TryCaptureForReadOnlyPreview(guid, out verified, out error)) return false;
                 inventory = verified.Inventory;
+                if (!CanJoinExtendedColliderScene(inventory, false, out error)) return false;
                 if (inventory.Observations.Count == 0 && !structureAvailable)
                 { error = "The saved Scene needs a supported Collider, or negotiated shared Component add/remove."; return false; }
                 _source = new TeamForgeComponentSource
@@ -200,6 +238,7 @@ namespace EunSung.TeamForge
                 if (!runtimeRecovery && !TeamForgeWp6SceneInventory.TryCapture(scene, out inventory, out error)) return false;
                 if (!runtimeRecovery && inventory.Observations.Count == 0)
                 { error = "The saved Scene needs a supported Collider."; return false; }
+                if (!CanJoinExtendedColliderScene(inventory, true, out error)) return false;
                 CaptureUnconfirmedChanges();
             }
             _stateProjectId = pin.ProjectId; _stateSessionId = pin.SessionId;
@@ -225,6 +264,7 @@ namespace EunSung.TeamForge
                     }
                 }
             var json = Append(JsonUtility.ToJson(join), "\"components\":[" + identities + "],\"properties\":[" + properties + "]");
+            _joinAdmissionKey = AdmissionKey(scene);
             _snapshotRequest = join.requestId; _awaitingJoinSnapshot = true; _ready = false;
             if (!TeamForgeConnectionService.SendComponentJson(json, "Join Collider Scene"))
             { error = "Collider Scene admission could not be sent."; PauseRequests(error); return false; }
@@ -305,6 +345,7 @@ namespace EunSung.TeamForge
         private static void PreserveBeforeDisconnect()
         {
             _retainedStructureSource = null;
+            _extendedAdmissionWaitingKey = string.Empty;
             CaptureUnconfirmedChanges();
             PreservePendingLocal(); PreservePendingStructure();
             _structurePending = null;
@@ -346,12 +387,14 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             if (!_ready)
             {
-                if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) &&
+                TryAutomaticAdmission(now);
+                if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) && now >= _nextJoinAttempt &&
                     TeamForgeConnectionService.ComponentPropertySyncAvailable &&
                     TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out _))
                 {
                     _rejoinRequested = false;
-                    if (!JoinActiveScene(out var rejoinError)) SetStatus("Automatic Collider recovery paused: " + rejoinError);
+                    if (!JoinActiveScene(out var rejoinError) && !AbandonUnadmittedJoin(rejoinError))
+                        SetStatus("Automatic Collider recovery paused: " + rejoinError);
                 }
                 if (!string.IsNullOrEmpty(_snapshotRequest) && now > _requestDeadline)
                 {
@@ -382,6 +425,85 @@ namespace EunSung.TeamForge
                 Send(pair.Value, actual, string.Empty, 0);
                 return;
             }
+        }
+
+        private static void OnPresenceForColliderAdmission(string type, string json)
+        {
+            if (type != "user_left" || string.IsNullOrEmpty(_extendedAdmissionWaitingKey) ||
+                !AutomaticAdmission || _manualRetryRequired || Pending ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) return;
+            var departure = TeamForgeProtocol.Deserialize<PresenceLeftMessage>(json);
+            if (string.IsNullOrEmpty(departure?.connectionId) ||
+                departure.connectionId == TeamForgeConnectionService.ConnectionId) return;
+            var blockedKey = _extendedAdmissionWaitingKey;
+            _extendedAdmissionWaitingKey = string.Empty;
+            var scene = SceneManager.GetActiveScene();
+            if (!scene.IsValid() || !scene.isLoaded || AdmissionKey(scene) != blockedKey ||
+                _automaticAdmissionKey != blockedKey || !string.IsNullOrEmpty(_sceneId)) return;
+            // Only a correlated compatibility rejection can arm this retry. A
+            // burst of departures coalesces; another attempt waits for its reply.
+            _automaticAdmissionKey = string.Empty;
+            _nextJoinAttempt = EditorApplication.timeSinceStartup + 0.5;
+        }
+
+        private static void TryAutomaticAdmission(double now)
+        {
+            if (!AutomaticAdmission || now < _nextJoinAttempt || !string.IsNullOrEmpty(_sceneId) || _manualRetryRequired ||
+                Pending || !string.IsNullOrEmpty(_snapshotRequest) ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Connected ||
+                !TeamForgeConnectionService.ComponentPropertySyncAvailable || !TeamForgeHierarchySyncService.SnapshotReady) return;
+            var scene = SceneManager.GetActiveScene();
+            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
+            var key = AdmissionKey(scene);
+            if (key == _automaticAdmissionKey) return;
+            _nextJoinAttempt = now + 1;
+            // The Project registry may still be settling; check again shortly.
+            if (!TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out _)) return;
+            _automaticAdmissionKey = key; _joinRetries = 0;
+            if (!JoinActiveScene(out var error))
+                SetStatus("Collider collaboration is waiting for this Scene: " + error + " It is tried again after the Scene is saved or reopened.");
+        }
+        // Another Editor admitting this Scene changes the key, so a refused
+        // Editor tries once more instead of staying behind the server requirement.
+        private static string AdmissionKey(Scene scene) => TeamForgeConnectionService.ConnectionId + "|" +
+            AssetDatabase.AssetPathToGUID(scene.path) + "|" + _admissionEpoch + "|" + TeamForgeConnectionService.RequiredComponentSceneId;
+
+        // Another Editor's admission in flight, or a shared edit that moved the
+        // revision between snapshot and join, is a race rather than a verdict.
+        // A recovery snapshot refusal still pauses: retrying it would loop.
+        private static bool RetryRacedJoin(string error)
+        {
+            if (!_awaitingJoinSnapshot || _joinRetries >= MaximumJoinRetries ||
+                error != "component_admission_busy" && error != "component_property_stale_revision") return false;
+            _joinRetries++;
+            _snapshotRequest = string.Empty; _awaitingJoinSnapshot = false; _requestDeadline = 0;
+            _rejoinRequested = true; _nextJoinAttempt = EditorApplication.timeSinceStartup + _joinRetries;
+            SetStatus("Collider Scene join raced another shared change (" + error + "); retrying in " + _joinRetries + " s.");
+            return true;
+        }
+
+        // A join that never received an accepted snapshot (no epoch) never
+        // entered the server ledger. Return to the unjoined state so ordinary
+        // edits are not held behind a Collider source the server never accepted;
+        // the server still enforces any admission another Editor makes. Local
+        // Collider work keeps the pause and its recovery inbox.
+        private static bool AbandonUnadmittedJoin(string error)
+        {
+            if (_source == null || !string.IsNullOrEmpty(_epoch) || _structureVersion != 0 || Pending ||
+                Recovery.Count > 0 || StructureRecovery.Count > 0) return false;
+            Authoritative.Clear(); RowOrder.Clear(); ClearStructureState(); TeamForgeColliderComponentBindings.ClearContext();
+            _sceneId = string.Empty; _scenePath = string.Empty; _source = null; _pin = null; _joinedConnection = string.Empty;
+            _snapshotRequest = string.Empty; _awaitingJoinSnapshot = false; _requestDeadline = 0; _ready = false;
+            _manualRetryRequired = false; _rejoinRequested = false;
+            _automaticAdmissionKey = _joinAdmissionKey; _joinAdmissionKey = string.Empty;
+            var waitsForPeer = error == "extended_collider_editor_required";
+            _extendedAdmissionWaitingKey = waitsForPeer ? _automaticAdmissionKey : string.Empty;
+            Save();
+            SetStatus(waitsForPeer
+                ? "Collider collaboration is waiting for compatible Editors. Other editing continues; TeamForge retries when another Editor leaves."
+                : "Collider collaboration could not start for this Scene (" + error + "). Other editing continues; " +
+                  "it is tried again after the Scene is saved or reopened, or another Editor shares it.");
+            return true;
         }
 
         private static void TickPendingRequest(double now)
@@ -613,6 +735,7 @@ namespace EunSung.TeamForge
         {
             if (row.Kind == "boolean") return row.Boolean ? "true" : "false";
             if (row.Kind == "float") return row.Number.ToString("R", CultureInfo.InvariantCulture);
+            if (row.Kind == "int32") return ((int)row.Number).ToString(CultureInfo.InvariantCulture);
             return "(" + row.Vector.x.ToString("R", CultureInfo.InvariantCulture) + ", " +
                 row.Vector.y.ToString("R", CultureInfo.InvariantCulture) + ", " + row.Vector.z.ToString("R", CultureInfo.InvariantCulture) + ")";
         }
@@ -670,6 +793,7 @@ namespace EunSung.TeamForge
             if (!requestRejected && !operationRejected) return; // An expired refusal cannot cancel a newer request.
             if (requestRejected)
             {
+                if (RetryRacedJoin(message.error) || _awaitingJoinSnapshot && AbandonUnadmittedJoin(message.error)) return;
                 PauseRequests("Collider Scene join/snapshot rejected: " + message.error + ".");
                 return; // Retrying recovery after a recovery refusal forms a request loop.
             }
@@ -705,6 +829,7 @@ namespace EunSung.TeamForge
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in rows)
                 if (row.SceneId != _sceneId || row.Revision > message.serverRevision || !seen.Add(row.Key) ||
+                    (row.TypeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable) ||
                     !Authoritative.ContainsKey(row.Key))
                 { PauseRequests("Collider snapshot contains a missing, duplicate, or foreign target."); return; }
             if (TeamForgeColliderSnapshotDigest.Compute(message.source, message.epoch, message.sceneId,
@@ -755,7 +880,7 @@ namespace EunSung.TeamForge
             _epoch = message.epoch; _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
             _snapshotRequest = string.Empty; _requestDeadline = 0; _pending = null; _ready = conflicts == 0;
-            _manualRetryRequired = conflicts > 0; _rejoinRequested = false;
+            _manualRetryRequired = conflicts > 0; _rejoinRequested = false; _joinRetries = 0;
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             EditorApplyStatus = conflicts == 0 ? "Collider snapshot applied in this Editor at revision " + _revision + "." :
                 "Collider snapshot has " + conflicts + " unresolved Editor targets.";

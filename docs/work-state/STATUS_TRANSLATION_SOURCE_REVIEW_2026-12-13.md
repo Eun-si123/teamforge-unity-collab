@@ -1,0 +1,5 @@
+# STATUS source-delta review: 2026-12-13
+
+- #1144 implements the render pipeline default-material path. The CI test runs a minimal Scriptable Render Pipeline with neither URP nor HDRP installed. No actual URP/HDRP project validation is claimed.
+- #1151 adds native Capsule/Cylinder creation and typed Collider support. #1218 and #1219 add inactive copies and supported built-in Tag/Layer and Static settings, keeping the original Collider. The actual Editor/Server configured-copy workflow used Cube, and eligibility checks exercised all four primitive shapes. The exact runs used three Editor versions; neither work is contained in the existing r11 candidate or certified by a physical Editor pair.
+- Verified that all 15 maintained localized STATUS sources received both semantic changes; AI-assisted source-delta review, not native-speaker review. Read and checked each updated sentence against the canonical scope. Homepage copy in all 20 published locale manifests does not name the render-pipeline caveat or the affected primitive support; only the STATUS source pin changed. No changes to release readiness, other reviewed source pins or fallback route design.

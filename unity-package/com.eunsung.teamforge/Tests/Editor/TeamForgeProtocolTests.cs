@@ -171,6 +171,21 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ExtendedColliderCapabilityIsOptInAndRequiresExplicitHelloAck()
+        {
+            Assert.That(TeamForgeProtocol.Serialize(new HelloMessage()), Does.Not.Contain("supportsExtendedCollider"));
+            Assert.That(TeamForgeProtocol.Serialize(new ComponentRecoveryPreviewHelloMessage()), Does.Not.Contain("supportsExtendedCollider"));
+            Assert.That(TeamForgeProtocol.Serialize(new ComponentPropertyHelloMessage()), Does.Contain("\"supportsExtendedCollider\":true"));
+            Assert.That(TeamForgeProtocol.Serialize(new PrimitiveTemplateHelloMessage()), Does.Contain("\"supportsExtendedCollider\":true"));
+            var older = TeamForgeProtocol.Deserialize<HelloAckMessage>(
+                "{\"type\":\"hello_ack\",\"componentPropertySyncEnabled\":true,\"primitiveTemplateSyncEnabled\":true}");
+            var negotiated = TeamForgeProtocol.Deserialize<HelloAckMessage>(
+                "{\"type\":\"hello_ack\",\"componentPropertySyncEnabled\":true,\"extendedColliderEnabled\":true}");
+            Assert.That(older.extendedColliderEnabled, Is.False);
+            Assert.That(negotiated.extendedColliderEnabled, Is.True);
+        }
+
+        [Test]
         public void ComponentRecoveryPreviewRequestAndMetadataDoNotMaterializeInspectorValues()
         {
             var request = new ComponentRecoveryPreviewRequestMessage

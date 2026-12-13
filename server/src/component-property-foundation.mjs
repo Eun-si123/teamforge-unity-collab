@@ -3,6 +3,7 @@
 // the Unity Editor. It authorizes no network operation or Unity mutation.
 // A later feature needs negotiated capabilities, revision/replay/lock authority,
 // Undo and rejection reconciliation before any live Inspector writes.
+import { colliderPropertyPolicy, MAX_COLLIDER_PROPERTIES } from "./component-collider-contract.mjs";
 import { types as nodeTypes } from "node:util";
 import {
   isPreparedComponentIdentityBaseline,
@@ -31,7 +32,9 @@ const TARGET_FIELDS = Object.freeze([
 // Separate property-snapshot prototype limits; explicit caller policy may only
 // narrow them. These are not negotiated runtime/protocol promises.
 const ABSOLUTE_MAX_PROPERTIES = 2048;
-const MAX_PROPERTY_SNAPSHOT_BYTES = 256 * 1024;
+// Matches the Collider ledger budget so 1536 valid rows are never refused by
+// bytes before the property-count limit applies (#1143).
+const MAX_PROPERTY_SNAPSHOT_BYTES = 768 * 1024;
 const preparedPropertySnapshots = new WeakMap();
 
 // Only the private preparation registry authenticates a local property seed.
@@ -262,6 +265,17 @@ export function prepareComponentPropertyCandidate(session, trustedBaseline, cand
 // this snapshot does not authenticate its values or install them in a Session.
 // Callers must obtain input/policy from trusted local state, never client claims.
 export function prepareComponentPropertySnapshot(session, identityBaseline, snapshot, policy) {
+  return prepareBoundedSnapshot(session, identityBaseline, snapshot, policy, ABSOLUTE_MAX_PROPERTIES);
+}
+
+// The signed Collider join has a separate, closed schema: five rows per
+// Capsule, three per Box/Sphere. Never take a policy or limit from the wire.
+// The generic prototype, byte ceilings and pre-commit checks are unchanged.
+export function prepareColliderPropertySnapshot(session, identityBaseline, snapshot) {
+  return prepareBoundedSnapshot(session, identityBaseline, snapshot, colliderPropertyPolicy(), MAX_COLLIDER_PROPERTIES);
+}
+
+function prepareBoundedSnapshot(session, identityBaseline, snapshot, policy, maximumRows) {
   if (!session || !Number.isSafeInteger(session.revision) || session.revision < 0 ||
       !(session.hierarchySceneIds instanceof Set) || !(session.hierarchyObjects instanceof Map) ||
       !isPreparedComponentIdentityBaseline(identityBaseline, session)) {
@@ -283,7 +297,7 @@ export function prepareComponentPropertySnapshot(session, identityBaseline, snap
   if (!safePolicy) {
     return reject("component_property_snapshot_policy_missing", "An explicit property limit and typed allowlist are required.");
   }
-  if (snapshot.properties.length > safePolicy.maxProperties || snapshot.properties.length > ABSOLUTE_MAX_PROPERTIES) {
+  if (snapshot.properties.length > safePolicy.maxProperties || snapshot.properties.length > maximumRows) {
     return reject("component_property_limit_exceeded", "Property snapshot exceeds its configured or absolute count limit.");
   }
 

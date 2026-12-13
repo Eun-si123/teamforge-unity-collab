@@ -66,7 +66,11 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         {
             // Progress is based on verified bytes; chunk sizes can differ.
             // This is an additional textual cue, not a readiness signal.
-            explanation = $"{explanation} {completedChunks:N0} of {totalChunks:N0} chunks verified.";
+            var reused = ReadChunkCount(message, "resumedChunks");
+            var cacheDetail = reused is long resumed && resumed > 0 && resumed <= completedChunks
+                ? $" ({resumed:N0} reused from cache)"
+                : string.Empty;
+            explanation = $"{explanation} {completedChunks:N0} of {totalChunks:N0} chunks verified{cacheDetail}.";
         }
 
         var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";

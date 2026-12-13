@@ -14,7 +14,7 @@ const objectId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-10-0";
 const componentId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-20-0";
 const secondId = "GlobalObjectId_V1-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-21-0";
 const typeName = "UnityEngine.BoxCollider";
-const limitBytes = 256 * 1024;
+const limitBytes = 768 * 1024;
 
 function fixture({ type = typeName, owners = [objectId, objectId], paths } = {}) {
   const session = createSessionState();
@@ -146,42 +146,46 @@ test("WP6 snapshot counts enforce the configured boundary and a larger policy ca
     { ...f.policy, maxProperties: Number.MAX_SAFE_INTEGER }).error, "component_property_limit_exceeded");
 });
 
-function budgetFixture(count, { type = typeName, secondOwner = "budget-owner-other" } = {}) {
+function budgetFixture(count, { type = typeName, owner = "budget-owner", secondOwner = "budget-owner-other" } = {}) {
   const paths = new Map(Array.from({ length: count }, (_, index) => [`m_Budget${index}`, { kind: "boolean" }]));
-  const f = fixture({ type, owners: ["budget-owner", secondOwner], paths });
+  const f = fixture({ type, owners: [owner, secondOwner], paths });
   f.policy.maxProperties = 2048;
   const properties = Array.from({ length: count }, (_, index) => record({
-    typeName: type, propertyPath: `m_Budget${index}`, objectId: index === count - 1 ? secondOwner : "budget-owner",
+    typeName: type, propertyPath: `m_Budget${index}`, objectId: index === count - 1 ? secondOwner : owner,
     componentId: index === count - 1 ? secondId : componentId,
   }));
   return { ...f, source: frame(properties) };
 }
 
-test("WP6 property snapshot accepts exactly 256 KiB canonical bytes and refuses one byte more", () => {
+test("WP6 property snapshot accepts exactly 768 KiB canonical bytes and refuses one byte more", () => {
+  // Hypothetical long identities make each record large enough that the byte
+  // ceiling, not the 2048-record ceiling, is reached first.
+  const large = { type: "U." + "a".repeat(180), owner: "budget-owner-" + "o".repeat(70) };
   let low = 1, high = 2048;
   while (low < high) {
-    const count = Math.ceil((low + high) / 2), f = budgetFixture(count), result = prepare(f, f.source);
+    const count = Math.ceil((low + high) / 2), f = budgetFixture(count, large), result = prepare(f, f.source);
     if (result.error) {
       assert.equal(result.error, "component_property_snapshot_size_limit");
       high = count - 1;
     } else low = count;
   }
-  const f = budgetFixture(low), result = prepare(f, f.source);
+  assert(low < 2048, "The byte ceiling must bind before the record ceiling.");
+  const f = budgetFixture(low, large), result = prepare(f, f.source);
   assert.equal(result.error, undefined);
   const gap = limitBytes - Buffer.byteLength(result.fingerprint, "utf8");
   assert(gap >= 0 && gap < 450, "One record's byte gap must fit within the owner identity bound.");
-  const atLimit = budgetFixture(low, { secondOwner: "budget-owner-other" + "x".repeat(gap) });
+  const atLimit = budgetFixture(low, { ...large, secondOwner: "budget-owner-other" + "x".repeat(gap) });
   const accepted = prepare(atLimit, atLimit.source);
   assert.equal(accepted.error, undefined);
   assert.equal(Buffer.byteLength(accepted.fingerprint, "utf8"), limitBytes);
-  const beyond = budgetFixture(low, { secondOwner: "budget-owner-other" + "x".repeat(gap + 1) });
+  const beyond = budgetFixture(low, { ...large, secondOwner: "budget-owner-other" + "x".repeat(gap + 1) });
   assert.equal(prepare(beyond, beyond.source).error, "component_property_snapshot_size_limit");
 });
 
 test("WP6 snapshot byte ceiling counts UTF-8 type/value-envelope bytes rather than string characters", () => {
   // Hypothetical allowlisted type names isolate byte accounting from Unity metadata.
-  const ascii = budgetFixture(400, { type: "U." + "a".repeat(180) });
-  const multibyte = budgetFixture(400, { type: "U." + "한".repeat(180) });
+  const ascii = budgetFixture(1200, { type: "U." + "a".repeat(180) });
+  const multibyte = budgetFixture(1200, { type: "U." + "한".repeat(180) });
   assert.equal(prepare(ascii, ascii.source).error, undefined);
   assert.equal(prepare(multibyte, multibyte.source).error, "component_property_snapshot_size_limit");
 });

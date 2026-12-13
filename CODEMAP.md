@@ -81,6 +81,9 @@ Key entry points:
 - `Editor/UI/TeamForgeWindow.cs` — primary Collaboration window
 - `Editor/UX/TeamForgeHomeWindow.cs` — guided UX entry surface
 - `Editor/UX/TeamForgeHostFlow.cs` — Host review/start/stop bridge, remembered Seed-port handoff, and firewall-onboarding ordering
+- `Editor/UX/TeamForgeHostFlow.RetainedRuntime.cs` — Editor-domain-independent owned Host lifetime: detach before Assembly Reload, authenticated reattach, and Stop/quit ownership of the retained runtime
+- `Editor/UX/TeamForgeHostControlClient.cs` — loopback NDJSON client for a retained Host runtime; health/snapshot/stop only, after the per-run control secret is proven
+- `Editor/UX/TeamForgeHostRuntimeRecord.cs` — private per-Project `Library/TeamForge/HostRuntime` record of the retained runtime identity and its per-run control secret; never a Project, Settings or Invite artifact
 - `Editor/UX/TeamForgeWindowsFirewall.cs` — exact Windows Private/LocalSubnet Coordinator/Seed rule reconciliation and explicit removal
 - `Editor/UX/TeamForgeHostLanDiagnostics.cs` — read-only LAN target/result policy, explicit async checks, cancellation and stale-result isolation
 - `Editor/UX/TeamForgeHostLanDiagnosticsView.cs` — Home LAN snapshot controls and privacy-safe Doctor report integration
@@ -88,7 +91,9 @@ Key entry points:
 - `Editor/Authority/TeamForgeAuthorityView.cs` — client-side observed authority state
 - `Editor/Presence/TeamForgePresenceService.cs` — connected-user / selection / Scene awareness
 - `Editor/TransformSync/TeamForgeTransformSyncService.cs` — Transform observation/application and lock/revision interaction
+  - partials: `.Inbound.cs` (confirmed snapshots/receipts, protocol errors, apply checks), `.Locks.cs` (lock request/renewal/release and grant/deny/lease handling), `.Selection.cs` (tracked selection), `.Recovery.cs` (durable recovery), `.PlayMode.cs` (Play Mode deferral), `.ConflictChoice.cs` (unsaved-local conflict choice), `.ClosedScenes.cs` (Transforms held for closed Scenes)
 - `Editor/HierarchySync/TeamForgeHierarchySyncService.cs` — supported same-Scene structural synchronization and identity checks
+- `Editor/HierarchySync/TeamForgeHierarchySyncService.SceneReopen.cs` — keeps closed Session Scenes in the shared model and brings a reopened Scene up to it before the next local scan
 - `Editor/PrimitiveSync/TeamForgePrimitiveTemplateRuntime.cs` — built-in Cube/Sphere visual creation and exact mesh validation on reconnect
 - `Editor/ComponentSync/TeamForgeColliderSyncService.cs` — M1 live Collider observation, scoped remote apply, conditional own Undo/Redo, reconnect and project-local recovery inbox
 - `Editor/ComponentSync/TeamForgeColliderStructureSyncService.cs` — M2 logical Collider lifecycle and same-revision M3 topology apply after Hierarchy reconciliation

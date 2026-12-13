@@ -81,6 +81,7 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out var error), Is.True, error);
+                TeamForgeColliderSyncService.AutomaticAdmission = true;
                 Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(true, out error), Is.True, error);
                 Selection.activeObject = null;
                 if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeM1E2E");
@@ -139,8 +140,11 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeConnectionService.ComponentPropertySyncAvailable && TeamForgeProjectService.RegistrySnapshotReceived &&
                     TeamForgeHierarchySyncService.SnapshotReady, 30, "Production M1 connection and Project/Hierarchy registry");
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
-                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
-                yield return Wait(() => TeamForgeColliderSyncService.Ready, 30, "Signed Collider Scene admission and Editor snapshot apply");
+                // Ordinary users never open the Collider window: the connected
+                // Editor admits its clean saved active Scene by itself.
+                yield return Wait(() => TeamForgeColliderSyncService.Ready, 30,
+                    "Automatic signed Collider Scene admission and Editor snapshot apply");
+                Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(inventory.SceneId));
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
 

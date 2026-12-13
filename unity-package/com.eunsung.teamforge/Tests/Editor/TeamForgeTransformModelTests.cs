@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -156,6 +157,69 @@ namespace EunSung.TeamForge.Tests
                 Undo.PerformUndo();
                 Assert.That(guard.transform.localPosition, Is.EqualTo(Vector3.zero));
                 Assert.That(target.transform.localPosition, Is.EqualTo(authoritative.LocalPosition));
+            }
+            finally
+            {
+                Undo.ClearUndo(guard.transform);
+                Undo.ClearUndo(target.transform);
+                Undo.ClearUndo(sentinel.transform);
+                UnityEngine.Object.DestroyImmediate(guard);
+                UnityEngine.Object.DestroyImmediate(target);
+                UnityEngine.Object.DestroyImmediate(sentinel);
+                if (previousActiveScene.IsValid() && previousActiveScene.isLoaded)
+                {
+                    SceneManager.SetActiveScene(previousActiveScene);
+                }
+                if (workingScene.IsValid() && workingScene.isLoaded)
+                {
+                    workingScene = EditorSceneManager.NewScene(
+                        NewSceneSetup.EmptyScene,
+                        NewSceneMode.Single);
+                }
+                AssetDatabase.DeleteAsset(scenePath);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [Test]
+        public void IdenticalValueFromOwnLastEditKeepsPersonalUndoWithoutDirtyingScene()
+        {
+            EnsureTemporaryFolder();
+            var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var previousActiveScene = SceneManager.GetActiveScene();
+            var workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            SceneManager.SetActiveScene(workingScene);
+            var guard = new GameObject("Own Undo Guard");
+            var target = new GameObject("Own Edit Target");
+            var sentinel = new GameObject("Own Undo Sentinel");
+
+            try
+            {
+                RecordPositionUndo(guard, new Vector3(1, 0, 0), "Own Guard");
+                RecordPositionUndo(target, new Vector3(5, 0, 0), "Own Confirmed Move");
+                Assert.That(EditorSceneManager.SaveScene(workingScene, scenePath), Is.True);
+                Assert.That(workingScene.isDirty, Is.False);
+
+                // A reconnect snapshot repeats the user's own confirmed move:
+                // their Ctrl+Z still undoes that move (#650).
+                var authoritative = TeamForgeTransformState.Capture(target.transform);
+                Assert.That(TeamForgeTransformState.ApplyRemote(target, authoritative, true), Is.True);
+                Assert.That(workingScene.isDirty, Is.False);
+
+                RecordPositionUndo(sentinel, new Vector3(3, 0, 0), "Own Sentinel");
+                Undo.PerformUndo();
+                Assert.That(sentinel.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Undo.PerformUndo();
+                Assert.That(target.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Assert.That(guard.transform.localPosition, Is.EqualTo(new Vector3(1, 0, 0)));
+
+                // A changed value always clears the target's history, whoever wrote it.
+                RecordPositionUndo(target, new Vector3(7, 0, 0), "Own Later Move");
+                var changed = authoritative.Clone();
+                changed.LocalPosition = new Vector3(9, 0, 0);
+                Assert.That(TeamForgeTransformState.ApplyRemote(target, changed, true), Is.True);
+                Undo.PerformUndo();
+                Assert.That(target.transform.localPosition, Is.EqualTo(changed.LocalPosition));
             }
             finally
             {
@@ -760,6 +824,163 @@ namespace EunSung.TeamForge.Tests
                 RemoveTemporaryFolderIfEmpty();
                 stateScope.Dispose();
             }
+        }
+
+        [Test]
+        public void AuthoritativeHierarchyCreateRearmsEachSelectedObjectWithoutRestartingTrackedOnes()
+        {
+            EnsureTemporaryFolder();
+            var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            Scene workingScene = default;
+            GameObject first = null;
+            GameObject second = null;
+            var firstId = string.Empty;
+            var secondId = string.Empty;
+            var serviceType = typeof(TeamForgeTransformSyncService);
+            var connectionType = typeof(TeamForgeConnectionService);
+            var hierarchyType = typeof(TeamForgeHierarchySyncService);
+            var stateScope = new TeamForgeSharedEditorStateScope();
+            var resetAll = serviceType.GetMethod("ResetAllSelectionTracking", BindingFlags.Static | BindingFlags.NonPublic);
+            var beginSelection = serviceType.GetMethod("BeginTrackingSelection", BindingFlags.Static | BindingFlags.NonPublic);
+            var wasConnectedField = RequiredStaticField(serviceType, "_wasConnected");
+            var secondaryTargets = (IList)RequiredStaticField(serviceType, "SecondaryTargets").GetValue(null);
+            var transportField = RequiredStaticField(connectionType, "_transport");
+            var connectionStateField = RequiredStaticField(connectionType, "<State>k__BackingField");
+            var transformAvailableField = RequiredStaticField(connectionType, "<TransformSyncAvailable>k__BackingField");
+            var hierarchyAvailableField = RequiredStaticField(connectionType, "<HierarchySyncAvailable>k__BackingField");
+            var connectionIdField = RequiredStaticField(connectionType, "<ConnectionId>k__BackingField");
+            var hierarchyWasConnectedField = RequiredStaticField(hierarchyType, "_wasConnected");
+            var hierarchySnapshotReadyField = RequiredStaticField(hierarchyType, "_receivedSnapshot");
+            var hierarchyPendingOperationField = RequiredStaticField(hierarchyType, "_pendingOperation");
+            Assert.That(resetAll, Is.Not.Null);
+            Assert.That(beginSelection, Is.Not.Null);
+            var baseline = TeamForgeTransformSyncService.SelectionBaseline;
+
+            try
+            {
+                var transport = CreateRecordingTransport(connectionType.Assembly, out var recorder);
+                transportField.SetValue(null, transport);
+                connectionStateField.SetValue(null, TeamForgeConnectionState.Connected);
+                transformAvailableField.SetValue(null, true);
+                hierarchyAvailableField.SetValue(null, true);
+                connectionIdField.SetValue(null, "multi-rearm-test-connection");
+                RequiredStaticMethod(typeof(TeamForgeAuthorityView), "ObserveConnection").Invoke(null, null);
+                TeamForgeHierarchyIdentityRegistry.BeginConnectionIdentityEpoch("multi-rearm-test-connection");
+                wasConnectedField.SetValue(null, true);
+                hierarchyWasConnectedField.SetValue(null, true);
+                hierarchyPendingOperationField.SetValue(null, null);
+
+                workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(EditorSceneManager.SaveScene(workingScene, scenePath), Is.True);
+                var sceneId = AssetDatabase.AssetPathToGUID(scenePath);
+                Assert.That(sceneId, Is.Not.Empty);
+
+                first = new GameObject("Pending Duplicate A");
+                second = new GameObject("Pending Duplicate B");
+                SceneManager.MoveGameObjectToScene(first, workingScene);
+                SceneManager.MoveGameObjectToScene(second, workingScene);
+                firstId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(first);
+                secondId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(second);
+
+                baseline.Clear();
+                resetAll.Invoke(null, null);
+                hierarchySnapshotReadyField.SetValue(null, true);
+                using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                {
+                    Selection.activeGameObject = first;
+                    Selection.objects = new UnityEngine.Object[] { first, second };
+                }
+                var active = Selection.activeGameObject;
+                Assert.That(Selection.gameObjects.Length, Is.EqualTo(2));
+                Assert.That(active == first || active == second, Is.True);
+                var other = active == first ? second : first;
+                var activeId = active == first ? firstId : secondId;
+                var otherId = active == first ? secondId : firstId;
+
+                // Unity selects both duplicates before Hierarchy authority
+                // accepts them, so neither can be tracked yet.
+                beginSelection.Invoke(null, new object[] { true });
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(0));
+
+                var created = new TeamForgeTransformState
+                {
+                    LocalPosition = Vector3.zero,
+                    LocalRotation = Quaternion.identity,
+                    LocalScale = Vector3.one,
+                };
+                other.transform.localPosition = new Vector3(4, 5, 6);
+                TeamForgeHierarchyState Accepted(GameObject target, string objectId) => new TeamForgeHierarchyState
+                {
+                    SceneId = sceneId,
+                    ObjectId = objectId,
+                    Name = target.name,
+                    ParentObjectId = string.Empty,
+                    SiblingIndex = target.transform.GetSiblingIndex(),
+                    Transform = created.Clone(),
+                    CreatedRevision = 1,
+                    HierarchyRevision = 1,
+                };
+
+                // The non-active object is accepted first and is tracked on
+                // its own, keeping the move made while its create was pending.
+                TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(
+                    new[] { Accepted(other, otherId) }, sceneId, Array.Empty<string>());
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.Null);
+                Assert.That(TeamForgeTransformSyncService.TrackedObjects, Is.EqualTo(new[] { other }));
+                Assert.That(LockRequestCount(recorder.SentTexts, otherId), Is.EqualTo(1));
+                Assert.That(secondaryTargets.Count, Is.EqualTo(1));
+                var otherTarget = secondaryTargets[0];
+                var targetType = otherTarget.GetType();
+                var confirmed = (TeamForgeTransformState)targetType.GetField("LastConfirmed").GetValue(otherTarget);
+                Assert.That(confirmed.ApproximatelyEquals(created), Is.True);
+                Assert.That((bool)targetType.GetField("Dirty").GetValue(otherTarget), Is.True);
+                Assert.That(other.transform.localPosition, Is.EqualTo(new Vector3(4, 5, 6)));
+
+                // Accepting the active object tracks it without releasing or
+                // re-requesting the lock of the object already tracked.
+                TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(
+                    new[] { Accepted(active, activeId) }, sceneId, Array.Empty<string>());
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(active));
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(2));
+                Assert.That(secondaryTargets.Count, Is.EqualTo(1));
+                Assert.That(secondaryTargets[0], Is.SameAs(otherTarget));
+                Assert.That(LockRequestCount(recorder.SentTexts, activeId), Is.EqualTo(1));
+                Assert.That(LockRequestCount(recorder.SentTexts, otherId), Is.EqualTo(1));
+                Assert.That(FindMessage(recorder.SentTexts, "lock_release"), Is.Empty);
+                Assert.That(TeamForgeTransformSyncService.SelectedLockStatus,
+                    Does.Contain("2 of 2 selected objects shared"));
+            }
+            finally
+            {
+                wasConnectedField.SetValue(null, false);
+                resetAll.Invoke(null, null);
+                if (!string.IsNullOrWhiteSpace(firstId)) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(firstId);
+                if (!string.IsNullOrWhiteSpace(secondId)) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(secondId);
+                if (first != null) UnityEngine.Object.DestroyImmediate(first);
+                if (second != null) UnityEngine.Object.DestroyImmediate(second);
+                if (workingScene.IsValid() && workingScene.isLoaded)
+                {
+                    workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                }
+                AssetDatabase.DeleteAsset(scenePath);
+                RemoveTemporaryFolderIfEmpty();
+                stateScope.Dispose();
+            }
+        }
+
+        private static int LockRequestCount(IEnumerable<string> messages, string objectId)
+        {
+            var count = 0;
+            foreach (var message in messages)
+            {
+                if (TeamForgeProtocol.TryReadEnvelope(message, out var envelope, out _) &&
+                    envelope.type == "lock_request" &&
+                    TeamForgeProtocol.Deserialize<LockRequestMessage>(message).objectId == objectId)
+                {
+                    count += 1;
+                }
+            }
+            return count;
         }
 
         [Test]

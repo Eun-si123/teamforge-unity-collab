@@ -21,6 +21,7 @@ namespace EunSung.TeamForge.Tests
         private const string Folder = "Assets/__TeamForgeM2E2E";
         private const string BoxType = "UnityEngine.BoxCollider";
         private const string SphereType = "UnityEngine.SphereCollider";
+        private const string CapsuleType = "UnityEngine.CapsuleCollider";
         private const string InterruptedOwnerName = "M4 unconfirmed name before disconnect";
         private const string RecoveredOwnerName = "M4 reviewed local Hierarchy name";
         private static readonly Vector3 RecoveredChildPosition = new Vector3(0.25f, 0.5f, 0.75f);
@@ -142,6 +143,9 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out var error), Is.True, error);
+                // This scenario drives each join itself (ACK loss, reopen, durable
+                // rejoin). The production M1 E2E covers automatic admission.
+                TeamForgeColliderSyncService.AutomaticAdmission = false;
                 Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(true, out error), Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetComponentStructureSyncOptIn(true, out error), Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetPrimitiveTemplateSyncOptIn(_primitiveEnabled, out error), Is.True, error);
@@ -411,6 +415,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator RestoreAfterActualTransportDisconnect()
         {
+            TeamForgeColliderSyncService.AutomaticAdmission = true;
             var cleanup = _cleanup;
             if (cleanup == null) yield break;
             try
@@ -848,10 +853,302 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
                 "Normal Unity Cube exact shared deletion after M3 adoption");
+
+            // Both native shapes use a CapsuleCollider. The signed creation
+            // must preserve each mesh and adopt Unity's exact component.
+            Assert.That(TeamForgeConnectionService.ExtendedColliderAvailable, Is.True);
+            foreach (var shape in new[] { PrimitiveType.Cylinder, PrimitiveType.Capsule })
+            {
+                nativeIds = CatalogIds();
+                var native = GameObject.CreatePrimitive(shape);
+                var collider = native.GetComponent<CapsuleCollider>();
+                Assert.That(collider, Is.Not.Null);
+                var expected = shape == PrimitiveType.Cylinder
+                    ? TeamForgePrimitiveTemplateRuntime.Cylinder : TeamForgePrimitiveTemplateRuntime.Capsule;
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(2), 20, "Native " + shape + " signed Collider admission");
+                var row = NewlyCreatedPrimitive(nativeIds, CapsuleType);
+                Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(native));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(expected, native, out error), Is.True, error);
+                Assert.That(Resolve<CapsuleCollider>(row), Is.SameAs(collider));
+                Assert.That(native.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                Assert.That(collider.radius, Is.EqualTo(0.5f));
+                Assert.That(collider.height, Is.EqualTo(2f));
+                Assert.That(collider.direction, Is.EqualTo(1));
+                Selection.activeGameObject = native;
+                yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " Collider edit lease");
+                var axis = shape == PrimitiveType.Cylinder ? 0 : 2;
+                var beforeAxis = appliedProperties.Count;
+                var beforeAxisRevision = TeamForgeAuthorityView.Current.SessionRevision;
+                using (var inspector = new SerializedObject(collider))
+                {
+                    var direction = inspector.FindProperty("m_Direction");
+                    Assert.That(direction, Is.Not.Null, "The native CapsuleCollider Inspector must expose its direction.");
+                    Assert.That(direction.propertyType, Is.EqualTo(SerializedPropertyType.Integer)
+                        .Or.EqualTo(SerializedPropertyType.Enum), "Direction must preserve the integer wire value.");
+                    direction.intValue = axis;
+                    Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                }
+                TeamForgeColliderProperty committedAxis = null;
+                yield return Wait(() =>
+                {
+                    if (TeamForgeColliderSyncService.Pending) return false;
+                    for (var index = beforeAxis; index < appliedProperties.Count; index++)
+                    {
+                        if (TeamForgeColliderProperty.TryParseRow(appliedProperties[index], out var applied, out _) &&
+                            IsTypedAxis(applied, row, axis) && applied.Revision > beforeAxisRevision)
+                        {
+                            committedAxis = applied;
+                            return true;
+                        }
+                    }
+                    return false;
+                }, 20, "Native " + shape + " receives an authoritative, typed axis edit");
+                Assert.That(Resolve<CapsuleCollider>(FindRow(row.componentId)), Is.SameAs(collider));
+                Assert.That(collider.direction, Is.EqualTo(axis));
+
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                Assert.That(TeamForgeColliderComponentBindings.RefreshSavedBindings(out error), Is.True, error);
+                TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(native, out var savedNativeId), Is.True);
+                var beforeReopenObjects = CountSceneObjects(scene);
+                var beforeReconnectId = TeamForgeConnectionService.ConnectionId;
+                Assert.That(beforeReconnectId, Is.Not.Empty);
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect after saving native " + shape);
+                using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(row.objectId);
+                TeamForgeColliderComponentBindings.ClearContext();
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(sceneId));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(originalOwnerId, out originalOwner), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(savedNativeId, out var reopened), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var reopenedLogical), Is.True);
+                Assert.That(reopenedLogical, Is.SameAs(reopened));
+                Assert.That(CountSceneObjects(scene), Is.EqualTo(beforeReopenObjects),
+                    "Reopening the Scene from disk must preserve its exact object count.");
+                var reopenedCollider = reopened.GetComponent<CapsuleCollider>();
+                Assert.That(reopenedCollider, Is.Not.Null);
+                Assert.That(reopenedCollider.direction, Is.EqualTo(axis), "Disk value before receiving a new snapshot.");
+
+                var sawAxisInSnapshot = false;
+                void CaptureAxisSnapshot(string type, string json)
+                {
+                    if (type == "component_snapshot" &&
+                        TeamForgeColliderProperty.TryParseRows(json, out var properties, out _))
+                        sawAxisInSnapshot |= properties.Any(property =>
+                            IsTypedAxis(property, row, axis) && property.Revision == committedAxis.Revision);
+                }
+                TeamForgeConnectionService.ComponentMessageReceived += CaptureAxisSnapshot;
+                try
+                {
+                    TeamForgeConnectionService.Connect();
+                    yield return Wait(ConnectionReady, 30, "Reconnect after reopening native " + shape);
+                    Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.Empty);
+                    Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.EqualTo(beforeReconnectId),
+                        "The axis must be served on a newly negotiated connection.");
+                    Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
+                    yield return Wait(() => CatalogReady(2) && sawAxisInSnapshot, 30,
+                        "Fresh Authority snapshot retains the exact edited native " + shape + " axis");
+                }
+                finally { TeamForgeConnectionService.ComponentMessageReceived -= CaptureAxisSnapshot; }
+                Assert.That(Resolve<CapsuleCollider>(FindRow(row.componentId)), Is.SameAs(reopenedCollider));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(expected, reopened, out error), Is.True, error);
+                Assert.That(reopened.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                Assert.That(CountSceneObjects(scene), Is.EqualTo(beforeReopenObjects),
+                    "Rebinding the native primitive must not change the total Scene object count.");
+                Assert.That(reopenedCollider.direction, Is.EqualTo(axis));
+
+                Selection.activeGameObject = reopened;
+                yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " shared deletion lease");
+                Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
+                yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
+                    "Native " + shape + " explicit shared deletion");
+            }
+            Debug.Log("TeamForge verified Capsule and Cylinder axis edits through save, reopen and a fresh Authority snapshot.");
+            Selection.activeObject = null;
+            yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
             Assert.That(EditorSceneManager.SaveScene(scene, scene.path), Is.True);
             _primitiveReconnectDelete = true;
             _durableRestartVerified = _durableEnabled;
+        }
+
+        // Unity's own Hierarchy right-click > 3D Object > Cube makes the new
+        // Cube a child of the clicked object. It must be shared in place under
+        // that same shared parent, and the TeamForge menu must honour a parent
+        // the same way. Neither path may move the object to the Scene root.
+        private IEnumerator ExerciseParentedPrimitives(string sceneId, Scene scene, GameObject parent)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parent, out var parentId), Is.True);
+            var accepted = new List<HierarchyAppliedMessage>();
+            Action<string, string> captureCreate = (type, json) =>
+            {
+                if (type != "hierarchy_applied") return;
+                var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
+                if (applied.kind == "create_object" && applied.componentTopologyChanged && !applied.replayed)
+                    accepted.Add(applied);
+            };
+            TeamForgeConnectionService.HierarchyMessageReceived += captureCreate;
+            var parentLayer = parent.layer;
+            try
+            {
+                // Level geometry often lives on its own layer; Unity's creation
+                // under it gives the child that layer.
+                parent.layer = 4;
+                var beforeSibling = TeamForgeHierarchySyncService.TrackedObjectCount;
+                var existingChild = new GameObject("Existing shared child");
+                GameObjectUtility.SetParentAndAlign(existingChild, parent);
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == beforeSibling + 1 &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, 20, "The parent already has an authoritative child");
+                var childIndex = parent.transform.childCount;
+                var targetSlot = existingChild.transform.GetSiblingIndex();
+                var localPose = new Vector3(1.25f, -2f, 3.5f);
+                var nativeIds = CatalogIds();
+                var nativeChild = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var nativeBox = nativeChild.GetComponent<BoxCollider>();
+                GameObjectUtility.SetParentAndAlign(nativeChild, parent);
+                nativeChild.transform.SetSiblingIndex(targetSlot);
+                nativeChild.transform.localPosition = localPose;
+                Assert.That(nativeChild.layer, Is.EqualTo(4));
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(2), 20,
+                    "Normal Unity Cube created under a shared parent receives signed M3 admission");
+                var nativeRow = NewlyCreatedPrimitive(nativeIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(nativeRow), Is.SameAs(nativeChild),
+                    "Approval must reuse the exact child GameObject the user made through Unity.");
+                Assert.That(Resolve<BoxCollider>(nativeRow), Is.SameAs(nativeBox));
+                Assert.That(nativeChild.transform.parent, Is.SameAs(parent.transform),
+                    "Sharing must keep the native Cube under its parent.");
+                var nativeRecord = accepted.Single(message => message.objectId == nativeRow.objectId)
+                    .changedObjects.Single(record => record.objectId == nativeRow.objectId);
+                Assert.That(nativeRecord.sceneId, Is.EqualTo(sceneId));
+                Assert.That(nativeRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(nativeRecord.siblingIndex, Is.EqualTo(targetSlot));
+                Assert.That(nativeChild.transform.GetSiblingIndex(), Is.EqualTo(targetSlot));
+                Assert.That(existingChild.transform.GetSiblingIndex(), Is.EqualTo(targetSlot + 1));
+                Assert.That(nativeChild.transform.localPosition, Is.EqualTo(localPose));
+                Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+
+                // A copy of a shared Cube whose Components were not edited (what
+                // Edit > Duplicate gives) is shared as its own Cube.
+                var copyIds = CatalogIds();
+                var copy = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                copy.name = nativeChild.name + " (1)";
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "A copy of a shared Cube receives its own signed M3 admission");
+                var copyRow = NewlyCreatedPrimitive(copyIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(copyRow), Is.SameAs(copy),
+                    "Approval must reuse the copied GameObject, not create another.");
+                Assert.That(copyRow.objectId, Is.Not.EqualTo(nativeRow.objectId));
+                Assert.That(copy.transform.parent, Is.SameAs(parent.transform));
+                Assert.That(copy.layer, Is.EqualTo(4));
+                yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
+                // The checkbox can change in the same Editor frame as Duplicate.
+                // It must travel on the create itself, not a later toggle.
+                var inactiveIds = CatalogIds();
+                var inactive = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                inactive.name = nativeChild.name + " (inactive)";
+                inactive.SetActive(false);
+                var inactiveBox = inactive.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "Inactive native duplicate receives signed admission");
+                var inactiveRow = NewlyCreatedPrimitive(inactiveIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(inactiveRow), Is.SameAs(inactive));
+                Assert.That(Resolve<BoxCollider>(inactiveRow), Is.SameAs(inactiveBox));
+                Assert.That(inactive.activeSelf, Is.False);
+                Assert.That(nativeChild.activeSelf, Is.True);
+                var inactiveRecord = accepted.Single(message => message.objectId == inactiveRow.objectId)
+                    .changedObjects.Single(record => record.objectId == inactiveRow.objectId);
+                Assert.That(inactiveRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(inactiveRecord.parentObjectId, Is.EqualTo(parentId));
+
+                // Creating an inactive copy in the same frame and duplicating
+                // an already inactive source are separate Editor operations.
+                var inheritedInactiveIds = CatalogIds();
+                var inheritedInactive = UnityEngine.Object.Instantiate(inactive, parent.transform);
+                inheritedInactive.name = inactive.name + " (duplicate)";
+                Assert.That(inheritedInactive.activeSelf, Is.False);
+                var inheritedBox = inheritedInactive.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(4), 20, "Duplicate of an already inactive Cube remains inactive");
+                var inheritedRow = NewlyCreatedPrimitive(inheritedInactiveIds, BoxType);
+                Assert.That(Resolve<BoxCollider>(inheritedRow), Is.SameAs(inheritedBox));
+                Assert.That(ResolvePrimitiveOwner(inheritedRow), Is.SameAs(inheritedInactive));
+                var inheritedRecord = accepted.Single(message => message.objectId == inheritedRow.objectId)
+                    .changedObjects.Single(record => record.objectId == inheritedRow.objectId);
+                Assert.That(inheritedRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(inheritedRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(inactive.activeSelf, Is.False);
+                yield return DeleteSharedPrimitive(inheritedInactive, inheritedRow, 3, "Duplicate of inactive source");
+                yield return DeleteSharedPrimitive(inactive, inactiveRow, 2, "Inactive native copy");
+                Debug.Log("TeamForge verified inactive native copies and their existing Colliders.");
+                // Duplicate can retain a child's own layer rather than the
+                // parent's. All three values must arrive on the create itself.
+                Assert.That(TeamForgeConnectionService.HierarchyObjectSettingsAvailable, Is.True);
+                var configuredIds = CatalogIds();
+                var configured = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                configured.name = nativeChild.name + " (configured)";
+                configured.tag = "Player";
+                configured.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(configured, StaticEditorFlags.BatchingStatic);
+                var configuredBox = configured.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "Native Cube duplicate with independent GameObject settings");
+                var configuredRow = NewlyCreatedPrimitive(configuredIds, BoxType);
+                Assert.That(Resolve<BoxCollider>(configuredRow), Is.SameAs(configuredBox));
+                Assert.That(ResolvePrimitiveOwner(configuredRow), Is.SameAs(configured));
+                var configuredRecord = accepted.Single(message => message.objectId == configuredRow.objectId)
+                    .changedObjects.Single(record => record.objectId == configuredRow.objectId);
+                Assert.That(configuredRecord.tag, Is.EqualTo("Player"));
+                Assert.That(configuredRecord.layer, Is.EqualTo(2));
+                Assert.That(configuredRecord.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                Assert.That(configuredRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(configured.tag, Is.EqualTo("Player"));
+                Assert.That(configured.layer, Is.EqualTo(2));
+                Assert.That(GameObjectUtility.GetStaticEditorFlags(configured), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                Assert.That(nativeChild.layer, Is.EqualTo(4));
+                yield return DeleteSharedPrimitive(configured, configuredRow, 2, "Configured native Cube");
+                Debug.Log("TeamForge verified native copy Tag, Layer and Static flags on creation.");
+                yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
+
+                var menuIds = CatalogIds();
+                Assert.That(TeamForgeHierarchySyncService.CreateSharedPrimitive(
+                    TeamForgePrimitiveTemplateRuntime.Sphere, out var error, parent), Is.True, error);
+                yield return Wait(() => CatalogReady(2), 20, "TeamForge Sphere created under a shared parent");
+                var menuRow = NewlyCreatedPrimitive(menuIds, SphereType);
+                var menuSphere = ResolvePrimitiveOwner(menuRow);
+                AssertPrimitive(menuSphere, menuRow, "Sphere");
+                Assert.That(menuSphere.transform.parent, Is.SameAs(parent.transform),
+                    "The authoritative Sphere must be materialized under the requested parent.");
+                Assert.That(menuSphere.layer, Is.EqualTo(4),
+                    "A shared primitive is materialized with its parent's layer, as Unity's own creation does.");
+                var menuRecord = accepted.Single(message => message.objectId == menuRow.objectId)
+                    .changedObjects.Single(record => record.objectId == menuRow.objectId);
+                Assert.That(menuRecord.parentObjectId, Is.EqualTo(parentId));
+                yield return DeleteSharedPrimitive(menuSphere, menuRow, 1, "Parented TeamForge Sphere");
+                Assert.That(parent.transform.childCount, Is.EqualTo(childIndex));
+            }
+            finally
+            {
+                TeamForgeConnectionService.HierarchyMessageReceived -= captureCreate;
+                if (parent != null) parent.layer = parentLayer;
+                Selection.activeObject = null;
+            }
+        }
+
+        private IEnumerator DeleteSharedPrimitive(GameObject target, TeamForgeColliderComponentCatalogRow row,
+            int remaining, string label)
+        {
+            Selection.activeGameObject = target;
+            yield return Wait(OwnsSelectedLock, 15, label + " exact shared deletion lease");
+            Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out var error), Is.True, error);
+            yield return Wait(() => CatalogReady(remaining) && FindRow(row.componentId) == null &&
+                !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20, label + " exact shared deletion");
+            Selection.activeObject = null;
         }
 
         private IEnumerator ExerciseReviewedRename(string sceneId, string objectId, GameObject target, string confirmedName,
@@ -1425,6 +1722,12 @@ namespace EunSung.TeamForge.Tests
             Assert.That(target, Is.Not.Null, "The logical Component must resolve to the exact allowlisted native type.");
             return target;
         }
+
+        private static bool IsTypedAxis(TeamForgeColliderProperty property,
+            TeamForgeColliderComponentCatalogRow row, int axis) =>
+            property.SceneId == row.sceneId && property.ObjectId == row.objectId &&
+            property.ComponentId == row.componentId && property.TypeName == CapsuleType &&
+            property.Path == "m_Direction" && property.Kind == "int32" && property.Number == axis;
 
         private static bool CatalogReady(int count) => TeamForgeColliderSyncService.Ready &&
             !TeamForgeColliderSyncService.Pending && TeamForgeColliderSyncService.CatalogRows().Count == count;

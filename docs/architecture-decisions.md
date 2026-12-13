@@ -75,11 +75,11 @@
 
 ### D-205 원격 적용과 Undo
 
-**결정:** 원격 Transform은 새 로컬 Undo 항목으로 넣지 않는다. 적용 전 해당 GameObject/Transform의 기존 Undo 기록만 `Undo.ClearUndo`로 제거해 과거 로컬 값이 서버 확정값을 되살리지 못하게 한다. 값이 실제로 다를 때만 직접 적용을 `TeamForgeRemoteApplyScope`로 감싸고 Prefab Instance Override를 기록한 뒤 `EditorSceneManager.MarkSceneDirty`를 호출한다. 동일 값이면 Undo만 정리하고 Dirty를 만들지 않는다.
+**결정:** 원격 Transform은 새 로컬 Undo 항목으로 넣지 않는다. 적용 전 해당 GameObject/Transform의 기존 Undo 기록만 `Undo.ClearUndo`로 제거해 과거 로컬 값이 서버 확정값을 되살리지 못하게 한다. 값이 실제로 다를 때만 직접 적용을 `TeamForgeRemoteApplyScope`로 감싸고 Prefab Instance Override를 기록한 뒤 `EditorSceneManager.MarkSceneDirty`를 호출한다. 동일 값이면 Dirty를 만들지 않고 Undo만 정리한다. 다만 그 값의 마지막 작성자가 이 Editor의 사용자 자신이면(재연결 Snapshot 등) 개인 Undo를 남겨, Ctrl+Z가 자기 확정 편집을 계속 되돌리고 그 결과는 일반 Lock 경로로 다시 보낸다(#650).
 
 **이유:** 원격 사용자의 작업이 로컬 사용자의 일반 Undo 순서를 오염시키지 않으면서 저장 누락을 방지한다.
 
-**단점:** 원격 변경을 받은 대상 Object의 과거 로컬 Undo History는 사라진다. 공유 History/Revision 되돌리기는 별도 미래 기능이 필요하다.
+**단점:** 다른 사용자의 변경, 또는 값이 바뀌는 원격 적용을 받은 대상 Object의 과거 로컬 Undo History는 사라진다. 공유 History/Revision 되돌리기는 별도 미래 기능이 필요하다.
 
 ### D-206 Phase 2 Snapshot 한계
 
@@ -104,6 +104,8 @@
 **이유:** Phase 2의 단일 Snapshot과 메모리 Map 구조가 Client 1 MiB 수신 한도, Server Memory, 연결 Slot을 무제한 소비하지 않게 한다.
 
 **단점:** 큰 Scene 전체 Transform 상태는 한 Session에서 처리할 수 없다. Snapshot Chunking/Paging과 영속 Store가 필요해지면 상한 계약을 별도 결정으로 교체한다.
+
+**갱신(#1143):** 보관 Transform 기본값은 이후 8,192개가 됐다. Connection Lock 8개는 여러 오브젝트 선택을 8개로 묶어 두는 제품 제한이 되어 기본 64개로 올렸다. Lock 하나는 늦게 들어온 Client의 Transform Snapshot에 약 330바이트(이름 길이에 따라 다름)를 더하고, 그 크기는 계속 Snapshot 예산으로 검사한다. Session Lock 256개 상한은 그대로라 64개 선택 4명까지 동시에 잡을 수 있다. 큰 선택의 한 틱 메시지는 협상된 `realtime_batch` 한 프레임으로 보내 연결 빈도 제한을 지킨다. Durable Session에서 편집마다 체크포인트 전체를 다시 쓰면 64개 선택의 한 틱이 커밋 64번(합성 벤치마크에서 2,000개 Scene 약 1초, 8,000개 Scene 약 2.3초 이벤트 루프 점유)이 되므로, 한 배치의 편집은 체크포인트 한 번에 저장하고 응답은 그 뒤에 보낸다. 그래서 Client는 배치 협상 시 공유 틱마다 모든 추적 오브젝트를 보내고 틱 간격을 `ceil(N/8)/rate`로 줄인다.
 
 ## Phase 3 결정
 

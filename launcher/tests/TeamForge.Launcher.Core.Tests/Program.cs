@@ -41,6 +41,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("trust contract shows publisher mismatch", TestTrustContractAsync),
     ("project update review bounds signed revision metadata and safely presents changed files", TestProjectUpdateReviewAsync),
     ("declining Publisher approval gives a safe recovery distinct from declining an update", TestDeclinedPublisherRecoveryAsync),
+    ("missing published baseline offers a normal retry without replacing a verified project", TestBaselineUnavailableRecoveryAsync),
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
@@ -329,6 +330,27 @@ static Task TestProjectUpdateReviewAsync()
     True(review.Changes[2].Path.EndsWith('…'));
     Equal("Path hidden", review.Changes[3].Path);
     Equal("Path hidden", review.Changes[4].Path);
+    True(review.SavedWork is null);
+    var withSavedWork = new Dictionary<string, object?>(data)
+    {
+        ["savedWork"] = new { state = "compared", localOnly = 4, sameAsHost = 1, differentOnBoth = 2 },
+    };
+    Equal(new GuestSavedWorkReview(4, 1, 2),
+        ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    withSavedWork["savedWork"] = new { state = "unavailable" };
+    True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
+    foreach (var invalidSavedWork in new object[]
+    {
+        new { state = "compared", localOnly = -1, sameAsHost = 0, differentOnBoth = 0 },
+        new { state = "compared", localOnly = 0, sameAsHost = 5, differentOnBoth = 1 },
+        new { state = "compared", localOnly = 1, sameAsHost = 0 },
+        new { state = "unavailable", localOnly = 0 },
+        new { state = "unknown" },
+    })
+    {
+        withSavedWork["savedWork"] = invalidSavedWork;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)));
+    }
 
     foreach (var (key, value) in new (string, object)[]
     {
@@ -342,7 +364,7 @@ static Task TestProjectUpdateReviewAsync()
     }
 
     var previous = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = @"C:\TF\active" };
-    foreach (var code in new[] { "project_update_declined", "project_update_stale" })
+    foreach (var code in new[] { "project_update_declined", "project_update_stale", "guest_saved_work_changed" })
     {
         var recovery = RecoveryUx.Resolve(code, previous);
         True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
@@ -904,6 +926,15 @@ static Task TestReceiveProgressAsync()
     var downloadingWithChunks = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3}""");
     Equal("Receiving project data… 2 of 3 chunks verified.", downloadingWithChunks.StatusText);
     Equal<double?>(25, downloadingWithChunks.Percent);  // unequal chunk sizes: bytes still drive the bar
+    var resumed = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100,"completedChunks":2,"totalChunks":3,"resumedChunks":1}""");
+    Equal("Receiving project data… 2 of 3 chunks verified (1 reused from cache).", resumed.StatusText);
+    Equal<double?>(25, resumed.Percent);
+    foreach (var value in new[] { "0", "-1", "3", "1.5", "\"1\"", "9007199254740992" })
+    {
+        var invalidReuse = Read("{\"state\":\"Downloading\",\"completedChunks\":2,\"totalChunks\":3,\"resumedChunks\":" + value + "}");
+        Equal("Receiving project data… 2 of 3 chunks verified.", invalidReuse.StatusText);
+    }
+    Equal("custom progress", Read("""{"state":"Downloading","completedChunks":2,"totalChunks":3,"resumedChunks":1,"message":"custom progress"}""").StatusText);
     Equal("Receiving project data… 0 of 3 chunks verified.", Read("""{"state":"Downloading","completedChunks":0,"totalChunks":3}""").StatusText);
     var allChunksWithoutBytes = Read("""{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
     Equal("Receiving project data… 3 of 3 chunks verified.", allChunksWithoutBytes.StatusText);
@@ -934,6 +965,29 @@ static Task TestReceiveProgressAsync()
     Equal(nearLimit + "🚀", DisplayStatus("\r\n" + nearLimit + "🚀z"));
     Equal(nearLimit + "x", DisplayStatus(nearLimit + "x🚀z"));
     Equal("ab", DisplayStatus("a\U000E0020b")); // Supplementary format control remains hidden.
+    return Task.CompletedTask;
+}
+
+static Task TestBaselineUnavailableRecoveryAsync()
+{
+    var first = RecoveryUx.Resolve("baseline_unavailable", new DiagnosticContext());
+    Equal("The Host Project is not ready to receive", first.Title);
+    True(first.Message.Contains("publish", StringComparison.Ordinal));
+    True(first.Message.Contains("then retry", StringComparison.Ordinal));
+    True(first.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+
+    var incomplete = RecoveryUx.Resolve("baseline_unavailable",
+        new DiagnosticContext { PreviousVerifiedActiveAvailable = true });
+    False(incomplete.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    const string prior = "fixture-already-verified-active";
+    var existing = RecoveryUx.Resolve("baseline_unavailable",
+        new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = prior });
+    True(existing.Actions.SequenceEqual(new[]
+    {
+        RecoveryActionKind.Retry, RecoveryActionKind.OpenExistingVerifiedProject, RecoveryActionKind.CopyDiagnostics,
+    }));
+    False(existing.Message.Contains(prior, StringComparison.Ordinal));
     return Task.CompletedTask;
 }
 

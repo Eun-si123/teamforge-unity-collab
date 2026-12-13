@@ -92,6 +92,7 @@ async function connectPeer(url) {
   const ack = await connected.request(envelope("hello", {
     projectId, sessionId, userId, userName: "CI M1 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);
