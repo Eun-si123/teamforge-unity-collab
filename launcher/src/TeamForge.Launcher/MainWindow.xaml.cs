@@ -477,25 +477,44 @@ public partial class MainWindow : Window
     private Task ReceiveAsync() => ReceiveWithMatchingCopyAsync(null);
 
     private async void ReceiveUsingCopy_Click(object sender, RoutedEventArgs e)
+        => await ChooseMatchingCopyAndReceiveAsync(ChooseMatchingCopyFolder);
+
+    private string? ChooseMatchingCopyFolder()
     {
-        if (!CanMutateRecovery || !ReceiveUsingCopyButton.IsEnabled) return;
-        var context = _unityProjectContext;
-        var invite = InviteTextBox.Text;
-        var destination = DestinationTextBox.Text;
         var dialog = new OpenFolderDialog
         {
             Title = "Choose a separate, existing copy of this Project",
             AddToRecent = false,
             Multiselect = false,
         };
-        if (dialog.ShowDialog(this) != true || !CanMutateRecovery ||
-            !ReferenceEquals(context, _unityProjectContext) ||
-            !string.Equals(invite, InviteTextBox.Text, StringComparison.Ordinal) ||
-            !string.Equals(destination, DestinationTextBox.Text, StringComparison.Ordinal))
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+    }
+
+    private async Task ChooseMatchingCopyAndReceiveAsync(Func<string?> chooseFolder)
+    {
+        if (!CanMutateRecovery || !ReceiveUsingCopyButton.IsEnabled) return;
+        var context = _unityProjectContext;
+        var invite = InviteTextBox.Text;
+        var destination = DestinationTextBox.Text;
+        var epoch = _receiveEpoch;
+        bool Current() => CanMutateRecovery && ReceiveUsingCopyButton.IsEnabled &&
+            epoch == _receiveEpoch && ReferenceEquals(context, _unityProjectContext) &&
+            string.Equals(invite, InviteTextBox.Text, StringComparison.Ordinal) &&
+            string.Equals(destination, DestinationTextBox.Text, StringComparison.Ordinal);
+        string? selected;
+        try
         {
+            selected = chooseFolder();
+        }
+        catch (Exception exception) when (exception is COMException or Win32Exception or InvalidOperationException)
+        {
+            if (Current())
+                ShowFailure("The folder picker could not open. Try again, or receive without using a copy.",
+                    "matching_copy_picker_unavailable", "The Windows folder picker did not return a selection.");
             return;
         }
-        await ReceiveWithMatchingCopyAsync(dialog.FolderName);
+        if (string.IsNullOrWhiteSpace(selected) || !Current()) return;
+        await ReceiveWithMatchingCopyAsync(selected);
     }
 
     private async Task ReceiveWithMatchingCopyAsync(string? selectedMatchingCopy)

@@ -145,6 +145,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "matching_copy_picker_unavailable":
+                title = "The folder picker could not open";
+                message = "Retry without using a copy, or try the folder picker again in Advanced.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "matching_copy_path_unavailable":
             case "matching_copy_descriptor_unavailable":
             case "matching_copy_identity_mismatch":

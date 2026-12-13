@@ -1040,6 +1040,10 @@ static Task TestMatchingCopyRecoveryAsync()
         True(withPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
         False(withPrevious.Message.Contains("previous-verified-fixture", StringComparison.Ordinal));
     }
+    var picker = RecoveryUx.Resolve("matching_copy_picker_unavailable", new DiagnosticContext());
+    Equal("The folder picker could not open", picker.Title);
+    True(picker.Message.Contains("Retry without using a copy", StringComparison.Ordinal));
+    True(picker.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
     return Task.CompletedTask;
 }
 

@@ -1012,7 +1012,8 @@ internal static class ShutdownTests
             var retry = (Button)fixture.Window.FindName("RetryButton");
             var status = (TextBlock)fixture.Window.FindName("StatusText");
             Require(choice.IsEnabled, "Copy choice must be available before starting a ready receive.");
-            var first = (Task)Invoke(fixture.Window, "ReceiveWithMatchingCopyAsync", RetryFixtureCopy)!;
+            var first = (Task)Invoke(fixture.Window, "ChooseMatchingCopyAndReceiveAsync",
+                (Func<string?>)(() => RetryFixtureCopy))!;
             Require(!choice.IsEnabled, "Copy picker must be disabled while receiving.");
             WaitUntil(() => first.IsCompleted, pump, "Copy receive did not settle.");
             first.GetAwaiter().GetResult();
@@ -1028,6 +1029,55 @@ internal static class ShutdownTests
                 "Ordinary retry must inspect and start without persisting or sending the old copy selection.");
             Require(choice.IsEnabled && PendingCount(fixture.Bridge) == 0,
                 "The completed retry must retire the old request and permit an explicit new selection.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    public static void MatchingCopyPickerKeepsCurrentRequest(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-copy-picker-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: "retry-copy");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            var invite = (TextBox)fixture.Window.FindName("InviteTextBox");
+            var destination = (TextBox)fixture.Window.FindName("DestinationTextBox");
+            var code = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+            var choice = (Button)fixture.Window.FindName("ReceiveUsingCopyButton");
+            invite.Text = RetryFixtureInvite;
+            destination.Text = paths.DefaultProjectsRoot;
+            code.Password = RetryFixtureCode;
+            Require(choice.IsEnabled, "The copy picker should be available.");
+            void Choose(Func<string?> pick)
+            {
+                var action = (Task)Invoke(fixture.Window, "ChooseMatchingCopyAndReceiveAsync", pick)!;
+                Require(action.IsCompleted, "A cancelled, stale or failed picker must not begin receive.");
+                action.GetAwaiter().GetResult();
+                Require(PendingCount(fixture.Bridge) == 0 && !(bool)GetField(fixture.Window, "_receiving")! &&
+                    code.Password == RetryFixtureCode && !File.Exists(paths.StateFile),
+                    "The picker must not start the Bridge, retire the access code, or write preferences.");
+            }
+            Choose(() => null);
+            Choose(() => { invite.Text = RetryFixtureInvite + " updated"; return RetryFixtureCopy; });
+            invite.Text = RetryFixtureInvite;
+            Choose(() => { destination.Text = paths.DefaultProjectsRoot + "-changed"; return RetryFixtureCopy; });
+            destination.Text = paths.DefaultProjectsRoot;
+            Choose(() => { SetField(fixture.Window, "_receiveEpoch", 1L); return RetryFixtureCopy; });
+            Choose(() => throw new System.Runtime.InteropServices.COMException("private-synthetic-path"));
+            var failure = (TextBlock)fixture.Window.FindName("FailureCodeText");
+            var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
+            var title = (TextBlock)fixture.Window.FindName("FailureTitleText");
+            var guidance = (TextBlock)fixture.Window.FindName("FailureMessageText");
+            var retry = (Button)fixture.Window.FindName("RetryButton");
+            Require(failure.Text == "Code: matching_copy_picker_unavailable" &&
+                title.Text == "The folder picker could not open" &&
+                guidance.Text.Contains("Retry without using a copy", StringComparison.Ordinal) &&
+                retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+                !diagnostics.Text.Contains("private-synthetic-path", StringComparison.Ordinal),
+                "Picker failure must show a stable, path-free recovery message without crashing.");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
