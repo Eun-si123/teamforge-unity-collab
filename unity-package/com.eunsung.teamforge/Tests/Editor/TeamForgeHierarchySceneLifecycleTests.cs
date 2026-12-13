@@ -1398,12 +1398,15 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase("set_active_state")]
         [TestCase("set_object_settings")]
-        public void RemoteGameObjectFlagsKeepPersonalTransformUndoAndRedo(string kind)
+        [TestCase("rename_object")]
+        public void RemoteGameObjectEditsKeepPersonalTransformUndoAndRedo(string kind)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
                 var active = kind == "set_active_state";
+                var rename = kind == "rename_object";
                 var field = Field(typeof(TeamForgeConnectionService),
+                    rename ? "<HierarchyRenameRecoveryAvailable>k__BackingField" :
                     active ? "<HierarchyActiveStateAvailable>k__BackingField" : "<HierarchyObjectSettingsAvailable>k__BackingField");
                 var previous = field.GetValue(null);
                 var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
@@ -1412,7 +1415,7 @@ namespace EunSung.TeamForge.Tests
                 var group = Undo.GetCurrentGroup();
                 try
                 {
-                    field.SetValue(null, true);
+                    field.SetValue(null, !rename); // Ordinary live rename, without the durable recovery path.
                     var target = scenario.FirstRoot;
                     var before = target.transform.localPosition;
                     var moved = before + new Vector3(11, 13, 17);
@@ -1427,16 +1430,18 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
                     state.Transform = TeamForgeTransformState.Capture(target.transform);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Active;
-                    else state.CaptureObjectSettings(target);
+                    else if (!rename) state.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(state);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Inactive;
+                    else if (rename) state.Name = "Teammate rename";
                     else state.Layer = 2;
                     scenario.ReceiveTeammateChange(kind, scenario.FirstRootId, state);
 
                     void Check(Vector3 expected)
                     {
                         Assert.That(target.activeSelf, Is.EqualTo(!active));
-                        Assert.That(target.layer, Is.EqualTo(active ? 0 : 2));
+                        Assert.That(target.layer, Is.EqualTo(active || rename ? 0 : 2));
+                        Assert.That(target.name, Is.EqualTo(state.Name));
                         Assert.That(target.transform.localPosition, Is.EqualTo(expected));
                         Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
                     }
