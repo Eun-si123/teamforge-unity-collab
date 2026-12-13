@@ -83,6 +83,31 @@ test("WP6 signed slots refuse alias and ownership ambiguity, legacy hints and ne
   await assert.rejects(inspect(await run(t, { [source]: prefab + instance(a, 10) })), { code: "wp6_prefab_shape" });
 });
 
+test("WP6 child-only Prefab placements need an unambiguous ordinary sibling in both directions", async t => {
+  const inspectStage = async bytes => inspect(await run(t, { [scenePath]: bytes }));
+  const namedTwice = ordinary(3, 4, 2).replace("--- !u!4", "  - component: {fileID: 8}\n--- !u!4") +
+    "--- !u!4" + ordinary(3, 8, 2).split("--- !u!4")[1];
+  const unlisted = stage.replace("  - {fileID: 4}\n", "");
+  for (const malformed of [
+    unlisted,
+    unlisted.replace("!u!4 &4\nTransform:", "!u!224 &4\nRectTransform:"),
+    stage.replace(ordinary(3, 4, 2), namedTwice).replace("  - {fileID: 4}", "  - {fileID: 4}\n  - {fileID: 8}"),
+  ]) await assert.rejects(inspectStage(malformed), { code: "wp6_prefab_shape" });
+
+  // An ordinary child may itself be a parent in a second observed group.
+  const nested = stage.replace(ordinary(3, 4, 2), ordinary(3, 4, 2, [14])) +
+    instance("-101", 14).replace("m_TransformParent: {fileID: 2}", "m_TransformParent: {fileID: 4}");
+  const report = await inspectStage(nested);
+  assert.equal(report.ordinarySlots[0].ordinaryOwner, "3");
+  assert.equal(report.slots.at(-1).parentOwner, "3");
+
+  // A reverse link into another group must not inflate the observed slots.
+  const elsewhere = stage + ordinary(7, 8, 0, [12]) + ordinary(9, 12, 8);
+  assert.deepEqual((await inspectStage(elsewhere)).ordinarySlots, [
+    { parent: "2", parentOwner: "1", slot: 1, ordinaryTransform: "4", ordinaryOwner: "3" },
+  ]);
+});
+
 test("WP6 caps all siblings of an observed Prefab parent, not just Prefab instances", async t => {
   function withOrdinary(count) {
     const ids = Array.from({ length: count }, (_, i) => 100 + i * 2);

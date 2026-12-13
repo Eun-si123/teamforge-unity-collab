@@ -286,6 +286,20 @@ test("Guest direct Prefab diagnostics reject changed second source during read a
   await assert.rejects(inspect(), e => e.code === "wp6_active_scene_source_invalid" && e.message.includes("final Prefab"));
 });
 
+test("Guest CLI refuses a signed Scene missing a sibling from its Prefab parent's child list", async t => {
+  const { assets, scenePath, sceneGuid, stage } = fixtureData;
+  const f = await fixture({ ...assets, [scenePath]: stage.replace("  - {fileID: 4}\n", "") });
+  t.after(() => cleanup(f.root));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [
+    cli, "wp6-prefab-source", "--managed-root", f.managedRoot, "--project-uuid", f.publication.projectUuid,
+    "--scene-path", scenePath, "--scene-guid", sceneGuid,
+  ], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /wp6_prefab_shape/u);
+});
+
 test("Guest Prefab check does not downgrade to a Scene-only report on unsupported input", async t => {
   const { assets, scenePath, sceneGuid, meta, guid, stage, prefab, source, instance } = fixtureData;
   for (const [changes, code] of [
