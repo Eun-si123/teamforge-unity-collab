@@ -8,21 +8,9 @@ public partial class MainWindow
 {
     private void SaveDiagnosticsBundle_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = DiagnosticsBundleSaveDialog.Create(DateTime.Now);
-
-        // Keep the dialog open on an existing destination; CreateNew remains
-        // the authoritative race-safe no-overwrite guard at the actual write.
-        dialog.FileOk += (_, args) =>
-        {
-            if (!DiagnosticsBundleSavePolicy.IsTaken(dialog.FileName))
-            {
-                return;
-            }
-
-            args.Cancel = true;
-            MessageBox.Show(this, DiagnosticsBundleSavePolicy.CollisionMessage,
-                DiagnosticsBundleSavePolicy.Title, MessageBoxButton.OK, MessageBoxImage.Information);
-        };
+        var dialog = DiagnosticsBundleSaveDialog.Create(DateTime.Now,
+            () => MessageBox.Show(this, DiagnosticsBundleSavePolicy.CollisionMessage,
+                DiagnosticsBundleSavePolicy.Title, MessageBoxButton.OK, MessageBoxImage.Information));
 
         if (dialog.ShowDialog(this) == true)
         {

@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Windows.Controls;
+using Microsoft.Win32;
 using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
@@ -50,6 +52,42 @@ internal static class DiagnosticsSaveTests
                 "An unused name must be accepted.");
             Require(!DiagnosticsBundleSavePolicy.IsTaken(string.Empty), "An empty destination is not a collision.");
             Require(!DiagnosticsBundleSavePolicy.IsTaken(null), "A missing destination is not a collision.");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void FileOkCancelsCollisionAndAllowsASecondSelection()
+    {
+        var folder = CreateFolder();
+        try
+        {
+            var path = Path.Combine(folder, "existing.zip");
+            File.WriteAllText(path, "original");
+            var collisionNotices = 0;
+            var dialog = DiagnosticsBundleSaveDialog.Create(DateTime.Now, () => ++collisionNotices);
+            // Exercise the framework event, without opening a modal native window
+            // in the unattended test process.
+            var raise = typeof(FileDialog).GetMethod("OnItemOk",
+                BindingFlags.Instance | BindingFlags.NonPublic, new[] { typeof(CancelEventArgs) })
+                ?? throw new MissingMethodException(nameof(FileDialog), "OnItemOk");
+
+            dialog.FileName = path;
+            var refused = new CancelEventArgs();
+            raise.Invoke(dialog, new object[] { refused });
+            Require(refused.Cancel, "The actual FileOk subscription must cancel a collision.");
+            Require(collisionNotices == 1, "A collision must invoke exactly one user-facing notice.");
+            Require(File.ReadAllText(path) == "original", "A rejected selection cannot alter the file.");
+
+            var retryPath = Path.Combine(folder, "alternative.zip");
+            dialog.FileName = retryPath;
+            var accepted = new CancelEventArgs();
+            raise.Invoke(dialog, new object[] { accepted });
+            Require(!accepted.Cancel, "A new name must pass FileOk after a collision.");
+            Require(collisionNotices == 1, "A free name cannot trigger collision guidance.");
+            Require(!File.Exists(retryPath), "FileOk itself cannot create the archive.");
         }
         finally
         {

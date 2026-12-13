@@ -10,8 +10,9 @@ internal static class DiagnosticsBundleSaveDialog
     // confirmed overwrite would only fail after the dialog had already closed.
     // FileOk keeps the dialog open on a taken destination instead, and CreateNew
     // remains the race-safe guard for a file that appears after that check.
-    internal static SaveFileDialog Create(DateTime now) =>
-        new()
+    internal static SaveFileDialog Create(DateTime now, Action? reportCollision = null)
+    {
+        var dialog = new SaveFileDialog
         {
             Title = DiagnosticsBundleSavePolicy.Title,
             Filter = DiagnosticsBundleSavePolicy.Filter,
@@ -24,4 +25,12 @@ internal static class DiagnosticsBundleSaveDialog
             CheckFileExists = false,
             FileName = DiagnosticsBundleSavePolicy.DefaultFileName(now),
         };
+        dialog.FileOk += (_, args) =>
+        {
+            if (!DiagnosticsBundleSavePolicy.IsTaken(dialog.FileName)) return;
+            args.Cancel = true;
+            reportCollision?.Invoke();
+        };
+        return dialog;
+    }
 }

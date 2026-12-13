@@ -66,6 +66,7 @@ internal static class Program
             ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
             ("diagnostics save dialog never offers overwrite", DiagnosticsSaveTests.DialogNeverOffersOverwrite),
             ("diagnostics save refuses an existing destination", DiagnosticsSaveTests.TakenDestinationsAreRefused),
+            ("diagnostics FileOk cancels a collision and allows another name", DiagnosticsSaveTests.FileOkCancelsCollisionAndAllowsASecondSelection),
             ("diagnostics save keeps the original bundle and guides a new name", DiagnosticsSaveTests.ExistingDestinationKeepsOriginalAndGuidesNewName),
             ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
             ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
