@@ -21,6 +21,8 @@ namespace EunSung.TeamForge
             new Dictionary<string, TeamForgePendingHierarchyOperation>(StringComparer.Ordinal);
         private static readonly Dictionary<string, SeedRequest> PendingSeeds =
             new Dictionary<string, SeedRequest>(StringComparer.Ordinal);
+        private static readonly HashSet<string> RetriedSeedSceneIds = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> RejectedSeedSceneIds = new HashSet<string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GameObject> LocalObjectByKey =
             new Dictionary<string, GameObject>(StringComparer.Ordinal);
         private static readonly HashSet<string> UnsafePrefabKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -145,6 +147,8 @@ namespace EunSung.TeamForge
             _wasConnected = connected;
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
+            RetriedSeedSceneIds.Clear();
+            RejectedSeedSceneIds.Clear();
             if (connected)
             {
                 _hierarchyOnlyCreationNoticeIssued = false;
@@ -466,6 +470,7 @@ namespace EunSung.TeamForge
                 return;
             }
             PendingSeeds.Remove(message.requestId);
+            RetriedSeedSceneIds.Remove(pending.SceneId);
             AuthoritativeSceneIds.Add(pending.SceneId);
             foreach (var state in pending.States)
             {
@@ -480,11 +485,14 @@ namespace EunSung.TeamForge
             SetStatus(message.idempotent
                 ? $"Hierarchy baseline for {ShortId(pending.SceneId)} already matched the server."
                 : $"Hierarchy baseline for {ShortId(pending.SceneId)} was seeded.");
-            if (PendingSeeds.Count == 0)
-            {
-                _scanScheduled = true;
-                TrySeedMissingCleanScenes();
-            }
+            ResumeAfterSeedBatch();
+        }
+
+        private static void ResumeAfterSeedBatch()
+        {
+            if (PendingSeeds.Count != 0) return;
+            _scanScheduled = true;
+            TrySeedMissingCleanScenes();
         }
 
         private static void HandleHierarchyApplied(HierarchyAppliedMessage message)
@@ -680,11 +688,18 @@ namespace EunSung.TeamForge
                 else
                     RevertLastLocalHierarchyChange(rejected, message.reason);
             }
-            else if (PendingSeeds.ContainsKey(message.requestId ?? string.Empty))
+            else if (PendingSeeds.TryGetValue(message.requestId ?? string.Empty, out var rejectedSeed))
             {
                 PendingSeeds.Remove(message.requestId);
-                SetStatus(
+                // A teammate can advance the revision while the batch is in flight.
+                // Re-capture the still-clean Scene once at the newer revision, not forever.
+                var retry = message.reason == "hierarchy_seed_revision_conflict" &&
+                    message.serverRevision > rejectedSeed.BaseRevision &&
+                    RetriedSeedSceneIds.Add(rejectedSeed.SceneId);
+                if (!retry) RejectedSeedSceneIds.Add(rejectedSeed.SceneId);
+                SetStatus(retry ? "Hierarchy baseline revision advanced; retrying the clean Scene after this batch." :
                     $"Hierarchy baseline seed conflicted ({message.reason}). Disconnect/reconnect after resolving the Scene state.");
+                ResumeAfterSeedBatch();
             }
             else
             {
@@ -727,10 +742,13 @@ namespace EunSung.TeamForge
                 RevertLastLocalHierarchyChange(pending, message.code);
                 return;
             }
-            if (PendingSeeds.Remove(message.requestId))
+            if (PendingSeeds.TryGetValue(message.requestId, out var rejectedSeed))
             {
+                PendingSeeds.Remove(message.requestId);
+                RejectedSeedSceneIds.Add(rejectedSeed.SceneId);
                 _conflictCount += 1;
-                SetStatus($"Hierarchy baseline seed rejected ({message.code}).");
+                SetStatus($"Hierarchy baseline seed rejected ({message.code}). Reconnect after resolving the Scene state.");
+                ResumeAfterSeedBatch();
             }
         }
 
@@ -1500,12 +1518,12 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            for (var index = 0; index < SceneManager.sceneCount; index += 1)
+            for (var index = 0; index < SceneManager.sceneCount && PendingSeeds.Count < MaximumPendingSeedRequests; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrWhiteSpace(scene.path) || scene.isDirty ||
                     !TryGetSceneId(scene, out var sceneId) || AuthoritativeSceneIds.Contains(sceneId) ||
-                    SeedRequestExists(sceneId))
+                    RejectedSeedSceneIds.Contains(sceneId) || SeedRequestExists(sceneId))
                 {
                     continue;
                 }
@@ -1529,7 +1547,7 @@ namespace EunSung.TeamForge
                 {
                     return;
                 }
-                PendingSeeds[requestId] = new SeedRequest(sceneId, states, objects);
+                PendingSeeds[requestId] = new SeedRequest(sceneId, message.baseRevision, states, objects);
                 SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
@@ -2340,10 +2358,12 @@ namespace EunSung.TeamForge
         {
             public SeedRequest(
                 string sceneId,
+                long baseRevision,
                 List<TeamForgeHierarchyState> states,
                 Dictionary<string, GameObject> localObjects)
             {
                 SceneId = sceneId;
+                BaseRevision = baseRevision;
                 States = states;
                 LocalObjects = new Dictionary<string, GameObject>(StringComparer.Ordinal);
                 foreach (var state in states)
@@ -2357,6 +2377,7 @@ namespace EunSung.TeamForge
             }
 
             public string SceneId { get; }
+            public long BaseRevision { get; }
             public List<TeamForgeHierarchyState> States { get; }
             public Dictionary<string, GameObject> LocalObjects { get; }
         }
