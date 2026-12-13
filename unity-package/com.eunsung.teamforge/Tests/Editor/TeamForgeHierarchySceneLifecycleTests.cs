@@ -943,6 +943,129 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExistingParentMoveOnlyPrecedesOriginCreateWhenDestinationHasNoNewSiblings(bool newAtDestination)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var mover = scenario.AddSavedSharedCube(first: true, inSecond: true);
+                    var newRoot = new GameObject("New root");
+                    if (newRoot.scene != mover.scene) SceneManager.MoveGameObjectToScene(newRoot, mover.scene);
+                    if (newAtDestination)
+                    {
+                        var newChild = new GameObject("New child");
+                        if (newChild.scene != mover.scene) SceneManager.MoveGameObjectToScene(newChild, mover.scene);
+                        newChild.transform.SetParent(scenario.SecondRoot.transform, false);
+                    }
+                    mover.transform.SetParent(scenario.SecondRoot.transform, false);
+                    newRoot.transform.SetSiblingIndex(1);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    if (newAtDestination)
+                    {
+                        Assert.That(sent.kind, Is.EqualTo("create_object"), "Keep the existing precedence when the destination's sibling list is unsettled.");
+                        return;
+                    }
+                    Assert.That(sent.kind, Is.EqualTo("reparent_object"), "A raw local root index omits the departing root until accepted.");
+                    Assert.That(sent.parentObjectId, Is.EqualTo(scenario.SecondRootId));
+                    Assert.That(sent.siblingIndex, Is.Zero);
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
+        [TestCase("origin")]
+        [TestCase("destination")]
+        [TestCase("none")]
+        public void OriginInsertionWaitsForMoveAckOnlyWhenExistingSiblingsKeepTheirOrder(string reordered)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var a = scenario.SecondRoot;
+                    GameObject Add(string name)
+                    {
+                        var target = new GameObject(name);
+                        if (target.scene != a.scene) SceneManager.MoveGameObjectToScene(target, a.scene);
+                        return target;
+                    }
+                    var b = Add("B");
+                    var c = Add("C");
+                    if (reordered == "destination")
+                    {
+                        var d = Add("D");
+                        c.transform.SetParent(b.transform, false);
+                        d.transform.SetParent(b.transform, false);
+                        scenario.SaveSecondGroup(b, c, d);
+                        d.transform.SetSiblingIndex(0);
+                    }
+                    else scenario.SaveSecondGroup(b, c);
+
+                    a.transform.SetParent(b.transform, false);
+                    if (reordered == "origin") c.transform.SetSiblingIndex(0);
+                    if (reordered == "destination") a.transform.SetSiblingIndex(1);
+                    var x = Add("X");
+                    x.transform.SetSiblingIndex(1);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var first = scenario.SentOperations[0];
+                    if (reordered != "none")
+                    {
+                        // ABC -> CXB: inserting X after removing A would leave BXC,
+                        // which cannot converge to CXB with one sibling move.
+                        Assert.That(first.kind, Is.EqualTo("create_object"));
+                        Assert.That(first.name, Is.EqualTo(x.name));
+                        return;
+                    }
+
+                    Assert.That(first.kind, Is.EqualTo("reparent_object"));
+                    Assert.That(first.objectId, Is.EqualTo(scenario.SecondRootId));
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "Wait for the matching move receipt.");
+                    var changes = new List<TeamForgeHierarchyObjectRecord>();
+                    foreach (var state in scenario.Registry.SceneSnapshot(scenario.SecondSceneId))
+                    {
+                        var changed = state.Clone();
+                        if (changed.ObjectId == first.objectId) changed.ParentObjectId = first.parentObjectId;
+                        else changed.SiblingIndex--;
+                        changed.HierarchyRevision = first.baseRevision + 1;
+                        changes.Add(changed.ToRecord());
+                    }
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = first.operationId, requestId = first.requestId,
+                        userId = first.userId, kind = first.kind, sceneId = first.sceneId, objectId = first.objectId,
+                        baseRevision = first.baseRevision, serverRevision = first.baseRevision + 1,
+                        changedObjects = changes.ToArray(), deletedObjectIds = Array.Empty<string>()
+                    };
+                    typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                    var insert = scenario.SentOperations[1];
+                    Assert.That(insert.kind, Is.EqualTo("create_object"));
+                    Assert.That(insert.name, Is.EqualTo(x.name));
+                    Assert.That(insert.siblingIndex, Is.EqualTo(1));
+                    Assert.That(insert.baseRevision, Is.EqualTo(receipt.serverRevision));
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
         [Test]
         public void UnrelatedLocalUiDoesNotHideAnIntentionalSharedSiblingMove()
         {
@@ -1509,6 +1632,18 @@ namespace EunSung.TeamForge.Tests
                 ((Dictionary<string, GameObject>)Field(typeof(TeamForgeHierarchySyncService), "LocalObjectByKey").GetValue(null))
                     [sceneId + "\n" + objectId] = target;
                 return objectId;
+            }
+
+            internal void SaveSecondGroup(params GameObject[] members)
+            {
+                Assert.That(EditorSceneManager.SaveScene(SecondRoot.scene, _secondPath), Is.True);
+                foreach (var member in members)
+                {
+                    var parentId = string.Empty;
+                    if (member.transform.parent != null)
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(member.transform.parent.gameObject, out parentId), Is.True);
+                    Register(member, SecondSceneId, parentId);
+                }
             }
 
             internal GameObject AddSavedSharedCube(bool first, bool inSecond = false)
