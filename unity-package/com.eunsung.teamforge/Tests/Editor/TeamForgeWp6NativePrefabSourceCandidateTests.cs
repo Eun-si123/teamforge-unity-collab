@@ -11,6 +11,79 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeWp6NativePrefabSourceCandidateTests
     {
         [Test]
+        public void SavedCopiesKeepDistinctPlacementIdsWithOneImportedSource()
+        {
+            var name = "__TeamForgeNativePrefabCopies_" + Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
+            var previousActive = SceneManager.GetActiveScene();
+            Scene scene = default;
+            GameObject authoring = null;
+            try
+            {
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var path = folder + "/Source.prefab";
+                authoring = new GameObject("Source");
+                SceneManager.MoveGameObjectToScene(authoring, scene);
+                var asset = PrefabUtility.SaveAsPrefabAsset(authoring, path);
+                Assert.That(asset, Is.Not.Null);
+                Object.DestroyImmediate(authoring);
+                authoring = null;
+                var first = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                var second = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                Assert.That(first, Is.Not.Null);
+                Assert.That(second, Is.Not.Null);
+                first.name = second.name = "Same Name";
+                PrefabUtility.RecordPrefabInstancePropertyModifications(first);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(second);
+                var scenePath = folder + "/Placed.unity";
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                var firstId = GlobalObjectId.GetGlobalObjectIdSlow(first);
+                var secondId = GlobalObjectId.GetGlobalObjectIdSlow(second);
+                Assert.That(firstId.targetPrefabId, Is.Not.Zero);
+                Assert.That(secondId.targetPrefabId, Is.Not.Zero);
+                Assert.That(firstId, Is.Not.EqualTo(secondId));
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(first, out var firstAlias), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(second, out var secondAlias), Is.True);
+                Assert.That(firstAlias, Is.Not.EqualTo(secondAlias));
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(first, out var original), Is.True);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(second, out var sameSource), Is.True);
+                Assert.That(sameSource.Guid, Is.EqualTo(original.Guid));
+                Assert.That(sameSource.Owner, Is.EqualTo(original.Owner));
+                Assert.That(sameSource.Transform, Is.EqualTo(original.Transform));
+                Assert.That(EditorSceneManager.CloseScene(scene, removeScene: true), Is.True);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+
+                var restoredFirst = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(firstId) as GameObject;
+                var restoredSecond = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(secondId) as GameObject;
+                Assert.That(restoredFirst, Is.Not.Null);
+                Assert.That(restoredSecond, Is.Not.Null.And.Not.SameAs(restoredFirst));
+                Assert.That(restoredFirst.scene, Is.EqualTo(scene));
+                Assert.That(restoredSecond.scene, Is.EqualTo(scene));
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(restoredFirst, out var restoredFirstAlias), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(restoredSecond, out var restoredSecondAlias), Is.True);
+                Assert.That(restoredFirstAlias, Is.EqualTo(firstAlias));
+                Assert.That(restoredSecondAlias, Is.EqualTo(secondAlias));
+                Assert.That(scene.rootCount, Is.EqualTo(2));
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(restoredFirst, out var loaded), Is.True);
+                Assert.That(loaded.Path, Is.EqualTo(path));
+                Assert.That(loaded.Guid, Is.EqualTo(original.Guid));
+                Assert.That(loaded.Owner, Is.EqualTo(original.Owner));
+                Assert.That(loaded.Transform, Is.EqualTo(original.Transform));
+                Assert.That(scene.isDirty, Is.False);
+            }
+            finally
+            {
+                if (authoring != null) Object.DestroyImmediate(authoring);
+                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
+                    SceneManager.SetActiveScene(previousActive);
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
         public void RootPlacementRetainsImportedIdentityButExtraInstanceEditsStayOut()
         {
             var name = "__TeamForgeNativePrefab_" + Guid.NewGuid().ToString("N");
