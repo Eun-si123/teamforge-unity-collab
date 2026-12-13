@@ -1491,32 +1491,21 @@ namespace EunSung.TeamForge
 
         private void ShowRecovery(string code, string technicalDetail)
         {
+            // A Host update can refresh the window while the modal is open.
+            // Copy the failure the user actually chose, not a later status.
+            var reason = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
+            var detail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
             _lastRecoveryRole = "Guest";
             _lastRecoveryOperation = "guest_join";
-            _lastRecoveryCode = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
-            _lastRecoveryDetail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
-            var presentation = TeamForgeRecoveryUx.FromStableCode(_lastRecoveryCode);
-            TeamForgeRecoveryUx.Record("guest_join", _lastRecoveryCode, _lastRecoveryDetail);
-            var sceneMismatch = string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal);
+            _lastRecoveryCode = reason;
+            _lastRecoveryDetail = detail;
+            TeamForgeRecoveryUx.Record("guest_join", reason, detail);
             var windowsEditor = Application.platform == RuntimePlatform.WindowsEditor;
-            var primaryAction = sceneMismatch
-                ? windowsEditor
-                    ? T("Switch to Guest Launcher", "Guest Launcher로 전환")
-                    : T("Open Project Tools", "프로젝트 도구 열기")
-                : presentation.PrimaryAction;
-            var action = EditorUtility.DisplayDialogComplex(
-                presentation.Title,
-                presentation.Message + "\n\nCode: " + presentation.Code,
-                primaryAction,
-                T("Close", "닫기"),
-                T("Copy diagnostics", "진단 복사"));
-            if (action == 0 && sceneMismatch)
+            var action = TeamForgeRecoveryUx.PromptGuestJoin(reason, windowsEditor, T,
+                EditorUtility.DisplayDialog, EditorUtility.DisplayDialogComplex);
+            if (action == TeamForgeRecoveryUx.GuestJoinAction.SwitchToLauncher)
             {
-                if (!windowsEditor)
-                {
-                    TeamForgeWindow.Open();
-                }
-                else if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
+                if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
                 {
                     ShowNotification(new GUIContent(T(
                         "Guest Launcher activation requested. If it does not appear, switch to it manually.",
@@ -1531,25 +1520,24 @@ namespace EunSung.TeamForge
                         T("Close", "닫기"));
                 }
             }
-            else if (action == 0 && string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal))
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.OpenProjectTools)
             {
                 TeamForgeWindow.Open();
             }
-            else if (action == 2)
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.CopyDiagnostics)
             {
-                CopyRecoveryDiagnostics();
+                CopyDiagnosticsFor("Guest", "guest_join", reason, detail);
             }
             Refresh();
         }
 
-        private void CopyRecoveryDiagnostics()
+        private void CopyRecoveryDiagnostics() =>
+            CopyDiagnosticsFor(_lastRecoveryRole, _lastRecoveryOperation, _lastRecoveryCode, _lastRecoveryDetail);
+
+        private void CopyDiagnosticsFor(string role, string operation, string code, string detail)
         {
             EditorGUIUtility.systemCopyBuffer = TeamForgeRecoveryUx.BuildCopyDiagnostics(
-                _lastRecoveryRole,
-                _lastRecoveryOperation,
-                _lastRecoveryCode,
-                _lastRecoveryDetail,
-                false);
+                role, operation, code, detail, false);
             ShowNotification(new GUIContent(T("Diagnostics copied · secrets redacted", "진단 복사됨 · 비밀정보 제거됨")));
         }
 
