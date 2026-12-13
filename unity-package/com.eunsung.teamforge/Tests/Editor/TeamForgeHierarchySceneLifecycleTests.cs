@@ -552,6 +552,59 @@ namespace EunSung.TeamForge.Tests
                 scenario.CheckExchangedChildren(false, initial: true);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InitialSnapshotRefusesBeforeRenamingAnotherLoadedScene(bool undefinedTag)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var first = scenario.FirstRoot.scene;
+                var reason = "Saved baseline object";
+                if (undefinedTag)
+                {
+                    Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var child), Is.True);
+                    child.Tag = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
+                    reason = child.Tag;
+                    scenario.Registry.Upsert(child);
+                }
+                else
+                {
+                    Object.DestroyImmediate(scenario.FirstRoot.transform.GetChild(0).gameObject);
+                    Assert.That(EditorSceneManager.SaveScene(first), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstChildId, out _), Is.False);
+                }
+                Assert.That(first.isDirty, Is.False);
+                var target = scenario.SecondRoot;
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    Undo.RegisterCompleteObjectUndo(target, "Personal rename before joining");
+                    target.name = "Saved local name";
+                    Undo.FlushUndoRecordObjects();
+                    scenario.SaveSecondGroup(target);
+                    Assert.That(target.scene.isDirty, Is.False);
+                    Assert.That(scenario.Registry.TryGet(scenario.SecondSceneId, scenario.SecondRootId, out var other), Is.True);
+                    other.Name = "Shared rename";
+                    scenario.Registry.Upsert(other);
+
+                    // The second Scene's row is last, so the reverse apply pass would touch it first.
+                    scenario.ReceiveFirstSnapshot(reason);
+                    Assert.That(target.name, Is.EqualTo("Saved local name"));
+                    Assert.That(target.scene.isDirty, Is.False);
+                    Assert.That(first.isDirty, Is.False);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(scenario.SentSeeds, Is.Empty);
+                }
+                finally
+                {
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+                Assert.That(target.name, Is.EqualTo("Second Scene Root"), "A refused join must not clear personal Undo.");
+            }
+        }
+
         [Test]
         public void InitialSnapshotOrdersNewRootsWithoutOpeningAClosedScene()
         {
@@ -1938,7 +1991,7 @@ namespace EunSung.TeamForge.Tests
                 Registry.Upsert(state);
             }
 
-            internal void ReceiveFirstSnapshot()
+            internal void ReceiveFirstSnapshot(string expectedRefusal = null)
             {
                 var incoming = Registry.SceneSnapshot(FirstSceneId);
                 incoming.AddRange(Registry.SceneSnapshot(SecondSceneId));
@@ -1960,6 +2013,12 @@ namespace EunSung.TeamForge.Tests
                     Field(service, "_receivedSnapshot").SetValue(null, false);
                     service.GetMethod("HandleHierarchySnapshot", BindingFlags.Static | BindingFlags.NonPublic)
                         .Invoke(null, new object[] { message });
+                    if (expectedRefusal != null)
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(expectedRefusal));
+                        return;
+                    }
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
                     Update();
                     Assert.That(SentOperations, Is.Empty, "Receiving a snapshot must not originate a reorder.");
