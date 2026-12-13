@@ -105,6 +105,26 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.match(reviewed.stdout, /reported outcomes were not verified/u);
     assert.ok(!reviewed.stdout.includes("non-public marker"));
     assert.ok(!reviewed.stdout.includes(dir));
+    const unicodeWindowsText = filled.replaceAll("Synthetic observation", "정상 동작 관찰 ✓").replaceAll("\n", "\r\n");
+    const littleEndian = Buffer.from(unicodeWindowsText, "utf16le");
+    for (const bytes of [
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(unicodeWindowsText)]),
+      Buffer.concat([Buffer.from([0xff, 0xfe]), littleEndian]),
+      Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(littleEndian).swap16()]),
+    ]) {
+      await writeFile(worksheet, bytes);
+      const windowsReview = review();
+      assert.equal(windowsReview.status, 0, windowsReview.stderr);
+      assert.equal(windowsReview.stdout, reviewed.stdout);
+      assert.ok(!windowsReview.stdout.includes("정상 동작"));
+    }
+    await writeFile(worksheet, Buffer.concat([Buffer.from([0xff, 0xfe]), littleEndian.subarray(0, -1)]));
+    const truncated = review();
+    assert.equal(truncated.status, 1);
+    assert.match(truncated.stderr, /Worksheet text encoding is invalid/u);
+    assert.ok(!truncated.stderr.includes(dir));
+    await writeFile(worksheet, littleEndian);
+    assert.equal(review().status, 1, "Do not guess an unmarked encoding.");
     await writeFile(worksheet, filled.replace(candidate.sha256, "0".repeat(64)));
     const wrong = review();
     assert.equal(wrong.status, 1);

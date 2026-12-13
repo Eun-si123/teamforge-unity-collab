@@ -128,11 +128,26 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
 }
 
+// Windows PowerShell redirection emits UTF-16LE with a BOM. Accept explicit
+// Unicode encodings without guessing from notes or silently replacing bad bytes.
+function decodeWorksheet(bytes) {
+  const littleEndian = bytes[0] === 0xff && bytes[1] === 0xfe;
+  const bigEndian = bytes[0] === 0xfe && bytes[1] === 0xff;
+  try {
+    const format = littleEndian ? "utf-16le" : bigEndian ? "utf-16be" : "utf-8";
+    const text = new TextDecoder(format, { fatal: true }).decode(bytes);
+    if (!text.includes("\0")) return text;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  throw new Error("Worksheet text encoding is invalid. Use UTF-8 or UTF-16 with a byte-order mark.");
+}
+
 export async function inspectFieldWorksheet(repoRoot, worksheet) {
   const [candidate, guide, sheet] = await Promise.all([
     readFile(path.join(repoRoot, "builds/published-candidate.json"), "utf8"),
     readFile(path.join(repoRoot, "docs/TEST_LAB.md"), "utf8"),
-    readFile(worksheet, "utf8"),
+    readFile(worksheet),
   ]);
-  return reviewFieldWorksheet({ sheet, candidate: JSON.parse(candidate), guide });
+  return reviewFieldWorksheet({ sheet: decodeWorksheet(sheet), candidate: JSON.parse(candidate), guide });
 }
