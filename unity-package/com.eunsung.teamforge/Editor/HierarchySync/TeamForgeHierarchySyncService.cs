@@ -49,6 +49,7 @@ namespace EunSung.TeamForge
             ObjectChangeEvents.changesPublished += OnObjectChangesPublished;
             EditorApplication.hierarchyChanged += OnHierarchyChanged;
             EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorSceneManager.sceneClosing += RememberCleanInspectorFlags;
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             Undo.undoRedoPerformed += OnUndoRedo;
@@ -138,6 +139,7 @@ namespace EunSung.TeamForge
             }
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
+            ClosedInspectorFlags.Clear();
             _wasConnected = connected;
             ResetPrimitiveOperations();
             if (connected)
@@ -439,6 +441,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Add(sceneId);
             }
             RebuildLocalReferenceIndex(states);
+            ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
             _appliedHierarchyRevision = snapshot.serverRevision;
