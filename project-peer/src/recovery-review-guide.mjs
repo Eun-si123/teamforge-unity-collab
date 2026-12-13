@@ -112,7 +112,9 @@ export function createRecoveryReviewGuide(report, plan, signal) {
     "  "+quote(row.dependentPath??row.unit)+" ["+row.reason+"; depth "+row.dependencyDepth+"]");
   if(report.prefabDependencyReview.omittedSamples) add("  Additional dependency samples omitted in JSON: "+report.prefabDependencyReview.omittedSamples);
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
-    "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.kind==="enabledBuildScene"?"enabled build scene":
+    "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.status==="buildScenePathReused"?
+      "enabled build scene: "+quote(row.scenePath)+" now names a different Scene; GUID points to "+quote(row.target):
+      row.kind==="enabledBuildScene"?"enabled build scene":
       row.kind==="modelMaterialRemap"?"FBX material remap":
       row.kind==="gameObjectGuestTag"?"Guest tag "+quote(row.guestTag)+" is absent from candidate":
       row.kind==="gameObjectLayer"?"layer "+row.layerIndex+": "+(row.guestLayer ? quote(row.guestLayer) : "(unnamed)")+" → "+(row.candidateLayer ? quote(row.candidateLayer) : "(unnamed)"):"fileID "+row.fileId)+"]");

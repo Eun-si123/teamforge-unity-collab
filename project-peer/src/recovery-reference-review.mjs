@@ -132,7 +132,7 @@ function projectTags(lines) {
   return tags.size && /^  [A-Za-z_]/u.test(lines[i]??"") ? tags : null;
 }
 
-async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, attribution = null, removedTags = null) {
+async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, attribution = null, removedTags = null, paths = null) {
   if (!file.chunks.length) return { state: "outside_format" };
   const modelMeta = isModelMeta(file.path);
   if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
@@ -152,7 +152,9 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
   // EditorBuildSettings uses GUID-only Scene rows, not fileID pointers.
   // Scope this to the canonical class, root and list in the exact settings file.
   const buildSettings = file.path === "ProjectSettings/EditorBuildSettings.asset";
-  let buildState = null, enabled = false;
+  let buildState = null, enabled = false, scenePath;
+  const buildKeys = buildSettings ? new Set() : null;
+  let buildDocuments = 0, completedBuildRow = false;
   // Avoid interpreting quoted or block scalar contents as references. The
   // scanner deliberately declines a file with an ambiguous multiline value.
   let startOffset = prefix.length+tag.length+2;
@@ -169,12 +171,32 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
     if (quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1])))
       return {state:"unsupported_text"};
     if (buildSettings) {
+      if (line.startsWith("---") && ++buildDocuments !== 1) return {state:"unsupported_text"};
+      // Path evidence must not select between competing document/root keys
+      // or between repeated row properties. Report that input as unsupported.
+      if (/^  \S/u.test(line) && !line.startsWith("  - ")) {
+        const key = /^  ([A-Za-z_][A-Za-z_0-9]*):(?: |$)/u.exec(line)?.[1];
+        if (!key || buildKeys.has(key)) return {state:"unsupported_text"};
+        buildKeys.add(key);
+        if (key==="m_Scenes" && line!=="  m_Scenes:" && line!=="  m_Scenes: []")
+          return {state:"unsupported_text"};
+      }
+      if (completedBuildRow && /^    \S/u.test(line)) return {state:"unsupported_text"};
+      completedBuildRow = false;
       if (buildState === "path" || buildState === "guid") {
-        if (buildState === "path" && line.startsWith("    path: ")) buildState = "guid";
-        else {
+        if (buildState === "path" && line.startsWith("    path: ")) {
+          // Compare only literal project paths; never interpret a YAML escape or open a file from the row.
+          const value = line.slice("    path: ".length);
+          scenePath = /^(Assets|Packages)\//u.test(value) && value.endsWith(".unity") &&
+            !value.includes(" #") && !value.includes(": ") && paths.has(value) ? value : undefined;
+          buildState = "guid";
+        } else {
           const guid = buildState === "guid" && /^    guid: ([0-9a-fA-F]{32})$/u.exec(line);
           if (!guid) partial = true;
-          else if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",guid:guid[1].toLowerCase()});
+          else {
+            completedBuildRow = true;
+            if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",scenePath,guid:guid[1].toLowerCase()});
+          }
           buildState = "rows";
         }
       }
@@ -232,6 +254,7 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
     if (ids.size+refs.length > remaining) return {state:"index_budget"};
   }
   if (buildState === "path" || buildState === "guid") partial = true;
+  if (buildSettings && (!buildKeys.has("m_Scenes") || buildDocuments!==1)) return {state:"unsupported_text"};
   if (!ids.size) return {state:"unsupported_text"};
   return {state:partial?"partial":"scanned",ids,refs};
 }
@@ -305,7 +328,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       if (modelMeta) modelMetaReviewedBytes += file.size;
       result=await scan(file,store,signal,REFERENCE_REVIEW_MAX_ENTRIES-entries,
         (guestSelected || attribution) ? layerChanges : null,modelGuid,attribution,
-        (guestSelected || attribution) ? removedTags : null);
+        (guestSelected || attribution) ? removedTags : null,paths);
     }
     coverage[result.state]++;
     if (result.ids) {
@@ -315,11 +338,11 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format","metadata_excluded"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
-  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, buildScenePathReused:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
     localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0, gameObjectLayerChanged:0, gameObjectGuestTagMissing:0 };
   const issueSamples = [], unverifiedSamples = [];
-  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","gameObjectLayerChanged","gameObjectGuestTagMissing"]);
+  const issueStatuses = new Set(["buildScenePathReused","knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","gameObjectLayerChanged","gameObjectGuestTagMissing"]);
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
@@ -337,8 +360,13 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
         else {
           target = targets[0];
           if (!paths.has(target)) status = "targetPayloadUnverified";
-          else if (ref.kind === "enabledBuildScene") status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
-          else if (!scans.has(target)) status = "targetFileIdUnverified";
+          else if (ref.kind === "enabledBuildScene") {
+            // Moving a Scene is fine. Flag only two distinct, indexed Scene payloads.
+            const occupant = ref.scenePath && candidateIdentities.get(ref.scenePath+".meta");
+            if (!target.endsWith(".unity")) status = "targetPayloadUnverified";
+            else if (occupant && occupant !== ref.guid) status = "buildScenePathReused";
+            else status = "buildSceneGuidPresent";
+          } else if (!scans.has(target)) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
           // not be serialized source anchors. Only type 2 directly reads
@@ -354,7 +382,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       }
     }
   }
-  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.gameObjectLayerChanged+counts.gameObjectGuestTagMissing;
+  const potentialIssues = counts.buildScenePathReused+counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.gameObjectLayerChanged+counts.gameObjectGuestTagMissing;
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,tagDefinitionCoverage,
     issueSamples,unverifiedSamples,

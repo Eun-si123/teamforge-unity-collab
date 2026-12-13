@@ -256,7 +256,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     JSON.stringify({ name: "com.eunsung.teamforge", version: "0.5.1" }));
   const engine = new ProjectPeerEngine({ managedRoot });
   if (semantic === "layer-slot") await writeFile(path.join(source,tagManagerPath),layers(layerReuse ? "" : "Damageable"));
-  if (semantic === "build-scene") {
+  if (semantic === "build-scene" || semantic === "build-reuse") {
     await writeFile(path.join(source,buildPath),buildSettings());
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
     await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
@@ -355,6 +355,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
     await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
     await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
+  } else if (semantic === "build-reuse") {
+    await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
+    for (const suffix of ["",".meta"])
+      await rename(path.join(source,"Assets/Playable.unity"+suffix),path.join(source,"Assets/Moved.unity"+suffix));
+    await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph().replace("m_Name: A","m_Name: Replacement"));
+    await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("d"));
   } else if (semantic === "build-scene") {
     await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
     await rm(path.join(source,"Assets/Playable.unity"));
@@ -1486,4 +1492,26 @@ test("signed recovery warns when a Guest Scene numeric layer gains a name from t
   assert.deepEqual(report.referenceReview.issueSamples.filter(row=>row.kind==="gameObjectLayer").map(r=>[
     r.source,r.layerIndex,r.guestLayer,r.candidateLayer]),[[layerScenePath,9,"","Cutscene"]]);
   assert.ok(guide.includes('layer 9: (unnamed) → "Cutscene"'),guide);
+});
+
+test("Guest enabled build Scene path reused by the signed Host is flagged without rewriting either Scene",async t=>{
+  const d=await fixture(t,false,false,"build-reuse");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  for (const relative of ["Assets/Playable.unity","Assets/Moved.unity"]) {
+    for (const suffix of ["",".meta"])
+      assert.deepEqual(await readFile(path.join(out,"candidate",relative+suffix)),await readFile(path.join(d.source,relative+suffix)));
+  }
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
+  assert.equal(await readFile(path.join(d.old.activePath,buildPath),"utf8"),buildSettings(true));
+  assert.equal(await readFile(path.join(d.old.activePath,"Assets/Playable.unity.meta"),"utf8"),meta("e"));
+  assert.equal(await readFile(path.join(d.active.activePath,buildPath),"utf8"),buildSettings());
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(frame.result.referenceReview.potentialIssues,1,JSON.stringify(report.referenceReview));
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.line,r.status,r.scenePath,r.target]),[
+    [buildPath,10,"buildScenePathReused","Assets/Playable.unity","Assets/Moved.unity"]]);
+  assert.ok(guide.includes('enabled build scene: "Assets/Playable.unity" now names a different Scene; GUID points to "Assets/Moved.unity"'));
 });

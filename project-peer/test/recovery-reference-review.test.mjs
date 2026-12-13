@@ -228,3 +228,33 @@ test("combined FBX sidecar reads cannot exceed the importer review budget", asyn
   assert.equal(result.coverage.partial+result.coverage.file_budget,entries.length);
   assert.equal(result.potentialIssues,result.coverage.partial);
 });
+
+test("build Scene path reuse needs an enabled row, a unique GUID target and an actual alternate payload",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset", old="Assets/Start Room.unity", moved="Assets/New.unity";
+  const row=(on,path)=>"  - enabled: "+on+"\n    path: "+path+"\n    guid: "+guid("A")+"\n";
+  const text="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_Scenes:\n"+
+    row(0,old)+row(1,old)+row(1,moved);
+  const ids=[[moved+".meta",guid("a")],[old+".meta",guid("b")]];
+  const entries={[settings]:text,[moved]:unityText(),[old]:unityText()};
+  const check=(entries,ids)=>reviewRecoveryReferences(fixture(entries,ids));
+  const r=await check(entries,ids);
+  assert.equal(r.counts.buildSceneGuidPresent,1);
+  assert.equal(r.counts.buildScenePathReused,1);
+  assert.deepEqual(r.issueSamples.map(x=>[x.line,x.scenePath,x.target]),[[11,old,moved]]);
+  assert.equal((await check(entries,ids.slice(0,1))).potentialIssues,0);
+  assert.equal((await check({[settings]:text,[moved]:unityText()},ids)).potentialIssues,0);
+  for (const ambiguous of [
+    text+"  m_Scenes: []\n",
+    text+'  "m_Scenes": []\n',
+    text+"--- !u!1045 &2\nEditorBuildSettings:\n  m_Scenes: []\n",
+    text.replace("    guid: "+guid("A")+"\n","    guid: "+guid("A")+"\n    guid: "+guid("b")+"\n"),
+  ]) {
+    const report=await check({...entries,[settings]:ambiguous},ids);
+    assert.equal(report.counts.buildScenePathReused,0);
+    assert.deepEqual(report.coverageSamples,[{path:settings,state:"unsupported_text"}]);
+    assert.equal(report.requiresUnityReview,true);
+  }
+  const duplicate=await check(entries,[...ids,["Assets/Other.unity.meta",guid("a")]]);
+  assert.equal(duplicate.counts.duplicateGuid,2);
+  assert.equal(duplicate.counts.buildScenePathReused,0);
+});
