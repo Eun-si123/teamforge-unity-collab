@@ -952,9 +952,13 @@ namespace EunSung.TeamForge.Tests
                 var path = $"{Folder}/{Guid.NewGuid():N}.unity";
                 _seedPaths.Add(path);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
-                new GameObject("Saved additive root");
-                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                var root = new GameObject("Saved additive root");
+                // The disposable EditMode runner can refuse SetActiveScene.
+                // Use the same explicit move as the existing second-Scene fixture.
+                if (root.scene != scene) SceneManager.MoveGameObjectToScene(root, scene);
+                Assert.That(root.scene, Is.EqualTo(scene), "The native root belongs to the additive Scene.");
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True, "Save the additive Scene fixture.");
+                Assert.That(scene.isDirty, Is.False);
             }
 
             internal void FinishSeed(int index, string result)
