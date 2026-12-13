@@ -5,6 +5,33 @@ using static EunSung.TeamForge.TeamForgeEditComparison;
 
 namespace EunSung.TeamForge
 {
+    // Window-local sequence for save/open events on the selected Scene.
+    // Opening again without a fresh save is not new evidence.
+    internal sealed class TeamForgeEditComparisonReopenEvidence
+    {
+        private long _sequence;
+        private bool _saved;
+        internal long Current { get; private set; }
+
+        internal void Saved()
+        {
+            _saved = true;
+            Current = 0;
+        }
+
+        internal void Opened(bool clean)
+        {
+            Current = _saved && clean ? ++_sequence : 0;
+            _saved = false;
+        }
+
+        internal void Invalidate()
+        {
+            _saved = false;
+            Current = 0;
+        }
+    }
+
     // One in-memory checklist for one exact candidate/Scene/selection. No
     // Scene/Launcher actions are performed by this state machine.
     internal sealed class TeamForgeEditComparisonBatch
@@ -34,9 +61,10 @@ namespace EunSung.TeamForge
         private readonly HashSet<string> _consumed = new HashSet<string>(StringComparer.Ordinal);
         private string _case;
         private int _count;
+        private long _rejectedReopenEvidence;
 
         internal bool TryRecord(Checkpoint checkpoint, string caseFingerprint, Receipt local, Receipt peer,
-            Func<string, bool> isCurrentPeer, bool observedCleanSceneReopen, out string message, string candidateKey)
+            Func<string, bool> isCurrentPeer, long cleanSceneReopenEvidence, out string message, string candidateKey)
         {
             if (!TeamForgeEditComparisonReport.IsCandidateKey(candidateKey) ||
                 string.IsNullOrEmpty(caseFingerprint) || (int)checkpoint != _count || _count >= _rows.Length ||
@@ -81,9 +109,9 @@ namespace EunSung.TeamForge
                 message = "No changed value on this selection was observed at a newer revision.";
                 return false;
             }
-            if (checkpoint == Checkpoint.SavedAndReopened && !observedCleanSceneReopen)
+            if (checkpoint == Checkpoint.SavedAndReopened && cleanSceneReopenEvidence <= _rejectedReopenEvidence)
             {
-                message = "Reopen the clean Scene on this Editor and compare the same edited state.";
+                message = "Save and reopen the clean Scene on this Editor and compare the same edited state.";
                 return false;
             }
             if (checkpoint == Checkpoint.Reconnected &&
@@ -106,6 +134,12 @@ namespace EunSung.TeamForge
             row.LocalConnection = local.Connection;
             row.RemoteConnection = peer.Connection;
             row.Revision = local.Revision;
+            if (checkpoint == Checkpoint.SavedAndReopened && !SameObservation(local, previous))
+            {
+                // This reopen was observed with a different local value. A later
+                // correction cannot demonstrate that the value survived that reopen.
+                _rejectedReopenEvidence = cleanSceneReopenEvidence;
+            }
             if (outcome == Outcome.Different)
             {
                 row.LastDifference = message;

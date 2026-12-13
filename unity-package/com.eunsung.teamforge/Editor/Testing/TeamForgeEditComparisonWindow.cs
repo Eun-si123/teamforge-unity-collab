@@ -60,24 +60,32 @@ namespace EunSung.TeamForge
         }
         private string _reopenPath;
         private string _reopenGuid;
-        private bool _observedSave;
-        private bool _observedReopen;
+        private readonly TeamForgeEditComparisonReopenEvidence _reopenEvidence = new TeamForgeEditComparisonReopenEvidence();
 
         private void OnSceneSaved(Scene scene)
         {
             if (!IsTargetScene(scene)) return;
-            _observedSave = true;
-            _observedReopen = false;
+            _reopenEvidence.Saved();
         }
 
         private void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
-            if (_observedSave && mode != OpenSceneMode.AdditiveWithoutLoading && IsTargetScene(scene) && !scene.isDirty)
-                _observedReopen = true;
+            if (mode != OpenSceneMode.AdditiveWithoutLoading && IsTargetScene(scene))
+                _reopenEvidence.Opened(!scene.isDirty);
         }
 
         private bool IsTargetScene(Scene scene) => _reopenGuid != null && scene.isLoaded &&
             scene.path == _reopenPath && AssetDatabase.AssetPathToGUID(scene.path) == _reopenGuid;
+
+        internal void TrackSceneForReopen(Scene scene)
+        {
+            _reopenPath = scene.path;
+            _reopenGuid = AssetDatabase.AssetPathToGUID(_reopenPath);
+            _reopenEvidence.Invalidate();
+        }
+
+        internal long ReopenEvidenceFor(Scene scene) =>
+            IsTargetScene(scene) && !scene.isDirty ? _reopenEvidence.Current : 0;
 
         private void OnEnable()
         {
@@ -98,6 +106,7 @@ namespace EunSung.TeamForge
             Selection.selectionChanged -= InvalidateResult;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
+            _reopenEvidence.Invalidate();
             _displayStamp = null;
         }
 
@@ -188,8 +197,7 @@ namespace EunSung.TeamForge
             InvalidateResult();
             _reopenPath = null;
             _reopenGuid = null;
-            _observedSave = false;
-            _observedReopen = false;
+            _reopenEvidence.Invalidate();
             RefreshBatch();
         }
 
@@ -284,16 +292,11 @@ namespace EunSung.TeamForge
             }
             var step = _batch.Next;
             if (_batch.TryRecord(step, caseKey, local, peer, IsCurrentPeer,
-                _observedReopen && IsTargetScene(target.scene) && !target.scene.isDirty, out var detail,
+                ReopenEvidenceFor(target.scene), out var detail,
                 TeamForgeEditComparisonReport.KeyForLabel(_candidate.value)))
             {
                 if (step == TeamForgeEditComparisonBatch.Checkpoint.AfterEdit)
-                {
-                    _reopenPath = target.scene.path;
-                    _reopenGuid = AssetDatabase.AssetPathToGUID(_reopenPath);
-                    _observedSave = false;
-                    _observedReopen = false;
-                }
+                    TrackSceneForReopen(target.scene);
                 _peerCode.SetValueWithoutNotify(string.Empty);
             }
             RefreshBatch();
