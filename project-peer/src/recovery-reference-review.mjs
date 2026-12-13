@@ -164,6 +164,10 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
     if (end-startOffset > 256*1024) return {state:"file_budget"};
     const line = normalized.slice(startOffset,end);
     startOffset = end+1;
+    // YAML trivia does not end a completed BuildSettings row. Ignore it
+    // before considering scalar syntax or duplicate row properties.
+    if (buildSettings && (!line.trim() || line.trimStart().startsWith("#"))) continue;
+
     if (/:\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line) ||
         /^\s*-\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line))
       return {state:"unsupported_text"};
@@ -172,6 +176,8 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
       return {state:"unsupported_text"};
     if (buildSettings) {
       if (line.startsWith("---") && ++buildDocuments !== 1) return {state:"unsupported_text"};
+      if (/^\S/u.test(line) && !line.startsWith("---") &&
+          (buildState!=="root" || line!=="EditorBuildSettings:")) return {state:"unsupported_text"};
       // Path evidence must not select between competing document/root keys
       // or between repeated row properties. Report that input as unsupported.
       if (/^  \S/u.test(line) && !line.startsWith("  - ")) {

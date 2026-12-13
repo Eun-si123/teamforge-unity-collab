@@ -244,6 +244,10 @@ test("build Scene path reuse needs an enabled row, a unique GUID target and an a
   assert.equal((await check(entries,ids.slice(0,1))).potentialIssues,0);
   assert.equal((await check({[settings]:text,[moved]:unityText()},ids)).potentialIssues,0);
   for (const ambiguous of [
+    text+"\n    enabled: 0\n",
+    text+"\n    # keep checking the same row\n    guid: "+guid("b")+"\n",
+    text+"EditorBuildSettings:\n"+row(0,old),
+    text+"...\n"+row(1,old),
     text+"  m_Scenes: []\n",
     text+'  "m_Scenes": []\n',
     text+"--- !u!1045 &2\nEditorBuildSettings:\n  m_Scenes: []\n",
@@ -254,6 +258,9 @@ test("build Scene path reuse needs an enabled row, a unique GUID target and an a
     assert.deepEqual(report.coverageSamples,[{path:settings,state:"unsupported_text"}]);
     assert.equal(report.requiresUnityReview,true);
   }
+  const withTrivia=await check({...entries,[settings]:text+"\n    # trailing comment only: |\n"},ids);
+  assert.equal(withTrivia.counts.buildScenePathReused,1);
+  assert.equal(withTrivia.coverage.unsupported_text,0);
   const duplicate=await check(entries,[...ids,["Assets/Other.unity.meta",guid("a")]]);
   assert.equal(duplicate.counts.duplicateGuid,2);
   assert.equal(duplicate.counts.buildScenePathReused,0);
