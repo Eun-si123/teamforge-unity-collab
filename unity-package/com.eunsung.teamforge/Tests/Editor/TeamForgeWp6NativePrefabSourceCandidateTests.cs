@@ -1,0 +1,99 @@
+using System;
+using System.Globalization;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed class TeamForgeWp6NativePrefabSourceCandidateTests
+    {
+        [Test]
+        public void RootPlacementRetainsImportedIdentityButExtraInstanceEditsStayOut()
+        {
+            var name = "__TeamForgeNativePrefab_" + Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            var directory = AssetDatabase.CreateFolder("Assets", name);
+            Assert.That(directory, Is.Not.Empty);
+            var previousActive = SceneManager.GetActiveScene();
+            Scene scene = default;
+            GameObject source = null;
+            try
+            {
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var path = folder + "/Shape.prefab";
+                source = new GameObject("Shape");
+                SceneManager.MoveGameObjectToScene(source, scene);
+                var asset = PrefabUtility.SaveAsPrefabAsset(source, path);
+                Assert.That(asset, Is.Not.Null);
+                Object.DestroyImmediate(source);
+                source = null;
+                var unsaved = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                Assert.That(unsaved, Is.Not.Null);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(unsaved, out _), Is.False);
+                Object.DestroyImmediate(unsaved);
+                Assert.That(EditorSceneManager.SaveScene(scene, folder + "/Placement.unity"), Is.True);
+                var plain = new GameObject("Not a Prefab");
+                SceneManager.MoveGameObjectToScene(plain, scene);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(plain, out _), Is.False);
+                Object.DestroyImmediate(plain);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                Assert.That(instance, Is.Not.Null);
+                instance.name = "Placed shape";
+                instance.transform.localPosition = new Vector3(3, 1, -2);
+                instance.transform.localRotation = Quaternion.Euler(0, 47, 0);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(asset, out _), Is.False);
+                var dirtyBefore = scene.isDirty;
+                var rootCountBefore = scene.rootCount;
+                var rotationBefore = instance.transform.localRotation;
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(instance, out var observation), Is.True);
+                Assert.That(scene.isDirty, Is.EqualTo(dirtyBefore));
+                Assert.That(scene.rootCount, Is.EqualTo(rootCountBefore));
+                Assert.That(instance.transform.localRotation, Is.EqualTo(rotationBefore));
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long owner), Is.True);
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset.transform, out string transformGuid, out long transform), Is.True);
+                Assert.That(observation.Path, Is.EqualTo(path));
+                Assert.That(observation.Guid, Is.EqualTo(guid).And.EqualTo(transformGuid));
+                Assert.That(observation.Owner, Is.EqualTo(owner.ToString(CultureInfo.InvariantCulture)));
+                Assert.That(observation.Transform, Is.EqualTo(transform.ToString(CultureInfo.InvariantCulture)));
+                Assert.That(instance.name, Is.EqualTo("Placed shape"));
+                Assert.That(instance.transform.localPosition, Is.EqualTo(new Vector3(3, 1, -2)));
+
+                instance.transform.localScale = new Vector3(2, 3, 4);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(instance, out _), Is.False);
+                Assert.That(instance.transform.localScale, Is.EqualTo(new Vector3(2, 3, 4)));
+                var other = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                other.AddComponent<BoxCollider>();
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(other, out _), Is.False);
+                var nested = (GameObject)PrefabUtility.InstantiatePrefab(asset, scene);
+                var parent = new GameObject("Parent");
+                SceneManager.MoveGameObjectToScene(parent, scene);
+                nested.transform.SetParent(parent.transform, false);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(nested, out _), Is.False);
+
+                source = new GameObject("Source with a Component");
+                SceneManager.MoveGameObjectToScene(source, scene);
+                source.AddComponent<BoxCollider>();
+                var richerAsset = PrefabUtility.SaveAsPrefabAsset(source, folder + "/Rich.prefab");
+                Assert.That(richerAsset, Is.Not.Null);
+                var richer = (GameObject)PrefabUtility.InstantiatePrefab(richerAsset, scene);
+                Assert.That(richer, Is.Not.Null);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryObserve(richer, out _), Is.False);
+            }
+            finally
+            {
+                if (source != null) Object.DestroyImmediate(source);
+                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
+                    SceneManager.SetActiveScene(previousActive);
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+    }
+}
