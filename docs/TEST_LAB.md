@@ -104,6 +104,18 @@ This is **environment preflight**, not test evidence. `READY` (exit 0) describes
 
 `--json` returns a structured report with `testsExecuted: false`, individual prerequisite statuses and the remaining external lanes. Doctor writes no test-result artifacts. Reports include local executable paths; review them before sharing.
 
+## Configured render-pipeline primitive check
+
+Run this EditMode check in batch mode on a **disposable copy** of a Project that already uses the render pipeline you want to check. Use the exact TeamForge package revision under review and opt it into UPM tests (`"testables": ["com.eunsung.teamforge"]`, retaining any existing entries). Do not change the pipeline, pipeline asset, or a user's working Scene to make this check pass.
+
+```text
+<Unity> -batchmode -runTests -testPlatform EditMode -projectPath <disposable-copy> -testFilter EunSung.TeamForge.Tests.TeamForgeConfiguredPrimitivePipelineTests -testResults <pipeline-results.xml>
+```
+
+Run stock Built-in, configured URP, and configured HDRP as separate Projects with separate result files. Record the Editor version, package revision, and active pipeline. In each NUnit XML, require **Runnable / Passed** for the row naming that actual pipeline. The other pipeline rows intentionally skip. An exit code of zero, a skipped row, or the default Built-in CI Project is not evidence for URP or HDRP.
+
+The test compares Cube, Sphere, Capsule and Cylinder made through the Editor factory used by Unity's menu with TeamForge's reconstruction in an isolated Scene. It compares their default mesh, material and rendering-layer mask, and checks that reconstruction adds no Collider, leaving creation to the separate catalog. This does not click the menu, verify rendered pixels, synchronize a Scene over a connection, or replace the coordinated two-PC field check.
+
 ## In-Unity two-PC Test Lab (no SSH / Node developer setup)
 
 The **same TeamForge pre-release Unity package** now contains a two-PC connection smoke panel under **Window → TeamForge → Test Lab**, alongside the original same-PC A/B/C clone lab. It is **not a separate downloadable Test Lab edition**.
