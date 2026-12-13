@@ -176,6 +176,91 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void MovingAChildOutBeforeDeletingItsParentInOneScanPreservesTheChildAndUndo()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var child = scenario.FirstRoot.transform.GetChild(0);
+                child.SetParent(null, false);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    Undo.DestroyObjectImmediate(scenario.FirstRoot);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    scenario.Update();
+
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("former parent"));
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(child != null && child.parent == null && scenario.FirstRoot == null, Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var shared), Is.True);
+                    Assert.That(shared.ParentObjectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(scenario.Registry.TombstoneCount, Is.Zero);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstRootId, out var root), Is.True);
+                    Assert.That(root.transform.childCount, Is.Zero);
+                    Assert.That(child != null && child.parent == null, Is.True);
+                }
+                finally
+                {
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
+        [Test]
+        public void FormerParentDeleteWaitsForAnAlreadyPendingChildMove()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var child = scenario.FirstRoot.transform.GetChild(0);
+                    child.SetParent(null, false);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var move = scenario.SentOperations[0];
+                    Assert.That(move.kind, Is.EqualTo("reparent_object"));
+                    Assert.That(move.objectId, Is.EqualTo(scenario.FirstChildId));
+                    Object.DestroyImmediate(scenario.FirstRoot);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.True);
+
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var original), Is.True);
+                    var accepted = original.Clone();
+                    accepted.ParentObjectId = string.Empty;
+                    accepted.SiblingIndex = move.siblingIndex;
+                    accepted.HierarchyRevision = move.baseRevision + 1;
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = move.operationId, requestId = move.requestId,
+                        userId = move.userId, kind = move.kind, sceneId = move.sceneId, objectId = move.objectId,
+                        baseRevision = move.baseRevision, serverRevision = accepted.HierarchyRevision,
+                        changedObjects = new[] { accepted.ToRecord() }, deletedObjectIds = Array.Empty<string>()
+                    };
+                    typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                    Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("delete_object"));
+                    Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(child != null && child.parent == null, Is.True);
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void MixedLocalDeletionPausesBeforePublishingEitherRootAndLeavesUndoIntact(bool cubeFirst)

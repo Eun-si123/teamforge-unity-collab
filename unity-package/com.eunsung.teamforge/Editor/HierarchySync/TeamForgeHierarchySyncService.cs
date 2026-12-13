@@ -852,6 +852,13 @@ namespace EunSung.TeamForge
                 {
                     if (currentById.ContainsKey(state.ObjectId))
                     {
+                        // Delete tombstones the Coordinator's entire subtree. A child moved
+                        // out before this scan is still in it until the reparent is accepted.
+                        if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
+                        {
+                            PauseHierarchyRecovery("A moved child would be deleted with its former parent. Restore the parent and share the move before deleting it.");
+                            return;
+                        }
                         continue;
                     }
                     if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
