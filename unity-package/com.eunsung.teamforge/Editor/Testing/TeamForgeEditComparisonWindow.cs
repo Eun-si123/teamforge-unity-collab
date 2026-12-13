@@ -22,6 +22,34 @@ namespace EunSung.TeamForge
         private Button _keepBatch;
         private Button _copyReport;
         private Label _reportStatus;
+        internal const string ReportSessionKey = "EunSung.TeamForge.TestLab.KeptEditBatches.v1";
+
+        [Serializable]
+        private sealed class KeptReport
+        {
+            public string[] summaries;
+        }
+
+        internal static void SaveKeptReport(TeamForgeEditComparisonReport report)
+        {
+            if (report.Count == 0)
+                SessionState.EraseString(ReportSessionKey);
+            else
+                SessionState.SetString(ReportSessionKey, JsonUtility.ToJson(new KeptReport { summaries = report.Export() }));
+        }
+
+        private void RestoreKeptReport()
+        {
+            var stored = SessionState.GetString(ReportSessionKey, string.Empty);
+            if (string.IsNullOrEmpty(stored)) return;
+            try
+            {
+                if (stored.Length <= 131072 &&
+                    _report.TryRestore(JsonUtility.FromJson<KeptReport>(stored)?.summaries)) return;
+            }
+            catch (ArgumentException) { }
+            SessionState.EraseString(ReportSessionKey);
+        }
         private string _reopenPath;
         private string _reopenGuid;
         private bool _observedSave;
@@ -45,6 +73,7 @@ namespace EunSung.TeamForge
 
         private void OnEnable()
         {
+            RestoreKeptReport();
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
@@ -122,10 +151,12 @@ namespace EunSung.TeamForge
             content.Add(_record);
             content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
             content.Add(new Button(ResetBatch) { text = "Discard current batch" });
-            content.Add(new HelpBox("Keep multiple batches in this window and copy them together before closing or reloading the Editor. You can keep a partial batch or a disagreement. Nothing is written to disk.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Keep multiple batches and copy them together. Kept summaries survive script reload and reopening this window in the same Editor session. Copy them before quitting Unity. The current unkept batch is not saved.", HelpBoxMessageType.Info));
             _keepBatch = new Button(() =>
             {
-                if (_report.TryKeep(_batch)) ResetBatch();
+                if (!_report.TryKeep(_batch)) return;
+                SaveKeptReport(_report);
+                ResetBatch();
             }) { name = "keep-edit-batch", text = "Keep batch and start another" };
             content.Add(_keepBatch);
             _copyReport = new Button(() => EditorGUIUtility.systemCopyBuffer = _report.Summary()) { name = "copy-kept-batches", text = "Copy kept batches" };
@@ -134,8 +165,9 @@ namespace EunSung.TeamForge
             content.Add(_reportStatus);
             content.Add(new Button(() =>
             {
-                if (!EditorUtility.DisplayDialog("Clear kept batches?", "This removes the kept reports from this window. The current batch is unchanged.", "Clear kept batches", "Cancel")) return;
+                if (!EditorUtility.DisplayDialog("Clear kept batches?", "This removes the kept reports for this Editor session. The current batch is unchanged.", "Clear kept batches", "Cancel")) return;
                 _report.Clear();
+                SaveKeptReport(_report);
                 RefreshBatch();
             }) { text = "Clear kept batches" });
             RefreshBatch();
