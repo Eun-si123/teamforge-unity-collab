@@ -18,6 +18,10 @@ namespace EunSung.TeamForge
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
         private Button _record;
+        private readonly TeamForgeEditComparisonReport _report = new TeamForgeEditComparisonReport();
+        private Button _keepBatch;
+        private Button _copyReport;
+        private Label _reportStatus;
         private string _reopenPath;
         private string _reopenGuid;
         private bool _observedSave;
@@ -117,23 +121,46 @@ namespace EunSung.TeamForge
             _record = new Button(RecordCheckpoint);
             content.Add(_record);
             content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
+            content.Add(new Button(ResetBatch) { text = "Discard current batch" });
+            content.Add(new HelpBox("Keep multiple batches in this window and copy them together before closing or reloading the Editor. You can keep a partial batch or a disagreement. Nothing is written to disk.", HelpBoxMessageType.Info));
+            _keepBatch = new Button(() =>
+            {
+                if (_report.TryKeep(_batch)) ResetBatch();
+            }) { name = "keep-edit-batch", text = "Keep batch and start another" };
+            content.Add(_keepBatch);
+            _copyReport = new Button(() => EditorGUIUtility.systemCopyBuffer = _report.Summary()) { name = "copy-kept-batches", text = "Copy kept batches" };
+            content.Add(_copyReport);
+            _reportStatus = new Label { name = "kept-batch-count" };
+            content.Add(_reportStatus);
             content.Add(new Button(() =>
             {
-                _batch = new TeamForgeEditComparisonBatch();
-                _peerCode.SetValueWithoutNotify(string.Empty);
-                InvalidateResult();
-                _reopenPath = null;
-                _reopenGuid = null;
-                _observedSave = false;
-                _observedReopen = false;
+                if (!EditorUtility.DisplayDialog("Clear kept batches?", "This removes the kept reports from this window. The current batch is unchanged.", "Clear kept batches", "Cancel")) return;
+                _report.Clear();
                 RefreshBatch();
-            }) { text = "Reset batch" });
+            }) { text = "Clear kept batches" });
+            RefreshBatch();
+        }
+
+        private void ResetBatch()
+        {
+            _batch = new TeamForgeEditComparisonBatch();
+            _peerCode.SetValueWithoutNotify(string.Empty);
+            InvalidateResult();
+            _reopenPath = null;
+            _reopenGuid = null;
+            _observedSave = false;
+            _observedReopen = false;
             RefreshBatch();
         }
 
         private void RefreshBatch()
         {
             _batchSummary.text = _batch.Summary();
+            _keepBatch.SetEnabled(_batch.HasObservations && _report.Count < TeamForgeEditComparisonReport.MaxBatches);
+            _copyReport.SetEnabled(_report.Count > 0);
+            _reportStatus.text = _report.Count == TeamForgeEditComparisonReport.MaxBatches
+                ? "Report full. Copy and clear the kept batches to keep more."
+                : "Kept batches: " + _report.Count;
             _record.SetEnabled(!_batch.Complete);
             _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
         }

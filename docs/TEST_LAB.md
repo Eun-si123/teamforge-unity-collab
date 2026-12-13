@@ -438,7 +438,15 @@ created its code:
 A comparable mismatch stays in the batch, even after a matching retry. If both
 Editors agree after reopen or reconnect but no longer show the recorded edit, the
 step reports **STATE CHANGED**. Missing or invalid observations are not mismatches.
-After 128 recorded attempts, copy the summary and reset before starting another batch.
+After 128 recorded attempts, keep or copy the summary before starting another batch.
+
+For one report across several selections or workflows, choose **Keep batch and
+start another** after each batch. An incomplete batch or a disagreement can also
+be kept; unrun checkpoints still say **NOT RUN**. **Copy kept batches** copies up
+to 16 numbered summaries together, without the raw comparison codes, Scene/object
+names, or machine identities. Paste the report into your private field log and
+label the scenarios there. Keep the window open until you copy: the report is
+in memory only and does not survive closing the window or an Editor reload.
 
 This does not save, reopen or reconnect for you. It observes the recording
 Editor's save and subsequent clean Scene-open events, plus the live value. It does not
