@@ -135,6 +135,9 @@ namespace EunSung.TeamForge
                     capturedActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
                 !MatchesObjectSettings(target, capturedSettings))
                 return false;
+            // Like a generic Hierarchy create, a fixed primitive rebuilds a
+            // plain Transform. Do not drop UI layout through this fallback.
+            if (forNewShare && target.transform.GetType() != typeof(Transform)) return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
             var parts = target.GetComponents<Component>();
