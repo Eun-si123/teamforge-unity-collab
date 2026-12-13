@@ -129,11 +129,17 @@ test("WP6 Unity CI fixture compares full signed placement and file identity acro
   const location = name => path.join(cwd, folder, name);
   await mkdir(path.join(cwd, folder), { recursive: true });
   const values = [stage, meta(sceneGuid), prefab, meta(guid)];
-  await Promise.all(files.map((file, i) => writeFile(location(file), values[i])));
   const script = fileURLToPath(new URL("../scripts/ci-wp6-repeated-prefab.mjs", import.meta.url));
-  const inspectFile = async () => (await promisify(execFile)(process.execPath, [script, folder, sceneGuid],
+  const runFixture = async (...args) => (await promisify(execFile)(process.execPath, [script, folder, ...args],
     { cwd, timeout: 15_000 })).stdout.trimEnd().split("\n");
+  const inspectFile = () => runFixture(sceneGuid);
   const hash = source => createHash("sha256").update(source).digest("hex");
+  await writeFile(location(files[2]), prefab);
+  await writeFile(location(files[3]), meta(guid));
+  assert.deepEqual(await runFixture(guid, "asset"), [[hash(prefab), hash(meta(guid)), guid, "5", "6"].join("|")]);
+  await assert.rejects(runFixture(sceneGuid, "asset"), error => error.stderr.includes("wp6_prefab_source_missing"));
+  await writeFile(location(files[0]), stage);
+  await writeFile(location(files[1]), meta(sceneGuid));
   const expected = [
     values.map(hash).join("|"),
     "0|2|1|" + b + "|" + guid + "|6|5||", "1|2|1|||||4|3", "2|2|1|" + a + "|" + guid + "|6|5||",
