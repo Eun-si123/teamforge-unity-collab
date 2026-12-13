@@ -962,7 +962,7 @@ namespace EunSung.TeamForge
                         }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
-                            "Transform only, not Mesh, Renderer, Collider or child Components. " +
+                            "plain Transform only, not RectTransform, Mesh, Renderer, Collider or child Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects, or use the explicitly enabled shared " +
                             "Cube, Sphere, Capsule or Cylinder flow. Never treat the remote empty object as success.";
@@ -1104,7 +1104,9 @@ namespace EunSung.TeamForge
             {
                 foreach (var component in transform.GetComponents<Component>())
                 {
-                    if (component == null || !(component is Transform)) return false;
+                    // RectTransform derives from Transform, but peers create a
+                    // plain GameObject with no anchors, pivot or layout size.
+                    if (component == null || component.GetType() != typeof(Transform)) return false;
                 }
             }
             return true;

@@ -241,6 +241,33 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void RectTransformCannotBeSharedThroughThePrimitiveFallback()
+        {
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var layout = new GameObject("UI cube", typeof(RectTransform));
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True);
+                layout.AddComponent<MeshFilter>().sharedMesh = cube.GetComponent<MeshFilter>().sharedMesh;
+                layout.AddComponent<MeshRenderer>().sharedMaterial = cube.GetComponent<MeshRenderer>().sharedMaterial;
+                var collider = layout.AddComponent<BoxCollider>();
+                var rect = (RectTransform)layout.transform;
+                rect.sizeDelta = new Vector2(120, 80);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    layout, template, collider), Is.True, "All other template checks must pass for this control.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(layout, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(layout.GetComponent<BoxCollider>(), Is.SameAs(collider));
+                Assert.That(rect.sizeDelta, Is.EqualTo(new Vector2(120, 80)));
+            }
+            finally
+            {
+                Object.DestroyImmediate(layout);
+                Object.DestroyImmediate(cube);
+            }
+        }
+
         [TestCase(PrimitiveType.Cube)]
         [TestCase(PrimitiveType.Sphere)]
         [TestCase(PrimitiveType.Capsule)]

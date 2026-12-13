@@ -784,6 +784,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void NewRectTransformStaysLocalWithoutBlockingIndependentCreates(bool inactiveChild)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var layout = new GameObject("UI layout", typeof(RectTransform));
+                var root = inactiveChild ? new GameObject("UI group") : layout;
+                if (root.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(root, scenario.SecondRoot.scene);
+                if (inactiveChild)
+                {
+                    layout.transform.SetParent(root.transform, false);
+                    layout.SetActive(false);
+                }
+                var rect = (RectTransform)layout.transform;
+                rect.sizeDelta = new Vector2(173, 81);
+                rect.pivot = new Vector2(0.25f, 0.75f);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Is.Empty, "Do not create a partial parent or an empty UI replica.");
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("RectTransform"));
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+
+                var empty = new GameObject("Independent empty");
+                if (empty.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(empty, scenario.SecondRoot.scene);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("create_object"));
+                Assert.That(scenario.SentOperations[0].name, Is.EqualTo(empty.name));
+                Assert.That(layout.transform, Is.SameAs(rect));
+                Assert.That(rect.sizeDelta, Is.EqualTo(new Vector2(173, 81)));
+                Assert.That(rect.pivot, Is.EqualTo(new Vector2(0.25f, 0.75f)));
+                Assert.That(layout.activeSelf, Is.EqualTo(!inactiveChild));
+                if (inactiveChild) Assert.That(rect.parent, Is.SameAs(root.transform));
+            }
+        }
+
         [Test]
         public void PlainTransformOnlyGameObjectStillPublishesNormally()
         {
