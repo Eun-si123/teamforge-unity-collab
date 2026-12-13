@@ -17,6 +17,55 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void SelectionComparisonIsOrderIndependentAndNamesChangedGroups()
+        {
+            var a = Receipt("a");
+            var b = Receipt("a");
+            b.Context = TeamForgeEditComparison.Fingerprint("second object");
+            var c = Receipt("b");
+            var d = Receipt("b");
+            d.Context = b.Context;
+            b.Collider = d.Collider = "-";
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { a, b }, out var first), Is.True);
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { d, c }, out var other), Is.True);
+            Assert.That(TeamForgeEditComparison.Compare(first, other, _ => true),
+                Does.StartWith("MATCH").And.Contain("2 objects").And.Contain("not covered"));
+            other.CopyId = System.Guid.NewGuid().ToString("N");
+            var token = TeamForgeEditComparison.Encode(other);
+            Assert.That(token.Length, Is.LessThan(TeamForgeEditComparison.MaxCodeLength));
+            Assert.That(TeamForgeEditComparison.TryDecode(token, out var decoded), Is.True);
+            Assert.That(decoded.SelectionSize, Is.EqualTo(2));
+            Assert.That(decoded.PartialCollider, Is.True);
+            Assert.That(TeamForgeEditComparison.Encode(decoded), Is.EqualTo(token));
+            Assert.That(TeamForgeEditComparison.TryDecode(token.Substring(0, token.Length - 4) + ".02.1", out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryDecode(token.Substring(0, token.Length - 1) + "x", out _), Is.False);
+
+            c.Collider = TeamForgeEditComparison.Fingerprint("changed supported Collider");
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { c, d }, out other), Is.True);
+            Assert.That(TeamForgeEditComparison.Compare(first, other, _ => true),
+                Does.StartWith("DIFFERENT").And.Contain("Collider").And.Contain("not covered"));
+
+            d.Context = TeamForgeEditComparison.Fingerprint("some unrelated object");
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { c, d }, out other), Is.True);
+            Assert.That(TeamForgeEditComparison.Compare(first, other, _ => true), Does.StartWith("NOT COMPARABLE"));
+        }
+
+        [Test]
+        public void SelectionComparisonRefusesDuplicateMixedRevisionOrMixedConnection()
+        {
+            var a = Receipt("one connection");
+            var b = Receipt("one connection");
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { a, b }, out _), Is.False);
+            b.Context = TeamForgeEditComparison.Fingerprint("another object");
+            b.Revision++;
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { a, b }, out _), Is.False);
+            b.Revision = a.Revision;
+            b.Connection = Receipt("different connection").Connection;
+            Assert.That(TeamForgeEditComparison.TryCombine(new[] { a, b }, out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryCombine(new TeamForgeEditComparison.Receipt[17], out _), Is.False);
+        }
+
+        [Test]
         public void BatchRequiresObservedEditCleanReopenAndNewConnectionToSamePeer()
         {
             var batch = new TeamForgeEditComparisonBatch();

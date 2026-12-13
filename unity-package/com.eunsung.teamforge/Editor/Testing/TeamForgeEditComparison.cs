@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -10,12 +11,15 @@ namespace EunSung.TeamForge
     internal static class TeamForgeEditComparison
     {
         internal const int MaxCodeLength = 512;
+        internal const int MaxSelection = 16;
         private const string Prefix = "TFEDIT1";
 
         internal sealed class Receipt
         {
             internal string Context, Connection, Hierarchy, Pose, Visual, Collider, CopyId;
             internal long Revision;
+            internal int SelectionSize = 1;
+            internal bool PartialCollider;
         }
 
         internal static string Fingerprint(params string[] values)
@@ -30,10 +34,41 @@ namespace EunSung.TeamForge
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(input.ToString()))).Replace("-", "").ToLowerInvariant();
         }
 
+        internal static bool TryCombine(Receipt[] observations, out Receipt receipt)
+        {
+            receipt = null;
+            if (observations == null || observations.Length < 2 || observations.Length > MaxSelection ||
+                observations.Any(item => item == null || item.SelectionSize != 1))
+                return false;
+            var ordered = observations.OrderBy(item => item.Context, StringComparer.Ordinal).ToArray();
+            var first = ordered[0];
+            if (ordered.Any(item => item.Connection != first.Connection || item.Revision != first.Revision) ||
+                ordered.Select(item => item.Context).Distinct(StringComparer.Ordinal).Count() != ordered.Length)
+                return false;
+            receipt = new Receipt
+            {
+                Context = Fingerprint("selection", Fingerprint(ordered.Select(item => item.Context).ToArray())),
+                Connection = first.Connection,
+                Revision = first.Revision,
+                SelectionSize = ordered.Length,
+                PartialCollider = ordered.Any(item => item.Collider == "-"),
+                Hierarchy = Fingerprint(ordered.Select(item => item.Hierarchy).ToArray()),
+                Pose = Fingerprint(ordered.Select(item => item.Pose).ToArray()),
+                Visual = Fingerprint(ordered.Select(item => item.Visual).ToArray()),
+                Collider = Fingerprint(ordered.Select(item => item.Collider).ToArray()),
+            };
+            return true;
+        }
+
         internal static string Encode(Receipt receipt)
         {
-            var observation = string.Join(".", receipt.CopyId == null ? Prefix : "TFEDIT2", receipt.Context, receipt.Connection,
+            var multiple = receipt.SelectionSize > 1;
+            var kind = multiple ? "TFEDIT3" : receipt.CopyId == null ? Prefix : "TFEDIT2";
+            var observation = string.Join(".", kind, receipt.Context, receipt.Connection,
                 receipt.Revision.ToString(CultureInfo.InvariantCulture), receipt.Hierarchy, receipt.Pose, receipt.Visual, receipt.Collider);
+            if (multiple)
+                return observation + "." + receipt.CopyId + "." + receipt.SelectionSize.ToString(CultureInfo.InvariantCulture) +
+                    "." + (receipt.PartialCollider ? "1" : "0");
             return receipt.CopyId == null ? observation : observation + "." + receipt.CopyId;
         }
 
@@ -42,11 +77,16 @@ namespace EunSung.TeamForge
             receipt = null;
             if (string.IsNullOrEmpty(code) || code.Length > MaxCodeLength) return false;
             var values = code.Trim().Split('.');
-            var hasCopyId = values.Length == 9 && values[0] == "TFEDIT2";
+            var multiple = values.Length == 11 && values[0] == "TFEDIT3";
+            var hasCopyId = multiple || (values.Length == 9 && values[0] == "TFEDIT2");
+            var selectionSize = 1;
+            if (multiple && (!int.TryParse(values[9], NumberStyles.None, CultureInfo.InvariantCulture, out selectionSize) ||
+                selectionSize < 2 || selectionSize > MaxSelection || values[9] != selectionSize.ToString(CultureInfo.InvariantCulture) ||
+                (values[10] != "1" && values[10] != "0") || values[7] == "-")) return false;
             if ((!hasCopyId && (values.Length != 8 || values[0] != Prefix)) ||
                 !long.TryParse(values[3], NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision < 0 ||
                 values[3] != revision.ToString(CultureInfo.InvariantCulture)) return false;
-            for (var i = 1; i < values.Length; i++)
+            for (var i = 1; i < (hasCopyId ? 9 : 8); i++)
             {
                 if (i == 3 || (i == 7 && values[i] == "-")) continue;
                 if (values[i].Length != (i == 8 ? 32 : 64)) return false;
@@ -54,7 +94,8 @@ namespace EunSung.TeamForge
                     if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
             }
             receipt = new Receipt { Context = values[1], Connection = values[2], Revision = revision,
-                Hierarchy = values[4], Pose = values[5], Visual = values[6], Collider = values[7], CopyId = hasCopyId ? values[8] : null };
+                Hierarchy = values[4], Pose = values[5], Visual = values[6], Collider = values[7], CopyId = hasCopyId ? values[8] : null,
+                SelectionSize = selectionSize, PartialCollider = multiple && values[10] == "1" };
             return true;
         }
 
@@ -62,8 +103,8 @@ namespace EunSung.TeamForge
         {
             if (other.Connection == local.Connection || !isRemoteMember(other.Connection))
                 return "NOT COMPARABLE — use a code from a different Editor currently in this session.";
-            if (other.Context != local.Context)
-                return "NOT COMPARABLE — check the candidate label, Unity/package version, session, Scene and selected object.";
+            if (other.Context != local.Context || other.SelectionSize != local.SelectionSize)
+                return "NOT COMPARABLE — check the candidate label, Unity/package version, session, Scene and selected object(s).";
             if (other.Revision != local.Revision)
                 return "NOT COMPARABLE — shared revision changed. Wait for the edit to settle and copy a fresh code.";
             var differences = new StringBuilder();
@@ -71,10 +112,13 @@ namespace EunSung.TeamForge
             if (local.Pose != other.Pose) differences.Append(" Transform;");
             if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence;");
             var colliderObserved = local.Collider != "-" && other.Collider != "-";
-            if (colliderObserved && local.Collider != other.Collider) differences.Append(" primitive Collider;");
+            if (colliderObserved && local.Collider != other.Collider) differences.Append(
+                local.PartialCollider || other.PartialCollider ? " primitive Collider values or coverage;" : " primitive Collider;");
             if (!colliderObserved && local.Collider != other.Collider) differences.Append(" Collider coverage;");
-            return (differences.Length == 0 ? "MATCH — selected live observation only." : "DIFFERENT —" + differences) +
-                (colliderObserved ? "" : " Collider configuration not covered.");
+            var scope = local.SelectionSize == 1 ? string.Empty : " (" + local.SelectionSize.ToString(CultureInfo.InvariantCulture) + " objects)";
+            var coverage = !colliderObserved ? " Collider configuration not covered." :
+                local.PartialCollider || other.PartialCollider ? " Some Collider configurations are not covered." : string.Empty;
+            return (differences.Length == 0 ? "MATCH — selected live observation only" + scope + "." : "DIFFERENT —" + differences + scope) + coverage;
         }
     }
 }

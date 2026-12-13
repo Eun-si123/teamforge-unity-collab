@@ -36,7 +36,7 @@ namespace EunSung.TeamForge
                 message = "Use the same candidate and selection, and capture the next step in order.";
                 return false;
             }
-            if (local == null || peer == null || isCurrentPeer == null)
+            if (local == null || peer == null || local.SelectionSize != 1 || peer.SelectionSize != 1 || isCurrentPeer == null)
             {
                 message = "Both current Editor observations are required.";
                 return false;

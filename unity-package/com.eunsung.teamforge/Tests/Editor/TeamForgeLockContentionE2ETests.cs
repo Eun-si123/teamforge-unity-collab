@@ -154,6 +154,17 @@ namespace EunSung.TeamForge.Tests
                     yield return null;
                 Assert.That(initialObservation, Is.Not.Null, observationError);
 
+                TeamForgeEditComparison.Receipt initialSet;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { target, decoy }, comparisonLabel,
+                           out initialSet, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(initialSet, Is.Not.Null, observationError);
+                Assert.That(initialSet.SelectionSize, Is.EqualTo(2));
+                Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { decoy, target }, comparisonLabel,
+                    out var reversedSet, out var reversedObservationError), Is.True, reversedObservationError);
+                Assert.That(reversedSet.Context, Is.EqualTo(initialSet.Context));
+
                 var initialRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(5f, 6f, 7f);
                 Assert.That(TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel, out _, out _), Is.False,
@@ -199,6 +210,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(remoteObservation.Context, Is.EqualTo(initialObservation.Context));
                 Assert.That(remoteObservation.Revision, Is.GreaterThan(initialObservation.Revision));
                 Assert.That(remoteObservation.Pose, Is.Not.EqualTo(initialObservation.Pose));
+                Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { decoy, target }, comparisonLabel,
+                    out var remoteSet, out var remoteSetError), Is.True, remoteSetError);
+                Assert.That(remoteSet.Context, Is.EqualTo(initialSet.Context));
+                Assert.That(remoteSet.Pose, Is.Not.EqualTo(initialSet.Pose));
 
                 // Keep the locked target active within a real mixed selection.
                 // An Editor-wide handle lease may never hide the unlocked object's tools.

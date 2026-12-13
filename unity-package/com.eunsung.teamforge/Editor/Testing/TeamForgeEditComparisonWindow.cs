@@ -90,7 +90,7 @@ namespace EunSung.TeamForge
             root.Clear();
             var content = new ScrollView();
             root.Add(content);
-            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
             _candidate = new TextField("Candidate label") { maxLength = 80 };
             _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_candidate);
@@ -102,7 +102,7 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
-            content.Add(new HelpBox("Batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Single-object batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
             _batchSummary = new Label();
             _batchSummary.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_batchSummary);
@@ -128,9 +128,48 @@ namespace EunSung.TeamForge
             _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
         }
 
+        private bool TryCaptureSelection(out TeamForgeEditComparison.Receipt receipt, out string error)
+        {
+            var selected = Selection.gameObjects;
+            if (selected.Length <= 1)
+                return TryCapture(Selection.activeGameObject, _candidate.value, out receipt, out error);
+
+            return TryCaptureSelection(selected, _candidate.value, out receipt, out error);
+        }
+
+        internal static bool TryCaptureSelection(GameObject[] selected, string label,
+            out TeamForgeEditComparison.Receipt receipt, out string error)
+        {
+            receipt = null;
+            if (selected == null || selected.Length < 2 || selected.Length > TeamForgeEditComparison.MaxSelection)
+            {
+                error = "NOT READY — select no more than 16 shared objects.";
+                return false;
+            }
+            var observations = new TeamForgeEditComparison.Receipt[selected.Length];
+            for (var i = 0; i < selected.Length; i++)
+                if (!TryCapture(selected[i], label, out observations[i], out error))
+                {
+                    error = "At least one object is not ready. " + error;
+                    return false;
+                }
+            if (!TeamForgeEditComparison.TryCombine(observations, out receipt))
+            {
+                error = "NOT READY — wait for one shared revision and retry the selection.";
+                return false;
+            }
+            error = string.Empty;
+            return true;
+        }
+
         private void RecordCheckpoint()
         {
             var target = Selection.activeGameObject;
+            if (Selection.gameObjects.Length != 1)
+            {
+                _result.text = "NOT READY — the four-step batch uses one shared object.";
+                return;
+            }
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
             {
                 _result.text = "NOT COMPARABLE — paste a fresh code from the other Editor.";
@@ -160,7 +199,7 @@ namespace EunSung.TeamForge
 
         private void CopyCode()
         {
-            if (TryCapture(Selection.activeGameObject, _candidate.value, out var receipt, out var error))
+            if (TryCaptureSelection(out var receipt, out var error))
             {
                 TrackObservation();
                 receipt.CopyId = Guid.NewGuid().ToString("N");
@@ -177,7 +216,7 @@ namespace EunSung.TeamForge
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
                 return;
             }
-            if (!TryCapture(Selection.activeGameObject, _candidate.value, out var local, out var error))
+            if (!TryCaptureSelection(out var local, out var error))
             {
                 _result.text = error;
                 return;
