@@ -298,7 +298,10 @@ namespace EunSung.TeamForge
         [Test]
         public void WindowCountsOnlyFreshSaveAndReopenEventsForItsTrackedScene()
         {
-            var original = SceneManager.GetActiveScene();
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+                if (SceneManager.GetSceneAt(i).isDirty) Assert.Ignore("Restore or save dirty Scenes before running this fixture.");
+            var originalSetup = EditorSceneManager.GetSceneManagerSetup();
+            var anchorPath = "Assets/__TeamForgeReopen_" + System.Guid.NewGuid().ToString("N") + ".unity";
             var targetPath = "Assets/__TeamForgeReopen_" + System.Guid.NewGuid().ToString("N") + ".unity";
             var otherPath = "Assets/__TeamForgeReopen_" + System.Guid.NewGuid().ToString("N") + ".unity";
             var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
@@ -307,6 +310,10 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    // Unity refuses additive Scene creation while an untitled
+                    // Scene is open. Start with our own saved, disposable anchor.
+                    var anchor = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    Assert.That(EditorSceneManager.SaveScene(anchor, anchorPath), Is.True);
                     target = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
                     Assert.That(EditorSceneManager.SaveScene(target, targetPath), Is.True);
                     window.TrackSceneForReopen(target);
@@ -343,11 +350,12 @@ namespace EunSung.TeamForge
                 Object.DestroyImmediate(window);
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
-                    if (original.IsValid() && original.isLoaded) SceneManager.SetActiveScene(original);
-                    if (target.IsValid() && target.isLoaded) EditorSceneManager.CloseScene(target, true);
-                    if (other.IsValid() && other.isLoaded) EditorSceneManager.CloseScene(other, true);
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     AssetDatabase.DeleteAsset(targetPath);
                     AssetDatabase.DeleteAsset(otherPath);
+                    AssetDatabase.DeleteAsset(anchorPath);
+                    if (originalSetup.Length > 0 && System.Array.TrueForAll(originalSetup, scene => !string.IsNullOrEmpty(scene.path)))
+                        EditorSceneManager.RestoreSceneManagerSetup(originalSetup);
                 }
             }
         }
