@@ -827,12 +827,19 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // A single Unity Undo group can delete objects in several additive Scenes.
+            // Preflight the whole captured selection before publishing its first delete.
+            TeamForgeHierarchyState pendingDelete = null;
+            var waitingForDeletionPreflight = false;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (!TeamForgeColliderSyncService.IsSceneEditReady(sceneId))
                 {
                     _colliderSceneReady = false;
                     SetStatus("Waiting for Collider Scene admission before sharing local Hierarchy edits.");
+                    if (currentByScene.ContainsKey(sceneId) &&
+                        Authoritative.SceneSnapshot(sceneId).Exists(row => !currentObjects.ContainsKey(Key(sceneId, row.ObjectId))))
+                        waitingForDeletionPreflight = true;
                     continue;
                 }
                 // Closing a Scene removes it from capture; it does not delete
@@ -902,9 +909,10 @@ namespace EunSung.TeamForge
                             }
                         }
                     }
-                    SendOperation(CreateOperation("delete_object", firstMissingRoot, null));
-                    return;
+                    pendingDelete ??= firstMissingRoot;
                 }
+                // Keep the original one-operation order while checking later Scenes.
+                if (pendingDelete != null) continue;
 
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in current)
@@ -1082,6 +1090,8 @@ namespace EunSung.TeamForge
                     }
                 }
             }
+            if (pendingDelete != null && !waitingForDeletionPreflight)
+                SendOperation(CreateOperation("delete_object", pendingDelete, null));
         }
 
         private static bool CanShareAsHierarchyOnly(GameObject root)
