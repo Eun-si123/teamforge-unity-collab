@@ -347,6 +347,13 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void LiveReparentKeepsTheStationarySiblingsPersonalPositionUndo()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+                scenario.CheckShiftedSiblingPositionUndo();
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void LiveReparentInsertsAtTheSameIndexAmongTwoExistingSiblings(bool asRoot)
@@ -1241,6 +1248,107 @@ namespace EunSung.TeamForge.Tests
                 {
                     revision.SetValue(null, oldRevision);
                     notice.SetValue(null, oldNotice);
+                }
+            }
+
+            internal void CheckShiftedSiblingPositionUndo()
+            {
+                var moving = FirstRoot.transform.GetChild(0);
+                var sibling = new GameObject("Stationary sibling");
+                if (sibling.scene != _firstScene) SceneManager.MoveGameObjectToScene(sibling, _firstScene);
+                sibling.transform.SetParent(FirstRoot.transform, false);
+                var destination = new GameObject("Destination");
+                if (destination.scene != _firstScene) SceneManager.MoveGameObjectToScene(destination, _firstScene);
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                var siblingId = Register(sibling, FirstSceneId, FirstRootId);
+                var destinationId = Register(destination, FirstSceneId, string.Empty);
+                Assert.That(Registry.TryGet(FirstSceneId, FirstChildId, out var movingState), Is.True);
+                Assert.That(Registry.TryGet(FirstSceneId, siblingId, out var siblingState), Is.True);
+                Assert.That(siblingState.SiblingIndex, Is.EqualTo(1));
+                var before = sibling.transform.localPosition;
+                var local = before + new Vector3(11, 13, 17);
+                var capability = Field(typeof(TeamForgeConnectionService), "<HierarchySiblingRecoveryAvailable>k__BackingField");
+                var previous = capability.GetValue(null);
+                var reparent = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var oldReparent = reparent.GetValue(null);
+                var durable = Field(typeof(TeamForgeConnectionService), "<DurableSessionRecoveryAvailable>k__BackingField");
+                var oldDurable = durable.GetValue(null);
+                var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+                var oldRevision = applied.GetValue(null);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    capability.SetValue(null, false);
+                    reparent.SetValue(null, false);
+                    durable.SetValue(null, false);
+                    Undo.RecordObject(SecondRoot.transform, "Earlier unrelated position");
+                    SecondRoot.transform.localPosition = Vector3.right;
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                    Undo.RecordObject(sibling.transform, "Personal position of stationary sibling");
+                    sibling.transform.localPosition = local;
+                    Undo.FlushUndoRecordObjects();
+                    var shifted = siblingState.Clone();
+                    shifted.SiblingIndex = 0;
+                    var moved = movingState.Clone();
+                    moved.ParentObjectId = destinationId;
+                    moved.SiblingIndex = 0;
+                    // Complete Coordinator frame, with the source group sorted first.
+                    var packet = new HierarchyAppliedMessage
+                    {
+                        kind = "reparent_object", sceneId = FirstSceneId, objectId = FirstChildId,
+                        deletedObjectIds = Array.Empty<string>(),
+                    };
+                    var wireOrder = new List<TeamForgeHierarchyState> { shifted, moved };
+                    var plan = typeof(TeamForgeHierarchySyncService).GetMethod(
+                        "GetRemotePlacementApplyOrder", BindingFlags.Static | BindingFlags.NonPublic);
+                    Assert.That(plan, Is.Not.Null);
+                    List<TeamForgeHierarchyState> Plan() =>
+                        (List<TeamForgeHierarchyState>)plan.Invoke(null, new object[] { packet, wireOrder });
+
+                    var localOnly = new GameObject("Unshared child");
+                    if (localOnly.scene != _firstScene) SceneManager.MoveGameObjectToScene(localOnly, _firstScene);
+                    localOnly.transform.SetParent(FirstRoot.transform, false);
+                    try { Assert.That(Plan(), Is.SameAs(wireOrder), "Do not reorder a diverged source group."); }
+                    finally { Object.DestroyImmediate(localOnly); }
+
+                    shifted.Name = "Unrelated simultaneous rename";
+                    Assert.That(Plan(), Is.SameAs(wireOrder), "Do not reorder a receipt with other changes.");
+                    shifted.Name = sibling.name;
+                    packet.replayed = true;
+                    Assert.That(Plan(), Is.SameAs(wireOrder), "A replay must retain its application order.");
+                    packet.replayed = false;
+                    durable.SetValue(null, true);
+                    Assert.That(Plan(), Is.SameAs(wireOrder), "Durable sessions retain their application order even without optional recovery.");
+                    durable.SetValue(null, false);
+                    Assert.That(Plan()[0], Is.SameAs(moved), "The ordinary exact reparent can apply the move first.");
+                    ReceiveTeammateChange("reparent_object", FirstChildId, shifted, additionalChanged: new[] { moved });
+                    void Check(Vector3 position)
+                    {
+                        Assert.That(sibling.transform.localPosition, Is.EqualTo(position));
+                        Assert.That(sibling.transform.parent, Is.EqualTo(FirstRoot.transform));
+                        Assert.That(sibling.transform.GetSiblingIndex(), Is.Zero);
+                        Assert.That(moving.parent, Is.EqualTo(destination.transform));
+                        Assert.That(moving.GetSiblingIndex(), Is.Zero);
+                        Assert.That(SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
+                    }
+
+                    Check(local);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(SentOperations, Is.Empty);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Check(before);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
+                    Check(local);
+                }
+                finally
+                {
+                    capability.SetValue(null, previous);
+                    reparent.SetValue(null, oldReparent);
+                    durable.SetValue(null, oldDurable);
+                    applied.SetValue(null, oldRevision);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
                 }
             }
 

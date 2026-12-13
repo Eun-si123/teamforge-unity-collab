@@ -1991,7 +1991,7 @@ namespace EunSung.TeamForge
                     if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
                             out _, out error)) return false;
 
-                    foreach (var state in changed)
+                    foreach (var state in GetRemotePlacementApplyOrder(message, changed))
                     {
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
@@ -2013,6 +2013,69 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             error = string.Empty;
             return true;
+        }
+
+        // The Coordinator sorts by parent and index. If an exact ordinary
+        // source group comes first, moving the object first lets Unity perform
+        // the implied sibling shifts without disposing of their local Undo.
+        // Keep original order for any recovery, Prefab or diverged affected suffix.
+        private static List<TeamForgeHierarchyState> GetRemotePlacementApplyOrder(
+            HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.kind != "reparent_object" || message.componentTopologyChanged || message.replayed ||
+                message.deletedObjectIds.Length != 0 || _pendingOperation != null ||
+                TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
+                TeamForgeConnectionService.HierarchySiblingRecoveryAvailable ||
+                TeamForgeConnectionService.HierarchyReparentRecoveryAvailable) return changed;
+
+            var primary = changed.FindIndex(state => state.ObjectId == message.objectId);
+            if (primary <= 0 || !Authoritative.TryGet(message.sceneId, message.objectId, out var before) ||
+                !TryRenameTarget(before, out var moving)) return changed;
+            var move = changed[primary];
+            if (move.SceneId != before.SceneId || move.CreatedRevision != before.CreatedRevision ||
+                move.ParentObjectId == before.ParentObjectId ||
+                !TryFindPlacementParent(before.SceneId, before.ParentObjectId, out _, out var sourceParent) ||
+                !TryFindPlacementParent(before.SceneId, move.ParentObjectId, out _, out var destinationParent) ||
+                sourceParent == destinationParent || moving.transform.parent != sourceParent ||
+                (destinationParent != null && (destinationParent.gameObject.scene != moving.scene ||
+                    destinationParent == moving.transform || destinationParent.IsChildOf(moving.transform)))) return changed;
+
+            // Only the actual suffixes at or after the two insertion indices
+            // can shift. Prove each affected native member; avoid scanning or
+            // cloning a full Scene registry for a single live move.
+            var sourceCount = sourceParent != null ? sourceParent.childCount : moving.scene.rootCount;
+            var destinationCount = destinationParent != null ? destinationParent.childCount : moving.scene.rootCount;
+            if (before.SiblingIndex < 0 || moving.transform.GetSiblingIndex() != before.SiblingIndex ||
+                primary != sourceCount - before.SiblingIndex - 1 ||
+                move.SiblingIndex < 0 || move.SiblingIndex > destinationCount ||
+                changed.Count - primary - 1 != destinationCount - move.SiblingIndex) return changed;
+
+            for (var i = 0; i < changed.Count; i++)
+            {
+                if (i == primary) continue;
+                var row = changed[i];
+                var fromSource = i < primary;
+                var priorIndex = fromSource ? before.SiblingIndex + i + 1 : move.SiblingIndex + i - primary - 1;
+                if (!Authoritative.TryPeekByKey(Key(before.SceneId, row.ObjectId), out var previous) ||
+                    previous.SiblingIndex != priorIndex ||
+                    previous.ParentObjectId != (fromSource ? before.ParentObjectId : move.ParentObjectId)) return changed;
+                if (row.SceneId != previous.SceneId || row.ObjectId != previous.ObjectId ||
+                    row.CreatedRevision != previous.CreatedRevision || row.ParentObjectId != previous.ParentObjectId ||
+                    row.SiblingIndex != priorIndex + (fromSource ? -1 : 1) ||
+                    !TryRenameTarget(previous, out var target) || HasPrefabDefinedPlacement(target) ||
+                    target.transform.parent != (fromSource ? sourceParent : destinationParent) ||
+                    target.transform.GetSiblingIndex() != priorIndex ||
+                    target.name != row.Name ||
+                    (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                        TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var active) && target.activeSelf != active) ||
+                    (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && row.ObjectSettingsDiffer(target)))
+                    return changed;
+            }
+
+            var ordered = new List<TeamForgeHierarchyState>(changed.Count) { move };
+            for (var i = 0; i < changed.Count; i++)
+                if (i != primary) ordered.Add(changed[i]);
+            return ordered;
         }
 
         private static bool EnsureAndApplyObject(
