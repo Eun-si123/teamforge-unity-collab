@@ -46,7 +46,19 @@ namespace EunSung.TeamForge
         private static bool _lockLimitRefused;
 
         /// <summary>Selected objects whose Transform is currently tracked, including the active one.</summary>
-        internal static int TrackedSelectionCount => TrackedTargetSnapshot().Length;
+        internal static int TrackedSelectionCount
+        {
+            get
+            {
+                StoreFocusedTarget();
+                var count = PrimaryTarget.Object != null ? 1 : 0;
+                foreach (var target in SecondaryTargets)
+                {
+                    if (target.Object != null) count++;
+                }
+                return count;
+            }
+        }
 
         internal static IReadOnlyList<GameObject> TrackedObjects
         {
@@ -231,12 +243,21 @@ namespace EunSung.TeamForge
             return targets.ToArray();
         }
 
+        // Lookups run for each message in a multi-object drag. Flush the
+        // current focus first, then scan in snapshot order without allocating
+        // a full copy per message. Check Unity liveness before returning a
+        // match. Loops that can change the selection still need the snapshot.
+        private static TrackedTransformTarget SelectionSlot(int index) =>
+            index == 0 ? PrimaryTarget : SecondaryTargets[index - 1];
+
         private static TrackedTransformTarget TargetFor(string sceneId, string objectId)
         {
             if (string.IsNullOrEmpty(sceneId) || string.IsNullOrEmpty(objectId)) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.SceneId == sceneId && target.ObjectId == objectId) return target;
+                var target = SelectionSlot(i);
+                if (target.SceneId == sceneId && target.ObjectId == objectId && target.Object != null) return target;
             }
             return null;
         }
@@ -244,9 +265,11 @@ namespace EunSung.TeamForge
         private static TrackedTransformTarget TargetFor(GameObject gameObject)
         {
             if (gameObject == null) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.Object == gameObject) return target;
+                var target = SelectionSlot(i);
+                if (target.Object != null && target.Object == gameObject) return target;
             }
             return null;
         }
@@ -254,9 +277,11 @@ namespace EunSung.TeamForge
         private static TrackedTransformTarget TargetForLockRequest(string requestId)
         {
             if (string.IsNullOrEmpty(requestId)) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.PendingLockRequestId == requestId) return target;
+                var target = SelectionSlot(i);
+                if (target.PendingLockRequestId == requestId && target.Object != null) return target;
             }
             return null;
         }

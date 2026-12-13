@@ -52,6 +52,7 @@ namespace EunSung.TeamForge
         private static int _queuedMainThreadActions;
         private static int _mainThreadQueueOverflowed;
         private static bool _resumeAfterAssemblyReloadPending;
+        internal static bool WaitingForEditMode { get; private set; }
         // In-memory Host-only route. Never assign this to Settings.ServerAddress:
         // that persisted/advertised URL belongs to signed Guest Invites.
         private static string _ownedHostControlAddress = string.Empty;
@@ -278,7 +279,7 @@ namespace EunSung.TeamForge
             }
 
             Settings.SaveSettings();
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             TeamForgeDiagnostics.Configure(Settings.LogLevel);
 
             if (!TryValidateSettings(out _, out var error))
@@ -322,7 +323,7 @@ namespace EunSung.TeamForge
                     "Disconnect retired the transient Guest access code issued for this session.");
             }
             Settings.ResumeAfterAssemblyReload = false;
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             Settings.SaveSettings();
             PendingPings.Clear();
             _helloRequestId = string.Empty;
@@ -1642,7 +1643,7 @@ namespace EunSung.TeamForge
 
         internal static void CancelAutomaticResumeForConfigurationChange()
         {
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
@@ -1868,12 +1869,16 @@ namespace EunSung.TeamForge
             // exact runtime it will reattach; the connection intent below stays
             // separate because the Host flow resumes its own Editor connection.
             TeamForgeHostFlow.PrepareOwnedHostAcrossAssemblyReload();
-            Settings.ResumeAfterAssemblyReload =
+            // A compile or Play exit may reload again before the first delayCall.
+            // Preserve the consumed hand-off only while its request is still pending;
+            // an ordinary disconnect or configuration change cancels it.
+            var requested = State == TeamForgeConnectionState.Disconnected
+                ? _resumeAfterAssemblyReloadPending
+                : _connectionDesired && State != TeamForgeConnectionState.Faulted;
+            Settings.ResumeAfterAssemblyReload = !_editorIsShuttingDown &&
                 TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(
-                    _connectionDesired, ResolvedProfile.Connection.AutoReconnect) &&
-                string.IsNullOrEmpty(_ownedHostControlAddress) &&
-                State != TeamForgeConnectionState.Disconnected &&
-                State != TeamForgeConnectionState.Faulted;
+                    requested, ResolvedProfile.Connection.AutoReconnect) &&
+                string.IsNullOrEmpty(_ownedHostControlAddress);
             Settings.SaveSettings();
             ClearOwnedHostControlAddress();
 
@@ -1890,9 +1895,51 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _resumeAfterAssemblyReloadPending = false;
+            if (State != TeamForgeConnectionState.Disconnected ||
+                !string.IsNullOrEmpty(_ownedHostControlAddress) ||
+                !TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(
+                    _resumeAfterAssemblyReloadPending, ResolvedProfile.Connection.AutoReconnect))
+            {
+                ClearPendingReloadResume();
+                return;
+            }
+
+            // Primitive collaboration is Edit-only. Opening a socket now faults
+            // before Hello, while dropping the offer could join with wrong capabilities.
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                ResolveComponentOffers(out _, out _, out var primitive);
+                if (primitive)
+                {
+                    if (!WaitingForEditMode)
+                    {
+                        WaitingForEditMode = true;
+                        EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
+                    }
+                    return;
+                }
+            }
+
+            ClearPendingReloadResume();
             TeamForgeDiagnostics.Info("Restoring the requested connection after Assembly Reload.");
             Connect();
+        }
+
+        private static void ResumeOnEnteredEditMode(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            // Keep the latch until the delayed callback actually consumes it:
+            // compilation may replace this domain before the next Editor update.
+            EditorApplication.delayCall -= ResumeAfterAssemblyReload;
+            EditorApplication.delayCall += ResumeAfterAssemblyReload;
+        }
+
+        private static void ClearPendingReloadResume()
+        {
+            _resumeAfterAssemblyReloadPending = false;
+            WaitingForEditMode = false;
+            EditorApplication.delayCall -= ResumeAfterAssemblyReload;
+            EditorApplication.playModeStateChanged -= ResumeOnEnteredEditMode;
         }
 
         // Called only after a retained owned Host runtime proved its recorded
@@ -1900,7 +1947,7 @@ namespace EunSung.TeamForge
         internal static void ResumeAfterRetainedHostReattach()
         {
             if (_editorIsShuttingDown) return;
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             Settings.ResumeAfterAssemblyReload = false;
             Connect();
         }
@@ -1909,7 +1956,7 @@ namespace EunSung.TeamForge
         // Editor connect to a stale address or a different listener.
         internal static void CancelResumeAfterRetainedHostReattach()
         {
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             if (!Settings.ResumeAfterAssemblyReload) return;
             Settings.ResumeAfterAssemblyReload = false;
             Settings.SaveSettings();
@@ -1918,6 +1965,7 @@ namespace EunSung.TeamForge
         private static void OnEditorQuitting()
         {
             _editorIsShuttingDown = true;
+            ClearPendingReloadResume();
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;

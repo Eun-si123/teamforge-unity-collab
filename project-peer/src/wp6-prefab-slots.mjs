@@ -62,8 +62,7 @@ function owner(model, transform) {
 function father(doc) {
   return field(doc, "m_Father", /^  m_Father: \{fileID: (-?\d+)\}$/u);
 }
-export function inspectSourceRoot(bytes) {
-  const model = parse(bytes);
+function sourceRoot(model) {
   const roots = [];
   for (const doc of model.docs.values()) {
     requireShape(!doc.stripped && doc.kind !== "1001");
@@ -71,6 +70,38 @@ export function inspectSourceRoot(bytes) {
   }
   requireShape(roots.length === 1);
   return { sourceTransform: roots[0], sourceOwner: owner(model, roots[0]) };
+}
+
+export function inspectSourceRoot(bytes) {
+  return sourceRoot(parse(bytes));
+}
+
+// A first-placement source probe is deliberately narrower than existing
+// placement inventory. No child, nested instance or extra Component document.
+// This checks serialized identities only, not the semantics of every field.
+export function inspectSingleTransformSource(bytes) {
+  const model = parse(bytes);
+  requireShape(model.docs.size === 2 && model.claims.size === 1);
+  const { sourceTransform, sourceOwner } = sourceRoot(model);
+  const go = model.docs.get(sourceOwner), tr = model.docs.get(sourceTransform);
+  field(tr, "m_Children", /^  m_Children: \[\]$/u);
+  field(go, "m_Component", /^  m_Component:$/u);
+  // Admit only flat fields apart from the single Transform claim. Checking
+  // just the next line would miss continued lists following a blank line.
+  for (const doc of [go, tr]) {
+    const keys = new Set();
+    const lines = doc.body.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
+      const match = /^  (\w+):(?: .*)?$/u.exec(lines[i]);
+      requireShape(match && !keys.has(match[1]));
+      keys.add(match[1]);
+      if (match[1] === "m_Component") {
+        requireShape(doc === go && lines[++i] === "  - component: {fileID: " + sourceTransform + "}");
+      }
+    }
+  }
+  return { sourceTransform, sourceOwner };
 }
 
 // In modern SceneRoots a root Prefab is placed by the instance itself,
@@ -157,12 +188,27 @@ export function inspectPrefabSlots(bytes) {
     occupied.add(alias.alias);
     slots.push({ instance, ...alias, parent, parentOwner: parents.get(parent), slot: children.get(alias.alias).slot });
   }
+  // With only parented Prefabs, directRootOrder never ran. A saved child
+  // can name this parent even when its m_Children list omits the child.
+  // That would shift every later absolute slot, including Prefab placements.
+  if (!direct) {
+    for (const doc of model.docs.values()) {
+      if (doc.stripped || (doc.kind !== "4" && doc.kind !== "224")) continue;
+      const parent = father(doc);
+      if (parents.has(parent)) requireShape(children.get(doc.fileId)?.parent === parent);
+    }
+  }
+  // A child may also parent another group, but its owner must be unique to that Transform.
+  const owners = new Map(Array.from(parents, ([tr, go]) => [go, tr]));
+  requireShape(owners.size === parents.size);
   // Ordinary siblings also take absolute positions. Never silently skip one
   // whose reverse parent or ordinary GameObject ownership does not agree.
   for (const [ordinaryTransform, { parent, slot }] of children) {
     if (!parents.has(parent) || occupied.has(ordinaryTransform)) continue;
     const ordinaryOwner = owner(model, ordinaryTransform);
     requireShape(ordinaryTransform !== parent && father(model.docs.get(ordinaryTransform)) === parent);
+    requireShape(!owners.has(ordinaryOwner) || owners.get(ordinaryOwner) === ordinaryTransform);
+    owners.set(ordinaryOwner, ordinaryTransform);
     ordinarySlots.push({ parent, parentOwner: parents.get(parent), slot, ordinaryTransform, ordinaryOwner });
   }
   for (const [ordinaryTransform, slot] of roots) {

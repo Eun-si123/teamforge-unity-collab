@@ -27,6 +27,52 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void LookupsSkipDestroyedTargetsAndUseTheCurrentFocusBeforeSelectionChanges()
+        {
+            var primary = new GameObject("Primary");
+            var removed = new GameObject("Removed");
+            var secondary = new GameObject("Secondary");
+            try
+            {
+                ResetAll();
+                ConfigurePrimary(primary, "initial");
+                AddSecondary(removed, SecondaryId, TeamForgeTransformState.Capture(removed.transform), "shared");
+                var live = AddSecondary(secondary, SecondaryId,
+                    TeamForgeTransformState.Capture(secondary.transform), "shared");
+                UnityEngine.Object.DestroyImmediate(removed);
+
+                var byId = ServiceType.GetMethod("TargetFor", StaticNonPublic, null,
+                    new[] { typeof(string), typeof(string) }, null);
+                var byObject = ServiceType.GetMethod("TargetFor", StaticNonPublic, null,
+                    new[] { typeof(GameObject) }, null);
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(2));
+                Assert.That(byId.Invoke(null, new object[] { SceneId, SecondaryId }), Is.SameAs(live));
+                Assert.That(byObject.Invoke(null, new object[] { removed }), Is.Null);
+                Assert.That(byObject.Invoke(null, new object[] { secondary }), Is.SameAs(live));
+                Assert.That(Invoke("TargetForLockRequest", "shared"), Is.SameAs(live));
+
+                using ((IDisposable)Invoke("FocusOn", live))
+                {
+                    Set("_pendingLockRequestId", "changed");
+                    Assert.That(Invoke("TargetForLockRequest", "shared"), Is.Null);
+                    Assert.That(Invoke("TargetForLockRequest", "changed"), Is.SameAs(live));
+                    Set("_selectedObject", null);
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(1));
+                    Assert.That(byId.Invoke(null, new object[] { SceneId, SecondaryId }), Is.Null);
+                }
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(primary));
+                Assert.That(Field<string>("_pendingLockRequestId"), Is.EqualTo("initial"));
+            }
+            finally
+            {
+                ResetAll();
+                if (removed != null) UnityEngine.Object.DestroyImmediate(removed);
+                UnityEngine.Object.DestroyImmediate(secondary);
+                UnityEngine.Object.DestroyImmediate(primary);
+            }
+        }
+
+        [Test]
         public void LockDenialIsRoutedToTheSelectedObjectItNames()
         {
             var primary = new GameObject("Multi Selection Primary");

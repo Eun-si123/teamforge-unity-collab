@@ -1,15 +1,17 @@
 using System;
+using System.Collections;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.TestTools;
 using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge.Tests
 {
-    // EditMode tests cannot enter Play Mode, so the service's Play Mode flag is
-    // stood in for while server-confirmed Transforms arrive.
+    // Fast cases model the Play flag. The disposable Realtime E2E case below
+    // deliberately drives the real Editor transition without domain reload.
     public sealed class TeamForgeTransformPlayModeTests
     {
         private const string Folder = "Assets/__TeamForgeTransformPlayModeTests";
@@ -73,6 +75,145 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void NewerMoveDuringPlayPreservesTheUnsavedChoiceAndOffersTheLatestPose()
+        {
+            using (var scene = new PlayModeScene())
+            {
+                scene.Target.transform.localPosition = new Vector3(31, 37, 41);
+                EditorSceneManager.MarkSceneDirty(scene.Target.scene);
+                var local = TeamForgeTransformState.Capture(scene.Target.transform);
+                var newest = Pose(new Vector3(17, 19, 23));
+                scene.Playing = true;
+                scene.ReceiveSnapshot(4, new[] { scene.Applied(Pose(new Vector3(7, 11, 13)), 4) });
+                scene.ReceiveApplied(newest, 5);
+                scene.Playing = false;
+                TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(local), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var result), Is.True, result);
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(newest), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            }
+        }
+
+        [Test]
+        public void EarlierRemoteWriteDoesNotMakeACleanSceneLookLocallyEdited()
+        {
+            using (var scene = new PlayModeScene())
+            {
+                var companion = new GameObject("Second Play Mode Target");
+                SceneManager.MoveGameObjectToScene(companion, scene.Target.scene);
+                Assert.That(EditorSceneManager.SaveScene(scene.Target.scene), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(companion, out var id), Is.True);
+                var move = Pose(new Vector3(7, 11, 13));
+                var newest = Pose(new Vector3(17, 19, 23));
+                var earlier = scene.Applied(move, 5);
+                earlier.objectId = id;
+                TeamForgeTransformSyncService.SelectionBaseline.Upsert(earlier.sceneId, id, string.Empty);
+                scene.Playing = true;
+                scene.ReceiveSnapshot(4, new[] { scene.Applied(move, 4) });
+                scene.ReceiveApplied(earlier);
+                scene.ReceiveApplied(newest, 6);
+                scene.Playing = false;
+                Assert.That(scene.Target.scene.isDirty, Is.False);
+                TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+
+                Assert.That(TeamForgeTransformState.Capture(companion.transform).ApproximatelyEquals(move), Is.True);
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(newest), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            }
+        }
+
+        private PlayModeScene _actualPlayFixture;
+        private bool _previousPlaySettingsEnabled;
+        private EnterPlayModeOptions _previousPlaySettings;
+        private Func<bool> _previousPlayOverride;
+
+        [UnityTest]
+        public IEnumerator RealPlayTransitionKeepsUnsavedEditorPoseAgainstSnapshotAndNewerMove()
+        {
+            if (!Application.isBatchMode ||
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
+                Assert.Ignore("Requires the disposable Unity Realtime E2E Editor project.");
+            _previousPlaySettingsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
+            _previousPlaySettings = EditorSettings.enterPlayModeOptions;
+            _previousPlayOverride = TeamForgeTransformSyncService.PlayModeOverrideForTests;
+            var scene = _actualPlayFixture = new PlayModeScene();
+            // Exercise the actual Editor transition, but keep this one
+            // deterministic test separate from domain reload and reconnect.
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+            TeamForgeTransformSyncService.PlayModeOverrideForTests = null;
+            var local = Pose(new Vector3(31, 37, 41));
+            scene.Target.transform.localPosition = local.LocalPosition;
+            scene.Target.transform.localRotation = local.LocalRotation;
+            EditorSceneManager.MarkSceneDirty(scene.Target.scene);
+            var newest = Pose(new Vector3(17, 19, 23));
+            Exception receiveFailure = null;
+            var didEnter = false;
+            var untouchedInPlay = false;
+            var deferred = 0;
+            yield return new EnterPlayMode(false);
+
+            // Capture outcomes here, but evaluate assertions only after
+            // leaving Play, so a failed check cannot strand the editor.
+            try
+            {
+                didEnter = Application.isPlaying && EditorApplication.isPlaying;
+                var playTarget = scene.FindCurrentRoot();
+                var before = TeamForgeTransformState.Capture(playTarget.transform);
+                scene.ReceiveSnapshot(4, new[] { scene.Applied(Pose(new Vector3(7, 11, 13)), 4) });
+                scene.ReceiveApplied(newest, 5);
+                deferred = TeamForgeTransformSyncService.PlayModeDeferredTransformCount;
+                untouchedInPlay = TeamForgeTransformState.Capture(playTarget.transform).ApproximatelyEquals(before);
+            }
+            catch (Exception exception) { receiveFailure = exception; }
+
+            yield return new ExitPlayMode();
+            yield return null;
+            Assert.That(receiveFailure, Is.Null, receiveFailure?.ToString());
+            Assert.That(didEnter && !Application.isPlaying, Is.True);
+            Assert.That(untouchedInPlay, Is.True);
+            Assert.That(deferred, Is.EqualTo(1), "Both messages must have reached the real deferral path.");
+            Assert.That(TeamForgeTransformSyncService.PlayModeDeferredTransformCount, Is.Zero,
+                "The real EnteredEditMode callback should drain the queue.");
+            var restored = scene.FindCurrentRoot();
+            Assert.That(restored.scene.isDirty, Is.True);
+            Assert.That(TeamForgeTransformState.Capture(restored.transform).ApproximatelyEquals(local), Is.True);
+            Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+            TeamForgeSharedEditorStateScope.SetSingleSelection(restored);
+            Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var result), Is.True, result);
+            Assert.That(TeamForgeTransformState.Capture(restored.transform).ApproximatelyEquals(newest), Is.True);
+            Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            Debug.Log("TeamForge verified actual Play-to-Edit transition and protected latest teammate pose.");
+        }
+
+        [UnityTearDown]
+        public IEnumerator DisposeActualPlayFixture()
+        {
+            var scene = _actualPlayFixture;
+            if (scene == null) yield break;
+            // A failed entry or assertion must not open/delete an Editor
+            // Scene from Play Mode or leave settings changed for other cases.
+            if (EditorApplication.isPlaying || Application.isPlaying)
+                yield return new ExitPlayMode();
+            try
+            {
+                EditorSettings.enterPlayModeOptions = _previousPlaySettings;
+                EditorSettings.enterPlayModeOptionsEnabled = _previousPlaySettingsEnabled;
+                scene.Dispose();
+            }
+            finally
+            {
+                _actualPlayFixture = null;
+                TeamForgeTransformSyncService.PlayModeOverrideForTests = _previousPlayOverride;
+            }
+        }
+
         private static TeamForgeTransformState Pose(Vector3 position) => new TeamForgeTransformState
         {
             LocalPosition = position,
@@ -114,6 +255,15 @@ namespace EunSung.TeamForge.Tests
                 Playing = false;
             }
 
+            internal GameObject FindCurrentRoot()
+            {
+                var current = SceneManager.GetSceneByPath(_path);
+                if (!current.IsValid() || !current.isLoaded)
+                    throw new InvalidOperationException("The disposable Play Mode Scene is not loaded.");
+                var root = Array.Find(current.GetRootGameObjects(), target => target.name == "Play Mode Target");
+                return root ?? throw new InvalidOperationException("The disposable Play Mode target disappeared.");
+            }
+
             internal TransformAppliedMessage Applied(TeamForgeTransformState state, long revision) =>
                 new TransformAppliedMessage
                 {
@@ -130,7 +280,10 @@ namespace EunSung.TeamForge.Tests
                 };
 
             internal void ReceiveApplied(TeamForgeTransformState state, long revision) =>
-                Invoke("HandleTransformApplied", Applied(state, revision));
+                ReceiveApplied(Applied(state, revision));
+
+            internal void ReceiveApplied(TransformAppliedMessage message) =>
+                Invoke("HandleTransformApplied", message);
 
             internal void ReceiveSnapshot(long revision, TransformAppliedMessage[] transforms) =>
                 Invoke("HandleTransformSnapshot", JsonUtility.ToJson(new TransformSnapshotMessage

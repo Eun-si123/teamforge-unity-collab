@@ -31,6 +31,7 @@ namespace EunSung.TeamForge
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
+        private static bool _retrySeedScanInEditMode;
         private static bool _activeStateCheckScheduled;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
@@ -48,7 +49,9 @@ namespace EunSung.TeamForge
             TeamForgeColliderSyncService.Changed += OnColliderSceneChanged;
             ObjectChangeEvents.changesPublished += OnObjectChangesPublished;
             EditorApplication.hierarchyChanged += OnHierarchyChanged;
+            EditorApplication.playModeStateChanged += ResumeSeedScanInEditMode;
             EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorSceneManager.sceneClosing += RememberCleanInspectorFlags;
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             Undo.undoRedoPerformed += OnUndoRedo;
@@ -138,7 +141,9 @@ namespace EunSung.TeamForge
             }
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
+            ClosedInspectorFlags.Clear();
             _wasConnected = connected;
+            _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
             if (connected)
             {
@@ -439,6 +444,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Add(sceneId);
             }
             RebuildLocalReferenceIndex(states);
+            ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
             _appliedHierarchyRevision = snapshot.serverRevision;
@@ -1472,10 +1478,25 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        private static void ResumeSeedScanInEditMode(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode || !_retrySeedScanInEditMode) return;
+            _retrySeedScanInEditMode = false;
+            TrySeedMissingCleanScenes();
+        }
+
         private static void TrySeedMissingCleanScenes()
         {
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || PendingSeeds.Count >= MaximumPendingSeedRequests)
             {
+                return;
+            }
+            // A reconnect snapshot, an opened Scene or a seed ACK can reach
+            // this path without ProcessOneLocalDifference's Play Mode guard.
+            // Remember only the need to scan, never the runtime GameObjects.
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                _retrySeedScanInEditMode = true;
                 return;
             }
 

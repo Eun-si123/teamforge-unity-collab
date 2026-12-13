@@ -162,6 +162,24 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(prefab, Is.Not.Null);
                 Object.DestroyImmediate(source);
                 source = null;
+                if (sceneRoots && Application.isBatchMode &&
+                    Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") >= 0)
+                {
+                    // Only the source exists. Do not sign a synthetic placement to learn its identity.
+                    Assert.That(scene.rootCount, Is.Zero);
+                    Assert.That(File.Exists(scenePath), Is.False);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(prefab, out string guid, out long go), Is.True);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(prefab.transform, out string trGuid, out long tr), Is.True);
+                    Assert.That(guid, Is.EqualTo(trGuid));
+                    string Source() => string.Join("|", HashFile(prefabPath), HashFile(prefabPath + ".meta"),
+                        guid, go.ToString(CultureInfo.InvariantCulture), tr.ToString(CultureInfo.InvariantCulture));
+                    var before = Source();
+                    Assert.That(RunSignedProbe(folder, guid, true), Is.EqualTo(before));
+                    Assert.That(Source(), Is.EqualTo(before));
+                    Assert.That(scene.rootCount, Is.Zero);
+                    Assert.That(File.Exists(scenePath), Is.False);
+                    Debug.Log("TeamForge verified signed Prefab root IDs before the first placement.");
+                }
                 var parent = sceneRoots ? null : new GameObject("Parent").transform;
                 GameObject CreateInstance() => (GameObject)(sceneRoots
                     ? PrefabUtility.InstantiatePrefab(prefab, scene)
@@ -261,28 +279,7 @@ namespace EunSung.TeamForge.Tests
             }
             CheckClean();
             var before = Files();
-            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
-            var start = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = Path.Combine(root, "test-results", "host-bridge-node", "node"),
-                WorkingDirectory = Path.GetDirectoryName(Application.dataPath),
-                Arguments = "../project-peer/scripts/ci-wp6-repeated-prefab.mjs " + folder + " " + sceneGuid,
-                UseShellExecute = false,
-                RedirectStandardOutput = true
-            };
-            start.EnvironmentVariables.Clear();
-            string output;
-            using (var child = System.Diagnostics.Process.Start(start))
-            {
-                var read = child.StandardOutput.ReadToEndAsync();
-                if (!child.WaitForExit(30000))
-                {
-                    child.Kill();
-                    Assert.Fail("Signed placement fixture timed out.");
-                }
-                Assert.That(child.ExitCode, Is.Zero);
-                output = read.GetAwaiter().GetResult().Replace("\r\n", "\n").TrimEnd('\n');
-            }
+            var output = RunSignedProbe(folder, sceneGuid, false);
             CheckClean();
             string Id(Object obj)
             {
@@ -320,6 +317,33 @@ namespace EunSung.TeamForge.Tests
             var live = string.Join("\n", rows);
             Assert.That(output, Is.EqualTo(before + "\n" + live));
             return live;
+        }
+
+        private static string RunSignedProbe(string folder, string guid, bool assetOnly)
+        {
+            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
+            var start = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(root, "test-results", "host-bridge-node", "node"),
+                WorkingDirectory = Path.GetDirectoryName(Application.dataPath),
+                Arguments = "../project-peer/scripts/ci-wp6-repeated-prefab.mjs " + folder + " " + guid + (assetOnly ? " asset" : ""),
+                UseShellExecute = false,
+                RedirectStandardOutput = true
+            };
+            start.EnvironmentVariables.Clear();
+            string output;
+            using (var child = System.Diagnostics.Process.Start(start))
+            {
+                var read = child.StandardOutput.ReadToEndAsync();
+                if (!child.WaitForExit(30000))
+                {
+                    child.Kill();
+                    Assert.Fail("Signed placement fixture timed out.");
+                }
+                Assert.That(child.ExitCode, Is.Zero);
+                output = read.GetAwaiter().GetResult().Replace("\r\n", "\n").TrimEnd('\n');
+            }
+            return output;
         }
 
         // Test-owned ForceText fixture only, not a general YAML reader or admission rule.
