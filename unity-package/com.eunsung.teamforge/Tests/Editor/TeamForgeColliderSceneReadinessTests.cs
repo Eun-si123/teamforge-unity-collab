@@ -146,17 +146,47 @@ namespace EunSung.TeamForge.Tests
                 scenario.KnownSource();
                 scenario.ColliderField("_ready", true);
                 scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
-                scenario.GrantSelectedLock("initial-grant");
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                var messages = scenario.Transport.Messages;
+                Assert.That(scenario.SendLock(), Is.True, "The previous selection must actually request a lock.");
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var firstRequest = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                Assert.That(firstRequest.type, Is.EqualTo("lock_request"));
+                scenario.GrantSelectedLock(firstRequest.requestId);
+                Assert.That(scenario.ReadTransform<bool>("_selectedLockGranted"), Is.True);
                 var firstId = TeamForgeTransformSyncService.SelectedObjectId;
-                if (extend)
-                    Selection.objects = new UnityEngine.Object[] { scenario.Other, scenario.Box.gameObject };
-                else
+                Assert.That(firstRequest.objectId, Is.EqualTo(firstId));
+                messages.Clear();
+
+                // Deliver each real selection transition to the same handler
+                // that Unity fires. Batch-mode notification timing is not part
+                // of this regression: the release ACK must be held until later.
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                Assert.That(handler, Is.Not.Null);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Selection.selectionChanged -= dispatch;
+                try
                 {
-                    Selection.activeGameObject = null;
-                    Selection.activeGameObject = scenario.Box.gameObject;
+                    if (extend)
+                    {
+                        Selection.objects = new UnityEngine.Object[] { scenario.Other, scenario.Box.gameObject };
+                        Assert.That(Selection.gameObjects, Has.Length.EqualTo(2));
+                        Assert.That(Selection.activeGameObject, Is.Not.Null);
+                        dispatch();
+                    }
+                    else
+                    {
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                        dispatch();
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
+                        dispatch();
+                    }
+                }
+                finally
+                {
+                    Selection.selectionChanged += dispatch;
                 }
 
-                var messages = scenario.Transport.Messages;
                 Assert.That(messages, Has.Count.EqualTo(extend ? 3 : 2));
                 var release = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[0]);
                 Assert.That(release.type, Is.EqualTo("lock_release"));
