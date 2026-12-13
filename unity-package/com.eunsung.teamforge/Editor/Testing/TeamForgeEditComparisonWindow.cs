@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -14,17 +15,44 @@ namespace EunSung.TeamForge
         private Label _result;
         private string _observedConnection;
         private long _observedRevision;
+        private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
+        private Label _batchSummary;
+        private Button _record;
+        private string _reopenPath;
+        private string _reopenGuid;
+        private bool _observedSave;
+        private bool _observedReopen;
+
+        private void OnSceneSaved(Scene scene)
+        {
+            if (!IsTargetScene(scene)) return;
+            _observedSave = true;
+            _observedReopen = false;
+        }
+
+        private void OnSceneOpened(Scene scene, OpenSceneMode mode)
+        {
+            if (_observedSave && mode != OpenSceneMode.AdditiveWithoutLoading && IsTargetScene(scene) && !scene.isDirty)
+                _observedReopen = true;
+        }
+
+        private bool IsTargetScene(Scene scene) => _reopenGuid != null && scene.isLoaded &&
+            scene.path == _reopenPath && AssetDatabase.AssetPathToGUID(scene.path) == _reopenGuid;
 
         private void OnEnable()
         {
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             Selection.selectionChanged += InvalidateResult;
+            EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorSceneManager.sceneSaved += OnSceneSaved;
         }
 
         private void OnDisable()
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             Selection.selectionChanged -= InvalidateResult;
+            EditorSceneManager.sceneOpened -= OnSceneOpened;
+            EditorSceneManager.sceneSaved -= OnSceneSaved;
             _observedConnection = null;
         }
 
@@ -74,6 +102,60 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
+            content.Add(new HelpBox("Batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            _batchSummary = new Label();
+            _batchSummary.style.whiteSpace = WhiteSpace.Normal;
+            content.Add(_batchSummary);
+            _record = new Button(RecordCheckpoint);
+            content.Add(_record);
+            content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
+            content.Add(new Button(() =>
+            {
+                _batch = new TeamForgeEditComparisonBatch();
+                _reopenPath = null;
+                _reopenGuid = null;
+                _observedSave = false;
+                _observedReopen = false;
+                RefreshBatch();
+            }) { text = "Reset batch" });
+            RefreshBatch();
+        }
+
+        private void RefreshBatch()
+        {
+            _batchSummary.text = _batch.Summary();
+            _record.SetEnabled(!_batch.Complete);
+            _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
+        }
+
+        private void RecordCheckpoint()
+        {
+            var target = Selection.activeGameObject;
+            if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
+            {
+                _result.text = "NOT COMPARABLE — paste a fresh code from the other Editor.";
+                return;
+            }
+            if (!TryCapture(target, _candidate.value, out var local, out var error, out var caseKey))
+            {
+                _result.text = error;
+                return;
+            }
+            var step = _batch.Next;
+            if (_batch.TryRecord(step, caseKey, local, peer, IsCurrentPeer,
+                _observedReopen && IsTargetScene(target.scene) && !target.scene.isDirty, out var detail))
+            {
+                if (step == TeamForgeEditComparisonBatch.Checkpoint.AfterEdit)
+                {
+                    _reopenPath = target.scene.path;
+                    _reopenGuid = AssetDatabase.AssetPathToGUID(_reopenPath);
+                    _observedSave = false;
+                    _observedReopen = false;
+                }
+                _peerCode.SetValueWithoutNotify(string.Empty);
+                RefreshBatch();
+            }
+            _result.text = detail;
         }
 
         private void CopyCode()
@@ -81,6 +163,7 @@ namespace EunSung.TeamForge
             if (TryCapture(Selection.activeGameObject, _candidate.value, out var receipt, out var error))
             {
                 TrackObservation();
+                receipt.CopyId = Guid.NewGuid().ToString("N");
                 EditorGUIUtility.systemCopyBuffer = TeamForgeEditComparison.Encode(receipt);
                 _result.text = "COPIED — paste into Compare Edits on the other Editor. Copy again after another edit or reconnect.";
             }
@@ -112,8 +195,13 @@ namespace EunSung.TeamForge
         }
 
         internal static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt, out string error)
+            => TryCapture(selected, label, out receipt, out error, out _);
+
+        private static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt,
+            out string error, out string caseKey)
         {
             receipt = null;
+            caseKey = null;
             if (string.IsNullOrWhiteSpace(label) || label.Trim().Length > 80)
             {
                 error = "NOT READY — enter the same candidate label in both Editors.";
@@ -169,6 +257,9 @@ namespace EunSung.TeamForge
                 q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
             var filter = selected.GetComponent<MeshFilter>();
             var renderer = selected.GetComponent<MeshRenderer>();
+            caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
+                settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
+                baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
                 Context = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
@@ -226,10 +317,13 @@ namespace EunSung.TeamForge
         internal static bool TryGetComparisonPlacement(string sceneId, string objectId, GameObject target, out string parentId)
         {
             parentId = string.Empty;
-            if (!_wasConnected || !SnapshotReady || !AuthoritativeSceneIds.Contains(sceneId) ||
+            if (!_wasConnected || !SnapshotReady || IsAwaitingReopenTransform(sceneId) || !AuthoritativeSceneIds.Contains(sceneId) ||
                 !Authoritative.TryGet(sceneId, objectId, out var observed) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var resolved) || resolved != target ||
                 IsReconciliationPendingFor(sceneId, objectId, target) ||
+                (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                 TeamForgeHierarchyState.TryGetActiveSelf(observed.ActiveState, out var sharedActive) && target.activeSelf != sharedActive) ||
+                (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && observed.ObjectSettingsDiffer(target)) ||
                 (observed.Transform == null ||
                  !observed.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)))) return false;
             parentId = observed.ParentObjectId;
