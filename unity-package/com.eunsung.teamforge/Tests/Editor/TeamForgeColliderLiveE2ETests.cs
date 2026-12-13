@@ -96,6 +96,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeWp6SceneInventory.TryCapture(scene, out var inventory, out error), Is.True, error);
                 Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(box, out var boxId, out error), Is.True, error);
 
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var sphereId, out error), Is.True, error);
+
                 Directory.CreateDirectory(fixtureRoot);
                 var request = new FixtureRequest
                 {
@@ -187,6 +189,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(box.isTrigger, Is.True);
                 Assert.That(box.contactOffset, Is.EqualTo(0.02f));
 
+                var radiusStart = messages.Count;
+                var previous = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[radiusStart - 1]);
+                WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = "watch_radius", serverRevision = previous.serverRevision }));
+                yield return Wait(() => File.Exists(Path.Combine(fixtureRoot, "radius-ready.json")), 30,
+                    "Node peer observing Sphere edits");
+                yield return VerifyPersonalColliderHistory(sphere, sphereId, previous, messages);
+                Assert.That(box.isTrigger, Is.True);
+                Assert.That(box.contactOffset, Is.EqualTo(0.02f));
+
                 Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
                 Selection.activeObject = null;
                 WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
@@ -195,6 +207,13 @@ namespace EunSung.TeamForge.Tests
                     File.Exists(Path.Combine(fixtureRoot, "peer-result.json")), 30, "Node peer Collider commit and real Unity remote apply");
                 var peerResult = JsonUtility.FromJson<PeerResult>(File.ReadAllText(Path.Combine(fixtureRoot, "peer-result.json")));
                 Assert.That(peerResult.remoteCommitted, Is.True);
+                Assert.That(peerResult.radiusHistory, Has.Length.EqualTo(6));
+                for (var step = 0; step < peerResult.radiusHistory.Length; step++)
+                {
+                    var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[radiusStart + step]);
+                    Assert.That(peerResult.radiusHistory[step].operationId, Is.EqualTo(ack.operationId));
+                    Assert.That(peerResult.radiusHistory[step].serverRevision, Is.EqualTo(ack.serverRevision));
+                }
                 Assert.That(peerResult.releaseRequestId, Is.Not.Null.And.Not.Empty);
                 Assert.That(peerResult.releasedOwnerConnectionId, Is.Not.Null.And.Not.Empty);
                 // The sidecar can observe the server acknowledgement before this
@@ -436,6 +455,70 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeConnectionService.Disconnect();
         }
 
+        private IEnumerator VerifyPersonalColliderHistory(SphereCollider sphere, TeamForgeWp6ComponentIdentity.Record target,
+            TeamForgeComponentMessage previous, List<string> messages)
+        {
+            // After one Undo, Undo and Redo would both restore 2.5. Check
+            // the exact inverse ID, not just the value or a plain set.
+            var values = new[] { 3.5f, 2.5f, 3.5f, 2.5f, 3.5f, 2.5f };
+            var inverse = new[] { -1, -1, 1, 0, 3, 2 };
+            var receipts = new List<string>();
+            var directions = new List<bool>();
+            void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
+            Undo.undoRedoEvent += Observe;
+            try
+            {
+                for (var step = 0; step < values.Length; step++)
+                {
+                    var count = messages.Count;
+                    Assert.That(OwnsSelectedLock(), Is.True);
+                    if (step < 2)
+                    {
+                        Undo.IncrementCurrentGroup();
+                        using (var inspector = new SerializedObject(sphere))
+                        {
+                            inspector.Update();
+                            inspector.FindProperty("m_Radius").floatValue = values[step];
+                            Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.IncrementCurrentGroup();
+                    }
+                    else if (step < 4) Undo.PerformUndo();
+                    else Undo.PerformRedo();
+
+                    yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
+                        15, "Native personal radius receipt " + step);
+                    Assert.That(messages.Count, Is.EqualTo(count + 1));
+                    Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                    Assert.That(sphere.radius, Is.EqualTo(values[step]));
+                    Assert.That(directions.Count, Is.EqualTo(Math.Max(0, step - 1)));
+                    if (step >= 2) Assert.That(directions[step - 2], Is.EqualTo(step >= 4));
+                    var receipt = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+                    Assert.That(receipt.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(receipt.operationId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(receipt.userId, Is.EqualTo(TeamForgeConnectionService.Settings.UserId));
+                    Assert.That(receipt.replayed, Is.False);
+                    Assert.That(receipt.epoch, Is.EqualTo(previous.epoch));
+                    Assert.That(receipt.serverRevision, Is.GreaterThan(previous.serverRevision));
+                    Assert.That(receipts, Does.Not.Contain(receipt.operationId));
+                    Assert.That(receipt.compensatesOperationId, Is.EqualTo(inverse[step] < 0 ? string.Empty : receipts[inverse[step]]));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(messages[count], out var row, out var error), Is.True, error);
+                    Assert.That(row.SceneId, Is.EqualTo(target.SceneId));
+                    Assert.That(row.ObjectId, Is.EqualTo(target.ObjectId));
+                    Assert.That(row.ComponentId, Is.EqualTo(target.ComponentId));
+                    Assert.That(row.TypeName, Is.EqualTo(target.TypeName));
+                    Assert.That(row.Revision, Is.EqualTo(receipt.serverRevision));
+                    Assert.That(row.Path, Is.EqualTo("m_Radius"));
+                    Assert.That(row.Number, Is.EqualTo(values[step]));
+                    receipts.Add(receipt.operationId);
+                    previous = receipt;
+                }
+            }
+            finally { Undo.undoRedoEvent -= Observe; }
+        }
+
         private IEnumerator Wait(Func<bool> predicate, double timeout, string step)
         {
             var until = EditorApplication.timeSinceStartup + timeout;
@@ -465,11 +548,16 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class FixtureReady
         { public string serverAddress; public string projectId; public string sessionId; public TeamForgeProjectDescriptor descriptor; }
         [Serializable] private sealed class FixturePhase
-        { public string phase; public string sceneId; public string objectId; public string componentId; }
+        { public string phase; public long serverRevision; public string sceneId; public string objectId; public string componentId; }
         [Serializable] private sealed class RelayReceipt
         { public bool closed; public bool released; public int blockedAttempts; }
+        [Serializable] private sealed class RadiusReceipt
+        { public string operationId; public long serverRevision; }
         [Serializable] private sealed class PeerResult
-        { public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId; }
+        {
+            public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId;
+            public RadiusReceipt[] radiusHistory;
+        }
         [Serializable] private sealed class FixtureResult
         {
             public bool passed; public string unityVersion; public int editorCount; public int nodePeerCount;

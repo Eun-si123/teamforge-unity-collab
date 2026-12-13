@@ -335,6 +335,59 @@ test("M1 real WebSocket repeats unsaved Box/Sphere edits, shares revisions and r
   assert.equal(finalA.snapshotHash, finalB.snapshotHash);
 });
 
+for (const mode of ["own", "peer", "same-value", "history-evicted"]) {
+  test("M1 repeated personal Collider inverse: " + mode, async t => {
+    const f = await fixture(t, mode === "history-evicted" ? { maximumOperations: 2 } : {});
+    const a = await f.connect();
+    await f.bootstrap(a);
+    const initial = await f.join(a);
+    const b = await f.connect("editor-b");
+    await f.join(b);
+    await f.lock(a);
+    const snapshot = () => f.snapshot(a, initial);
+    const center = state => state.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_Center");
+    const move = async (client, x, inverse = "") => {
+      const current = await snapshot();
+      const row = center(current);
+      return client.request(f.set(current, {
+        propertyPath: row.propertyPath, valueKind: row.valueKind, value: { x, y: 0, z: 0 },
+        expectedValue: row.value, expectedRevision: row.serverRevision, compensatesOperationId: inverse,
+      }));
+    };
+    const first = await move(a, 1);
+    assert.equal(first.type, "component_property_applied");
+    if (mode === "peer" || mode === "own") {
+      await f.release(a);
+      await f.lock(b);
+      // A fresh edit on another field must not invalidate this user's history.
+      assert.equal((await b.request(f.set(await snapshot()))).type, "component_property_applied");
+      if (mode === "own") { await f.release(b); await f.lock(a); }
+    }
+    const writer = mode === "peer" ? b : a;
+    const second = await move(writer, 2);
+    assert.equal(second.type, "component_property_applied");
+    const back = await move(writer, 1, mode === "same-value" ? "" : second.operationId);
+    assert.equal(back.type, "component_property_applied");
+    if (mode === "peer") { await f.release(b); await f.lock(a); }
+    const beforeUndo = await snapshot();
+    assert.equal(center(beforeUndo).value.x, 1);
+    const undo = await move(a, 0, first.operationId);
+    if (mode === "own") {
+      assert.equal(undo.type, "component_property_applied");
+      const redoFirst = await move(a, 1, undo.operationId);
+      assert.equal(redoFirst.type, "component_property_applied");
+      assert.equal((await move(a, 2, back.operationId)).type, "component_property_applied");
+      const after = await snapshot();
+      assert.equal(center(after).value.x, 2);
+      assert.equal(after.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_IsTrigger").value, true);
+    } else {
+      assertRejected(undo, /compensation_conflict/);
+      assert.equal((await snapshot()).snapshotHash, beforeUndo.snapshotHash);
+    }
+    assert.equal((await f.snapshot(b, initial)).snapshotHash, (await snapshot()).snapshotHash);
+  });
+}
+
 test("M1 rejects stale epoch, revision and foreign lock; conditional Undo cannot overwrite a newer peer edit", async t => {
   const f = await fixture(t);
   const a = await f.connect();

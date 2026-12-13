@@ -187,19 +187,56 @@ try {
     "teamForgePackageVersion", "realtimeProtocolVersion", "transferProtocolVersion", "manifestSchemaVersion"])
     localDescriptor[field] = descriptor[field];
   await output("ready.json", { serverAddress: "http://127.0.0.1:5082", projectId, sessionId, descriptor: localDescriptor });
+  const joinScene = baseRevision => peer.request(envelope("component_scene_join", {
+    sceneId: request.sceneId, scenePath: request.scenePath,
+    sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
+    baseRevision, components: request.components, properties: request.properties,
+  }));
+  // Join before the native gestures. Queue the broadcasts without imposing
+  // a per-gesture timeout on the Unity Editor or trusting its own ACKs.
+  const watch = await waitJson("phase.json", value => value.phase === "watch_radius");
+  const sphere = request.components.find(row => row.typeName === "UnityEngine.SphereCollider");
+  assert(sphere && sphere.objectId === request.objectId);
+  const radius = view => view.properties.find(row => row.componentId === sphere.componentId &&
+    row.objectId === sphere.objectId && row.typeName === sphere.typeName && row.propertyPath === "m_Radius");
+  const start = await joinScene(watch.serverRevision);
+  assert.equal(start.type, "component_snapshot");
+  assert.equal(radius(start).value, 2.5);
+  assert.equal(radius(start).serverRevision, start.serverRevision);
+  await output("radius-ready.json", { ready: true });
+
   const phase = await waitJson("phase.json", value => value.phase === "remote");
   assert.equal(phase.sceneId, request.sceneId);
   assert(request.components.some(row => row.objectId === phase.objectId && row.componentId === phase.componentId && row.typeName === "UnityEngine.BoxCollider"));
+  const radiusHistory = [];
+  for (const inverse of [-1, -1, 1, 0, 3, 2]) {
+    const event = await peer.next(value => value.type === "component_property_applied");
+    assert.equal(event.requestId, "");
+    assert.equal(event.userId, "ci-m1-unity");
+    assert(typeof event.operationId === "string" && event.operationId.length > 0);
+    assert(!radiusHistory.some(row => row.operationId === event.operationId));
+    assert.equal(event.replayed, false);
+    assert.equal(event.sceneId, request.sceneId);
+    assert.equal(event.epoch, start.epoch);
+    assert.equal(event.objectId, sphere.objectId);
+    assert.equal(event.componentId, sphere.componentId);
+    assert.equal(event.typeName, sphere.typeName);
+    assert.equal(event.propertyPath, "m_Radius");
+    assert.equal(event.valueKind, "float");
+    assert.equal(event.value, radiusHistory.length % 2 ? 2.5 : 3.5);
+    assert.equal(event.compensatesOperationId, inverse === -1 ? "" : radiusHistory[inverse].operationId);
+    assert(event.serverRevision > (radiusHistory.at(-1)?.serverRevision ?? start.serverRevision));
+    radiusHistory.push({ operationId: event.operationId, serverRevision: event.serverRevision });
+  }
   // A fresh Hello obtains the common revision after Unity's local commits.
   peer.socket.terminate();
   peer = await connectPeer(url);
   const hierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
-  const snapshot = await peer.request(envelope("component_scene_join", {
-    sceneId: request.sceneId, scenePath: request.scenePath,
-    sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
-    baseRevision: hierarchy.serverRevision, components: request.components, properties: request.properties,
-  }));
+  const snapshot = await joinScene(hierarchy.serverRevision);
   assert.equal(snapshot.type, "component_snapshot");
+  assert.equal(snapshot.epoch, start.epoch);
+  assert.equal(radius(snapshot).value, 2.5);
+  assert.equal(radius(snapshot).serverRevision, radiusHistory.at(-1).serverRevision);
   const target = snapshot.properties.find(row => row.componentId === phase.componentId && row.propertyPath === "m_Center");
   assert(target);
   const lock = await peer.request(envelope("lock_request", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
@@ -219,7 +256,7 @@ try {
   assert.equal(released.previousOwnerUserId, userId);
   assert.equal(released.previousOwnerConnectionId, lock.lockState.ownerConnectionId);
   await output("peer-result.json", {
-    remoteCommitted: true, serverRevision: committed.serverRevision,
+    remoteCommitted: true, serverRevision: committed.serverRevision, radiusHistory,
     releaseRequestId: released.requestId, releasedOwnerConnectionId: released.previousOwnerConnectionId,
   });
   await waitJson("phase.json", value => value.phase === "hold_next_ack");

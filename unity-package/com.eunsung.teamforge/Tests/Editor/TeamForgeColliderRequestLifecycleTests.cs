@@ -446,6 +446,50 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("newer-edit")]
+        [TestCase("fresh")]
+        [TestCase("replay")]
+        [TestCase("peer")]
+        public void OnlyFreshOwnPropertyAcceptanceEndsAnExistingRedoBranch(string receipt)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var first = scenario.Before.WithValue(Vector3.one).WithRevision(1);
+                scenario.Box.center = first.Vector;
+                scenario.Pending(first);
+                scenario.Accept(first);
+                var inverse = scenario.Before.WithRevision(2);
+                var pending = scenario.Pending(inverse);
+                RequestScenario.SetPendingField(pending, "OperationId", "undo-center");
+                RequestScenario.SetPendingField(pending, "Before", first);
+                RequestScenario.SetPendingField(pending, "HistoryDirection", -1);
+                RequestScenario.SetPendingField(pending, "Compensates", "operation-current");
+                scenario.Accept(inverse, "undo-center", "operation-current");
+                Assert.That(TeamForgeColliderSyncService.CanRedo, Is.True);
+
+                var trigger = new List<TeamForgeColliderProperty>(scenario.Authoritative.Values)
+                    .Find(row => row.Path == "m_IsTrigger");
+                var updated = trigger.WithValue(true).WithRevision(3);
+                if (receipt != "peer")
+                {
+                    scenario.Box.isTrigger = true;
+                    pending = scenario.Pending(updated);
+                    RequestScenario.SetPendingField(pending, "Before", trigger);
+                    RequestScenario.SetPendingField(pending, "OperationId", "trigger");
+                    if (receipt == "newer-edit") scenario.Box.isTrigger = false;
+                }
+                // A broadcast can have exactly the same configured user ID.
+                scenario.Accept(updated, "trigger", "", receipt == "replay", receipt == "peer");
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(TeamForgeColliderSyncService.CanRedo, Is.EqualTo(receipt == "peer" || receipt == "replay"));
+                Assert.That(TeamForgeColliderSyncService.CanUndo, Is.EqualTo(receipt == "fresh"));
+                Assert.That(scenario.Recovery.Count, Is.EqualTo(receipt == "newer-edit" ? 1 : 0));
+                if (receipt == "newer-edit")
+                    Assert.That(scenario.Recovery[trigger.Key].Boolean, Is.False);
+            }
+        }
+
         [TestCase(1, 0, true)]  // Typed the original value again before acceptance.
         [TestCase(1, 2, true)]  // Typed a third value.
         [TestCase(1, 1, false)] // Unchanged Inspector edit.
@@ -634,19 +678,22 @@ namespace EunSung.TeamForge.Tests
                     type.GetField(field.Key, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(pending, field.Value);
                 Set("_pending", pending); return pending;
             }
-            internal void Accept(TeamForgeColliderProperty row)
+            internal void Accept(TeamForgeColliderProperty row, string operation = "operation-current",
+                string compensates = "", bool replay = false, bool broadcast = false)
             {
                 var source = new TeamForgeComponentSource { scenePath = scenePath };
                 var message = new TeamForgeComponentMessage
                 {
                     sceneId = row.SceneId, epoch = "11111111-1111-4111-8111-111111111111",
-                    requestId = "property-current", operationId = "operation-current",
+                    requestId = broadcast ? "" : "property-current", operationId = operation,
+                    baseRevision = row.Revision - 1, compensatesOperationId = compensates, replayed = replay,
                     userId = TeamForgeConnectionService.Settings.UserId.Trim(), serverRevision = row.Revision,
                 };
                 Set("_source", source); Set("_epoch", message.epoch); Set("_structureVersion", 0);
-                Set("_revision", 0L); Set("_ready", true);
+                Set("_revision", message.baseRevision); Set("_ready", true);
                 var rows = new List<TeamForgeColliderProperty>();
                 var order = Get<List<string>>("RowOrder");
+                order.Clear();
                 foreach (var pair in Authoritative)
                 {
                     order.Add(pair.Key);
@@ -655,7 +702,8 @@ namespace EunSung.TeamForge.Tests
                 message.snapshotHash = TeamForgeColliderSnapshotDigest.Compute(source, message.epoch,
                     row.SceneId, row.Revision, rows);
                 var json = row.ToWireJson();
-                Invoke("ApplyOperation", message, json.Substring(0, json.Length - 1) + ",\"serverRevision\":1}");
+                Invoke("ApplyOperation", message, json.Substring(0, json.Length - 1) +
+                    ",\"serverRevision\":" + row.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
             }
             internal static object PendingField(object pending, string name) =>
                 pending.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pending);
