@@ -373,7 +373,9 @@ namespace EunSung.TeamForge
                 $"v{TeamForgeProtocol.Version} / Session r{TeamForgeTransformSyncService.CurrentRevision}";
             _messagesValue.text = $"TX {TeamForgeConnectionService.MessagesSent} / RX {TeamForgeConnectionService.MessagesReceived}";
             _reconnectValue.text = serviceState == TeamForgeConnectionState.Reconnecting
-                ? $"Attempt {TeamForgeConnectionService.ReconnectAttempt}, in {TeamForgeConnectionService.SecondsUntilReconnect:F1}s"
+                ? TeamForgeConnectionService.PrimitiveOfferRequiresEditMode()
+                    ? "Waiting for Edit Mode"
+                    : $"Attempt {TeamForgeConnectionService.ReconnectAttempt}, in {TeamForgeConnectionService.SecondsUntilReconnect:F1}s"
                 : "—";
             _presenceStatusValue.text = TeamForgeConnectionService.PresenceAvailable
                 ? $"{TeamForgePresenceService.Registry.Count} member(s), local {ShortId(TeamForgePresenceService.LocalUserId)}"
