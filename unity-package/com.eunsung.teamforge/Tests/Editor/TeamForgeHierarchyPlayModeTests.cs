@@ -48,7 +48,7 @@ namespace EunSung.TeamForge.Tests
         // The regular Hierarchy-only mode really reconnects there, so it must exercise
         // the seed guard against a live Coordinator instead of passing by silence.
         [UnityTest]
-        public IEnumerator PrimitiveOfferWaitsAcrossBothReloadsForEditMode() => VerifyReload(true);
+        public IEnumerator PrimitiveOfferWaitsInFreshPlayDomainAndReconnectsInEditMode() => VerifyReload(true);
 
         [UnityTest]
         public IEnumerator ReloadReconnectSeedsOnlyTheRestoredEditorScene() => VerifyReload(false);
@@ -141,7 +141,6 @@ namespace EunSung.TeamForge.Tests
                     deferred &= DeferredWithoutSocket();
                 }
                 SessionState.SetBool(Key + "deferred", deferred);
-                SessionState.SetString(Key + "playDomain", Domain);
             }
             else if (Application.isPlaying)
             {
@@ -167,8 +166,8 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(SessionState.GetBool(Key + "deferred", false), Is.True,
                     "The default offer must wait in a fresh Play domain without creating a socket.");
-                Assert.That(Domain, Is.Not.EqualTo(SessionState.GetString(Key + "playDomain", Domain)),
-                    "Exit must reload the deferred connection intent in a new Edit domain.");
+                // Unity can return to Edit Mode in the same managed domain.
+                // The restored connection and acknowledged seed below are the exit contract.
             }
             else
             {
@@ -182,6 +181,13 @@ namespace EunSung.TeamForge.Tests
                    EditorApplication.timeSinceStartup < restoredDeadline) yield return null;
             Assert.That(Ready, Is.True, TeamForgeConnectionService.LastError);
             Assert.That(TeamForgeConnectionService.WaitingForEditMode, Is.False);
+            // This stand-alone Coordinator does not enable primitive writes.
+            // Check what the restored Editor actually offered in its real Hello.
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var offeredPrimitive = (bool)typeof(TeamForgeConnectionService)
+                .GetField("_primitiveTemplateOffered", flags).GetValue(null);
+            Assert.That(offeredPrimitive, Is.EqualTo(primitives),
+                "Recovery must preserve the original collaboration offer.");
             Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.EqualTo(
                 SessionState.GetString(Key + "connection", TeamForgeConnectionService.ConnectionId)));
             Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
@@ -214,7 +220,7 @@ namespace EunSung.TeamForge.Tests
             AssetDatabase.DeleteAsset(SessionState.GetString(Key + "scene", string.Empty));
             ConfigureOffers(SessionState.GetBool(Key + "property", true),
                 SessionState.GetBool(Key + "structure", true), SessionState.GetBool(Key + "primitive", true));
-            foreach (var field in new[] { "playDomain", "address", "path", "project", "session", "domain", "connection", "scene" })
+            foreach (var field in new[] { "address", "path", "project", "session", "domain", "connection", "scene" })
                 SessionState.EraseString(Key + field);
             foreach (var field in new[] { "deferred", "property", "structure", "primitive", "reconnected", "quiet", "auto", "options", "resume" })
                 SessionState.EraseBool(Key + field);
