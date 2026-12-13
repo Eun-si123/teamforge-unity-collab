@@ -876,12 +876,98 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(collider.height, Is.EqualTo(2f));
                 Assert.That(collider.direction, Is.EqualTo(1));
                 Selection.activeGameObject = native;
+                yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " Collider edit lease");
+                var axis = shape == PrimitiveType.Cylinder ? 0 : 2;
+                var beforeAxis = appliedProperties.Count;
+                var beforeAxisRevision = TeamForgeAuthorityView.Current.SessionRevision;
+                using (var inspector = new SerializedObject(collider))
+                {
+                    var direction = inspector.FindProperty("m_Direction");
+                    Assert.That(direction, Is.Not.Null, "The native CapsuleCollider Inspector must expose its direction.");
+                    Assert.That(direction.propertyType, Is.EqualTo(SerializedPropertyType.Integer)
+                        .Or.EqualTo(SerializedPropertyType.Enum), "Direction must preserve the integer wire value.");
+                    direction.intValue = axis;
+                    Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                }
+                TeamForgeColliderProperty committedAxis = null;
+                yield return Wait(() =>
+                {
+                    if (TeamForgeColliderSyncService.Pending) return false;
+                    for (var index = beforeAxis; index < appliedProperties.Count; index++)
+                    {
+                        if (TeamForgeColliderProperty.TryParseRow(appliedProperties[index], out var applied, out _) &&
+                            IsTypedAxis(applied, row, axis) && applied.Revision > beforeAxisRevision)
+                        {
+                            committedAxis = applied;
+                            return true;
+                        }
+                    }
+                    return false;
+                }, 20, "Native " + shape + " receives an authoritative, typed axis edit");
+                Assert.That(Resolve<CapsuleCollider>(FindRow(row.componentId)), Is.SameAs(collider));
+                Assert.That(collider.direction, Is.EqualTo(axis));
+
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                Assert.That(TeamForgeColliderComponentBindings.RefreshSavedBindings(out error), Is.True, error);
+                TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(native, out var savedNativeId), Is.True);
+                var beforeReopenObjects = CountSceneObjects(scene);
+                var beforeReconnectId = TeamForgeConnectionService.ConnectionId;
+                Assert.That(beforeReconnectId, Is.Not.Empty);
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect after saving native " + shape);
+                using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(row.objectId);
+                TeamForgeColliderComponentBindings.ClearContext();
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(sceneId));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(originalOwnerId, out originalOwner), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(savedNativeId, out var reopened), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var reopenedLogical), Is.True);
+                Assert.That(reopenedLogical, Is.SameAs(reopened));
+                Assert.That(CountSceneObjects(scene), Is.EqualTo(beforeReopenObjects),
+                    "Reopening the Scene from disk must preserve its exact object count.");
+                var reopenedCollider = reopened.GetComponent<CapsuleCollider>();
+                Assert.That(reopenedCollider, Is.Not.Null);
+                Assert.That(reopenedCollider.direction, Is.EqualTo(axis), "Disk value before receiving a new snapshot.");
+
+                var sawAxisInSnapshot = false;
+                void CaptureAxisSnapshot(string type, string json)
+                {
+                    if (type == "component_snapshot" &&
+                        TeamForgeColliderProperty.TryParseRows(json, out var properties, out _))
+                        sawAxisInSnapshot |= properties.Any(property =>
+                            IsTypedAxis(property, row, axis) && property.Revision == committedAxis.Revision);
+                }
+                TeamForgeConnectionService.ComponentMessageReceived += CaptureAxisSnapshot;
+                try
+                {
+                    TeamForgeConnectionService.Connect();
+                    yield return Wait(ConnectionReady, 30, "Reconnect after reopening native " + shape);
+                    Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.Empty);
+                    Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.EqualTo(beforeReconnectId),
+                        "The axis must be served on a newly negotiated connection.");
+                    Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
+                    yield return Wait(() => CatalogReady(2) && sawAxisInSnapshot, 30,
+                        "Fresh Authority snapshot retains the exact edited native " + shape + " axis");
+                }
+                finally { TeamForgeConnectionService.ComponentMessageReceived -= CaptureAxisSnapshot; }
+                Assert.That(Resolve<CapsuleCollider>(FindRow(row.componentId)), Is.SameAs(reopenedCollider));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(expected, reopened, out error), Is.True, error);
+                Assert.That(reopened.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                Assert.That(CountSceneObjects(scene), Is.EqualTo(beforeReopenObjects),
+                    "Rebinding the native primitive must not change the total Scene object count.");
+                Assert.That(reopenedCollider.direction, Is.EqualTo(axis));
+
+                Selection.activeGameObject = reopened;
                 yield return Wait(OwnsSelectedLock, 15, "Native " + shape + " shared deletion lease");
                 Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
                 yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
                     !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
                     "Native " + shape + " explicit shared deletion");
             }
+            Debug.Log("TeamForge verified Capsule and Cylinder axis edits through save, reopen and a fresh Authority snapshot.");
             Selection.activeObject = null;
             yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
@@ -1636,6 +1722,12 @@ namespace EunSung.TeamForge.Tests
             Assert.That(target, Is.Not.Null, "The logical Component must resolve to the exact allowlisted native type.");
             return target;
         }
+
+        private static bool IsTypedAxis(TeamForgeColliderProperty property,
+            TeamForgeColliderComponentCatalogRow row, int axis) =>
+            property.SceneId == row.sceneId && property.ObjectId == row.objectId &&
+            property.ComponentId == row.componentId && property.TypeName == CapsuleType &&
+            property.Path == "m_Direction" && property.Kind == "int32" && property.Number == axis;
 
         private static bool CatalogReady(int count) => TeamForgeColliderSyncService.Ready &&
             !TeamForgeColliderSyncService.Pending && TeamForgeColliderSyncService.CatalogRows().Count == count;

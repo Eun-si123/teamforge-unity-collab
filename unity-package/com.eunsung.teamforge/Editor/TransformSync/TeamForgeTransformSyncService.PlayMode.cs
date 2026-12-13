@@ -21,16 +21,16 @@ namespace EunSung.TeamForge
             internal DeferredAuthoritativeTransform(
                 TransformAppliedMessage message,
                 TeamForgeTransformState state,
-                bool fromSnapshot)
+                bool protectInitiallyDirtyScene)
             {
                 Message = message;
                 State = state;
-                FromSnapshot = fromSnapshot;
+                ProtectInitiallyDirtyScene = protectInitiallyDirtyScene;
             }
 
             internal TransformAppliedMessage Message { get; }
             internal TeamForgeTransformState State { get; }
-            internal bool FromSnapshot { get; }
+            internal bool ProtectInitiallyDirtyScene { get; }
         }
 
         // One entry per Session object at most, so the server's object budget
@@ -61,8 +61,10 @@ namespace EunSung.TeamForge
             if (!PlayModeDeferredTransforms.TryGetValue(objectKey, out var held) ||
                 held.Message.serverRevision <= message.serverRevision)
             {
-                PlayModeDeferredTransforms[objectKey] =
-                    new DeferredAuthoritativeTransform(message, state.Clone(), fromSnapshot);
+                // A newer live pose replaces the value, not the pending
+                // snapshot's check for unsaved work in the restored Scene.
+                PlayModeDeferredTransforms[objectKey] = new DeferredAuthoritativeTransform(
+                    message, state.Clone(), fromSnapshot || held.ProtectInitiallyDirtyScene);
             }
             return true;
         }
@@ -88,9 +90,8 @@ namespace EunSung.TeamForge
             held.Sort((left, right) =>
                 left.Message.serverRevision.CompareTo(right.Message.serverRevision));
 
-            // A held snapshot row keeps the snapshot's protection of unsaved
-            // local edits, judged against the Editor Scenes that are back now.
-            HashSet<Scene> dirtyScenes = null;
+            // Freeze this before any live-only row dirties the same Scene.
+            var dirtyScenes = held.Exists(row => row.ProtectInitiallyDirtyScene) ? CaptureDirtyScenes() : null;
             var applied = 0;
             foreach (var item in held)
             {
@@ -108,16 +109,12 @@ namespace EunSung.TeamForge
                     continue;
                 }
 
-                if (item.FromSnapshot && dirtyScenes == null)
-                {
-                    dirtyScenes = CaptureDirtyScenes();
-                }
-                if (ApplyAuthoritativeTransform(message, item.State, item.FromSnapshot, dirtyScenes))
+                if (ApplyAuthoritativeTransform(message, item.State, item.ProtectInitiallyDirtyScene, dirtyScenes))
                 {
                     applied += 1;
                     continue;
                 }
-                if (!item.FromSnapshot)
+                if (!item.ProtectInitiallyDirtyScene)
                 {
                     continue;
                 }

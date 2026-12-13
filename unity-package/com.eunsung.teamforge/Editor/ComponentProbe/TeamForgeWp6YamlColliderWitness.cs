@@ -115,6 +115,96 @@ namespace EunSung.TeamForge
 
             var owners = new Dictionary<ulong, Document>();
             var serialized = new Dictionary<ulong, Document>();
+            if (!TryCollectDocuments(yaml, owners, serialized, false, out error)) return false;
+
+            // The entire allowlisted Scene inventory must match the file.
+            // A partial "verified" view with a missing Collider is forbidden.
+            if (serialized.Count != expected.Count)
+            {
+                error = "WP6 loaded Collider set differs from the serialized Scene set.";
+                return false;
+            }
+            // A Collider must occur only under its declared GameObject.
+            // Checking that the correct owner lists it is insufficient when
+            // another GameObject also lists the same Collider fileID.
+            foreach (var owner in owners.Values)
+            {
+                foreach (var reference in owner.ComponentRefs)
+                {
+                    if (serialized.TryGetValue(reference, out var collider) &&
+                        (!TryRef(collider, "m_GameObject", out var declaredOwner) ||
+                         declaredOwner != owner.FileId))
+                    {
+                        error = "WP6 Unity GameObject lists a Collider owned by another object.";
+                        return false;
+                    }
+                }
+            }
+            foreach (var entry in serialized)
+            {
+                if (!expected.TryGetValue(entry.Key, out var observed) ||
+                    !SameCollider(entry.Value, observed) ||
+                    !owners.TryGetValue(observed.OwnerFileId, out var owner) ||
+                    !owner.ComponentList || !owner.ComponentRefs.Contains(entry.Key))
+                {
+                    error = "WP6 Unity serialized Collider identity, owner or property value differs.";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A reopened Inspector needs proof for an exact saved GameObject,
+        // not Collider admission. Never relax the existing Collider witness.
+        internal static bool TryReadInspectorFlags(string yaml,
+            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows)
+        {
+            rows = null;
+            if (yaml == null || yaml.Length > MaximumSerializedBytes) return false;
+            var owners = new Dictionary<ulong, Document>();
+            if (!TryCollectDocuments(yaml, owners, new Dictionary<ulong, Document>(), true, out _)) return false;
+            var result = new Dictionary<ulong, (bool, string, int, int)>();
+            foreach (var doc in owners.Values)
+            {
+                if (!doc.Fields.ContainsKey("serializedVersion") || !doc.ComponentList || doc.ComponentRefs.Count == 0 ||
+                    !doc.Fields.TryGetValue("m_IsActive", out var active) || (active != "0" && active != "1") ||
+                    !doc.Fields.TryGetValue("m_TagString", out var tag) || !PlainTag.IsMatch(tag) ||
+                    !CanonicalNumber(doc, "m_Layer", out var layer) || layer > 31 ||
+                    !CanonicalNumber(doc, "m_StaticEditorFlags", out var flags)) return false;
+                result.Add(doc.FileId, (active == "1", tag, layer, flags));
+            }
+            rows = result;
+            return true;
+        }
+
+        // Only the canonical, ordinary Unity class-1 form. Quoted keys, YAML
+        // aliases and unknown indentation cannot be treated as absent fields.
+        private static readonly Regex PlainTag = new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,127}$", RegexOptions.CultureInvariant);
+
+        private static bool PlainOwnerField(Document doc, string line)
+        {
+            if (line == "  serializedVersion: 6") return doc.Fields.TryAdd("serializedVersion", "6");
+            if (line == "  m_Component:" || (doc.ComponentList && ComponentReference.IsMatch(line)))
+                return true;
+            var split = line.IndexOf(':');
+            if (split < 3 || split > 40 || split + 1 >= line.Length || line[split + 1] != ' ') return false;
+            return line.Substring(0, split) is "  m_ObjectHideFlags" or "  m_CorrespondingSourceObject"
+                or "  m_PrefabInstance" or "  m_PrefabAsset" or "  m_Layer" or "  m_Name" or "  m_TagString"
+                or "  m_Icon" or "  m_NavMeshLayer" or "  m_StaticEditorFlags" or "  m_IsActive";
+        }
+
+        private static bool CanonicalNumber(Document doc, string name, out int value)
+        {
+            value = 0;
+            return doc.Fields.TryGetValue(name, out var text) &&
+                int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+                text == value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryCollectDocuments(string yaml, Dictionary<ulong, Document> owners,
+            Dictionary<ulong, Document> serialized, bool strictInspector, out string error)
+        {
+            error = string.Empty;
             var globalIds = new HashSet<ulong>();
             using (var input = new StringReader(yaml))
             {
@@ -144,7 +234,8 @@ namespace EunSung.TeamForge
                         }
                         if (++documentCount > MaximumDocuments ||
                             !TryHeader(line, globalIds, out current) ||
-                            current.ClassId == 1001)
+                            current.ClassId == 1001 || (strictInspector && (line.StartsWith("--- !u!0", StringComparison.Ordinal) ||
+                                (current.ClassId == 1 && owners.Count >= 8192))))
                         {
                             error = "WP6 Unity Scene YAML document identity or Prefab is unsupported.";
                             return false;
@@ -167,6 +258,11 @@ namespace EunSung.TeamForge
                     {
                         current.Root = line;
                         continue;
+                    }
+                    if (strictInspector && current.ClassId == 1 && !PlainOwnerField(current, line))
+                    {
+                        error = "Cannot prove an unambiguous saved Inspector value.";
+                        return false;
                     }
                     if (line.StartsWith("  m_Component:", StringComparison.Ordinal))
                     {
@@ -222,40 +318,6 @@ namespace EunSung.TeamForge
                 }
             }
 
-            // The entire allowlisted Scene inventory must match the file.
-            // A partial "verified" view with a missing Collider is forbidden.
-            if (serialized.Count != expected.Count)
-            {
-                error = "WP6 loaded Collider set differs from the serialized Scene set.";
-                return false;
-            }
-            // A Collider must occur only under its declared GameObject.
-            // Checking that the correct owner lists it is insufficient when
-            // another GameObject also lists the same Collider fileID.
-            foreach (var owner in owners.Values)
-            {
-                foreach (var reference in owner.ComponentRefs)
-                {
-                    if (serialized.TryGetValue(reference, out var collider) &&
-                        (!TryRef(collider, "m_GameObject", out var declaredOwner) ||
-                         declaredOwner != owner.FileId))
-                    {
-                        error = "WP6 Unity GameObject lists a Collider owned by another object.";
-                        return false;
-                    }
-                }
-            }
-            foreach (var entry in serialized)
-            {
-                if (!expected.TryGetValue(entry.Key, out var observed) ||
-                    !SameCollider(entry.Value, observed) ||
-                    !owners.TryGetValue(observed.OwnerFileId, out var owner) ||
-                    !owner.ComponentList || !owner.ComponentRefs.Contains(entry.Key))
-                {
-                    error = "WP6 Unity serialized Collider identity, owner or property value differs.";
-                    return false;
-                }
-            }
             return true;
         }
 

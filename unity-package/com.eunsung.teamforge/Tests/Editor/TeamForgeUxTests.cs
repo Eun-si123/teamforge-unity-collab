@@ -9,6 +9,33 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
+        [TestCase(false, false, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        public void PublishReviewExplainsUnsavedConfirmedEditsOnlyWhenReplacingBaseline(
+            bool first, bool reuse, bool warns)
+        {
+            var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review
+            {
+                firstPublish = first,
+                reuseExistingBaseline = reuse,
+                changed = reuse ? 0 : 1,
+                totalFiles = 1,
+                addedPreview = new[] { "Assets/Example.txt" },
+            });
+            var warning = text.IndexOf("Confirmed collaboration edits", StringComparison.Ordinal);
+            Assert.That(warning >= 0, Is.EqualTo(warns));
+            if (warns)
+            {
+                StringAssert.Contains("will not appear in the new Session", text);
+                StringAssert.Contains("does not restore its edits", text);
+                StringAssert.Contains("cancel and save the affected Scenes", text);
+                Assert.That(warning, Is.LessThan(text.IndexOf("Advanced preview", StringComparison.Ordinal)));
+            }
+            if (reuse) StringAssert.Contains("No new revision will be published.", text);
+            else StringAssert.Contains("Publish & Start is an explicit approval", text);
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Ready)]

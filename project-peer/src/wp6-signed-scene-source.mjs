@@ -6,7 +6,7 @@ import { types as nodeTypes } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
 import { UUID_PATTERN } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
-import { inspectPrefabSlots, inspectSourceRoot } from "./wp6-prefab-slots.mjs";
+import { inspectPrefabSlots, inspectSingleTransformSource, inspectSourceRoot } from "./wp6-prefab-slots.mjs";
 import { fail } from "./errors.mjs";
 import { validateManifest } from "./manifest.mjs";
 import { normalizeRelativePath } from "./path-policy.mjs";
@@ -147,10 +147,7 @@ export async function readSignedSceneMetaGuid({ manifest, store, scenePath } = {
   return verifiedMetaGuid(await verifiedStoredBytes(metadataFile, store, true));
 }
 
-function checkedSceneInputs({
-  publication, expectedBaseline, scenePath, sceneGuid,
-  maxSceneBytes = MAX_SCENE_BYTES,
-} = {}) {
+function checkPin(expectedBaseline) {
   if (!pinnedBaseline(expectedBaseline) ||
       typeof expectedBaseline.projectId !== "string" ||
       expectedBaseline.projectId.length < 1 ||
@@ -162,14 +159,11 @@ function checkedSceneInputs({
       !SHA256.test(expectedBaseline.ownerKeyId)) {
     fail("wp6_scene_baseline_untrusted", "The current server-pinned Project Baseline and Owner key are required.");
   }
-  if (!validScenePath(scenePath) || !SCENE_GUID.test(sceneGuid ?? "") ||
-      sceneGuid === "00000000000000000000000000000000") {
-    fail("wp6_scene_identity_invalid", "The saved Unity Scene needs a canonical asset path and nonzero GUID.");
-  }
+}
+
+function checkedPublication(publication, expectedBaseline) {
   if (!inertStoredPublication(publication) ||
-      !(publication.store instanceof ChunkStore) ||
-      !Number.isSafeInteger(maxSceneBytes) || maxSceneBytes < 1 ||
-      maxSceneBytes > MAX_SCENE_BYTES) {
+      !(publication.store instanceof ChunkStore)) {
     fail("wp6_scene_source_config_invalid", "A real bounded content-addressed ChunkStore is required.");
   }
 
@@ -198,11 +192,25 @@ function checkedSceneInputs({
     fail("wp6_scene_baseline_mismatch", "Signed manifest and Publisher Baseline revisions differ.");
   }
 
-  const effectiveMax = Math.min(maxSceneBytes, MAX_SCENE_BYTES);
-  const sceneFile = validatedFile(manifest.files, scenePath, effectiveMax);
-  const metadataFile = validatedFile(manifest.files, scenePath + ".meta", MAX_META_BYTES);
-  return { sceneFile, metadataFile, store, files: manifest.files, sceneGuid, scenePath,
-    expectedBaseline: { ...expectedBaseline } };
+  return { store, files: manifest.files, expectedBaseline: { ...expectedBaseline } };
+}
+
+function checkedSceneInputs({
+  publication, expectedBaseline, scenePath, sceneGuid,
+  maxSceneBytes = MAX_SCENE_BYTES,
+} = {}) {
+  checkPin(expectedBaseline);
+  if (!validScenePath(scenePath) || !SCENE_GUID.test(sceneGuid ?? "") ||
+      sceneGuid === "00000000000000000000000000000000") {
+    fail("wp6_scene_identity_invalid", "The saved Unity Scene needs a canonical asset path and nonzero GUID.");
+  }
+  if (!Number.isSafeInteger(maxSceneBytes) || maxSceneBytes < 1 || maxSceneBytes > MAX_SCENE_BYTES) {
+    fail("wp6_scene_source_config_invalid", "A real bounded content-addressed ChunkStore is required.");
+  }
+  const input = checkedPublication(publication, expectedBaseline);
+  const sceneFile = validatedFile(input.files, scenePath, maxSceneBytes);
+  const metadataFile = validatedFile(input.files, scenePath + ".meta", MAX_META_BYTES);
+  return { ...input, sceneFile, metadataFile, sceneGuid, scenePath };
 }
 
 // IMPORTANT: expectedBaseline must originate from the server-owned CURRENT
@@ -252,10 +260,9 @@ export async function inspectWp6PublishedPrefabSlots({
   });
 }
 
-// Shape and budget only. The caller owns Manifest validation and the verified
-// byte reader. This returns no signed status, Coordinator pin or write authority.
-export async function readWp6PrefabInventory({ files, scenePath, sceneGuid, read }) {
-  const sceneFile = validatedFile(files, scenePath, 1024 * 1024);
+// This index verifies the signed metadata set, not the Editor's AssetDatabase.
+// Caller supplies the pinned manifest and a reader verifying each exact entry.
+async function indexPrefabSources(files, read) {
   const metadata = new Map(), assets = new Map();
   let metaBytes = 0, chunks = 0;
   // Snapshot before any await. Include non-Prefab metadata for ambiguity;
@@ -280,23 +287,63 @@ export async function readWp6PrefabInventory({ files, scenePath, sceneGuid, read
     if (byGuid.has(guid)) fail("wp6_prefab_guid_ambiguous", "Duplicate GUID in the signed metadata index.");
     byGuid.set(guid, path.slice(0, -5));
   }
+  function source(guid) {
+    const path = byGuid.get(guid);
+    const file = assets.get(path);
+    if (!file || !metadata.has(path + ".meta")) {
+      fail("wp6_prefab_source_missing", "The GUID has no exact signed Assets Prefab source.");
+    }
+    return { path, file, metaHash: metadata.get(path + ".meta").fileHash };
+  }
+  return { byGuid, source };
+}
+
+// Resolve the source asset before any placement exists. This does not inspect
+// a Scene, attest loaded state, or validate an instance or override.
+export async function readWp6PrefabAsset({ files, prefabGuid, read }) {
+  if (typeof prefabGuid !== "string" || !SCENE_GUID.test(prefabGuid) || prefabGuid === "0".repeat(32)) {
+    fail("wp6_prefab_identity_invalid", "Expected a canonical nonzero Prefab GUID.");
+  }
+  const { source } = await indexPrefabSources(files, read);
+  const { path, file, metaHash } = source(prefabGuid);
+  const root = inspectSingleTransformSource(await read(path, file));
+  return { path, prefabGuid, fileHash: file.fileHash, metaHash, ...root };
+}
+
+// Same external Owner/Coordinator pin requirement as the Scene reader above.
+// A signed source is not authority to instantiate a Prefab.
+export async function inspectWp6PublishedPrefabAsset({ publication, expectedBaseline, prefabGuid } = {}) {
+  checkPin(expectedBaseline);
+  const input = checkedPublication(publication, expectedBaseline);
+  const { fileHash, metaHash, sourceOwner, sourceTransform } = await readWp6PrefabAsset({
+    files: input.files, prefabGuid, read: (_path, file) => verifiedStoredBytes(file, input.store, true),
+  });
+  const { projectUuid, baselineRevision, manifestHash, descriptorHash } = input.expectedBaseline;
+  return Object.freeze({
+    status: "signed_published_prefab_asset_only", projectUuid, baselineRevision, manifestHash, descriptorHash,
+    prefabGuid, fileHash, metaHash, sourceOwner, sourceTransform,
+    placementVerified: false, editorApplyVerified: false, networkWriteAuthorized: false,
+  });
+}
+
+// Shape and budget only. The caller owns Manifest validation and the verified
+// byte reader. This returns no signed status, Coordinator pin or write authority.
+export async function readWp6PrefabInventory({ files, scenePath, sceneGuid, read }) {
+  const sceneFile = validatedFile(files, scenePath, 1024 * 1024);
+  const { byGuid, source } = await indexPrefabSources(files, read);
   if (byGuid.get(sceneGuid) !== scenePath) fail("wp6_scene_guid_mismatch", "Scene identity differs.");
   const { slots, ordinarySlots } = inspectPrefabSlots(await read(scenePath, sceneFile));
   const roots = new Map();
   let bytes = 0;
   for (const { guid } of slots) {
     if (roots.has(guid)) continue;
-    const path = byGuid.get(guid);
-    const file = assets.get(path);
-    if (!file || !metadata.has(path + ".meta")) {
-      fail("wp6_prefab_source_missing", "A direct reference has no exact signed Assets Prefab source.");
-    }
+    const { path, file, metaHash } = source(guid);
     bytes += file.size;
     if (roots.size >= 64 || bytes > 16 * 1024 * 1024) {
       fail("wp6_prefab_inventory_limit", "The referenced Prefabs exceed the inventory budget.");
     }
     const root = inspectSourceRoot(await read(path, file));
-    roots.set(guid, { path, fileHash: file.fileHash, metaHash: metadata.get(path + ".meta").fileHash, ...root });
+    roots.set(guid, { path, fileHash: file.fileHash, metaHash, ...root });
   }
   return Object.freeze({
     ordinarySlots: Object.freeze(ordinarySlots.map(slot => Object.freeze(slot))),

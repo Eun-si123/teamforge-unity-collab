@@ -1561,7 +1561,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static string PublishReviewText(Review review)
+        internal static string PublishReviewText(Review review)
         {
             if (review.reuseExistingBaseline)
             {
@@ -1571,15 +1571,18 @@ namespace EunSung.TeamForge
                        "signed Project Peer announcement path. No new revision will be published.";
             }
             var mode = review.firstPublish ? "First Baseline" : "Next Baseline";
-            var text = $"{mode}\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
-                       $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
+            var text = mode;
+            if (!review.firstPublish)
+                text += "\n\nThe new Session starts from saved Host files. Confirmed collaboration edits that " +
+                        "were not saved in their Scenes will not appear in the new Session. TeamForge archives " +
+                        "any previous Session kept by this Host, but does not restore its edits into the new Session. " +
+                        "If any of those edits are unsaved, cancel and save the affected Scenes before continuing.";
+            text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
+                    $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
-            if (!review.firstPublish)
-                text += "\n\nA previous collaboration Session kept by this Host is archived, not deleted, and the new " +
-                        "Session starts from this Baseline. Save shared Scene changes before publishing.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
 

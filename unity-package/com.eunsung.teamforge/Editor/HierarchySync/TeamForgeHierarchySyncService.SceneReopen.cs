@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -19,6 +22,116 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         private static readonly HashSet<string> ReopenedSceneIds = new HashSet<string>(StringComparer.Ordinal);
+
+        // A dirty Scene is not proof that every Inspector was edited. Capture
+        // only on a clean close, not in sceneOpened (callback order varies).
+        // One-use, in-session evidence only; never write to the Scene/Library.
+        private sealed class InspectorReceipt
+        {
+            internal string Path;
+            internal string Digest;
+            internal Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> Verified;
+            internal readonly Dictionary<string, (string GlobalId, ulong FileId, bool Active, string Tag, int Layer, int Flags)> Rows =
+                new Dictionary<string, (string, ulong, bool, string, int, int)>(StringComparer.Ordinal);
+        }
+
+        private static readonly Dictionary<string, InspectorReceipt> ClosedInspectorFlags =
+            new Dictionary<string, InspectorReceipt>(StringComparer.Ordinal);
+
+        private static bool CheckInspectorFile(InspectorReceipt receipt, bool closing)
+        {
+            var path = receipt.Path;
+            const int limit = TeamForgeWp6YamlColliderWitness.MaximumSerializedBytes;
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".unity", StringComparison.Ordinal) ||
+                path.IndexOfAny(new[] { '\\', ':' }) >= 0) return false;
+            try
+            {
+                var full = Directory.GetParent(Application.dataPath).FullName;
+                foreach (var segment in path.Split('/'))
+                {
+                    if (segment.Length == 0 || segment == "." || segment == "..") return false;
+                    full = Path.Combine(full, segment);
+                    if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return false;
+                }
+                using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!closing)
+                {
+                    // A clean live Scene can be stale if the file was edited
+                    // externally before we closed it. Verify values from the
+                    // same bytes as the digest, never the path a second time.
+                    return TeamForgeWp6SerializedSceneWitness.TryReadVerifiedText(stream, receipt.Digest, out var yaml, out _) &&
+                        TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(yaml, out receipt.Verified);
+                }
+                using var hash = SHA256.Create();
+                var remaining = stream.Length;
+                if (remaining < 1 || remaining > limit) return false;
+                var buffer = new byte[65536];
+                while (remaining > 0)
+                {
+                    var count = stream.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                    if (count == 0) return false;
+                    hash.TransformBlock(buffer, 0, count, buffer, 0);
+                    remaining -= count;
+                }
+                if (stream.ReadByte() != -1) return false;
+                hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                receipt.Digest = BitConverter.ToString(hash.Hash).Replace("-", string.Empty).ToLowerInvariant();
+                return true;
+            }
+            catch (Exception) { return false; } // Missing evidence never authorizes an overwrite.
+        }
+
+        private static void RememberCleanInspectorFlags(Scene scene, bool removingScene)
+        {
+            if (!_wasConnected || !_receivedSnapshot || !TryGetSceneId(scene, out var sceneId)) return;
+            ClosedInspectorFlags.Remove(sceneId);
+            if (_recoveryBlocked || !AuthoritativeSceneIds.Contains(sceneId) || scene.isDirty ||
+                ReopenedSceneIds.Contains(sceneId) || EditorSceneManager.IsPreviewScene(scene) ||
+                ClosedInspectorFlags.Count >= 4 || LocalObjectByKey.Count > 8192 ||
+                !(TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                  TeamForgeConnectionService.HierarchyObjectSettingsAvailable)) return;
+
+            var receipt = new InspectorReceipt { Path = scene.path };
+            foreach (var pair in LocalObjectByKey)
+            {
+                var target = pair.Value;
+                if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var state) ||
+                    state.SceneId != sceneId || PrefabUtility.IsPartOfPrefabInstance(target) || IsPrefabModeObject(target))
+                    continue;
+                var savedId = TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)
+                    ? TeamForgeHierarchyIdentityRegistry.SavedAliasFor(state.ObjectId) : state.ObjectId;
+                if (!GlobalObjectId.TryParse(savedId, out var parsed) || parsed.identifierType != 2 ||
+                    parsed.targetObjectId == 0UL || parsed.targetPrefabId != 0UL || parsed.assetGUID.ToString() != sceneId ||
+                    !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != savedId) continue;
+                receipt.Rows[state.ObjectId] = (savedId, parsed.targetObjectId, target.activeSelf, target.tag, target.layer,
+                    TeamForgeHierarchyState.StaticFlagsOf(target));
+            }
+            if (receipt.Rows.Count == 0 || scene.isDirty) return;
+            if (CheckInspectorFile(receipt, true)) ClosedInspectorFlags[sceneId] = receipt;
+        }
+
+        private static bool InspectorConflict(TeamForgeHierarchyState state, GameObject target,
+            InspectorReceipt saved)
+        {
+            var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var active) && target.activeSelf != active;
+            var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+                state.ObjectSettingsDiffer(target);
+            if (!activeChanged && !settingsChanged) return false;
+            if (saved == null || !saved.Rows.TryGetValue(state.ObjectId, out var row) ||
+                target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
+                !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId)
+                return true;
+            // Only hash on the first divergence, not for every object or Update.
+            if (saved.Verified == null && !CheckInspectorFile(saved, false)) return true;
+            if (!saved.Verified.TryGetValue(row.FileId, out var disk) ||
+                disk != (row.Active, row.Tag, row.Layer, row.Flags)) return true;
+            return (activeChanged && target.activeSelf != row.Active) ||
+                   (settingsChanged && ((target.tag != state.Tag && target.tag != row.Tag) ||
+                       (target.layer != state.Layer && target.layer != row.Layer) ||
+                       (TeamForgeHierarchyState.StaticFlagsOf(target) != state.StaticFlags &&
+                        TeamForgeHierarchyState.StaticFlagsOf(target) != row.Flags)));
+        }
 
         // Set only while a reopened Scene read from disk is brought up to the
         // shared state: its differences are stale file contents, not local
@@ -77,7 +190,7 @@ namespace EunSung.TeamForge
         // Check the entire batch before consuming a single tombstone.
         private static bool CanReplayReopenedPlacement(
             string sceneId, bool wasDirty, List<KeyValuePair<string, string>> deleted,
-            List<TeamForgeHierarchyState> states, out string error)
+            List<TeamForgeHierarchyState> states, InspectorReceipt saved, out string error)
         {
             foreach (var row in deleted)
             {
@@ -92,6 +205,14 @@ namespace EunSung.TeamForge
                     continue;
                 if (!TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null)
                     continue; // A not-yet-created object has no existing local pose.
+                // sceneOpened callbacks can change Inspector flags before the
+                // next Update. A held pose does not protect GameObject edits
+                // or their Undo, so preflight the batch before replaying it.
+                if (wasDirty && InspectorConflict(state, target, saved))
+                {
+                    error = "A shared Active, Tag, Layer or Static setting could overwrite unsaved work in the reopened Scene.";
+                    return false;
+                }
                 var parent = target.transform.parent;
                 if (parent == null ? string.IsNullOrEmpty(state.ParentObjectId) :
                     TeamForgeObjectIdentity.TryGetCanonicalObjectId(parent.gameObject, null, out var parentId) &&
@@ -105,6 +226,8 @@ namespace EunSung.TeamForge
 
         private static bool ReconcileReopenedScene(Scene scene, string sceneId, out string error)
         {
+            ClosedInspectorFlags.TryGetValue(sceneId, out var saved);
+            ClosedInspectorFlags.Remove(sceneId);
             var wasDirty = scene.isDirty;
             var loaded = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var deleted = new List<KeyValuePair<string, string>>();
@@ -124,7 +247,7 @@ namespace EunSung.TeamForge
             }
 
             var states = Authoritative.SceneSnapshot(sceneId);
-            if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, out error)) return false;
+            if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, saved, out error)) return false;
             if (!CanReorderReopenedScene(scene, sceneId, states, loaded, wasDirty, out error)) return false;
             // Let all sceneOpened callbacks finish before either path writes.
             // A remotely replayed pose must not look like a local edit below.

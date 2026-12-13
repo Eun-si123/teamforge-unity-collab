@@ -565,6 +565,110 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativeCreationReceiptCannotOverwriteShiftedSiblingObjectFlags()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var connection = typeof(TeamForgeConnectionService);
+                var active = Field(connection, "<HierarchyActiveStateAvailable>k__BackingField");
+                var settings = Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var recovery = Field(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField");
+                var pending = Field(service, "_nativePrimitiveOrigin");
+                var priorActive = active.GetValue(null);
+                var priorSettings = settings.GetValue(null);
+                var priorRecovery = recovery.GetValue(null);
+                var priorPending = pending.GetValue(null);
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var id = string.Empty;
+                try
+                {
+                    active.SetValue(null, true);
+                    settings.SetValue(null, true);
+                    recovery.SetValue(null, false);
+                    var target = scenario.SecondRoot;
+                    Assert.That(scenario.Registry.TryGet(scenario.SecondSceneId, scenario.SecondRootId, out var sibling), Is.True);
+                    sibling.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    sibling.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(sibling);
+                    if (cube.scene != target.scene) SceneManager.MoveGameObjectToScene(cube, target.scene);
+                    cube.transform.SetSiblingIndex(0);
+                    id = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(cube);
+                    var before = new TeamForgeHierarchyState
+                    {
+                        Name = cube.name, ObjectId = id, SceneId = scenario.SecondSceneId,
+                        ActiveState = TeamForgeHierarchyState.ActiveStateOf(cube),
+                        Transform = TeamForgeTransformState.Capture(cube.transform)
+                    };
+                    before.CaptureObjectSettings(cube);
+                    var origin = Activator.CreateInstance(pending.FieldType, true);
+                    void Set(string name, object value) => Field(pending.FieldType, name).SetValue(origin, value);
+                    Set("SceneId", before.SceneId);
+                    Set("ObjectId", id);
+                    Set("OperationId", "pending-create");
+                    Set("Template", TeamForgePrimitiveTemplateRuntime.Cube);
+                    Set("Owner", cube);
+                    Set("NativeCollider", cube.GetComponent<BoxCollider>());
+                    Set("Before", before);
+                    pending.SetValue(null, origin);
+                    var message = new HierarchyAppliedMessage
+                    {
+                        sceneId = before.SceneId, objectId = id, kind = "create_object", componentTopologyChanged = true,
+                        operationId = "pending-create", serverRevision = 1, deletedObjectIds = Array.Empty<string>()
+                    };
+                    var created = before.Clone();
+                    created.PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube;
+                    created.CreatedRevision = created.HierarchyRevision = 1;
+                    var shifted = sibling.Clone();
+                    shifted.SiblingIndex = 1;
+                    shifted.HierarchyRevision = 1;
+                    var method = service.GetMethod("ValidateNativeCreationSiblingReceipt", BindingFlags.NonPublic | BindingFlags.Static);
+                    Assert.That(method, Is.Not.Null);
+                    bool Accept() => (bool)method.Invoke(null, new object[]
+                        { message, new List<TeamForgeHierarchyState> { created, shifted }, null });
+                    Assert.That(Accept(), Is.True);
+                    target.SetActive(false);
+                    Assert.That(Accept(), Is.False);
+                    target.SetActive(true);
+                    target.layer = 2;
+                    Assert.That(Accept(), Is.False);
+                    target.layer = 0;
+                    target.tag = "Player";
+                    Assert.That(Accept(), Is.False);
+                    target.tag = "Untagged";
+                    GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    Assert.That(Accept(), Is.False);
+                    GameObjectUtility.SetStaticEditorFlags(target, 0);
+                    Assert.That(Accept(), Is.True);
+                    shifted.Layer = 2;
+                    Assert.That(Accept(), Is.False);
+                    shifted.Layer = 0;
+                    shifted.ActiveState = TeamForgeHierarchyState.Inactive;
+                    Assert.That(Accept(), Is.False);
+                    shifted.ActiveState = TeamForgeHierarchyState.Active;
+                    shifted.Tag = "Player";
+                    Assert.That(Accept(), Is.False);
+                    shifted.Tag = "Untagged";
+                    shifted.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+                    Assert.That(Accept(), Is.False);
+                    shifted.StaticFlags = 0;
+                    Assert.That(Accept(), Is.True);
+                    Assert.That(target.activeSelf, Is.True);
+                    Assert.That(target.layer, Is.Zero);
+                }
+                finally
+                {
+                    pending.SetValue(null, priorPending);
+                    active.SetValue(null, priorActive);
+                    settings.SetValue(null, priorSettings);
+                    recovery.SetValue(null, priorRecovery);
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+                    Object.DestroyImmediate(cube);
+                }
+            }
+        }
+
+        [Test]
         public void ChangedTagLayerAndStaticFlagsPublishOneSettingsOperation()
         {
             using (var scenario = new SceneLifecycleScenario())
