@@ -140,7 +140,8 @@ namespace EunSung.TeamForge
             if (local.Pose != other.Pose) differences.Append(" Transform;");
             if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence;");
             var colliderObserved = local.Collider != "-" && other.Collider != "-";
-            if (colliderObserved && local.Collider != other.Collider) differences.Append(
+            if (local.PartialCollider != other.PartialCollider) differences.Append(" Collider coverage;");
+            else if (colliderObserved && local.Collider != other.Collider) differences.Append(
                 local.PartialCollider || other.PartialCollider ? " primitive Collider values or coverage;" : " primitive Collider;");
             if (!colliderObserved && local.Collider != other.Collider) differences.Append(" Collider coverage;");
             var scope = local.SelectionSize == 1 ? string.Empty : " (" + local.SelectionSize.ToString(CultureInfo.InvariantCulture) + " objects)";

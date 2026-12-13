@@ -53,6 +53,11 @@ namespace EunSung.TeamForge
             Assert.That(decoded.SelectionSize, Is.EqualTo(2));
             Assert.That(decoded.PartialCollider, Is.True);
             Assert.That(TeamForgeEditComparison.Encode(decoded), Is.EqualTo(token));
+            decoded.PartialCollider = false;
+            Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(decoded), out var coverageDiffers), Is.True);
+            Assert.That(TeamForgeEditComparison.Compare(first, coverageDiffers, _ => true),
+                Does.StartWith("DIFFERENT").And.Contain("Collider coverage"));
+
             Assert.That(TeamForgeEditComparison.TryDecode(token.Substring(0, token.Length - 4) + ".02.1", out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(token.Substring(0, token.Length - 1) + "x", out _), Is.False);
 
@@ -79,6 +84,50 @@ namespace EunSung.TeamForge
             b.Connection = Receipt("different connection").Connection;
             Assert.That(TeamForgeEditComparison.TryCombine(new[] { a, b }, out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryCombine(new TeamForgeEditComparison.Receipt[17], out _), Is.False);
+        }
+
+        [TestCase(2)]
+        [TestCase(16)]
+        public void MultiObjectBatchPinsSelectionAndRequiresSaveAndReconnect(int count)
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = new TeamForgeEditComparison.Receipt[count];
+            var peer = new TeamForgeEditComparison.Receipt[count];
+            for (var i = 0; i < count; i++)
+            {
+                local[i] = Receipt("editor-a");
+                peer[i] = Receipt("editor-b");
+                local[i].Context = peer[i].Context = TeamForgeEditComparison.Fingerprint("selected object " + i);
+            }
+            local[0].Collider = peer[0].Collider = "-";
+            bool Record(bool reopened = false)
+            {
+                Assert.That(TeamForgeEditComparison.TryCombine(local, out var ours), Is.True);
+                Assert.That(TeamForgeEditComparison.TryCombine(peer, out var theirs), Is.True);
+                theirs.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(theirs), out var decoded), Is.True);
+                return batch.TryRecord(batch.Next, "selection fingerprint", ours, decoded, _ => true, reopened, out _);
+            }
+
+            Assert.That(Record(), Is.True);
+            foreach (var selected in local) selected.Revision++;
+            foreach (var selected in peer) selected.Revision++;
+            local[1].Collider = peer[1].Collider = TeamForgeEditComparison.Fingerprint("changed with partial coverage");
+            Assert.That(Record(), Is.False, "Partial Collider coverage alone must not qualify an edit.");
+            local[1].Pose = peer[1].Pose = TeamForgeEditComparison.Fingerprint("edited pose");
+            var selectedContext = local[1].Context;
+            local[1].Context = peer[1].Context = TeamForgeEditComparison.Fingerprint("another object");
+            Assert.That(Record(), Is.False, "A different selection of the same size still does not match.");
+            local[1].Context = peer[1].Context = selectedContext;
+            System.Array.Reverse(local);
+            Assert.That(Record(), Is.True, "Selection order does not change the batch.");
+            Assert.That(Record(), Is.False, "A clean reopen witness is required.");
+            Assert.That(Record(reopened: true), Is.True);
+            Assert.That(Record(), Is.False, "Reusing the same local connection does not prove reconnect.");
+            foreach (var selected in local) selected.Connection = Receipt("editor-a-reconnected").Connection;
+            Assert.That(Record(), Is.True);
+            Assert.That(batch.Complete, Is.True);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED (some Collider configurations not covered)"));
         }
 
         [Test]
