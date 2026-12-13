@@ -10,6 +10,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -283,6 +284,69 @@ namespace EunSung.TeamForge.Tests
         }
 
 
+        private RequestScenario _actualPlayScenario;
+        private bool _previousPlayOptionsEnabled;
+        private EnterPlayModeOptions _previousPlayOptions;
+
+        [UnityTest]
+        public IEnumerator PrivatePlayColliderChangesCannotReplaceEditorRecoveryOnDisconnect()
+        {
+            if (!Application.isBatchMode ||
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
+                Assert.Ignore("Requires the disposable Unity Realtime E2E Editor project.");
+            _previousPlayOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
+            _previousPlayOptions = EditorSettings.enterPlayModeOptions;
+            var scenario = _actualPlayScenario = new RequestScenario();
+            // Use Unity's supported fast Play configuration so the same native
+            // object can be resolved from the saved Collider identity.
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableSceneReload | EnterPlayModeOptions.DisableDomainReload;
+            var edited = new Vector3(4f, 5f, 6f);
+            var playOnly = new Vector3(32f, 41f, 53f);
+            scenario.Box.center = edited;
+            scenario.Set("_ready", true);
+            scenario.EnteringPlayMode();
+            Assert.That(scenario.Recovery[scenario.Before.Key].Vector, Is.EqualTo(edited));
+
+            yield return new EnterPlayMode(false);
+            var sawRealRuntimeValue = false;
+            Exception failure = null;
+            Vector3? saved = null;
+            try
+            {
+                var playScene = SceneManager.GetSceneByPath(scenario.ScenePath);
+                Assert.That(playScene.IsValid() && playScene.isLoaded, Is.True, "Reloaded Play fixture Scene.");
+                var roots = playScene.GetRootGameObjects();
+                Assert.That(roots, Has.Length.EqualTo(1));
+                var runtimeBox = roots[0].GetComponent<BoxCollider>();
+                Assert.That(runtimeBox != null, Is.True, "The disposable Play project must load the built-in Physics module.");
+                runtimeBox.center = playOnly;
+                sawRealRuntimeValue = EditorApplication.isPlaying &&
+                    TeamForgeColliderProperty.TryRead(scenario.Before, out var live, out _) && live.Vector == playOnly;
+                scenario.PreserveDisconnect();
+                if (ReadRecoveryCheckpoint(scenario).TryGetValue(scenario.Before.Key, out var recovered)) saved = recovered.Vector;
+            }
+            catch (Exception error) { failure = error; }
+            yield return new ExitPlayMode();
+
+            Assert.That(failure, Is.Null);
+            Assert.That(sawRealRuntimeValue, Is.True, "The fixture must resolve the changed native Collider during Play.");
+            Assert.That(saved, Is.EqualTo(edited), "Persist the unsaved Edit value, not the Play-only value.");
+            Assert.That(scenario.Recovery[scenario.Before.Key].Vector, Is.EqualTo(edited));
+            Assert.That(scenario.Transport.Messages, Is.Empty);
+        }
+
+        [UnityTearDown]
+        public IEnumerator CleanPrivatePlayColliderFixture()
+        {
+            if (_actualPlayScenario == null) yield break;
+            if (EditorApplication.isPlaying) yield return new ExitPlayMode();
+            EditorSettings.enterPlayModeOptions = _previousPlayOptions;
+            EditorSettings.enterPlayModeOptionsEnabled = _previousPlayOptionsEnabled;
+            _actualPlayScenario.Dispose();
+            _actualPlayScenario = null;
+        }
+
         [TestCase("timeout")]
         [TestCase("reject")]
         [TestCase("disconnect")]
@@ -501,6 +565,7 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal BoxCollider Box { get; }
+            internal string ScenePath => scenePath;
             internal TeamForgeColliderProperty Before { get; }
             internal RecordingTransport Transport { get; } = new RecordingTransport();
             internal Dictionary<string, TeamForgeColliderProperty> Authoritative => Get<Dictionary<string, TeamForgeColliderProperty>>("Authoritative");
@@ -571,7 +636,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     Set("_ready", false); Set("_pending", null); Set("_scenePath", string.Empty);
                     ConnectionField("<State>k__BackingField").SetValue(null, TeamForgeConnectionState.Disconnected);
-                    if (Box != null) EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    if (SceneManager.GetSceneByPath(scenePath).isLoaded)
+                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     AssetDatabase.DeleteAsset(scenePath);
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
