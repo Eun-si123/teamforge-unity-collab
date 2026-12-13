@@ -349,8 +349,8 @@ export async function readWp6PrefabInventory({ files, scenePath, sceneGuid, read
     ordinarySlots: Object.freeze(ordinarySlots.map(slot => Object.freeze(slot))),
     slots: Object.freeze(slots.map(slot => {
       const root = roots.get(slot.guid);
-      if (slot.parent !== "0" && root.sourceTransform !== slot.sourceTransform) {
-        fail("wp6_prefab_root_mismatch", "The stripped Transform does not match the signed Prefab root.");
+      if ((slot.parent !== "0" || slot.sourceTransform !== undefined) && root.sourceTransform !== slot.sourceTransform) {
+        fail("wp6_prefab_root_mismatch", "The placement Transform does not match the signed Prefab root.");
       }
       return Object.freeze({ ...slot, ...root });
     })),
