@@ -21,8 +21,7 @@ namespace EunSung.TeamForge.Tests
 
         private Action _restore;
 
-        [UnityTest]
-        public IEnumerator AutomaticRetryWaitsThroughPlayWithoutDomainReloadAndOffersPrimitivesAgain()
+        private void PrepareLoopback()
         {
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
@@ -56,6 +55,43 @@ namespace EunSung.TeamForge.Tests
             settings.ProjectId = "ci-play-retry";
             settings.SessionId = Guid.NewGuid().ToString("N");
             settings.AutoReconnect = true;
+        }
+
+        [UnityTest]
+        public IEnumerator RetainedHostRejoinDuringPlayKeepsIntentUntilEditMode()
+        {
+            PrepareLoopback();
+            Connection.Settings.CoordinatorListenHost = "127.0.0.1";
+            var epoch = Epoch;
+            var sent = Connection.MessagesSent;
+            yield return new EnterPlayMode(false);
+
+            // Start at the retained Host's verified route hand-off. The
+            // independent bridge retention fixture covers control adoption.
+            var routed = Connection.TryUseOwnedHostControlAddress(Connection.Settings.ServerAddress,
+                Connection.Settings.CoordinatorListenHost, out var routeError);
+            if (routed) Connection.ResumeAfterRetainedHostReattach();
+            var held = routed && Waiting(epoch, 1, sent) && Connection.OwnedHostConnectionDesired;
+            for (var i = 0; i < 3; i++)
+            {
+                yield return null;
+                held &= Waiting(epoch, 1, sent) && Connection.OwnedHostConnectionDesired;
+            }
+
+            yield return new ExitPlayMode();
+            Assert.That(routed, Is.True, routeError);
+            Assert.That(held, Is.True, "Play must not spend the automatic rejoin or forget the owned Host.");
+            var deadline = EditorApplication.timeSinceStartup + 20;
+            while (!Ready && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.That(Ready && Offered && Connection.OwnedHostConnectionDesired, Is.True, Connection.LastError);
+            Assert.That(Epoch, Is.EqualTo(epoch + 1), "Only one socket should be opened, after Play.");
+            Assert.That(Connection.ReconnectAttempt, Is.Zero);
+        }
+
+        [UnityTest]
+        public IEnumerator AutomaticRetryWaitsThroughPlayWithoutDomainReloadAndOffersPrimitivesAgain()
+        {
+            PrepareLoopback();
             Connection.Connect();
             var deadline = EditorApplication.timeSinceStartup + 20;
             while (!Ready && EditorApplication.timeSinceStartup < deadline) yield return null;
