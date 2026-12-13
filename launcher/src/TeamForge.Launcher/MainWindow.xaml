@@ -103,6 +103,10 @@
                               Unchecked="RememberCodeForRetries_Unchecked" />
                     <TextBlock Foreground="#666" Margin="0,0,0,12" TextWrapping="Wrap"
                                Text="The code stays only in this running Launcher. Show reveals it temporarily; switching windows hides it. Clear, changing the invite, or unchecking the box forgets it." />
+                    <Button x:Name="ReceiveUsingCopyButton" Content="Choose an existing copy and receive…"
+                            HorizontalAlignment="Left" Click="ReceiveUsingCopy_Click" IsEnabled="False" />
+                    <TextBlock Foreground="#666" Margin="0,5,0,12" TextWrapping="Wrap"
+                               Text="Optional. Choose a separate copy of the exact signed Project revision. TeamForge checks and reuses matching files without changing that copy. This choice applies only to the current receive." />
                     <TextBlock Text="Exact Unity Editor executable" />
                     <DockPanel Margin="0,6,0,12">
                         <Button x:Name="ChooseUnityButton" DockPanel.Dock="Right" Content="Select Unity.exe…" Margin="8,0,0,0" Click="ChooseUnity_Click" />
