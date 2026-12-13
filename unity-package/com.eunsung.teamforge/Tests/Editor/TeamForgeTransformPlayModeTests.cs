@@ -73,6 +73,59 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void NewerMoveDuringPlayPreservesTheUnsavedChoiceAndOffersTheLatestPose()
+        {
+            using (var scene = new PlayModeScene())
+            {
+                scene.Target.transform.localPosition = new Vector3(31, 37, 41);
+                EditorSceneManager.MarkSceneDirty(scene.Target.scene);
+                var local = TeamForgeTransformState.Capture(scene.Target.transform);
+                var newest = Pose(new Vector3(17, 19, 23));
+                scene.Playing = true;
+                scene.ReceiveSnapshot(4, new[] { scene.Applied(Pose(new Vector3(7, 11, 13)), 4) });
+                scene.ReceiveApplied(newest, 5);
+                scene.Playing = false;
+                TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(local), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var result), Is.True, result);
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(newest), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            }
+        }
+
+        [Test]
+        public void EarlierRemoteWriteDoesNotMakeACleanSceneLookLocallyEdited()
+        {
+            using (var scene = new PlayModeScene())
+            {
+                var companion = new GameObject("Second Play Mode Target");
+                SceneManager.MoveGameObjectToScene(companion, scene.Target.scene);
+                Assert.That(EditorSceneManager.SaveScene(scene.Target.scene), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(companion, out var id), Is.True);
+                var move = Pose(new Vector3(7, 11, 13));
+                var newest = Pose(new Vector3(17, 19, 23));
+                var earlier = scene.Applied(move, 5);
+                earlier.objectId = id;
+                TeamForgeTransformSyncService.SelectionBaseline.Upsert(earlier.sceneId, id, string.Empty);
+                scene.Playing = true;
+                scene.ReceiveSnapshot(4, new[] { scene.Applied(move, 4) });
+                scene.ReceiveApplied(earlier);
+                scene.ReceiveApplied(newest, 6);
+                scene.Playing = false;
+                Assert.That(scene.Target.scene.isDirty, Is.False);
+                TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+
+                Assert.That(TeamForgeTransformState.Capture(companion.transform).ApproximatelyEquals(move), Is.True);
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(newest), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            }
+        }
+
         private static TeamForgeTransformState Pose(Vector3 position) => new TeamForgeTransformState
         {
             LocalPosition = position,
@@ -130,7 +183,10 @@ namespace EunSung.TeamForge.Tests
                 };
 
             internal void ReceiveApplied(TeamForgeTransformState state, long revision) =>
-                Invoke("HandleTransformApplied", Applied(state, revision));
+                ReceiveApplied(Applied(state, revision));
+
+            internal void ReceiveApplied(TransformAppliedMessage message) =>
+                Invoke("HandleTransformApplied", message);
 
             internal void ReceiveSnapshot(long revision, TransformAppliedMessage[] transforms) =>
                 Invoke("HandleTransformSnapshot", JsonUtility.ToJson(new TransformSnapshotMessage
