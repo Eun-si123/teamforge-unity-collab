@@ -18,6 +18,7 @@ namespace EunSung.TeamForge
         private Label _roleLabel;
         private Label _headline;
         private Label _detail;
+        private Label _hierarchyDelayNotice;
         private Label _projectValue;
         private Label _sessionValue;
         private Label _membersValue;
@@ -80,6 +81,7 @@ namespace EunSung.TeamForge
         private void OnEnable()
         {
             TeamForgeConnectionService.Changed += Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged += RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
@@ -90,6 +92,7 @@ namespace EunSung.TeamForge
             _lanDiagnostics?.Dispose();
             _lanDiagnostics = null;
             TeamForgeConnectionService.Changed -= Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged -= RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
@@ -150,6 +153,10 @@ namespace EunSung.TeamForge
             _detail.style.whiteSpace = WhiteSpace.Normal;
             _detail.style.marginTop = 4;
             statusCard.Add(_detail);
+            _hierarchyDelayNotice = new Label();
+            _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
+            _hierarchyDelayNotice.style.marginTop = 4;
+            statusCard.Add(_hierarchyDelayNotice);
 
             Section(
                 scroll,
@@ -748,9 +755,21 @@ namespace EunSung.TeamForge
             Refresh();
         }
 
+        private void RefreshHierarchyDelayNotice()
+        {
+            if (_hierarchyDelayNotice == null) return;
+            var show = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                       TeamForgeHierarchySyncService.IsSeedReplyDelayed;
+            _hierarchyDelayNotice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            _hierarchyDelayNotice.text = show ? T(
+                "The Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes.",
+                "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
+            RefreshHierarchyDelayNotice();
             _lanDiagnostics?.Refresh();
 
             var settings = TeamForgeConnectionService.Settings;
@@ -791,18 +810,18 @@ namespace EunSung.TeamForge
                 {
                     _headline.text = T("⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨");
                     _detail.text = T(
-                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
                 else
                 {
                     _headline.text = T("● Collaboration active", "● 협업 활성화됨");
                     _detail.text = T(
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
             }
