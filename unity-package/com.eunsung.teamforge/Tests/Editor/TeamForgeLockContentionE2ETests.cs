@@ -145,8 +145,19 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(unityLock, Is.Not.Null, "Unity A did not acquire the initial contention target lock.");
 
+                const string comparisonLabel = "lock-contention-source-test";
+                TeamForgeEditComparison.Receipt initialObservation;
+                string observationError;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel,
+                           out initialObservation, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(initialObservation, Is.Not.Null, observationError);
+
                 var initialRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(5f, 6f, 7f);
+                Assert.That(TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel, out _, out _), Is.False,
+                    "An immediate local pose that has not reached the Coordinator must not qualify for comparison.");
                 deadline = EditorApplication.timeSinceStartup + 10.0;
                 while (TeamForgeTransformSyncService.CurrentRevision <= initialRevision &&
                        EditorApplication.timeSinceStartup < deadline)
@@ -178,6 +189,16 @@ namespace EunSung.TeamForge.Tests
                     VectorApproximately(target.transform.localPosition, PeerAuthoritativePosition),
                     Is.True,
                     "Unity did not apply Peer B's authoritative contention Transform.");
+
+                TeamForgeEditComparison.Receipt remoteObservation;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel,
+                           out remoteObservation, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(remoteObservation, Is.Not.Null, observationError);
+                Assert.That(remoteObservation.Context, Is.EqualTo(initialObservation.Context));
+                Assert.That(remoteObservation.Revision, Is.GreaterThan(initialObservation.Revision));
+                Assert.That(remoteObservation.Pose, Is.Not.EqualTo(initialObservation.Pose));
 
                 // Keep the locked target active within a real mixed selection.
                 // An Editor-wide handle lease may never hide the unlocked object's tools.

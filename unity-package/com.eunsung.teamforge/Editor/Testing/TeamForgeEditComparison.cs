@@ -39,7 +39,8 @@ namespace EunSung.TeamForge
             if (string.IsNullOrEmpty(code) || code.Length > MaxCodeLength) return false;
             var values = code.Trim().Split('.');
             if (values.Length != 8 || values[0] != Prefix ||
-                !long.TryParse(values[3], NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision < 0) return false;
+                !long.TryParse(values[3], NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision < 0 ||
+                values[3] != revision.ToString(CultureInfo.InvariantCulture)) return false;
             for (var i = 1; i < values.Length; i++)
             {
                 if (i == 3 || (i == 7 && values[i] == "-")) continue;

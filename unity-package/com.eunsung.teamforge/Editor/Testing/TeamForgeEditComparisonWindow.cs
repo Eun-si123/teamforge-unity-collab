@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -14,17 +15,30 @@ namespace EunSung.TeamForge
         private Label _result;
         private string _observedConnection;
         private long _observedRevision;
+        private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
+        private Label _batchSummary;
+        private Button _record;
+        private string _reopenPath;
+        private bool _observedReopen;
+
+        private void OnSceneOpened(Scene scene, OpenSceneMode mode)
+        {
+            if (_reopenPath != null && scene.path == _reopenPath && !scene.isDirty)
+                _observedReopen = true;
+        }
 
         private void OnEnable()
         {
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             Selection.selectionChanged += InvalidateResult;
+            EditorSceneManager.sceneOpened += OnSceneOpened;
         }
 
         private void OnDisable()
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             Selection.selectionChanged -= InvalidateResult;
+            EditorSceneManager.sceneOpened -= OnSceneOpened;
             _observedConnection = null;
         }
 
@@ -74,6 +88,56 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
+            content.Add(new HelpBox("Batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a fresh code from the other Editor. Keep this window open. The reopen step observes a matching live state after opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            _batchSummary = new Label();
+            _batchSummary.style.whiteSpace = WhiteSpace.Normal;
+            content.Add(_batchSummary);
+            _record = new Button(RecordCheckpoint);
+            content.Add(_record);
+            content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
+            content.Add(new Button(() =>
+            {
+                _batch = new TeamForgeEditComparisonBatch();
+                _reopenPath = null;
+                _observedReopen = false;
+                RefreshBatch();
+            }) { text = "Reset batch" });
+            RefreshBatch();
+        }
+
+        private void RefreshBatch()
+        {
+            _batchSummary.text = _batch.Summary();
+            _record.SetEnabled(!_batch.Complete);
+            _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
+        }
+
+        private void RecordCheckpoint()
+        {
+            var target = Selection.activeGameObject;
+            if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
+            {
+                _result.text = "NOT COMPARABLE — paste a fresh code from the other Editor.";
+                return;
+            }
+            if (!TryCapture(target, _candidate.value, out var local, out var error, out var caseKey))
+            {
+                _result.text = error;
+                return;
+            }
+            var step = _batch.Next;
+            if (_batch.TryRecord(step, caseKey, local, peer, IsCurrentPeer,
+                _observedReopen && target.scene.path == _reopenPath && !target.scene.isDirty, out var detail))
+            {
+                if (step == TeamForgeEditComparisonBatch.Checkpoint.AfterEdit)
+                {
+                    _reopenPath = target.scene.path;
+                    _observedReopen = false;
+                }
+                _peerCode.SetValueWithoutNotify(string.Empty);
+                RefreshBatch();
+            }
+            _result.text = detail;
         }
 
         private void CopyCode()
@@ -112,8 +176,13 @@ namespace EunSung.TeamForge
         }
 
         internal static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt, out string error)
+            => TryCapture(selected, label, out receipt, out error, out _);
+
+        private static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt,
+            out string error, out string caseKey)
         {
             receipt = null;
+            caseKey = null;
             if (string.IsNullOrWhiteSpace(label) || label.Trim().Length > 80)
             {
                 error = "NOT READY — enter the same candidate label in both Editors.";
@@ -169,6 +238,9 @@ namespace EunSung.TeamForge
                 q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
             var filter = selected.GetComponent<MeshFilter>();
             var renderer = selected.GetComponent<MeshRenderer>();
+            caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
+                settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
+                baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
                 Context = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,

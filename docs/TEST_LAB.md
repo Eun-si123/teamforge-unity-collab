@@ -399,3 +399,17 @@ running the check, not a measurement of the ZIP. A **MATCH** only compares the t
 observations: it does not assert that an edit occurred, that it was saved to disk,
 that the Editors are on different machines, or that a material, Prefab or Launcher
 workflow passed. Keep the manual field gates separate.
+
+To collect the same selection as a batch, keep the Compare Edits window open and
+use **Record** with a fresh code from the other Editor at each step:
+
+1. Record the baseline before changing anything.
+2. Perform the edit normally. Record the matching changed value after it settles.
+3. Save and reopen the Scene in the recording Editor, then record the match again.
+4. Reconnect only the recording Editor to the same live session and compare with
+   the same peer. Use **Copy batch summary** to copy the four outcomes together.
+
+This does not save, reopen or reconnect for you. It observes the recording
+Editor's clean Scene-open event and the live value after opening; it does not
+read the saved bytes or prove persistence without the server. It also does not
+prove Host restart recovery or that the Editors are on two physical machines.

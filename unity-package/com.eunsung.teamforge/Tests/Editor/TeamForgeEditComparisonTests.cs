@@ -17,6 +17,39 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void BatchRequiresObservedEditCleanReopenAndNewConnectionToSamePeer()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("original-host");
+            var peer = Receipt("original-guest");
+            bool Record(bool reopened = false, string key = "private case key") =>
+                batch.TryRecord(batch.Next, key, local, peer, _ => true, reopened, out _);
+
+            Assert.That(Record(), Is.True);
+            local.Revision = peer.Revision = local.Revision + 1;
+            Assert.That(Record(), Is.False, "Unrelated revision does not prove an edit.");
+            local.Pose = "changed";
+            Assert.That(Record(), Is.False, "Both Editors must see the changed value.");
+            peer.Pose = local.Pose;
+            Assert.That(Record(key: "unrelated selection"), Is.False);
+            Assert.That(Record(), Is.True);
+            Assert.That(Record(), Is.False, "A clean Scene-open event is required.");
+            Assert.That(Record(reopened: true), Is.True);
+            Assert.That(Record(), Is.False, "An unchanged connection is not a reconnect.");
+            local.Connection = "new-host";
+            peer.Connection = "replacement-guest";
+            Assert.That(Record(), Is.False, "Do not silently substitute a different peer.");
+            peer.Connection = Receipt("original-guest").Connection;
+            local.Context = peer.Context = "replacement authority";
+            Assert.That(Record(), Is.False, "A new authority is not a transport-only reconnect.");
+            local.Context = peer.Context = Receipt("original-host").Context;
+            Assert.That(Record(), Is.True);
+            Assert.That(batch.Complete, Is.True);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED")
+                .And.Not.Contain("private case key").And.Not.Contain("new-host"));
+        }
+
+        [Test]
         public void ComparisonCodeCarriesOnlyFingerprintsAndRoundTripsLargeRevision()
         {
             var original = Receipt("private peer name");
@@ -30,6 +63,8 @@ namespace EunSung.TeamForge
             Assert.That(TeamForgeEditComparison.TryDecode(new string('x', 513), out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".9223372036854775808."), out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code + ".", out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".09007199254740991."), out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".9007199254740991\0."), out _), Is.False);
         }
 
         [Test]
