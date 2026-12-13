@@ -134,6 +134,113 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("reselect")]
+        [TestCase("extend")]
+        [TestCase("wrong-request")]
+        [TestCase("lease-expired")]
+        public void PreviousSelectionReceiptCannotStrandANewDrag(string timing)
+        {
+            var extend = timing == "extend";
+            using (var scenario = new ReadinessScenario(includeOther: extend))
+            {
+                scenario.KnownSource();
+                scenario.ColliderField("_ready", true);
+                scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                var messages = scenario.Transport.Messages;
+                Assert.That(scenario.SendLock(), Is.True, "The previous selection must actually request a lock.");
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var firstRequest = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                Assert.That(firstRequest.type, Is.EqualTo("lock_request"));
+                scenario.GrantSelectedLock(firstRequest.requestId);
+                Assert.That(scenario.ReadTransform<bool>("_selectedLockGranted"), Is.True);
+                var firstId = TeamForgeTransformSyncService.SelectedObjectId;
+                Assert.That(firstRequest.objectId, Is.EqualTo(firstId));
+                messages.Clear();
+
+                // Deliver each real selection transition to the same handler
+                // that Unity fires. Batch-mode notification timing is not part
+                // of this regression: the release ACK must be held until later.
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                Assert.That(handler, Is.Not.Null);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Selection.selectionChanged -= dispatch;
+                try
+                {
+                    if (extend)
+                    {
+                        Selection.objects = new UnityEngine.Object[] { scenario.Other, scenario.Box.gameObject };
+                        Assert.That(Selection.gameObjects, Has.Length.EqualTo(2));
+                        Assert.That(Selection.activeGameObject, Is.Not.Null);
+                        dispatch();
+                    }
+                    else
+                    {
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                        dispatch();
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
+                        dispatch();
+                    }
+                }
+                finally
+                {
+                    Selection.selectionChanged += dispatch;
+                }
+
+                Assert.That(messages, Has.Count.EqualTo(extend ? 3 : 2));
+                var release = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[0]);
+                Assert.That(release.type, Is.EqualTo("lock_release"));
+                Assert.That(release.objectId, Is.EqualTo(firstId));
+                var grants = new List<LockRequestMessage>();
+                for (var i = 1; i < messages.Count; i++)
+                {
+                    var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[i]);
+                    Assert.That(request.type, Is.EqualTo("lock_request"));
+                    grants.Add(request);
+                }
+                Assert.That(grants.Exists(request => request.objectId == firstId), Is.True);
+                messages.Clear();
+
+                scenario.Box.transform.localPosition = new Vector3(11, 12, 13);
+                if (extend) scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
+                scenario.ReceiveLock(new LockReleasedMessage
+                {
+                    type = "lock_released", protocolVersion = TeamForgeProtocol.Version,
+                    sceneId = release.sceneId, objectId = firstId,
+                    requestId = timing == "wrong-request" ? "other-release" : release.requestId,
+                    previousOwnerConnectionId = TeamForgeConnectionService.ConnectionId,
+                    previousOwnerUserId = release.userId,
+                    reason = timing == "lease-expired" ? "lease_expired" : "client_release",
+                });
+                Assert.That(TeamForgeTransformSyncService.Locks.TryGet(release.sceneId, firstId, out _), Is.False);
+                Assert.That(scenario.Box.transform.localPosition.x, Is.EqualTo(11));
+                scenario.UpdateTransform();
+                Assert.That(messages, Is.Empty, "Never send or reacquire while the new grant is pending.");
+                if (timing == "wrong-request" || timing == "lease-expired")
+                {
+                    Assert.That(scenario.HasProtectedSelectedConflict(), Is.True);
+                    return;
+                }
+
+                foreach (var request in grants) scenario.GrantSelectedLock(request.requestId, request.objectId);
+                scenario.UpdateTransform();
+                Assert.That(messages, Has.Count.EqualTo(grants.Count));
+                var sent = new Dictionary<string, float>();
+                foreach (var json in messages)
+                {
+                    var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(json);
+                    Assert.That(move.type, Is.EqualTo("transform_update"));
+                    sent.Add(move.objectId, move.localPosition.x);
+                }
+                Assert.That(sent[firstId], Is.EqualTo(11));
+                if (extend)
+                {
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+                    Assert.That(sent[otherId], Is.EqualTo(21));
+                }
+            }
+        }
+
         [TestCase("client_release", true, false)]
         [TestCase("client_release", true, true)]
         [TestCase("client_release", false, false)]
@@ -393,7 +500,7 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private bool disposed;
 
-            internal ReadinessScenario()
+            internal ReadinessScenario(bool includeOther = false)
             {
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                     if (SceneManager.GetSceneAt(index).isDirty)
@@ -422,10 +529,16 @@ namespace EunSung.TeamForge.Tests
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeColliderSceneReadinessTests");
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     Box = new GameObject("Collider readiness target").AddComponent<BoxCollider>();
+                    if (includeOther) Other = new GameObject("Selection companion");
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     SceneId = AssetDatabase.AssetPathToGUID(scenePath);
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Box.gameObject, out var objectId), Is.True);
                     TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, objectId, string.Empty);
+                    if (includeOther)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Other, out var otherId), Is.True);
+                        TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, otherId, string.Empty);
+                    }
                     using (TeamForgeTransformSyncService.SuppressSelectionLock())
                         TeamForgeSharedEditorStateScope.SetSingleSelection(Box.gameObject);
                     ConnectionField("_transport", Transport);
@@ -445,6 +558,7 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal BoxCollider Box { get; }
+            internal GameObject Other { get; }
             internal string SceneId { get; }
             internal RecordingTransport Transport { get; } = new RecordingTransport();
             internal void KnownSource()
@@ -473,21 +587,25 @@ namespace EunSung.TeamForge.Tests
             internal bool HasProtectedSelectedConflict() =>
                 ((HashSet<string>)Field(typeof(TeamForgeTransformSyncService), "ProtectedConflictKeys").GetValue(null)).Contains(
                     SceneId + "\n" + TeamForgeTransformSyncService.SelectedObjectId);
-            internal void GrantSelectedLock(string requestId)
+            internal void ReceiveLock(ProtocolEnvelope message) => Invoke(typeof(TeamForgeTransformSyncService),
+                "OnTransformMessageReceived", message.type, TeamForgeProtocol.Serialize(message));
+            internal void GrantSelectedLock(string requestId, string objectId = null)
             {
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                Invoke(typeof(TeamForgeTransformSyncService), "HandleLockGranted", new LockStateMessage
+                var grant = new LockStateMessage
                 {
                     type = "lock_granted", protocolVersion = TeamForgeProtocol.Version,
                     requestId = requestId, serverTimestampUnixMs = now,
                     lockState = new TeamForgeLockRecord
                     {
-                        sceneId = SceneId, objectId = TeamForgeTransformSyncService.SelectedObjectId,
+                        sceneId = SceneId, objectId = objectId ?? TeamForgeTransformSyncService.SelectedObjectId,
                         ownerUserId = TeamForgeConnectionService.Settings.UserId,
                         ownerConnectionId = TeamForgeConnectionService.ConnectionId,
                         ownerDisplayName = "Readiness fixture owner", ownerColor = "#E57373", expiresAtUnixMs = now + 60000,
                     },
-                });
+                };
+                if (objectId == null) Invoke(typeof(TeamForgeTransformSyncService), "HandleLockGranted", grant);
+                else ReceiveLock(grant);
             }
             internal void SendHierarchy(HierarchyOperationMessage message) => Invoke(typeof(TeamForgeHierarchySyncService), "SendOperation", message);
             internal void Notice(string sceneId)
