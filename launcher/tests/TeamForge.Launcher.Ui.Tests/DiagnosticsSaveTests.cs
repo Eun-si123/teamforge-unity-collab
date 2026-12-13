@@ -188,8 +188,8 @@ internal static class DiagnosticsSaveTests
             {
                 using var identity = WindowsIdentity.GetCurrent();
                 var sid = identity.User ?? throw new InvalidOperationException("The test identity has no SID.");
-                var original = directory.GetAccessControl(AccessControlSections.Access);
                 var denied = directory.GetAccessControl(AccessControlSections.Access);
+                var original = denied.GetSecurityDescriptorBinaryForm();
                 // Deny file creation in this disposable folder only, not access
                 // to the directory or the ability to restore its original ACL.
                 denied.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.CreateFiles, AccessControlType.Deny));
@@ -219,9 +219,15 @@ internal static class DiagnosticsSaveTests
                 }
                 finally
                 {
-                    directory.SetAccessControl(original);
+                    // A freshly read DirectorySecurity has no dirty sections;
+                    // load the saved DACL explicitly so SetAccessControl writes it.
+                    var restored = new DirectorySecurity();
+                    restored.SetSecurityDescriptorBinaryForm(original, AccessControlSections.Access);
+                    directory.SetAccessControl(restored);
                 }
 
+                using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write))
+                    stream.WriteByte(1);
                 window.SaveDiagnosticsBundleTo(destination);
                 Require(status.Text.StartsWith("Support bundle saved locally", StringComparison.Ordinal),
                     "The same name must save when its parent is writable again.");
