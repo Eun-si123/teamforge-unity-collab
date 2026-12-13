@@ -920,7 +920,12 @@ namespace EunSung.TeamForge
             { _ready = false; SetStatus("Collider operation digest mismatch. No Scene values changed."); RequestSnapshot(); return; }
             if (message.baseRevision < _revision || !TeamForgeColliderProperty.TryRead(before, out var local, out _))
             { _ready = false; RequestSnapshot(); return; }
-            if (!local.SameValue(before) && !local.SameValue(row)) Keep(local);
+            // An Inspector edit can return to the previous server value while
+            // our first edit is in flight. Unlike an unapplied UI resubmission,
+            // that is a newer local choice, not an untouched before-image.
+            var changedAfterSend = ownPending?.LiveAtSend != null && local.SameTarget(ownPending.LiveAtSend) &&
+                !local.SameValue(ownPending.LiveAtSend);
+            if (!local.SameValue(row) && (!local.SameValue(before) || changedAfterSend)) Keep(local);
             var applied = local.SameValue(row) || TeamForgeColliderProperty.TryApply(local, row, out _);
             Authoritative[row.Key] = row;
             _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
