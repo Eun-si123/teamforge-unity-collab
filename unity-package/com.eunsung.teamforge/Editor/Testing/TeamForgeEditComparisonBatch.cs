@@ -15,6 +15,7 @@ namespace EunSung.TeamForge
         {
             public string Context, LocalConnection, RemoteConnection, Hierarchy, Pose, Visual, Collider;
             public string LastDifference;
+            public bool PartialCollider;
             public long Revision;
         }
 
@@ -40,7 +41,7 @@ namespace EunSung.TeamForge
                 message = "Use the same candidate and selection, and capture the next step in order, or reset the batch.";
                 return false;
             }
-            if (local == null || peer == null || local.SelectionSize != 1 || peer.SelectionSize != 1 || isCurrentPeer == null)
+            if (local == null || peer == null || local.SelectionSize < 1 || local.SelectionSize > MaxSelection || peer.SelectionSize != local.SelectionSize || isCurrentPeer == null)
             {
                 message = "Both current Editor observations are required.";
                 return false;
@@ -115,16 +116,17 @@ namespace EunSung.TeamForge
             row.Pose = local.Pose;
             row.Visual = local.Visual;
             row.Collider = local.Collider;
+            row.PartialCollider = local.PartialCollider;
             _count++;
             message = "Observation recorded.";
             return true;
         }
 
         private static bool SameObservation(Receipt a, Row b) =>
-            a.Hierarchy == b.Hierarchy && a.Pose == b.Pose && a.Visual == b.Visual && a.Collider == b.Collider;
+            a.Hierarchy == b.Hierarchy && a.Pose == b.Pose && a.Visual == b.Visual && a.Collider == b.Collider && a.PartialCollider == b.PartialCollider;
         private static bool HasObservedChange(Receipt a, Row b) =>
             a.Hierarchy != b.Hierarchy || a.Pose != b.Pose || a.Visual != b.Visual ||
-            (a.Collider != "-" && b.Collider != "-" && a.Collider != b.Collider);
+            (a.Collider != "-" && b.Collider != "-" && !a.PartialCollider && !b.PartialCollider && a.Collider != b.Collider);
 
         internal string Summary()
         {
@@ -137,6 +139,7 @@ namespace EunSung.TeamForge
                 {
                     text.Append("MATCH OBSERVED");
                     if (row.Collider == "-") text.Append(" (Collider configuration not covered)");
+                    else if (row.PartialCollider) text.Append(" (some Collider configurations not covered)");
                     if (row.LastDifference != null) text.Append(" (last discrepancy before retry: ").Append(row.LastDifference).Append(')');
                 }
                 else text.Append(row?.LastDifference ?? "NOT RUN");

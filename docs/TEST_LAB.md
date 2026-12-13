@@ -409,8 +409,9 @@ To check several objects in one copy, select the same set of up to 16 shared obj
 on both Editors; selection order does not matter. The result names the differing
 property group, not which item differed. If a group differs, compare objects
 individually to narrow it down. A partial Collider result explicitly leaves those
-unsupported configurations unverified. The four-step edit/reopen/reconnect batch
-below still uses one object.
+unsupported configurations unverified. For the four-step batch, keep the same
+1–16 shared objects in one saved Scene so its save and reopen can be observed. A Collider-only edit needs
+full Collider coverage to qualify as an observed change in the batch.
 
 The comparison distinguishes Hierarchy, Transform (rounded to five decimal places),
 renderer/mesh presence, and basic Box/Sphere/Capsule Collider values. It reports

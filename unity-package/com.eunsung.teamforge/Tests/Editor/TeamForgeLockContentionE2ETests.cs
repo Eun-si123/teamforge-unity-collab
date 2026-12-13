@@ -237,6 +237,12 @@ namespace EunSung.TeamForge.Tests
                     "Exercise mixed selection with the foreign-locked object active.");
                 Assert.That(Tools.hidden, Is.False,
                     "The unlocked object must not lose native tools during mixed selection.");
+                if (!IsFieldE2EEnabled())
+                {
+                    Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(Selection.gameObjects, comparisonLabel,
+                        out var selectedSet, out var selectedSetError), Is.True, selectedSetError);
+                    AssertLiveTestLabRecordsTwoObjectBaseline(selectedSet, comparisonLabel, peer);
+                }
                 Selection.objects = new UnityEngine.Object[] { target };
                 yield return null;
                 Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target }));
@@ -495,6 +501,32 @@ namespace EunSung.TeamForge.Tests
                 matchingObservation.Connection = originalConnection;
                 UnityEngine.Object.DestroyImmediate(window);
                 registry.Upsert(peer, out _);
+            }
+        }
+
+        private static void AssertLiveTestLabRecordsTwoObjectBaseline(
+            TeamForgeEditComparison.Receipt observation, string label, PresenceRecord peer)
+        {
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            var oldConnection = observation.Connection;
+            var oldCopyId = observation.CopyId;
+            try
+            {
+                window.CreateGUI();
+                window.rootVisualElement.Q<TextField>("candidate-label").value = label;
+                observation.Connection = TeamForgeEditComparison.Fingerprint("connection", peer.connectionId);
+                observation.CopyId = Guid.NewGuid().ToString("N");
+                window.rootVisualElement.Q<TextField>("peer-observation").value = TeamForgeEditComparison.Encode(observation);
+                window.RecordCheckpoint();
+                Assert.That(window.rootVisualElement.Q<Label>("comparison-result").text, Is.EqualTo("Observation recorded."));
+                Assert.That(window.rootVisualElement.Q<Label>("batch-summary").text,
+                    Does.Contain("Before edit: MATCH OBSERVED").And.Contain("After edit: NOT RUN"));
+            }
+            finally
+            {
+                observation.Connection = oldConnection;
+                observation.CopyId = oldCopyId;
+                UnityEngine.Object.DestroyImmediate(window);
             }
         }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -109,8 +110,8 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.") { name = "comparison-result" };
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
-            content.Add(new HelpBox("Single-object batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Record keeps the latest discrepancy for each step, even after a matching retry. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
-            _batchSummary = new Label();
+            content.Add(new HelpBox("Same-Scene batch (1–16 shared objects): compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Record keeps the latest discrepancy for each step, even after a matching retry. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            _batchSummary = new Label { name = "batch-summary" };
             _batchSummary.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_batchSummary);
             _record = new Button(RecordCheckpoint);
@@ -149,43 +150,63 @@ namespace EunSung.TeamForge
         internal static bool TryCaptureSelection(GameObject[] selected, string label,
             out TeamForgeEditComparison.Receipt receipt, out string error)
         {
+            return TryCaptureSelection(selected, label, false, out receipt, out error, out _);
+        }
+
+        private static bool TryCaptureSelection(GameObject[] selected, string label, bool sameScene,
+            out TeamForgeEditComparison.Receipt receipt, out string error, out string caseKey)
+        {
             receipt = null;
+            caseKey = null;
             if (selected == null || selected.Length < 2 || selected.Length > TeamForgeEditComparison.MaxSelection)
             {
                 error = "NOT READY — select no more than 16 shared objects.";
                 return false;
             }
             var observations = new TeamForgeEditComparison.Receipt[selected.Length];
+            var keys = sameScene ? new string[selected.Length] : null;
             for (var i = 0; i < selected.Length; i++)
-                if (!TryCapture(selected[i], label, out observations[i], out error))
+            {
+                if (!TryCapture(selected[i], label, out observations[i], out error, out var key))
                 {
                     error = "At least one object is not ready. " + error;
                     return false;
                 }
+                if (!sameScene) continue;
+                if (!selected[i].scene.Equals(selected[0].scene))
+                {
+                    error = "NOT READY — put the batch selection in one saved shared Scene.";
+                    return false;
+                }
+                keys[i] = key;
+            }
             if (!TeamForgeEditComparison.TryCombine(observations, out receipt))
             {
                 error = "NOT READY — wait for one shared revision and retry the selection.";
                 return false;
             }
+            if (keys != null)
+                caseKey = TeamForgeEditComparison.Fingerprint("batch selection",
+                    TeamForgeEditComparison.Fingerprint(keys.OrderBy(key => key, StringComparer.Ordinal).ToArray()));
             error = string.Empty;
             return true;
         }
 
-        private void RecordCheckpoint()
+        internal void RecordCheckpoint()
         {
             _displayStamp = null;
-            var target = Selection.activeGameObject;
-            if (Selection.gameObjects.Length != 1)
-            {
-                _result.text = "NOT READY — the four-step batch uses one shared object.";
-                return;
-            }
+            var selection = Selection.gameObjects;
+            var target = selection.Length > 1 ? selection[0] : Selection.activeGameObject;
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
             {
                 _result.text = "NOT COMPARABLE — paste a fresh code from the other Editor.";
                 return;
             }
-            if (!TryCapture(target, _candidate.value, out var local, out var error, out var caseKey))
+            TeamForgeEditComparison.Receipt local;
+            string error, caseKey;
+            if (!(selection.Length <= 1
+                ? TryCapture(target, _candidate.value, out local, out error, out caseKey)
+                : TryCaptureSelection(selection, _candidate.value, true, out local, out error, out caseKey)))
             {
                 _result.text = error;
                 return;
