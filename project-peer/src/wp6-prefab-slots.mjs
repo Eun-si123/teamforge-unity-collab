@@ -110,7 +110,7 @@ function directRootOrder(model, instances, children) {
   const expected = new Set(), owners = new Set();
   let registry;
   for (const doc of model.docs.values()) {
-    requireShape(doc.kind !== "224" && !doc.body.includes("m_RootOrder"));
+    requireShape(doc.kind !== "224" && (doc.kind === "1001" || !doc.body.includes("m_RootOrder")));
     if (doc.kind === "1660057539") {
       requireShape(!registry);
       registry = doc;
@@ -138,6 +138,24 @@ function directRootOrder(model, instances, children) {
   return order;
 }
 
+// Some Unity 6 files retain a root order override alongside SceneRoots.
+// Never derive order from it. Accept only a single, redundant direct-root
+// hint and carry its exact target into the signed source Transform check.
+function directOrderHint(doc, guid, slot) {
+  if (!doc.body.includes("m_RootOrder")) return {};
+  requireShape(doc.body.indexOf("m_RootOrder") === doc.body.lastIndexOf("m_RootOrder"));
+  field(doc, "m_Modification", /^  m_Modification:$/u);
+  field(doc, "m_Modifications", /^    m_Modifications:$/u);
+  const header = "  m_Modification:\n    serializedVersion: 3\n" +
+    "    m_TransformParent: {fileID: 0}\n    m_Modifications:\n";
+  const list = doc.body.split(header)[1]?.split(/^  (?:  )?\w+:/mu, 1)[0];
+  const entry = list?.split(/^    - /mu).slice(1).find(row => row.includes("m_RootOrder"));
+  const target = /^target: \{fileID: (-?\d+), guid: ([0-9a-f]{32}),(?: |\n        )type: 3\}\n/u.exec(entry);
+  requireShape(target && target[2] === guid && entry.slice(target[0].length) ===
+    "      propertyPath: m_RootOrder\n      value: " + slot + "\n      objectReference: {fileID: 0}\n");
+  return { sourceTransform: id(target[1]) };
+}
+
 export function inspectPrefabSlots(bytes) {
   const model = parse(bytes);
   const instances = new Map(), aliases = new Map(), children = new Map();
@@ -145,9 +163,12 @@ export function inspectPrefabSlots(bytes) {
     if (doc.kind === "1001") {
       const guid = field(doc, "m_SourcePrefab", /^  m_SourcePrefab: \{fileID: 100100000, guid: ([a-f0-9]{32}), type: 3\}$/u);
       const parent = field(doc, "m_TransformParent", /^    m_TransformParent: \{fileID: (-?\d+)\}$/u);
-      if (parent !== "0") id(parent);
-      // Legacy hints can conflict with m_Children; do not infer precedence.
-      requireShape(!doc.body.includes("m_RootOrder") && guid !== "0".repeat(32) && instances.size < 512);
+      if (parent !== "0") {
+        id(parent);
+        // Legacy hints can conflict with m_Children; do not infer precedence.
+        requireShape(!doc.body.includes("m_RootOrder"));
+      }
+      requireShape(guid !== "0".repeat(32) && instances.size < 512);
       instances.set(doc.fileId, { parent, guid });
     } else if (doc.stripped) {
       const alias = /^  m_CorrespondingSourceObject: \{fileID: (-?\d+), guid: ([0-9a-f]{32}),(?: |\n    )type: 3\}\n  m_PrefabInstance: \{fileID: (-?\d+)\}\n  m_PrefabAsset: \{fileID: 0\}\n?$/u.exec(doc.body);
@@ -177,8 +198,9 @@ export function inspectPrefabSlots(bytes) {
   const parents = new Map(), occupied = new Set(), slots = [], ordinarySlots = [];
   for (const [instance, { parent, guid }] of instances) {
     if (parent === "0") {
-      // No stripped alias to check: only the signed source can supply its root.
-      slots.push({ instance, guid, parent, parentOwner: null, alias: null, slot: roots.get(instance) });
+      const slot = roots.get(instance);
+      slots.push({ instance, guid, parent, parentOwner: null, alias: null, slot,
+        ...directOrderHint(model.docs.get(instance), guid, slot) });
       continue;
     }
     const alias = aliases.get(instance);

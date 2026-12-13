@@ -209,3 +209,33 @@ test("WP6 modern SceneRoots place direct Prefab instances by exact ID, without a
   await assert.rejects(inspect(await run(t, { [scenePath]: body + roots, [source + ".meta"]: meta(sceneGuid) })),
     { code: "wp6_prefab_guid_ambiguous" });
 });
+
+test("WP6 accepts a redundant root order only for the exact signed root Transform and SceneRoots slot", async t => {
+  const target = "7682084060178167355";
+  const hint = "    - target: {fileID: " + target + ", guid: " + guid + ",\n        type: 3}\n" +
+    "      propertyPath: m_RootOrder\n      value: 1\n      objectReference: {fileID: 0}\n";
+  const direct = instance(a, 10).split("--- !u!4")[0].replace("    m_TransformParent: {fileID: 2}\n",
+    "    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n" +
+    hint + "    m_RemovedComponents: []\n");
+  const registry = "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n" +
+    "  m_Roots:\n  - {fileID: 2}\n  - {fileID: " + a + "}\n";
+  const body = preamble + direct + ordinary(1, 2, 0) + registry;
+  const check = async bytes => inspect(await run(t, {
+    [scenePath]: bytes, [source]: preamble + ordinary(5, target, 0),
+  }));
+  for (const bytes of [body, body.replace(",\n        type: 3", ", type: 3")]) {
+    const result = await check(bytes);
+    assert.equal(result.slots[0].slot, 1);
+    assert.equal(result.slots[0].sourceTransform, target);
+    assert.equal(result.ordinarySlots[0].slot, 0);
+  }
+  for (const invalid of [
+    body.replace("value: 1", "value: 0"), body.replace("value: 1", "value: 01"),
+    body.replace(guid, sceneGuid), body.replace(hint, hint + hint), body.replace(registry, ""),
+    body.replace("objectReference: {fileID: 0}", "objectReference: {fileID: 1}"),
+    body.replace("    m_Modifications:", "    m_AddedComponents:"),
+    body.replace(hint, hint + "      value: 0\n"),
+    stage.replace("  m_SourcePrefab:", "    m_Modifications:\n" + hint + "  m_SourcePrefab:"),
+  ]) await assert.rejects(check(invalid), { code: "wp6_prefab_shape" });
+  await assert.rejects(check(body.replace(target, "7682084060178167356")), { code: "wp6_prefab_root_mismatch" });
+});
