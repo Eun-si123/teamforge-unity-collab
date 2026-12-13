@@ -22,6 +22,7 @@ namespace EunSung.TeamForge
         private static readonly string[] Labels =
             { "Before edit", "After edit", "After local save/reopen", "After local reconnect" };
 
+        internal bool HasObservations => _consumed.Count > 0;
         internal bool Complete => _count == _rows.Length;
         internal Checkpoint Next => (Checkpoint)_count;
         internal string NextLabel => Complete ? string.Empty : Labels[_count];
@@ -146,6 +147,31 @@ namespace EunSung.TeamForge
                 text.Append('\n');
             }
             return text.Append("This is not signed or full release verification.").ToString();
+        }
+    }
+
+    // Kept summaries contain no observation codes, names or machine identifiers.
+    internal sealed class TeamForgeEditComparisonReport
+    {
+        internal const int MaxBatches = 16;
+        private readonly List<string> _summaries = new List<string>();
+        internal int Count => _summaries.Count;
+
+        internal bool TryKeep(TeamForgeEditComparisonBatch batch)
+        {
+            if (batch == null || !batch.HasObservations || Count >= MaxBatches) return false;
+            _summaries.Add(batch.Summary());
+            return true;
+        }
+
+        internal void Clear() => _summaries.Clear();
+
+        internal string Summary()
+        {
+            var text = new StringBuilder("TeamForge Test Lab — selected edit batches (observations only)");
+            for (var i = 0; i < Count; i++)
+                text.Append("\n\nBatch ").Append(i + 1).Append('\n').Append(_summaries[i]);
+            return text.ToString();
         }
     }
 }

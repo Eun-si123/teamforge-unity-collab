@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge
 {
@@ -261,6 +262,66 @@ namespace EunSung.TeamForge
             Assert.That(limit, Does.Contain("reset"));
             Assert.That(batch.Next, Is.EqualTo(TeamForgeEditComparisonBatch.Checkpoint.BeforeEdit));
             Assert.That(batch.Summary(), Does.Contain("renderer/mesh presence").And.Not.Contain("MATCH OBSERVED"));
+        }
+
+        [Test]
+        public void KeptReportPreservesUnfinishedAndDifferentBatchesWithoutRawCodes()
+        {
+            var report = new TeamForgeEditComparisonReport();
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("private-host");
+            var peer = Receipt("private-guest");
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
+            Assert.That(report.TryKeep(batch), Is.False);
+            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => false, false, out _), Is.False);
+            Assert.That(report.TryKeep(batch), Is.False);
+            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _), Is.True);
+            Assert.That(report.TryKeep(batch), Is.True);
+
+            var different = new TeamForgeEditComparisonBatch();
+            peer.Pose = TeamForgeEditComparison.Fingerprint("private-different-pose");
+            Assert.That(different.TryRecord(different.Next, "private-case", local, peer, _ => true, false, out _), Is.False);
+            Assert.That(report.TryKeep(different), Is.True);
+            var summary = report.Summary();
+            Assert.That(summary, Does.Contain("Batch 1").And.Contain("Batch 2").And.Contain("Before edit: MATCH OBSERVED")
+                .And.Contain("After edit: NOT RUN").And.Contain("Before edit: DIFFERENT").And.Contain("Transform")
+                .And.Not.Contain(peer.CopyId).And.Not.Contain("private"));
+        }
+
+        [Test]
+        public void CompareEditsStartsWithEmptyReportAndUnavailableCopy()
+        {
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                window.CreateGUI();
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Is.EqualTo("Kept batches: 0"));
+                Assert.That(window.rootVisualElement.Q<Button>("keep-edit-batch").enabledSelf, Is.False);
+                Assert.That(window.rootVisualElement.Q<Button>("copy-kept-batches").enabledSelf, Is.False);
+            }
+            finally { Object.DestroyImmediate(window); }
+        }
+
+        [Test]
+        public void KeptReportCapacityDoesNotDiscardTheCurrentBatch()
+        {
+            var report = new TeamForgeEditComparisonReport();
+            for (var i = 0; i <= TeamForgeEditComparisonReport.MaxBatches; i++)
+            {
+                var batch = new TeamForgeEditComparisonBatch();
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _), Is.True);
+                Assert.That(report.TryKeep(batch), Is.EqualTo(i < TeamForgeEditComparisonReport.MaxBatches));
+                if (i < TeamForgeEditComparisonReport.MaxBatches) continue;
+                Assert.That(report.Count, Is.EqualTo(TeamForgeEditComparisonReport.MaxBatches));
+                Assert.That(batch.HasObservations, Is.True);
+                report.Clear();
+                Assert.That(report.Count, Is.Zero);
+                Assert.That(report.TryKeep(batch), Is.True);
+            }
+            Assert.That(report.Summary(), Does.Contain("Batch 1").And.Not.Contain("Batch 2"));
         }
 
         [Test]
