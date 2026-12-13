@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -167,6 +169,64 @@ internal static class DiagnosticsSaveTests
                     Require(!Read(entry).Contains(code, StringComparison.Ordinal),
                         $"Entry {entry.FullName} leaked the selected access code.");
                 }
+            }
+            finally
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        });
+    }
+
+    internal static void WindowsWriteDenialKeepsGuidanceAndAllowsRetry()
+    {
+        Program.WithMainWindow(window =>
+        {
+            Program.SeedMainWindow(window);
+            var folder = CreateFolder();
+            var directory = new DirectoryInfo(folder);
+            try
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                var sid = identity.User ?? throw new InvalidOperationException("The test identity has no SID.");
+                var original = directory.GetAccessControl(AccessControlSections.Access);
+                var denied = directory.GetAccessControl(AccessControlSections.Access);
+                // Deny file creation in this disposable folder only, not access
+                // to the directory or the ability to restore its original ACL.
+                denied.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.CreateFiles, AccessControlType.Deny));
+                var destination = Path.Combine(folder, "TeamForge-Diagnostics-acl.zip");
+                var probe = Path.Combine(folder, "direct-create-probe");
+                var status = (TextBlock)window.FindName("StatusText");
+                try
+                {
+                    directory.SetAccessControl(denied);
+                    var deniedByOs = false;
+                    try
+                    {
+                        using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        deniedByOs = true;
+                    }
+                    Require(deniedByOs, "The Windows ACL fixture must deny an actual create.");
+                    window.SaveDiagnosticsBundleTo(destination);
+                    Require(LastCode(window) == "diagnostics_bundle_destination_not_writable",
+                        "The OS refusal must report the stable permission diagnostic.");
+                    Require(status.Text.Contains("Choose a writable folder", StringComparison.Ordinal) &&
+                            !status.Text.Contains(folder, StringComparison.Ordinal),
+                        "Permission guidance must be actionable and omit the local path.");
+                    Require(!File.Exists(destination), "A refused create must leave no archive.");
+                }
+                finally
+                {
+                    directory.SetAccessControl(original);
+                }
+
+                window.SaveDiagnosticsBundleTo(destination);
+                Require(status.Text.StartsWith("Support bundle saved locally", StringComparison.Ordinal),
+                    "The same name must save when its parent is writable again.");
+                using var archive = ZipFile.OpenRead(destination);
+                Require(archive.GetEntry("manifest.json") != null, "Retry must write a readable support archive.");
             }
             finally
             {

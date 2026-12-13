@@ -69,6 +69,7 @@ internal static class Program
             ("diagnostics FileOk cancels a collision and allows another name", DiagnosticsSaveTests.FileOkCancelsCollisionAndAllowsASecondSelection),
             ("diagnostics save keeps the original bundle and guides a new name", DiagnosticsSaveTests.ExistingDestinationKeepsOriginalAndGuidesNewName),
             ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
+            ("diagnostics save reports real Windows ACL denial and allows retry", DiagnosticsSaveTests.WindowsWriteDenialKeepsGuidanceAndAllowsRetry),
             ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
             ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
