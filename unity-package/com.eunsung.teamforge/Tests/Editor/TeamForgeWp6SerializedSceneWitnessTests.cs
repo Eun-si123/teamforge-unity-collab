@@ -62,6 +62,29 @@ SphereCollider:
   m_Center: {x: 0, y: 1, z: 0}
 ";
 
+        [Test]
+        public void InspectorEvidenceRequiresAnExactUnambiguousSavedOwner()
+        {
+            const string flags = "  serializedVersion: 6\n  m_IsActive: 1\n  m_TagString: Untagged\n" +
+                "  m_Layer: 0\n  m_StaticEditorFlags: 0\n";
+            var source = Yaml.Replace("  m_Component:", flags + "  m_Component:")
+                .Replace("--- !u!1 &100", "--- !u!1 &-9007199254740993");
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(source, out var rows), Is.True);
+            Assert.That(rows[unchecked((ulong)-9007199254740993L)], Is.EqualTo((true, "Untagged", 0, 0)));
+            foreach (var replacement in new[] { "", "  m_Layer: 00", "  m_Layer: 32", "  m_Layer: *other",
+                "  m_Layer: 0\n  m_Layer: 4", "  m_Layer: 0\n  \"m_Layer\": 4" })
+            {
+                Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(
+                    source.Replace("  m_Layer: 0", replacement), out _), Is.False, replacement);
+            }
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(
+                source + "--- !u!4 &-9007199254740993\nTransform:\n", out _), Is.False);
+            // An old Collider observation does not need any of these optional
+            // Inspector fields, nor is it proof of them.
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryVerify(Yaml, Observed(), out _), Is.True);
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(Yaml, out _), Is.False);
+        }
+
         private static List<TeamForgeWp6YamlColliderWitness.Collider> Observed()
         {
             return new List<TeamForgeWp6YamlColliderWitness.Collider> {

@@ -31,7 +31,141 @@ namespace EunSung.TeamForge.Tests
         public void HierarchyManagedReopenWaitsForCallbacksAndKeepsNewestReceipt(bool lateLocalEdit) =>
             CheckReopening(lateLocalEdit, true, true);
 
-        private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy, bool coordinated = false)
+        [TestCase("Active")]
+        [TestCase("Tag")]
+        [TestCase("Layer")]
+        [TestCase("Static")]
+        public void ReopenedInspectorEditKeepsItsUndoAndDeferredPose(string field) =>
+            CheckReopening(false, true, true, field);
+
+        [TestCase("Active")]
+        [TestCase("Tag")]
+        [TestCase("Layer")]
+        [TestCase("Static")]
+        public void UnrelatedDirtyObjectDoesNotBlockTeammateInspectorReplay(string field) =>
+            CheckReopenedInspectorSource(field, false);
+
+        [Test]
+        public void ReopenedLayerEditedBackToStaleLiveValueIsNotOverwritten() =>
+            CheckReopenedInspectorSource("Layer", true);
+
+        private static void CheckReopenedInspectorSource(string field, bool externalEdit)
+        {
+            using var shared = new TeamForgeSharedEditorStateScope();
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var registry = (TeamForgeHierarchyRegistry)hierarchy.GetField("Authoritative", StaticNonPublic).GetValue(null);
+            var byKey = (System.Collections.IDictionary)hierarchy.GetField("LocalObjectByKey", StaticNonPublic).GetValue(null);
+            var receipts = (System.Collections.IDictionary)hierarchy.GetField("ClosedInspectorFlags", StaticNonPublic).GetValue(null);
+            var known = (System.Collections.Generic.HashSet<string>)hierarchy.GetField("AuthoritativeSceneIds", StaticNonPublic).GetValue(null);
+            var pending = (System.Collections.Generic.HashSet<string>)hierarchy.GetField("ReopenedSceneIds", StaticNonPublic).GetValue(null);
+            var active = typeof(TeamForgeConnectionService).GetField("<HierarchyActiveStateAvailable>k__BackingField", StaticNonPublic);
+            var oldActive = active.GetValue(null);
+            var connected = hierarchy.GetField("_wasConnected", StaticNonPublic);
+            var path = $"Assets/TeamForgeReopenFlags-{Guid.NewGuid():N}.unity";
+            string sceneId = null;
+            var states = new TeamForgeHierarchyState[2];
+            try
+            {
+                connected.SetValue(null, false);
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var roots = new[] { new GameObject("A"), new GameObject("B") };
+                roots[1].AddComponent<BoxCollider>();
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                sceneId = AssetDatabase.AssetPathToGUID(path);
+                for (int i = 0; i < roots.Length; ++i)
+                {
+                    var root = roots[i];
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(root, out var id), Is.True);
+                    states[i] = new TeamForgeHierarchyState
+                    {
+                        SceneId = sceneId, ObjectId = id, Name = root.name, SiblingIndex = root.transform.GetSiblingIndex(),
+                        ActiveState = TeamForgeHierarchyState.ActiveStateOf(root),
+                        Transform = TeamForgeTransformState.Capture(root.transform),
+                    };
+                    states[i].CaptureObjectSettings(root);
+                    registry.Upsert(states[i]);
+                    byKey[sceneId + "\n" + id] = root;
+                }
+                known.Add(sceneId);
+                connected.SetValue(null, true);
+                hierarchy.GetField("_receivedSnapshot", StaticNonPublic).SetValue(null, true);
+                hierarchy.GetField("_recoveryBlocked", StaticNonPublic).SetValue(null, false);
+                active.SetValue(null, true);
+                typeof(TeamForgeConnectionService).GetField("<HierarchyObjectSettingsAvailable>k__BackingField", StaticNonPublic)
+                    .SetValue(null, true);
+                if (externalEdit)
+                {
+                    // Change just A in this disposable file: Unity still has
+                    // Layer 0 in memory but the saved value is now Layer 4.
+                    var file = TeamForgeBaselineFingerprint.ResolveProjectScenePath(path);
+                    var text = System.IO.File.ReadAllText(file);
+                    Assert.That(GlobalObjectId.TryParse(states[0].ObjectId, out var saved), Is.True);
+                    var marker = "--- !u!1 &" + unchecked((long)saved.targetObjectId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    var start = text.IndexOf(marker, StringComparison.Ordinal);
+                    Assert.That(start, Is.GreaterThanOrEqualTo(0));
+                    var layer = text.IndexOf("  m_Layer: 0", start, StringComparison.Ordinal);
+                    Assert.That(layer, Is.InRange(start, text.IndexOf("--- !u!", start + 1, StringComparison.Ordinal) - 1));
+                    var index = layer + "  m_Layer: ".Length;
+                    System.IO.File.WriteAllText(file, text.Substring(0, index) + "4" + text.Substring(index + 1));
+                    Assert.That(roots[0].layer, Is.Zero);
+                    Assert.That(scene.isDirty, Is.False);
+                }
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(receipts.Contains(sceneId), Is.True, "Capture a clean, saved Scene before it closes.");
+                var change = states[0];
+                if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Inactive;
+                else if (field == "Tag") change.Tag = "EditorOnly";
+                else if (field == "Layer") change.Layer = externalEdit ? 2 : 4;
+                else change.StaticFlags = (int)StaticEditorFlags.OccluderStatic;
+                registry.Upsert(change);
+                var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                Assert.That(pending.Contains(sceneId), Is.True);
+                var a = reopened.GetRootGameObjects().Single(item => item.name == "A");
+                var b = reopened.GetRootGameObjects().Single(item => item.name == "B").GetComponent<BoxCollider>();
+                if (externalEdit)
+                {
+                    Assert.That(a.layer, Is.EqualTo(4));
+                    a.layer = 0;
+                }
+                else b.center = new Vector3(3, 5, 7);
+                EditorSceneManager.MarkSceneDirty(reopened);
+                var args = new object[] { reopened, sceneId, null };
+                Assert.That(hierarchy.GetMethod("ReconcileReopenedScene", StaticNonPublic)
+                    .Invoke(null, args), Is.EqualTo(!externalEdit), args[2] as string);
+                Assert.That(receipts.Contains(sceneId), Is.False);
+                if (externalEdit)
+                {
+                    Assert.That(args[2] as string, Does.Contain("unsaved"));
+                    Assert.That(a.layer, Is.Zero);
+                    return;
+                }
+                Assert.That(change.ObjectSettingsDiffer(a), Is.False);
+                Assert.That(TeamForgeHierarchyState.ActiveStateOf(a), Is.EqualTo(change.ActiveState));
+                Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
+            }
+            finally
+            {
+                connected.SetValue(null, false);
+                active.SetValue(null, oldActive);
+                if (sceneId != null)
+                {
+                    known.Remove(sceneId);
+                    pending.Remove(sceneId);
+                    receipts.Remove(sceneId);
+                    foreach (var state in states)
+                    {
+                        if (state == null) continue;
+                        registry.Remove(sceneId, state.ObjectId, false);
+                        byKey.Remove(sceneId + "\n" + state.ObjectId);
+                    }
+                }
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy, bool coordinated = false,
+            string inspectorEdit = null)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
@@ -96,6 +230,11 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(pendingScenes.Contains(sceneId), Is.True);
                         Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(new Vector3(2, 3, 5)),
                             "No remote Transform should run inside sceneOpened for a Hierarchy-managed reopen.");
+                        if (inspectorEdit != null)
+                        {
+                            CheckInspectorEdit(reopened, sceneId, objectId, reopenedTarget, inspectorEdit);
+                            return;
+                        }
                         if (dirtyBeforeReplay)
                         {
                             reopenedTarget.transform.localPosition = new Vector3(31, 37, 41);
@@ -163,6 +302,55 @@ namespace EunSung.TeamForge.Tests
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
                 }
+            }
+        }
+
+        private static void CheckInspectorEdit(Scene scene, string sceneId, string objectId, GameObject target, string field)
+        {
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var registry = (TeamForgeHierarchyRegistry)hierarchy.GetField("Authoritative", StaticNonPublic).GetValue(null);
+            var capability = typeof(TeamForgeConnectionService).GetField(field == "Active"
+                ? "<HierarchyActiveStateAvailable>k__BackingField" : "<HierarchyObjectSettingsAvailable>k__BackingField", StaticNonPublic);
+            var previous = capability.GetValue(null);
+            var state = new TeamForgeHierarchyState
+            {
+                SceneId = sceneId, ObjectId = objectId, Name = "Teammate rename",
+                Transform = TeamForgeTransformState.Capture(target.transform),
+                ActiveState = TeamForgeHierarchyState.ActiveStateOf(target),
+            };
+            state.CaptureObjectSettings(target);
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            try
+            {
+                capability.SetValue(null, true);
+                registry.Upsert(state);
+                Undo.RecordObject(target, "Local Inspector edit");
+                if (field == "Active") target.SetActive(false);
+                else if (field == "Tag") target.tag = "EditorOnly";
+                else if (field == "Layer") target.layer = 4;
+                else GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.OccluderStatic);
+                Undo.FlushUndoRecordObjects();
+                EditorSceneManager.MarkSceneDirty(scene);
+                bool Edited() => !target.activeSelf || state.ObjectSettingsDiffer(target);
+                Assert.That(Edited(), Is.True);
+                var args = new object[] { scene, sceneId, null };
+                Assert.That(hierarchy.GetMethod("ReconcileReopenedScene", StaticNonPublic)
+                    .Invoke(null, args), Is.EqualTo(false));
+                Assert.That(args[2] as string, Does.Contain("unsaved"));
+                Assert.That(Edited(), Is.True);
+                Assert.That(target.name, Is.EqualTo(TargetName));
+                Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(2));
+                Undo.PerformUndo();
+                Assert.That(Edited(), Is.False);
+            }
+            finally
+            {
+                capability.SetValue(null, previous);
+                registry.Remove(sceneId, objectId, false);
+                ((System.Collections.IDictionary)hierarchy.GetField("LocalObjectByKey", StaticNonPublic)
+                    .GetValue(null)).Remove(sceneId + "\n" + objectId);
+                using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
             }
         }
 
