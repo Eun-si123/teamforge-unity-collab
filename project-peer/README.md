@@ -66,6 +66,269 @@ already completed local key restore. This is not a restore-only command. Stop if
 match; do not generate a replacement key for an existing share. This does not
 rotate the Owner, replace Publisher keys, or recover a lost managed store.
 
+## Recover saved changes into a detached draft
+
+After receiving a newer signed revision, the older managed Project folder remains
+available. Save local edits in that folder before recovery. The Windows Launcher
+offers **Recover saved work from an older revision…**: choose the project name
+and retained revision from a verified local list, then a separate output parent.
+The listed signed historical and current identities are rechecked at recovery;
+if a new revision was activated, refresh the list. Manual folder browsing remains
+available, including for entries omitted by the bridge response budget.
+Its verified runtime derives the exact revision and hashes and checks existing Guest trust. It can cancel the
+operation without overwriting either original. For advanced source use, choose
+the exact revision, manifest hash and descriptor hash from
+ProjectSettings/TeamForgeProject.json and a private directory outside the
+managed Projects root:
+
+~~~text
+node project-peer/src/cli.mjs recover-saved-work --managed-root MANAGED_ROOT --project-uuid PROJECT_UUID --previous-revision NUMBER --previous-manifest-hash SHA256 --previous-descriptor-hash SHA256 --output-parent EXISTING_DIRECTORY
+~~~
+
+The command creates a unique TeamForge-Recovery-* folder. It compares saved
+file bytes with the retained signed baseline and the current signed revision.
+It builds `candidate/` from the latter and non-overlapping local changes;
+`unmerged-local/` preserves changed local files and their available asset/meta
+companions for detected conflicts. `recovery-review.json` records applied paths,
+equal changes, conflicts and deletions. A separate plain-text
+recovery-review.txt explains the review workflow and lists related candidate
+and preserved Guest paths (including asset/meta companions and recognized
+rename aliases), proposed deletions, text merges and reference/dependency
+findings. The preview is limited to 200 groups or entries per section,
+12 related paths per side/group and 1 MiB overall; omitted entries are
+explicit. The groups are review hints, not independently safe resolution
+choices. The JSON report remains the completion marker and detailed record,
+and both reports describe creation-time evidence, not later edits to the
+draft. Canonical GUIDs are read from verified
+metadata chunks, with exact .meta hashes as a fallback. This relates moved
+assets even when importer settings change and keeps detected duplicate GUID
+changes out of the candidate. The report lists recognized, unidentified and
+duplicate identities in included metadata, including duplicates already present
+in the signed Host revision. It does not establish complete metadata, package, fileID, reference or Unity
+import/compile validity. The CLI summary
+includes GUID coverage and duplicate counts; inspect the detailed report before
+using the draft. See Unity's [asset metadata guidance](https://docs.unity3d.com/Manual/AssetMetadata.html).
+
+For unresolved same-path Scene conflicts with unchanged unique metadata and
+no grouped path or detected Prefab dependency conflict, the report and
+review guide can offer an explicit whole-Scene Guest selection token. After
+comparing both versions, repeat the same advanced recovery command with
+`--take-guest TOKEN[,TOKEN]` (up to 64 distinct tokens). Recovery reconstructs
+a new detached draft from the exact signed revisions and a fresh capture of
+the retained saved project, not from the mutable old report or draft. The
+tokens bind the entire captured Guest manifest, both signed descriptors and
+the exact Scene/meta content; any change in those inputs invalidates them.
+Each run starts from the original snapshots; include all earlier selected
+tokens again to retain those choices. The selected Guest Scene replaces
+the Host Scene only in the new candidate;
+the original signed Host Scene and metadata are copied to `replaced-host/`,
+the Guest review copy remains in `unmerged-local/`, and the reference audit
+runs on the selected result. The earlier draft and both original Projects
+remain unchanged. Selection is explicit whole-file replacement, not a
+property merge or proof of reference validity. Up to 200 eligible offers are
+recorded, with omissions counted. Rename, metadata, deletion, Prefab and
+dependency-group conflicts still need separate review. This advanced CLI
+does not change the Launcher or authorize activation/rejoin.
+
+For Scene and Prefab files changed on both sides at the same uniquely identified
+asset path with unchanged metadata, recovery also attempts a source-preserving
+three-way content merge. Independent canonical Unity serialized object properties
+can be combined using the exact original signed bytes. Axis-level combination
+is limited to built-in Transform position/scale; custom numeric maps and
+quaternions remain whole values, even if their keys look like a vector.
+Document identity, large fileIDs and untouched property text stay intact.
+Both sides may add or remove ordinary GameObjects or components, while
+independent surviving properties are merged. Existing members retain their
+relative order; new members are inserted before the next surviving original
+member or at the end. In the same insertion gap, Host additions precede Guest
+additions, with each side's relative order preserved. The graph checks
+recognized local fileIDs, reciprocal component ownership, parent/child links,
+cycles and SceneRoots membership. Delete-versus-edit,
+two-sided additions to the same Component list, incompatible edits to an affected
+structure document, unknown reference encodings and stripped/PrefabInstance
+structure remain explicit conflicts. Ordinary reparenting and root/child sibling
+reorder now merge with independent edits. A moved Transform's local pose and
+new parent are kept together; incompatible changes to that same Transform,
+competing destinations, cycles, deleted parents, conflicting surviving-member
+orders and ambiguous insertion anchors remain conflicts. A one-sided or matching
+reorder is preserved. Concurrent independent moves can combine, including
+different children moved under the same parent. Scenes use explicit SceneRoots;
+legacy multi-root graphs without it and changed legacy m_RootOrder fields
+remain unresolved. In ordinary Scenes with explicit SceneRoots, differing
+newly allocated colliding IDs can also produce a **review-only collision
+proposal**. Host IDs remain fixed; colliding new Guest IDs receive unused
+signed-64-bit IDs (stored as exact strings), and recognized local PPtrs,
+component ownership and hierarchy links are rewritten together. The report
+lists each old/new ID and keeps the original Guest Scene and .meta in
+unmerged-local even when the proposal was materialized. The Launcher separately
+counts these proposals. Shared-creation intent cannot be established from
+fileIDs: identical colliding documents, unknown encodings, Prefab ID collisions
+and self-GUID references to colliding IDs remain conflicts. Before accepting a
+proposal, recovery streams other included captured Guest files and looks for
+literal Scene GUIDs in ASCII, UTF-16 or raw bytes. A match retains the conflict;
+this is a conservative screen, not full external/binary dependency resolution.
+Review possible duplicated objects and references before using the draft.
+Different edits within an unknown
+component document are atomic, even when they change separate scalar fields:
+a schema is required to establish that they are independent. One-sided
+component changes and identical changes still work.
+Competing metadata changes, missing historical bytes and unsupported
+serialization are also retained separately. The current in-memory merge budget is 32 MiB, 1,000,000
+lines (including the two header lines), 100,000 document objects, and
+256 Ki UTF-16 code units per line, per input and output. Oversized text
+remains recoverable as a conflict rather than allocating unbounded line
+arrays. These are conservative engineering bounds, not calibrated Unity
+project size limits. Stripped instance bindings are indexed once per merge
+rather than rescanning all scene documents for each changed instance.
+Before file-level changes are applied, a Prefab dependency review compares
+source GUIDs, paths, payload and metadata hashes across the three snapshots.
+A changed Guest Scene/Prefab referencing a divergent Host-changed source is
+retained as a conflict even when the Host did not edit that dependent file.
+Conversely, Guest source changes are withheld if a changed Host Scene/Prefab
+expects a different source. The graph now traverses unchanged intermediate
+Prefabs in both directions, and withheld sources propagate to other changed
+Guest dependents through those same links. The candidate keeps signed Host
+versions and Guest asset/metadata copies remain in unmerged-local (Guest
+deletions are recorded). Ordinary file conflicts, including folder metadata,
+GUID aliases and duplicate identities, can also withhold a changed Prefab
+source. The file planner feeds such sources back into the dependency graph
+and expands newly affected file groups until no additional units are
+withheld. The graph is reused without rereading payloads, and only changed,
+divergent Prefab sources need to be indexed under their ancestor paths.
+A source whose Guest edit is withheld at this stage is treated
+conservatively even if its own content later qualifies for a three-way
+merge. Dependent edits remain available separately for review. Unrelated changes and matching source versions still
+apply. This is intentionally conservative: a source rename or an unrelated
+edit in a dependent file can require review.
+
+The report includes source paths, reason, dependency depth, bounded samples
+and coverage including unique reads, repeated scan reuse, bytes read and graph
+edges. When divergent sources exist, it scans canonical text Prefabs (including
+unchanged intermediates) and changed Scenes in Assets and embedded Packages.
+Identical verified payloads reuse their parsed source links, with a bounded
+cache of up to 50,000 entries and 250,000 cached links; the combined dependency
+graph is capped at 500,000 edges. Iterative multi-source traversal visits each
+reachable GUID/edge a bounded number of times, including cycles. The existing
+32 MiB per-file read limit still applies. Unavailable, oversized, partial and
+graph-budget-omitted files are explicit coverage limitations, not clean
+dependency results. This is not an Editor resolver: arbitrary override-target
+GUIDs, binary data, unknown package sources and incomplete graph coverage still require
+review. No source is rewritten
+and no candidate is activated.
+
+A separate PrefabInstance override merge handles modern v2/v3 property
+override lists in Scenes and containing Prefab/Variant files. It resolves
+the source GUID against exactly one ordinary, unchanged source Prefab in
+the base, Guest, Host and candidate, reads the source object classes and
+fileIDs, and compares overrides by source target ID and propertyPath.
+Independent known Transform position/scale axes, GameObject names and
+active flags, one-sided changes, and additions/reverts of compatible
+override rows can be combined. Coupled rotation/Euler groups, differing
+unknown fields on the same object, duplicate rows, invalid target IDs,
+invalid or changed stripped bindings (including mismatched classes and
+duplicate source IDs), invalid parent links or ordinary ancestor cycles,
+ambiguous scalar/object-reference rows, changed source Prefabs, unresolved nested source
+GUIDs, structural overrides (added/removed GameObjects or Components) and
+noncanonical serialization remain conflicts. Nonzero direct instance parents
+must be ordinary Transforms with reciprocal root-placeholder links; stripped
+parents require nested-instance resolution and remain conflicts. Existing row order is preserved
+on one-sided changes; concurrent compatible additions retain Host order
+then Guest-only rows. Original property/reference text is not reserialized.
+Source schema lookup is bounded to 100,000 indexed objects per merge and a
+bounded reusable cache; unavailable schemas retain conflicts. This is not
+Editor verification of overrides, nested variants, or imported fileIDs.
+See Unity's [Prefab YAML serialization example](https://docs.unity.com/ja-jp/engine/6000.3/manual/working-with-scenes/text-scene-format/yaml-prefab-example)
+and [PrefabUtility.SetPropertyModifications](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/prefabutility/setpropertymodifications).
+
+For a reproducible synthetic merge benchmark (with exact expected output
+assertions), run
+`node --expose-gc project-peer/scripts/benchmark-recovery-merge.mjs instances 1000`
+from the repository root; use `objects 10000` for a mostly unchanged ordinary
+Scene. An optional third argument selects an older checkout for comparison.
+The script reports the median of three measured runs after one warm-up and
+peak process RSS. It does not benchmark disk transfer, Unity import or whole
+project recovery.
+
+The report distinguishes property, hierarchy, object-membership and Prefab
+override merges and records
+reasons for unresolved attempts; the Launcher shows the text-merge count
+independently of whole-file changes.
+This implementation is not UnityYAMLMerge and does not establish that Unity can
+import the result. Competing reparent/reorder semantics, shared Component-list additions, complex serialized properties,
+external asset/fileID dependency validation and actual Editor verification
+remain open.
+Unity provides [Smart Merge](https://docs.unity3d.com/Manual/SmartMerge.html)
+for semantic merging; native tool integration/verification remains a follow-up.
+
+The final candidate also receives an **offline reference review** before
+materialization. It reads the verified staged/signed bytes of included
+Assets, embedded Packages and ProjectSettings and recognizes canonical
+Unity multi-document text PPtrs. It indexes document fileIDs and known
+metadata GUIDs, reports absent local anchors, absent source-asset (type 2)
+anchors, duplicate target GUIDs and previously known GUIDs no longer indexed
+in the candidate. Reports include source path, object ID, line, target ID/GUID
+and known prior paths where available. Missing-from-index is not a proof
+that Unity cannot resolve an asset. Imported artifact IDs (including Prefab
+main asset IDs), unknown/registry package GUIDs, built-in/non-asset references
+and other non-text targets remain unverified, not incorrectly labelled
+confirmed broken. No dependency is silently restored or rewritten.
+
+The Launcher shows possible issues, unverified reference occurrences and
+coverage counts separately from merge conflicts. JSON includes exact counts
+within recognized coverage and up to 200 issue samples and 200 unverified
+samples (built-ins are counted, not sampled). The scanner records partial
+encodings, unsupported files and budget omissions; noncanonical text/binary
+files and importer metadata are not fully inspected. Current review budgets
+are 32 MiB per text file, 256 KiB per line and 500,000 combined indexed
+document IDs/recognized references. This is a textual preflight, not a
+YAML AST, full dependency graph or Unity AssetDatabase validation. In
+particular, zero findings does not prove reference validity. See Unity's
+[GUID and local file identifier API](https://docs.unity3d.com/ScriptReference/AssetDatabase.TryGetGUIDAndLocalFileIdentifier.html)
+and [direct reference documentation](https://docs.unity.com/en-us/engine/6000.6/manual/assets-and-media/assets-managing-runtime/assets-direct-reference).
+
+Both original Project folders and the managed Active pointer remain unchanged.
+The candidate has no signed TeamForge Project identity and is **not** an Active
+revision, a publication or a verified semantic Unity merge. Edits saved in the
+newer mutable Active folder, unsaved Editor state and excluded local files are
+not included. Review conflicts, references, import/compile and script/package
+trust before opening or using the draft. It is not launched or published.
+The operation requires space for the candidate and temporary captured chunks.
+Every actual saved Guest byte is still read and hashed through the normal
+stable-source manifest capture. A chunk that is also in the current signed
+manifest and passes size/hash verification in the managed cache is reused
+read-only instead of being copied into private staging. Missing or corrupt
+cache entries at capture time use the actual captured Guest bytes instead,
+without modifying or repairing the managed cache. Repeated identical chunks
+are staged once per operation. Subsequent reads still verify content; if
+required borrowed bytes disappear or become corrupt after capture, the
+operation fails safely rather than rereading mutable project files. Retry
+can capture those missing chunks from the retained Guest project. This
+trades a private duplicate of already-verified current bytes for reliance
+on the current cache remaining available through recovery.
+
+The report's captureStorage counts unique staged and reused signed chunks
+and their logical byte sizes, plus repeated chunk occurrences and byte sizes.
+These are capture-phase counters, not physical disk allocation, total
+recovery space, or subsequent semantic-merge output bytes.
+
+Final candidate and conflict-file materialization uses a separate,
+operation-local sequential reader. It retains only actual size/hash-verified
+chunk bytes with future uses in the two output manifests, up to 16 MiB of
+retained payload and 128 entries. Unique chunks stream without occupying
+the cache; the last use releases an entry, and least-recently-used entries
+are evicted when necessary. Every uncached read still uses the normal
+verified ChunkStore, and every reconstructed file still receives its full
+size and SHA256 check. A retained verified buffer remains valid even if the
+underlying cache file later changes; an evicted or never-read chunk must be
+verified on disk. Analysis and capture do not share this cache, and no
+output files are hardlinked. The report's materializationReads records
+store reads and logical bytes, reused reads/bytes, retained payload peaks,
+and evictions. It does not measure physical I/O or total process memory.
+
+An interrupted folder without a complete recovery-review.json is not a
+completed result. Normal automatic revision switching, Unity Editor integration,
+semantic merge and reference validation remain open under #645.
+
 ## WP6: inspect signed Active Scene bytes (read-only, experimental)
 
 After Project Peer completes a signed Active revision, this local-only
