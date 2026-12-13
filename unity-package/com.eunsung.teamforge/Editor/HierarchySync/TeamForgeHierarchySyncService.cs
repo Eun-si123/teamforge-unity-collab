@@ -2133,11 +2133,10 @@ namespace EunSung.TeamForge
                         var liveObjectEdit = state.ObjectId == message.objectId &&
                             (liveRename || message.kind == "set_active_state" || message.kind == "set_object_settings")
                             ? message.kind : null;
-                        var isolatedFlags = changed.Count == 1 &&
-                            (liveObjectEdit == "set_active_state" || liveObjectEdit == "set_object_settings") &&
-                            IsIsolatedFlagEdit(message, state);
+                        var isolatedBefore = changed.Count == 1 && liveObjectEdit != null
+                            ? IsolatedObjectEditBaseline(message, state) : null;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedFlags))
+                                liveObjectEdit, isolatedBefore))
                         {
                             return false;
                         }
@@ -2154,9 +2153,9 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // A live Inspector edit carries a full row. Only an exact single-group
-        // change can leave the other group for the next ordinary local scan.
-        private static bool IsIsolatedFlagEdit(HierarchyAppliedMessage message, TeamForgeHierarchyState state)
+        // A live rename or Inspector edit carries a full row. Only an exact
+        // single-group change may leave unrelated flags for the next scan.
+        private static TeamForgeHierarchyState IsolatedObjectEditBaseline(HierarchyAppliedMessage message, TeamForgeHierarchyState state)
         {
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
                 message.sceneId != state.SceneId || message.serverRevision <= _appliedHierarchyRevision ||
@@ -2166,14 +2165,21 @@ namespace EunSung.TeamForge
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                 !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) ||
                 prior.CreatedRevision != state.CreatedRevision || prior.HierarchyRevision >= state.HierarchyRevision ||
-                !prior.StructuralEquals(state) || prior.Transform == null || !prior.Transform.ApproximatelyEquals(state.Transform) ||
+                prior.Transform == null || !prior.Transform.ApproximatelyEquals(state.Transform) ||
                 !prior.TracksObjectSettings || !state.TracksObjectSettings ||
-                string.IsNullOrEmpty(prior.ActiveState) || string.IsNullOrEmpty(state.ActiveState)) return false;
+                string.IsNullOrEmpty(prior.ActiveState) || string.IsNullOrEmpty(state.ActiveState)) return null;
 
             var sameSettings = prior.Tag == state.Tag && prior.Layer == state.Layer && prior.StaticFlags == state.StaticFlags;
-            return message.kind == "set_active_state"
-                ? prior.ActiveState != state.ActiveState && sameSettings
-                : prior.ActiveState == state.ActiveState && !sameSettings;
+            var sameActive = prior.ActiveState == state.ActiveState;
+            if (message.kind == "rename_object")
+                return message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision <= message.serverRevision &&
+                    prior.Name != state.Name && prior.ParentObjectId == state.ParentObjectId &&
+                    prior.SiblingIndex == state.SiblingIndex && prior.PrimitiveTemplate == state.PrimitiveTemplate &&
+                    sameActive && sameSettings ? prior : null;
+            if (!prior.StructuralEquals(state)) return null;
+            if (message.kind == "set_active_state" && !sameActive && sameSettings) return prior;
+            if (message.kind == "set_object_settings" && sameActive && !sameSettings) return prior;
+            return null;
         }
 
         // The Coordinator sorts by parent and index. If an exact ordinary
@@ -2253,7 +2259,7 @@ namespace EunSung.TeamForge
             bool applyTransform,
             bool reopenedScene,
             string liveObjectEdit = null,
-            bool isolatedFlags = false)
+            TeamForgeHierarchyState isolatedBefore = null)
         {
             target = null;
             error = string.Empty;
@@ -2341,14 +2347,15 @@ namespace EunSung.TeamForge
             var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
-            if (isolatedFlags && exists && !nameChanged && !parentChanged && !siblingChanged &&
+            if (isolatedBefore != null && exists && (!nameChanged || target.name == isolatedBefore.Name) &&
+                !parentChanged && !siblingChanged &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
             {
                 // Do not replace an unsent local setting with the unchanged
                 // before-image accompanying a teammate's independent edit.
-                if (liveObjectEdit == "set_active_state") settingsChanged = false;
-                else if (liveObjectEdit == "set_object_settings") activeChanged = false;
+                if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
+                if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
