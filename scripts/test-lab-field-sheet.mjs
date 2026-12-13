@@ -114,15 +114,26 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   const rows = fieldWorksheetRows(guide);
   const headings = lines.flatMap((line, index) => /^## \d+\./u.test(line) ? [index] : []);
   if (headings.length !== rows.length) throw new Error("Worksheet is missing a scenario or has extra scenarios.");
-  const results = rows.map(({ title }, index) => {
+  const footer = lines.findLastIndex(line => line.trim().length > 0);
+  if (lines[footer] !== worksheetFooter || footer <= headings.at(-1)) {
+    throw new Error("Worksheet footer is missing or has text after it.");
+  }
+  const results = rows.map(({ title, steps, evidence }, index) => {
     const start = headings[index];
-    const end = headings[index + 1] ?? lines.length;
+    const end = headings[index + 1] ?? footer;
     if (lines[start] !== "## " + index + ". " + title) throw new Error("Worksheet scenarios do not match the current guide.");
     const status = /^Status: (NOT RUN|PASS|FAIL|BLOCKED)$/u.exec(lines[start + 2] ?? "")?.[1];
-    const rowLines = lines.slice(start + 3, end);
-    const evidence = rowLines.indexOf(observationLabel);
-    if (!status || evidence < 0) throw new Error("Invalid worksheet status or missing evidence field in scenario " + index + ".");
-    const observation = rowLines.slice(evidence + 1).filter(line => line !== worksheetFooter).join("\n").trim();
+    const structure = ["", steps, "", `Required evidence: ${evidence}`, "", observationLabel];
+    if (!status || lines[start + 1] !== "" || start + 3 + structure.length > end ||
+        !structure.every((line, offset) => lines[start + 3 + offset] === line)) {
+      throw new Error("Invalid worksheet status or evidence fields in scenario " + index + ".");
+    }
+    const observationLines = lines.slice(start + 3 + structure.length, end);
+    if (observationLines.some(line => line.trim() === observationLabel || line.trim() === worksheetFooter ||
+        /^Status: (?:NOT RUN|PASS|FAIL|BLOCKED)$/u.test(line.trim()))) {
+      throw new Error("Duplicate worksheet evidence fields in scenario " + index + ".");
+    }
+    const observation = observationLines.join("\n").trim();
     return { title, status, missingObservation: status !== "NOT RUN" && !observation };
   });
   return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
