@@ -356,6 +356,9 @@ namespace EunSung.TeamForge
         }
         private static void CaptureUnconfirmedChanges()
         {
+            // Exiting Edit Mode still owns real editor objects. Once Play is
+            // active, an Undo, disconnect or reload must not save runtime values.
+            if (EditorApplication.isPlaying) return;
             foreach (var pair in Authoritative)
                 if (TeamForgeColliderProperty.TryRead(pair.Value, out var actual, out _) &&
                     !actual.SameValue(pair.Value)) Keep(actual);
@@ -366,7 +369,7 @@ namespace EunSung.TeamForge
             // UI recovery/Undo submits a desired value without changing the
             // Inspector first. An unchanged live before-image is not a newer
             // edit and must not erase that still-unconfirmed outgoing intent.
-            if (TeamForgeColliderProperty.TryRead(_pending.Desired, out var actual, out _))
+            if (!EditorApplication.isPlaying && TeamForgeColliderProperty.TryRead(_pending.Desired, out var actual, out _))
                 return _pending.LiveAtSend != null && actual.SameValue(_pending.LiveAtSend)
                     ? _pending.Desired : actual;
             return Recovery.TryGetValue(_pending.Desired.Key, out var recovered) ? recovered : _pending.Desired;
@@ -533,6 +536,7 @@ namespace EunSung.TeamForge
 
         private static void OnUndoRedo()
         {
+            if (EditorApplication.isPlaying) return;
             if (!_ready) { CaptureUnconfirmedChanges(); Save(); return; }
             TeamForgeColliderProperty compensationBefore = null;
             TeamForgeColliderProperty compensationDesired = null;
