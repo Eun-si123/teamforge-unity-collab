@@ -213,6 +213,21 @@ test("Host rechecks the same bytes and approved pointer once the source scan fin
   }
 });
 
+test("Host refuses a saved Asset change made after the scan but before preview returns", async t => {
+  const d = await fixture(t);
+  const asset = path.join(d.source, "Assets", "Change.txt");
+  const managedBefore = await treeSnapshot(d.managedRoot);
+  await assert.rejects(previewHostCheckpoint(d.input, async options => {
+    const observed = await buildManifest(options);
+    await writeFile(asset, "normal new Unity save after the scan");
+    return observed;
+  }), { code: "source_changed" });
+  const fresh = await previewHostCheckpoint(d.input);
+  assert.equal(fresh.review.reuseExistingBaseline, false);
+  assert.deepEqual(fresh.review.changedPreview, ["Assets/Change.txt"]);
+  assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
+});
+
 test("Host preview refuses a replacement launch file even if a clone has the same signed identity", async t => {
   const d = await fixture(t);
   await cp(d.source, path.join(d.root, "Clone"), { recursive: true });
