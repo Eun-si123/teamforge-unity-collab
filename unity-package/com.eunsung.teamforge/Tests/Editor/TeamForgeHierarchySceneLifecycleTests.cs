@@ -1538,6 +1538,103 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("active")]
+        [TestCase("settings")]
+        [TestCase("both")]
+        [TestCase("authoritativeCorrection")]
+        public void LiveRenameLeavesIndependentInspectorEditsForTheNextScan(string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+                var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var rename = Field(typeof(TeamForgeConnectionService), "<HierarchyRenameRecoveryAvailable>k__BackingField");
+                var revision = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+                var oldActive = active.GetValue(null);
+                var oldSettings = settings.GetValue(null);
+                var oldRename = rename.GetValue(null);
+                var oldRevision = revision.GetValue(null);
+                try
+                {
+                    active.SetValue(null, true);
+                    settings.SetValue(null, true);
+                    rename.SetValue(null, false);
+                    revision.SetValue(null, 0L);
+                    var target = scenario.FirstRoot;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                    row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    row.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(row);
+
+                    if (edit != "settings") target.SetActive(false);
+                    if (edit != "active")
+                    {
+                        target.tag = "EditorOnly";
+                        target.layer = 2;
+                        GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    }
+                    row.Name = "Teammate rename";
+                    if (edit == "authoritativeCorrection") row.Layer = 4;
+                    scenario.ReceiveTeammateChange("rename_object", scenario.FirstRootId, row);
+                    scenario.Update();
+                    Assert.That(target.name, Is.EqualTo(row.Name));
+                    if (edit == "authoritativeCorrection")
+                    {
+                        Assert.That(target.activeSelf, Is.True);
+                        Assert.That(row.ObjectSettingsDiffer(target), Is.False);
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    Assert.That(target.activeSelf, Is.EqualTo(edit == "settings"));
+                    if (edit != "active")
+                    {
+                        Assert.That(target.tag, Is.EqualTo("EditorOnly"));
+                        Assert.That(target.layer, Is.EqualTo(2));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(target), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    Assert.That(sent.kind, Is.EqualTo(edit == "settings" ? "set_object_settings" : "set_active_state"));
+                    if (edit != "settings") Assert.That(sent.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                    if (edit == "both")
+                    {
+                        // The first reply must not consume the second local group.
+                        row.ActiveState = sent.activeState;
+                        row.HierarchyRevision = sent.baseRevision + 1;
+                        var receipt = new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", operationId = sent.operationId, requestId = sent.requestId,
+                            userId = sent.userId, kind = sent.kind, sceneId = sent.sceneId, objectId = sent.objectId,
+                            baseRevision = sent.baseRevision, serverRevision = row.HierarchyRevision,
+                            changedObjects = new[] { row.ToRecord() }, deletedObjectIds = Array.Empty<string>()
+                        };
+                        typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                            .Invoke(null, new object[] { receipt });
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                        sent = scenario.SentOperations[1];
+                        Assert.That(sent.kind, Is.EqualTo("set_object_settings"));
+                        Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    }
+                    if (edit != "active")
+                    {
+                        Assert.That(sent.tag, Is.EqualTo("EditorOnly"));
+                        Assert.That(sent.layer, Is.EqualTo(2));
+                        Assert.That(sent.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                    }
+                }
+                finally
+                {
+                    active.SetValue(null, oldActive);
+                    settings.SetValue(null, oldSettings);
+                    rename.SetValue(null, oldRename);
+                    revision.SetValue(null, oldRevision);
+                }
+            }
+        }
+
         [Test]
         public void RefusedSettingsChangeRestoresTheSharedTagLayerAndStaticFlags()
         {
