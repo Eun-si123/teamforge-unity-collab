@@ -45,6 +45,58 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("accepted")]
+        [TestCase("conflict")]
+        [TestCase("error")]
+        public void SavedAdditiveScenesSeedInBoundedBatches(string lastResult)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                for (var index = 0; index < 17; index++) scenario.AddCleanSeedScene();
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                Invoke(hierarchy, "TrySeedMissingCleanScenes");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(16));
+                foreach (var seed in scenario.SentSeeds) Assert.That(seed.objects, Has.Length.EqualTo(1));
+                Invoke(hierarchy, "TrySeedMissingCleanScenes");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(16), "A second scene event must not exceed the in-flight limit.");
+
+                for (var index = 0; index < 15; index++) scenario.FinishSeed(index, "accepted");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(16), "Wait for the first batch to drain.");
+                scenario.FinishSeed(15, lastResult);
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(17));
+                Assert.That(scenario.SentSeeds[16].sceneId, Is.Not.EqualTo(scenario.SentSeeds[15].sceneId));
+                scenario.FinishSeed(16, "accepted");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(17), "A refused Scene must not be sent in a loop.");
+                var pending = (IDictionary)Field(hierarchy, "PendingSeeds").GetValue(null);
+                Assert.That(pending.Count, Is.Zero);
+                var seeded = (HashSet<string>)Field(hierarchy, "AuthoritativeSceneIds").GetValue(null);
+                Assert.That(seeded.Contains(scenario.SentSeeds[15].sceneId), Is.EqualTo(lastResult == "accepted"));
+                Assert.That(seeded.Contains(scenario.SentSeeds[16].sceneId), Is.True);
+            }
+        }
+
+        [Test]
+        public void SeedRevisionConflictRetriesOnceAtTheNewRevisionWithoutBlockingOtherScenes()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                for (var index = 0; index < 17; index++) scenario.AddCleanSeedScene();
+                Invoke(typeof(TeamForgeHierarchySyncService), "TrySeedMissingCleanScenes");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(16));
+                for (var index = 0; index < 15; index++) scenario.FinishSeed(index, "accepted");
+                var original = scenario.SentSeeds[15];
+                scenario.FinishSeed(15, "stale");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(18));
+                var retry = scenario.SentSeeds.FindIndex(16, seed => seed.sceneId == original.sceneId);
+                Assert.That(retry, Is.InRange(16, 17));
+                Assert.That(scenario.SentSeeds[retry].requestId, Is.Not.EqualTo(original.requestId));
+                Assert.That(scenario.SentSeeds[retry].baseRevision, Is.EqualTo(original.baseRevision + 1));
+                scenario.FinishSeed(retry, "stale");
+                scenario.FinishSeed(retry == 16 ? 17 : 16, "accepted");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(18), "Do not loop on a moving revision.");
+            }
+        }
+
         [Test]
         public void ClosingSavedSceneDoesNotPublishObjectDeletion()
         {
@@ -818,6 +870,7 @@ namespace EunSung.TeamForge.Tests
             private readonly object _oldUnsupportedCreationNotice;
             private readonly string _firstPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly string _secondPath = $"{Folder}/{Guid.NewGuid():N}.unity";
+            private readonly List<string> _seedPaths = new List<string>();
             private Scene _firstScene;
             private bool _disposed;
 
@@ -841,7 +894,7 @@ namespace EunSung.TeamForge.Tests
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
+                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
@@ -891,6 +944,37 @@ namespace EunSung.TeamForge.Tests
             internal TeamForgeHierarchyRegistry Registry { get; }
             internal TeamForgeNativePrimitiveShareLedger NativeShares { get; }
             internal List<HierarchyOperationMessage> SentOperations => _transport.Operations;
+
+            internal List<HierarchySeedMessage> SentSeeds => _transport.Seeds;
+
+            internal void AddCleanSeedScene()
+            {
+                var path = $"{Folder}/{Guid.NewGuid():N}.unity";
+                _seedPaths.Add(path);
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
+                new GameObject("Saved additive root");
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+            }
+
+            internal void FinishSeed(int index, string result)
+            {
+                var seed = SentSeeds[index];
+                var message = result == "accepted"
+                    ? (object)new HierarchySeedAcceptedMessage { requestId = seed.requestId, sceneId = seed.sceneId }
+                    : result == "conflict" || result == "stale"
+                        ? (object)new HierarchyConflictMessage
+                        {
+                            requestId = seed.requestId,
+                            reason = result == "stale" ? "hierarchy_seed_revision_conflict" : "hierarchy_seed_conflict",
+                            serverRevision = result == "stale" ? seed.baseRevision + 1 : seed.baseRevision,
+                        }
+                        : new ProtocolErrorMessage { requestId = seed.requestId, code = "seed_rejected" };
+                var method = result == "accepted" ? "HandleSeedAccepted" :
+                    result == "conflict" || result == "stale" ? "HandleHierarchyConflict" : "OnProtocolErrorReceived";
+                typeof(TeamForgeHierarchySyncService).GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)
+                    .Invoke(null, new[] { message });
+            }
 
             private void SaveAndClear(object collection)
             {
@@ -1082,6 +1166,7 @@ namespace EunSung.TeamForge.Tests
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     AssetDatabase.DeleteAsset(_firstPath);
                     AssetDatabase.DeleteAsset(_secondPath);
+                    foreach (var path in _seedPaths) AssetDatabase.DeleteAsset(path);
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
                 }
@@ -1099,6 +1184,7 @@ namespace EunSung.TeamForge.Tests
         private sealed class RecordingTransport : IRealtimeTransport
         {
             internal List<HierarchyOperationMessage> Operations { get; } = new List<HierarchyOperationMessage>();
+            internal List<HierarchySeedMessage> Seeds { get; } = new List<HierarchySeedMessage>();
             public event Action Connected { add { } remove { } }
             public event Action<string> TextReceived { add { } remove { } }
             public event Action<string> Closed { add { } remove { } }
@@ -1109,8 +1195,11 @@ namespace EunSung.TeamForge.Tests
 
             public Task SendTextAsync(string text, CancellationToken cancellationToken)
             {
-                if (TeamForgeProtocol.TryReadEnvelope(text, out var envelope, out _) && envelope.type == "hierarchy_operation")
-                    Operations.Add(TeamForgeProtocol.Deserialize<HierarchyOperationMessage>(text));
+                if (TeamForgeProtocol.TryReadEnvelope(text, out var envelope, out _))
+                {
+                    if (envelope.type == "hierarchy_operation") Operations.Add(TeamForgeProtocol.Deserialize<HierarchyOperationMessage>(text));
+                    if (envelope.type == "hierarchy_seed") Seeds.Add(TeamForgeProtocol.Deserialize<HierarchySeedMessage>(text));
+                }
                 return Task.CompletedTask;
             }
         }
