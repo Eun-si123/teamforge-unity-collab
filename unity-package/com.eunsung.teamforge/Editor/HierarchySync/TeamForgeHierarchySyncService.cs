@@ -855,9 +855,11 @@ namespace EunSung.TeamForge
                 // Check every missing root in this Scene before sending the first ordinary delete.
                 TeamForgeHierarchyState firstMissingRoot = null;
                 HashSet<string> missingRootIds = null;
+                HashSet<string> incompleteSiblingGroups = null;
+                Dictionary<string, bool> localTrees = null;
                 foreach (var state in previous)
                 {
-                    if (currentById.ContainsKey(state.ObjectId))
+                    if (currentById.TryGetValue(state.ObjectId, out var live))
                     {
                         // Delete tombstones the Coordinator's entire subtree. A child moved
                         // out before this scan is still in it until the reparent is accepted.
@@ -865,6 +867,37 @@ namespace EunSung.TeamForge
                         {
                             PauseHierarchyRecovery("A moved child would be deleted with its former parent. Restore the parent and share the move before deleting it.");
                             return;
+                        }
+                        // Moving under a local-only tree can shift both its insertion
+                        // group and the old group. Do not reorder normal empty creates:
+                        // inspect only new trees containing an already shared object.
+                        if (live.ParentObjectId != state.ParentObjectId && !string.IsNullOrEmpty(live.ParentObjectId) &&
+                            !previousById.ContainsKey(live.ParentObjectId) && currentById.TryGetValue(live.ParentObjectId, out var root))
+                        {
+                            var remaining = currentById.Count;
+                            while (!string.IsNullOrEmpty(root.ParentObjectId) && !previousById.ContainsKey(root.ParentObjectId) &&
+                                currentById.TryGetValue(root.ParentObjectId, out var ancestor))
+                            {
+                                if (--remaining == 0)
+                                {
+                                    PauseHierarchyRecovery("The new parent's local identity chain is ambiguous.");
+                                    return;
+                                }
+                                root = ancestor;
+                            }
+                            localTrees ??= new Dictionary<string, bool>();
+                            if (!localTrees.TryGetValue(root.ObjectId, out var localOnly))
+                            {
+                                // The ancestor has children, so cannot be a native primitive.
+                                localOnly = currentObjects.TryGetValue(Key(sceneId, root.ObjectId), out var owner) &&
+                                    !CanShareAsHierarchyOnly(owner);
+                                localTrees.Add(root.ObjectId, localOnly);
+                            }
+                            if (localOnly)
+                            {
+                                (incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
+                                incompleteSiblingGroups.Add(root.ParentObjectId);
+                            }
                         }
                         continue;
                     }
@@ -941,6 +974,8 @@ namespace EunSung.TeamForge
                             state.ObjectId);
                         return;
                     }
+                    // These local indices do not yet describe the shared sibling list.
+                    if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
                     // Generic Hierarchy wire carries only Transform/name/parent. Sending a
                     // new native Cube/Prefab-like component tree through it would create an
                     // invisible/incomplete object on peers while appearing successful here.
@@ -988,6 +1023,17 @@ namespace EunSung.TeamForge
                     }
                     if (currentState.ParentObjectId != previousState.ParentObjectId)
                     {
+                        // New parents that could be shared were submitted above. Do not
+                        // send a move to an unknown parent (missing_parent would undo
+                        // local work), or let it starve unrelated edits in recovery mode.
+                        if (!string.IsNullOrEmpty(currentState.ParentObjectId) &&
+                            !previousById.ContainsKey(currentState.ParentObjectId) &&
+                            currentObjects.TryGetValue(Key(sceneId, currentState.ObjectId), out var moving) &&
+                            !HasPrefabDefinedPlacement(moving))
+                        {
+                            SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
+                            continue;
+                        }
                         if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget))
                         {
                             SendDurableLocalReparent(currentState, previousState, recoveryTarget);
@@ -1003,9 +1049,14 @@ namespace EunSung.TeamForge
                     }
                 }
 
+                // Only independent edits may pass a held move. A later scan
+                // naturally retries it after the destination becomes shared.
+                bool TryGetSameParentState(TeamForgeHierarchyState row, out TeamForgeHierarchyState shared) =>
+                    previousById.TryGetValue(row.ObjectId, out shared) && row.ParentObjectId == shared.ParentObjectId;
+
                 foreach (var currentState in current)
                 {
-                    if (!previousById.TryGetValue(currentState.ObjectId, out var previousState))
+                    if (!TryGetSameParentState(currentState, out var previousState))
                     {
                         continue;
                     }
@@ -1032,7 +1083,7 @@ namespace EunSung.TeamForge
                 foreach (var currentState in current)
                 {
                     if (!TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                        !previousById.TryGetValue(currentState.ObjectId, out var previousState) ||
+                        !TryGetSameParentState(currentState, out var previousState) ||
                         string.IsNullOrEmpty(previousState.ActiveState) ||
                         string.IsNullOrEmpty(currentState.ActiveState) ||
                         currentState.ActiveState == previousState.ActiveState)
@@ -1051,7 +1102,7 @@ namespace EunSung.TeamForge
                 foreach (var currentState in current)
                 {
                     if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
-                        !previousById.TryGetValue(currentState.ObjectId, out var previousState) ||
+                        !TryGetSameParentState(currentState, out var previousState) ||
                         !previousState.TracksObjectSettings || !currentState.TracksObjectSettings ||
                         (currentState.Tag == previousState.Tag && currentState.Layer == previousState.Layer &&
                          currentState.StaticFlags == previousState.StaticFlags))
@@ -1069,11 +1120,12 @@ namespace EunSung.TeamForge
 
                 foreach (var currentState in current)
                 {
-                    if (!previousById.TryGetValue(currentState.ObjectId, out var previousState))
+                    if (!TryGetSameParentState(currentState, out var previousState))
                     {
                         continue;
                     }
-                    if (currentState.SiblingIndex != previousState.SiblingIndex)
+                    if (currentState.SiblingIndex != previousState.SiblingIndex &&
+                        incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true)
                     {
                         if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable)
                         {

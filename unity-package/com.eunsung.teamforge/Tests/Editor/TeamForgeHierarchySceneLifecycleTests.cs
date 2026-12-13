@@ -826,6 +826,170 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LocalOnlyParentPreservesMoveAndShiftedSiblingsWithoutBlockingOtherSettings(bool durable)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, durable);
+                    var cube = scenario.AddSavedSharedCube(first: true, inSecond: true);
+                    scenario.TrackSecondRootObjectSettings();
+                    var layout = new GameObject("Local UI", typeof(RectTransform));
+                    if (layout.scene != cube.scene) SceneManager.MoveGameObjectToScene(layout, cube.scene);
+                    cube.transform.SetParent(layout.transform, false);
+                    cube.transform.localPosition = new Vector3(3, 4, 5);
+                    Assert.That(scenario.SecondRoot.transform.GetSiblingIndex(), Is.Zero);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty, "Neither the unresolved move nor its incidental root shift may be sent.");
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("parent is not shared"));
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+
+                    scenario.SecondRoot.tag = "EditorOnly";
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("set_object_settings"));
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.SecondRootId));
+                    Assert.That(sent.tag, Is.EqualTo("EditorOnly"));
+                    Assert.That(cube.transform.parent, Is.SameAs(layout.transform));
+                    Assert.That(cube.transform.localPosition, Is.EqualTo(new Vector3(3, 4, 5)));
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
+        [Test]
+        public void LocalOnlyParentMoveKeepsUndoAndCanRetryToAnAdmittedDestination()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var child = scenario.FirstRoot.transform.GetChild(0);
+                    var layout = new GameObject("Local UI", typeof(RectTransform));
+                    if (layout.scene != child.gameObject.scene) SceneManager.MoveGameObjectToScene(layout, child.gameObject.scene);
+                    Undo.SetTransformParent(child, layout.transform, "Move to local UI");
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(child.parent, Is.SameAs(layout.transform));
+                    Undo.PerformUndo();
+                    scenario.Update();
+                    Assert.That(child.parent, Is.SameAs(scenario.FirstRoot.transform));
+                    Assert.That(scenario.SentOperations, Is.Empty, "Undo must not create a compensating network edit.");
+
+                    child.SetParent(layout.transform, false);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    child.SetParent(null, false);
+                    child.SetSiblingIndex(1);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("reparent_object"));
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstChildId));
+                    Assert.That(sent.parentObjectId, Is.Empty);
+                }
+                finally
+                {
+                    recovery.SetValue(null, previous);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
+        [Test]
+        public void InsertionIntoHeldGroupWaitsForTheRealSiblingIndex()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var cube = scenario.AddSavedSharedCube(first: true, inSecond: true);
+                var layout = new GameObject("Local UI", typeof(RectTransform));
+                var empty = new GameObject("New shared sibling");
+                if (layout.scene != cube.scene) SceneManager.MoveGameObjectToScene(layout, cube.scene);
+                if (empty.scene != cube.scene) SceneManager.MoveGameObjectToScene(empty, cube.scene);
+                cube.transform.SetParent(layout.transform, false);
+                empty.transform.SetSiblingIndex(1);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Is.Empty, "Index one would insert before the second root on peers.");
+                Assert.That(TeamForgeHierarchySyncService.IsReconciliationPendingFor(
+                    scenario.SecondSceneId, scenario.Registry.SceneSnapshot(scenario.SecondSceneId)[0].ObjectId, cube), Is.True,
+                    "The new local pose must not be sent relative to the former parent.");
+
+                cube.transform.SetParent(null, false);
+                cube.transform.SetSiblingIndex(0);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("create_object"));
+                Assert.That(sent.name, Is.EqualTo(empty.name));
+                Assert.That(sent.siblingIndex, Is.EqualTo(2));
+            }
+        }
+
+        [Test]
+        public void UnrelatedLocalUiDoesNotHideAnIntentionalSharedSiblingMove()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var sibling = Field(typeof(TeamForgeConnectionService), "<HierarchySiblingRecoveryAvailable>k__BackingField");
+                var previous = sibling.GetValue(null);
+                try
+                {
+                    sibling.SetValue(null, false);
+                    var cube = scenario.AddSavedSharedCube(first: false, inSecond: true);
+                    var layout = new GameObject("Local UI", typeof(RectTransform));
+                    if (layout.scene != cube.scene) SceneManager.MoveGameObjectToScene(layout, cube.scene);
+                    cube.transform.SetSiblingIndex(0);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("reorder_sibling"));
+                    Assert.That(sent.siblingIndex, Is.Zero);
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.Registry.SceneSnapshot(scenario.SecondSceneId)[1].ObjectId));
+                }
+                finally { sibling.SetValue(null, previous); }
+            }
+        }
+
+        [Test]
+        public void ShareableEmptyParentDoesNotJumpAheadOfAnEarlierCreate()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var empty = new GameObject("Earlier sibling");
+                var parent = new GameObject("New empty parent");
+                if (empty.scene != scenario.FirstRoot.scene) SceneManager.MoveGameObjectToScene(empty, scenario.FirstRoot.scene);
+                if (parent.scene != scenario.FirstRoot.scene) SceneManager.MoveGameObjectToScene(parent, scenario.FirstRoot.scene);
+                scenario.FirstRoot.transform.SetParent(parent.transform, false);
+                empty.transform.SetSiblingIndex(0);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("create_object"));
+                Assert.That(sent.name, Is.EqualTo(empty.name));
+                Assert.That(sent.siblingIndex, Is.Zero);
+            }
+        }
+
         [Test]
         public void PlainTransformOnlyGameObjectStillPublishesNormally()
         {
