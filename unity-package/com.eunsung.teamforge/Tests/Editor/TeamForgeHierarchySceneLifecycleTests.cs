@@ -543,6 +543,53 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NewEmptyUiObjectStaysLocalInsteadOfArrivingAsPlainTransform()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                // Unity's Create Empty under a Canvas makes a RectTransform-only object.
+                var panel = new GameObject("Layout Group", typeof(RectTransform));
+                if (panel.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(panel, scenario.SecondRoot.scene);
+                var rect = (RectTransform)panel.transform;
+                rect.anchorMin = new Vector2(0f, 0.5f);
+                rect.sizeDelta = new Vector2(240f, 80f);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "A RectTransform's anchors and size are not on the Hierarchy wire.");
+                Assert.That(panel.transform, Is.InstanceOf<RectTransform>());
+                Assert.That(rect.sizeDelta, Is.EqualTo(new Vector2(240f, 80f)));
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("UI object was NOT shared"));
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+            }
+        }
+
+        [Test]
+        public void NewParentWithUiChildIsNotPartiallyShared()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var parent = new GameObject("Group");
+                if (parent.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(parent, scenario.SecondRoot.scene);
+                var label = new GameObject("Label Slot", typeof(RectTransform));
+                label.transform.SetParent(parent.transform, false);
+                var empty = new GameObject("Independent Shared Empty");
+                if (empty.scene != scenario.SecondRoot.scene)
+                    SceneManager.MoveGameObjectToScene(empty, scenario.SecondRoot.scene);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1),
+                    "Only the independent plain empty can be shared.");
+                Assert.That(scenario.SentOperations[0].name, Is.EqualTo("Independent Shared Empty"));
+                Assert.That(label.transform.parent, Is.EqualTo(parent.transform));
+            }
+        }
+
+        [Test]
         public void NewParentWithNativeCubeChildIsNotPartiallyShared()
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -912,6 +959,7 @@ namespace EunSung.TeamForge.Tests
             private readonly object _oldStatus;
             private readonly object _oldSeedReplyDelayed;
             private readonly object _oldUnsupportedCreationNotice;
+            private readonly object _oldRectLayoutCreationNotice;
             private readonly string _firstPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly string _secondPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly List<string> _seedPaths = new List<string>();
@@ -925,10 +973,12 @@ namespace EunSung.TeamForge.Tests
                 _oldSeedReplyDelayed = Field(hierarchy, "_seedReplyDelayed").GetValue(null);
                 Field(hierarchy, "_seedReplyDelayed").SetValue(null, false);
                 _oldUnsupportedCreationNotice = Field(hierarchy, "_componentOnlyCreationWarningIssued").GetValue(null);
+                _oldRectLayoutCreationNotice = Field(hierarchy, "_rectLayoutCreationWarningIssued").GetValue(null);
                 try
                 {
                     Field(hierarchy, "_wasConnected").SetValue(null, false);
                     Field(hierarchy, "_componentOnlyCreationWarningIssued").SetValue(null, false);
+                    Field(hierarchy, "_rectLayoutCreationWarningIssued").SetValue(null, false);
                     NativeShares = (TeamForgeNativePrimitiveShareLedger)Field(hierarchy, "_nativePrimitiveShares").GetValue(null);
                     NativeShares.Clear();
                     Field(typeof(TeamForgeTransformSyncService), "_wasConnected").SetValue(null, false);
@@ -1228,6 +1278,7 @@ namespace EunSung.TeamForge.Tests
                     Field(typeof(TeamForgeHierarchySyncService), "_status").SetValue(null, _oldStatus);
                     Field(typeof(TeamForgeHierarchySyncService), "_seedReplyDelayed").SetValue(null, _oldSeedReplyDelayed);
                     Field(typeof(TeamForgeHierarchySyncService), "_componentOnlyCreationWarningIssued").SetValue(null, _oldUnsupportedCreationNotice);
+                    Field(typeof(TeamForgeHierarchySyncService), "_rectLayoutCreationWarningIssued").SetValue(null, _oldRectLayoutCreationNotice);
                 }
             }
         }

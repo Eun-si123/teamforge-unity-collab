@@ -44,6 +44,7 @@ namespace EunSung.TeamForge
         private static int _conflictCount;
         private static bool _hierarchyOnlyCreationNoticeIssued;
         private static bool _componentOnlyCreationWarningIssued;
+        private static bool _rectLayoutCreationWarningIssued;
 
         static TeamForgeHierarchySyncService()
         {
@@ -160,6 +161,7 @@ namespace EunSung.TeamForge
             {
                 _hierarchyOnlyCreationNoticeIssued = false;
                 _componentOnlyCreationWarningIssued = false;
+                _rectLayoutCreationWarningIssued = false;
                 if (canReadHierarchy) Authoritative.Clear();
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
@@ -945,6 +947,23 @@ namespace EunSung.TeamForge
                             ReportNativePrimitiveShareFailure(state, target, primitiveError);
                             continue;
                         }
+                        if (HasRectTransform(target))
+                        {
+                            // A UI object would arrive as a plain Transform with
+                            // Unity's default layout, so keep it local and say why.
+                            const string uiMessage =
+                                "The new local UI object was NOT shared: Hierarchy Sync cannot carry a " +
+                                "RectTransform's anchors, pivot or size, so teammates would get a plain " +
+                                "Transform in the wrong place. The object stays here unchanged. Publish a " +
+                                "saved Project baseline to share it.";
+                            if (!_rectLayoutCreationWarningIssued)
+                            {
+                                _rectLayoutCreationWarningIssued = true;
+                                SetStatus(uiMessage);
+                                TeamForgeDiagnostics.Warning(uiMessage);
+                            }
+                            continue;
+                        }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "Transform only, not Mesh, Renderer, Collider or child Components. " +
@@ -1083,8 +1102,11 @@ namespace EunSung.TeamForge
             // The generic create operation cannot serialize any Component except
             // Transform. Check descendants too: otherwise a newly created parent
             // can commit while a visual child is silently omitted from its peers.
+            // A RectTransform is a Transform subclass, but its anchors, pivot and
+            // size are not on the wire: a peer would build a plain Transform.
             foreach (var transform in root.GetComponentsInChildren<Transform>(true))
             {
+                if (transform is RectTransform) return false;
                 foreach (var component in transform.GetComponents<Component>())
                 {
                     if (component == null || !(component is Transform)) return false;
@@ -1092,6 +1114,9 @@ namespace EunSung.TeamForge
             }
             return true;
         }
+
+        private static bool HasRectTransform(GameObject root) =>
+            root != null && root.GetComponentInChildren<RectTransform>(true) != null;
 
         private static HierarchyOperationMessage CreateOperation(
             string kind,
