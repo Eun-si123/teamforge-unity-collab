@@ -157,12 +157,27 @@ export function inspectPrefabSlots(bytes) {
     occupied.add(alias.alias);
     slots.push({ instance, ...alias, parent, parentOwner: parents.get(parent), slot: children.get(alias.alias).slot });
   }
+  // With only parented Prefabs, directRootOrder never ran. A saved child
+  // can name this parent even when its m_Children list omits the child.
+  // That would shift every later absolute slot, including Prefab placements.
+  if (!direct) {
+    for (const doc of model.docs.values()) {
+      if (doc.stripped || (doc.kind !== "4" && doc.kind !== "224")) continue;
+      const parent = father(doc);
+      if (parents.has(parent)) requireShape(children.get(doc.fileId)?.parent === parent);
+    }
+  }
+  // A child may also parent another group, but its owner must be unique to that Transform.
+  const owners = new Map(Array.from(parents, ([tr, go]) => [go, tr]));
+  requireShape(owners.size === parents.size);
   // Ordinary siblings also take absolute positions. Never silently skip one
   // whose reverse parent or ordinary GameObject ownership does not agree.
   for (const [ordinaryTransform, { parent, slot }] of children) {
     if (!parents.has(parent) || occupied.has(ordinaryTransform)) continue;
     const ordinaryOwner = owner(model, ordinaryTransform);
     requireShape(ordinaryTransform !== parent && father(model.docs.get(ordinaryTransform)) === parent);
+    requireShape(!owners.has(ordinaryOwner) || owners.get(ordinaryOwner) === ordinaryTransform);
+    owners.set(ordinaryOwner, ordinaryTransform);
     ordinarySlots.push({ parent, parentOwner: parents.get(parent), slot, ordinaryTransform, ordinaryOwner });
   }
   for (const [ordinaryTransform, slot] of roots) {
