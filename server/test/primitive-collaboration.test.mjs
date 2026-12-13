@@ -239,7 +239,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false } = {}) {
+        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -249,6 +249,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
         ...(extended ? {supportsExtendedCollider: true} : {}),
+        ...(activeState ? {supportsHierarchyActiveState: true} : {}),
         ...(objectSettings ? {supportsHierarchyObjectSettings: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
         ...(renameRecovery !== undefined ? { supportsHierarchyRenameRecovery: renameRecovery } : {}),
@@ -2071,4 +2072,52 @@ test("signed native session negotiates object settings and typed Collider indepe
   const restored = await f.join(modernAfter,changed.serverRevision,{components:[],properties:[]});
   assert.deepEqual(restored.components,snapshot.components);
   assert.deepEqual(restored.properties,snapshot.properties);
+});
+
+
+test("M3 inactive native copies keep their own Collider, parent and checkbox through restart (#1143)", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const modern = {activeState:true, objectSettings:true};
+  const a = await f.connect("inactive-creator", modern);
+  assert.equal(a.ack.hierarchyActiveStateEnabled,true);
+  await f.bootstrap(a);
+  let snapshot = await f.join(a, 0);
+  const old = await f.connect("legacy-active", {objectSettings:true});
+  await f.join(old, 0);
+  const fields = { activeState:"inactive", parentObjectId:gid(10), tag:"Untagged", layer:0, staticFlags:0 };
+  const blocked = hierarchy(a, snapshot, "create_object", fields);
+  assertRefused(await a.request(blocked), /hierarchy_active_state_peer_unsupported/);
+  assert.equal((await f.snapshot(a,snapshot)).serverRevision, snapshot.serverRevision);
+  assert.equal(old.frames.some(x=>x.operationId===blocked.operationId),false);
+  const departure = a.next(x=>x.type==="user_left" && x.userId===old.userId);
+  await old.close();
+  await departure;
+  const b = await f.connect("inactive-peer", modern);
+  await f.join(b, 0);
+  const made = [];
+  for (const primitiveTemplate of ["cube-v1","sphere-v1","capsule-v1","cylinder-v1"]) {
+    const copy = await create(f,a,snapshot,{...fields,primitiveTemplate,name:"Duplicate",siblingIndex:made.length});
+    const receipt = await b.next(x=>x.type==="hierarchy_applied" && x.operationId===copy.message.operationId);
+    const record = receipt.changedObjects.find(x=>x.objectId===copy.message.objectId);
+    assert.deepEqual([record.activeState,record.primitiveTemplate,record.parentObjectId,record.siblingIndex],
+      ["inactive",primitiveTemplate,gid(10),made.length]);
+    assert.deepEqual((await topologyAfter(b,receipt)).components,copy.topology.components);
+    assertRefused(await a.request({...copy.message,requestId:"wrong-state-"+made.length,activeState:"active"}), /operation|reus|fingerprint/);
+    snapshot = copy.topology;
+    made.push(copy);
+  }
+  await f.restart();
+  const legacy = await f.connect("legacy-after", {objectSettings:true,expected:"error"});
+  assert.equal(legacy.ack.code,"hierarchy_active_state_upgrade_required");
+  assert.deepEqual(legacy.frames.map(x=>x.type),["error"]);
+  const late = await f.connect("inactive-late",modern);
+  const state = await late.next(x=>x.type==="hierarchy_snapshot");
+  const after = await f.join(late,snapshot.serverRevision,{components:[],properties:[]});
+  assert.equal(after.components.length,4);
+  for (const {message,collider} of made) {
+    const record = state.objects.find(x=>x.objectId===message.objectId);
+    assert.deepEqual([record.activeState,record.primitiveTemplate,record.parentObjectId,record.siblingIndex],
+      ["inactive",message.primitiveTemplate,gid(10),message.siblingIndex]);
+    assert.deepEqual(after.components.find(x=>x.objectId===message.objectId),collider);
+  }
 });

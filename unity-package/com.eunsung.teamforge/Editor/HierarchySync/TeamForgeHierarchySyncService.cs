@@ -1084,7 +1084,7 @@ namespace EunSung.TeamForge
             if (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                 (kind == "set_active_state" || kind == "create_object"))
             {
-                // A shared primitive is created from a default, active Unity object.
+                // Explicit menu creations default to active; native copies carry activeSelf.
                 message.activeState = string.IsNullOrEmpty(current?.ActiveState)
                     ? TeamForgeHierarchyState.Active : current.ActiveState;
             }
