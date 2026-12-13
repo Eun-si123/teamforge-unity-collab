@@ -8,6 +8,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -164,6 +165,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { decoy, target }, comparisonLabel,
                     out var reversedSet, out var reversedObservationError), Is.True, reversedObservationError);
                 Assert.That(reversedSet.Context, Is.EqualTo(initialSet.Context));
+
+                if (!IsFieldE2EEnabled())
+                {
+                    AssertLiveTestLabDisplayInvalidatesOnPeerDeparture(initialObservation, comparisonLabel, peer);
+                }
 
                 var initialRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(5f, 6f, 7f);
@@ -458,6 +464,37 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.DeleteAsset(scenePath);
                 }
                 RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        private static void AssertLiveTestLabDisplayInvalidatesOnPeerDeparture(
+            TeamForgeEditComparison.Receipt matchingObservation, string label, PresenceRecord peer)
+        {
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            var registry = TeamForgePresenceService.Registry;
+            var revision = TeamForgeAuthorityView.Current.SessionRevision;
+            var originalConnection = matchingObservation.Connection;
+            try
+            {
+                window.CreateGUI();
+                window.rootVisualElement.Q<TextField>("candidate-label").value = label;
+                matchingObservation.Connection = TeamForgeEditComparison.Fingerprint("connection", peer.connectionId);
+                window.rootVisualElement.Q<TextField>("peer-observation").value =
+                    TeamForgeEditComparison.Encode(matchingObservation);
+                window.Compare();
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                Assert.That(result.text, Does.StartWith("MATCH"));
+                Assert.That(registry.Upsert(peer, out var refreshError), Is.True, refreshError);
+                Assert.That(result.text, Does.StartWith("MATCH"), "Activity on the same connection does not expire the result.");
+                Assert.That(registry.Remove(peer.userId), Is.True);
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(revision));
+                Assert.That(result.text, Does.StartWith("NOT RUN"), "A local Presence departure must clear the old result.");
+            }
+            finally
+            {
+                matchingObservation.Connection = originalConnection;
+                UnityEngine.Object.DestroyImmediate(window);
+                registry.Upsert(peer, out _);
             }
         }
 

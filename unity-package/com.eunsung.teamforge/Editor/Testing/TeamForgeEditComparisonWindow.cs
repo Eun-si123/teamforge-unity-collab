@@ -13,8 +13,7 @@ namespace EunSung.TeamForge
         private TextField _candidate;
         private TextField _peerCode;
         private Label _result;
-        private string _observedConnection;
-        private long _observedRevision;
+        private TeamForgeEditComparison.DisplayStamp _displayStamp;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
         private Button _record;
@@ -42,6 +41,8 @@ namespace EunSung.TeamForge
         private void OnEnable()
         {
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
+            TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
+            EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
@@ -50,30 +51,36 @@ namespace EunSung.TeamForge
         private void OnDisable()
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
+            TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
-            _observedConnection = null;
+            _displayStamp = null;
         }
+
+        private void OnPlayModeChanged(PlayModeStateChange _) => InvalidateResult();
 
         private void InvalidateIfStale()
         {
             var authority = TeamForgeAuthorityView.Current;
-            if (_observedConnection != null && (!authority.IsConnected ||
-                _observedConnection != authority.ConnectionId || _observedRevision != authority.SessionRevision))
+            if (_displayStamp != null && !_displayStamp.IsCurrent(authority.IsConnected && authority.PresenceAvailable &&
+                authority.TransformSyncAvailable && authority.HierarchySyncAvailable, authority.ConnectionId,
+                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, IsSamePeerConnection))
                 InvalidateResult();
         }
 
         private void InvalidateResult()
         {
-            _observedConnection = null;
+            _displayStamp = null;
             if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
         }
 
-        private void TrackObservation()
+        private void TrackObservation(PresenceRecord peer = null)
         {
-            _observedConnection = TeamForgeAuthorityView.Current.ConnectionId;
-            _observedRevision = TeamForgeAuthorityView.Current.SessionRevision;
+            var authority = TeamForgeAuthorityView.Current;
+            _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
+                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId);
         }
 
         [MenuItem("Window/TeamForge/Test Lab: Compare Edits", priority = 132)]
@@ -91,15 +98,15 @@ namespace EunSung.TeamForge
             var content = new ScrollView();
             root.Add(content);
             content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
-            _candidate = new TextField("Candidate label") { maxLength = 80 };
+            _candidate = new TextField("Candidate label") { name = "candidate-label", maxLength = 80 };
             _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_candidate);
             content.Add(new Button(CopyCode) { text = "Copy selected observation" });
-            _peerCode = new TextField("Other Editor's code") { maxLength = TeamForgeEditComparison.MaxCodeLength, isPasswordField = true };
+            _peerCode = new TextField("Other Editor's code") { name = "peer-observation", maxLength = TeamForgeEditComparison.MaxCodeLength, isPasswordField = true };
             _peerCode.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_peerCode);
             content.Add(new Button(Compare) { text = "Compare with current selection" });
-            _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
+            _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.") { name = "comparison-result" };
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
             content.Add(new HelpBox("Single-object batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
@@ -164,6 +171,7 @@ namespace EunSung.TeamForge
 
         private void RecordCheckpoint()
         {
+            _displayStamp = null;
             var target = Selection.activeGameObject;
             if (Selection.gameObjects.Length != 1)
             {
@@ -199,6 +207,7 @@ namespace EunSung.TeamForge
 
         private void CopyCode()
         {
+            _displayStamp = null;
             if (TryCaptureSelection(out var receipt, out var error))
             {
                 TrackObservation();
@@ -209,8 +218,9 @@ namespace EunSung.TeamForge
             else _result.text = error;
         }
 
-        private void Compare()
+        internal void Compare()
         {
+            _displayStamp = null;
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var remote))
             {
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
@@ -221,17 +231,23 @@ namespace EunSung.TeamForge
                 _result.text = error;
                 return;
             }
-            TrackObservation();
-            _result.text = TeamForgeEditComparison.Compare(local, remote, IsCurrentPeer);
+            var peer = FindCurrentPeer(remote.Connection);
+            _result.text = TeamForgeEditComparison.Compare(local, remote, _ => peer != null);
+            if (remote.Connection != local.Connection && peer != null) TrackObservation(peer);
         }
 
-        private static bool IsCurrentPeer(string connection)
+        private static bool IsCurrentPeer(string connection) => FindCurrentPeer(connection) != null;
+
+        private static PresenceRecord FindCurrentPeer(string connection)
         {
             foreach (var member in TeamForgePresenceService.RemoteMembers())
                 if (!string.IsNullOrEmpty(member.connectionId) &&
-                    TeamForgeEditComparison.Fingerprint("connection", member.connectionId) == connection) return true;
-            return false;
+                    TeamForgeEditComparison.Fingerprint("connection", member.connectionId) == connection) return member;
+            return null;
         }
+
+        private static bool IsSamePeerConnection(string userId, string connectionId) =>
+            TeamForgePresenceService.Registry.TryGet(userId, out var member) && member.connectionId == connectionId;
 
         internal static bool TryCapture(GameObject selected, string label, out TeamForgeEditComparison.Receipt receipt, out string error)
             => TryCapture(selected, label, out receipt, out error, out _);

@@ -17,6 +17,22 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void LiveSelectionDisplayExpiresWhenPeerLeavesWithoutARevisionChange()
+        {
+            var observed = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 18, "user-B", "editor-B");
+            bool Current(string user, string connection) => user == "user-B" && connection == "editor-B";
+            Assert.That(observed.IsCurrent(true, "editor-A", "epoch", 18, Current), Is.True);
+            Assert.That(observed.IsCurrent(true, "editor-A", "epoch", 18, (user, connection) => false), Is.False);
+            Assert.That(observed.IsCurrent(true, "editor-A", "epoch", 18, (user, connection) => connection == "new-editor-B"), Is.False);
+            Assert.That(observed.IsCurrent(true, "editor-A", "next-epoch", 18, Current), Is.False);
+            Assert.That(observed.IsCurrent(true, "editor-A", "epoch", 19, Current), Is.False);
+            Assert.That(observed.IsCurrent(true, "new-editor-A", "epoch", 18, Current), Is.False);
+            Assert.That(observed.IsCurrent(false, "editor-A", "epoch", 18, Current), Is.False);
+            var copied = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 18, null, null);
+            Assert.That(copied.IsCurrent(true, "editor-A", "epoch", 18, (_, __) => false), Is.True);
+        }
+
+        [Test]
         public void SelectionComparisonIsOrderIndependentAndNamesChangedGroups()
         {
             var a = Receipt("a");
