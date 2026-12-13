@@ -439,7 +439,10 @@ created its code:
 
 A comparable mismatch stays in the batch, even after a matching retry. If both
 Editors agree after reopen or reconnect but no longer show the recorded edit, the
-step reports **STATE CHANGED**. Missing or invalid observations are not mismatches.
+step reports **STATE CHANGED**. If a comparable check finds a different local value
+after saving and reopening, restore the intended value, then save and reopen
+again before recording a match. A peer-only mismatch can still be retried with
+a new code. Missing or invalid observations are not mismatches.
 After 128 recorded attempts, keep or copy the summary before starting another batch.
 
 For one report across several selections or workflows, choose **Keep batch and
