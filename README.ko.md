@@ -132,6 +132,8 @@ npm run testlab -- run launcher
 
 Test Lab은 기존 Test의 Assertion을 복제하지 않고 실행 순서와 Evidence 경계를 묶어 주는 Orchestration layer입니다. Unity / Exact Release / 실제 두 PC Field처럼 별도 환경이 필요한 Scenario는 실행되지 않았는데 PASS로 표시하지 않습니다. 자세한 의미는 **[TEST_LAB.md](docs/TEST_LAB.md)** 를 확인해 주세요.
 
+Unity 안에서 편집 결과를 비교하려면 같은 소스의 TeamForge 패키지를 사용한 두 Editor에서 **Window → TeamForge → Test Lab → Compare edits between Editors**를 여세요. 저장된 같은 Scene에서 동일한 공유 오브젝트를 1~16개 선택하고, 한쪽의 비교 코드를 다른 쪽에 붙여넣으세요. [4단계 일괄 기록 안내](docs/TEST_LAB.md#compare-selected-edits-between-editors)에 편집, 저장·다시 열기, 재접속 순서가 있습니다. 이 기능은 최신 소스에 있고 기존 r11 ZIP에는 없습니다. 비교 결과는 관찰 기록이며 [실제 두 PC 검증](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)을 대체하지 않습니다.
+
 ### 자동 검사
 
 GitHub Actions는 Server, Project Peer, Launcher runtime-loader, .NET Windows Launcher 경로를 검사합니다. 관련 Pull Request와 `main` Push에서는 Unity `6000.3.21f1` EditMode / Real-server E2E, Deterministic Authority / Recovery Chaos 테스트와 Repository Security automation도 실행됩니다.
