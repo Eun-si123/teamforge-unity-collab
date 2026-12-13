@@ -183,6 +183,10 @@ namespace EunSung.TeamForge
             // instead. Keep the copy local without blocking a pending receipt.
             if (forNewShare && renderer.probeAnchor != null)
                 return false;
+            // Extra vertex streams can override the visible geometry without
+            // changing the built-in MeshFilter. The template cannot carry them.
+            if (forNewShare && renderer.additionalVertexStreams != null)
+                return false;
             template = candidate;
             return true;
         }
