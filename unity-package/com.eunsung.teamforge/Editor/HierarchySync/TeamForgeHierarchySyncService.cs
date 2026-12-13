@@ -857,6 +857,8 @@ namespace EunSung.TeamForge
                 HashSet<string> missingRootIds = null;
                 HashSet<string> incompleteSiblingGroups = null;
                 Dictionary<string, bool> localTrees = null;
+                TeamForgeHierarchyState departing = null, movingPlacement = null;
+                var multipleMoves = false;
                 foreach (var state in previous)
                 {
                     if (currentById.TryGetValue(state.ObjectId, out var live))
@@ -867,6 +869,12 @@ namespace EunSung.TeamForge
                         {
                             PauseHierarchyRecovery("A moved child would be deleted with its former parent. Restore the parent and share the move before deleting it.");
                             return;
+                        }
+                        if (live.ParentObjectId != state.ParentObjectId)
+                        {
+                            if (departing != null) multipleMoves = true;
+                            departing = state;
+                            movingPlacement = live;
                         }
                         // Moving under a local-only tree can shift both its insertion
                         // group and the old group. Do not reorder normal empty creates:
@@ -947,6 +955,45 @@ namespace EunSung.TeamForge
                 // Keep the original one-operation order while checking later Scenes.
                 if (pendingDelete != null) continue;
 
+                // A departing sibling is missing from local creation indices until
+                // the move is acknowledged. Prefer the move only if the surviving
+                // siblings on both sides are still in their original relative order.
+                // Otherwise the insertion can turn one recoverable reorder into two.
+                var moveBeforeOriginCreate = departing != null && !multipleMoves &&
+                    (string.IsNullOrEmpty(movingPlacement.ParentObjectId) ||
+                     previousById.ContainsKey(movingPlacement.ParentObjectId));
+                if (moveBeforeOriginCreate)
+                {
+                    var originCreate = false;
+                    var lastOrigin = -1;
+                    var lastDestination = -1;
+                    // Capture already sorts by parent and native sibling index.
+                    foreach (var row in current)
+                    {
+                        if (row.ObjectId == departing.ObjectId) continue;
+                        var origin = row.ParentObjectId == departing.ParentObjectId;
+                        if (!origin && row.ParentObjectId != movingPlacement.ParentObjectId) continue;
+                        if (!previousById.TryGetValue(row.ObjectId, out var prior))
+                        {
+                            if (origin)
+                            {
+                                originCreate = true;
+                                continue;
+                            }
+                            moveBeforeOriginCreate = false;
+                            break;
+                        }
+                        if (prior.SiblingIndex <= (origin ? lastOrigin : lastDestination))
+                        {
+                            moveBeforeOriginCreate = false;
+                            break;
+                        }
+                        if (origin) lastOrigin = prior.SiblingIndex;
+                        else lastDestination = prior.SiblingIndex;
+                    }
+                    moveBeforeOriginCreate &= originCreate;
+                }
+
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in current)
                 {
@@ -976,6 +1023,7 @@ namespace EunSung.TeamForge
                     }
                     // These local indices do not yet describe the shared sibling list.
                     if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
+                    if (moveBeforeOriginCreate && state.ParentObjectId == departing.ParentObjectId) continue;
                     // Generic Hierarchy wire carries only Transform/name/parent. Sending a
                     // new native Cube/Prefab-like component tree through it would create an
                     // invisible/incomplete object on peers while appearing successful here.
