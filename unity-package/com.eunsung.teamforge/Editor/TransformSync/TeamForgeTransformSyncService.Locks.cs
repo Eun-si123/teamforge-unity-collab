@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
 
@@ -63,8 +64,13 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Tie the release to the exact observed lease, not a reused Scene/Object
+        // key. A replacement grant or snapshot cannot inherit this receipt.
+        private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
+            new ConditionalWeakTable<TeamForgeLockRecord, string>();
+
         private static bool SendLockReleaseFor(string sceneId, string objectId,
-            bool colliderAdmissionRelease = false)
+            bool colliderAdmissionRelease = false, bool leavingSelection = false)
         {
             if (string.IsNullOrWhiteSpace(sceneId) ||
                 string.IsNullOrWhiteSpace(objectId) ||
@@ -81,6 +87,8 @@ namespace EunSung.TeamForge
                 _colliderAdmissionReleaseSceneId = sceneId;
                 _colliderAdmissionReleaseObjectId = objectId;
             }
+            TeamForgeLockRecord prior = null;
+            if (leavingSelection) Authority.Locks.TryGet(sceneId, objectId, out prior);
             var sent = TeamForgeConnectionService.SendTransform(
                 new LockReleaseMessage
                 {
@@ -92,6 +100,11 @@ namespace EunSung.TeamForge
                     objectId = objectId,
                 },
                 "Lock release");
+            if (sent && prior != null && prior.ownerConnectionId == Authority.ConnectionId)
+            {
+                SelectionReleases.Remove(prior);
+                SelectionReleases.Add(prior, requestId);
+            }
             if (!sent && colliderAdmissionRelease) ClearAdmissionRelease();
             return sent;
         }
@@ -236,9 +249,15 @@ namespace EunSung.TeamForge
                 ClearAdmissionRelease();
             if (message.sceneId == _selectedSceneId && message.objectId == _selectedObjectId)
             {
-                if (admissionReceipt && !_syncBlocked)
+                // Extending a selection can release and request the same object
+                // in one frame. Its old receipt must not reject a new drag or
+                // erase its observation cursor before the fresh grant arrives.
+                var reselected = !_selectedLockGranted && !string.IsNullOrEmpty(_pendingLockRequestId) &&
+                    message.reason == "client_release" && observedLock.ownerConnectionId == Authority.ConnectionId &&
+                    SelectionReleases.TryGetValue(observedLock, out var releaseId) && releaseId == message.requestId &&
+                    !SelectedHasProtectedConflict() && !HasPendingTransformForObject(message.sceneId, message.objectId);
+                if ((admissionReceipt || reselected) && !_syncBlocked)
                 {
-                    // Local admission may already have started a new lock request.
                     // Retire the old lease while keeping the request and local pose.
                     _selectedLockGranted = false;
                     _selectedLockExpiresAt = 0;

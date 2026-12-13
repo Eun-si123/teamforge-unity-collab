@@ -867,7 +867,7 @@ namespace EunSung.TeamForge
                 {
                     TrySendCurrentTransform(true);
                 }
-                SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
+                SendLockReleaseFor(_selectedSceneId, _selectedObjectId, leavingSelection: true);
             }
             ResetSelectionTracking();
         }
