@@ -25,16 +25,29 @@ namespace EunSung.TeamForge
             bool Record(bool reopened = false, string key = "private case key") =>
                 batch.TryRecord(batch.Next, key, local, peer, _ => true, reopened, out _);
 
+            Assert.That(Record(), Is.False, "Old observation tokens remain comparable but cannot be recorded.");
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
             Assert.That(Record(), Is.True);
+            var baselineCopy = peer.CopyId;
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
             local.Revision = peer.Revision = local.Revision + 1;
             Assert.That(Record(), Is.False, "Unrelated revision does not prove an edit.");
             local.Pose = "changed";
             Assert.That(Record(), Is.False, "Both Editors must see the changed value.");
             peer.Pose = local.Pose;
+            peer.CopyId = baselineCopy;
+            Assert.That(Record(), Is.False, "A recorded peer code cannot be reused.");
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
             Assert.That(Record(key: "unrelated selection"), Is.False);
             Assert.That(Record(), Is.True);
+            Assert.That(Record(reopened: true), Is.False, "After-edit code cannot be reused at reopen.");
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
             Assert.That(Record(), Is.False, "A clean Scene-open event is required.");
             Assert.That(Record(reopened: true), Is.True);
+            local.Connection = "new-host";
+            Assert.That(Record(), Is.False, "Reopen code cannot be reused at reconnect.");
+            local.Connection = Receipt("original-host").Connection;
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
             Assert.That(Record(), Is.False, "An unchanged connection is not a reconnect.");
             local.Connection = "new-host";
             peer.Connection = "replacement-guest";
@@ -63,6 +76,13 @@ namespace EunSung.TeamForge
             Assert.That(TeamForgeEditComparison.TryDecode(new string('x', 513), out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".9223372036854775808."), out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code + ".", out _), Is.False);
+            original.CopyId = System.Guid.NewGuid().ToString("N");
+            Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(original), out var copy), Is.True);
+            Assert.That(copy.CopyId, Is.EqualTo(original.CopyId));
+            var withCopyId = TeamForgeEditComparison.Encode(original);
+            Assert.That(TeamForgeEditComparison.TryDecode(withCopyId + ".", out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryDecode(withCopyId.Substring(0, withCopyId.Length - 1), out _), Is.False);
+            Assert.That(TeamForgeEditComparison.TryDecode(withCopyId.Substring(0, withCopyId.Length - 1) + "z", out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".09007199254740991."), out _), Is.False);
             Assert.That(TeamForgeEditComparison.TryDecode(code.Replace(".9007199254740991.", ".9007199254740991\0."), out _), Is.False);
         }

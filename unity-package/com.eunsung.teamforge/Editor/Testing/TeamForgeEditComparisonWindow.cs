@@ -19,19 +19,32 @@ namespace EunSung.TeamForge
         private Label _batchSummary;
         private Button _record;
         private string _reopenPath;
+        private string _reopenGuid;
+        private bool _observedSave;
         private bool _observedReopen;
+
+        private void OnSceneSaved(Scene scene)
+        {
+            if (!IsTargetScene(scene)) return;
+            _observedSave = true;
+            _observedReopen = false;
+        }
 
         private void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
-            if (_reopenPath != null && scene.path == _reopenPath && !scene.isDirty)
+            if (_observedSave && mode != OpenSceneMode.AdditiveWithoutLoading && IsTargetScene(scene) && !scene.isDirty)
                 _observedReopen = true;
         }
+
+        private bool IsTargetScene(Scene scene) => _reopenGuid != null && scene.isLoaded &&
+            scene.path == _reopenPath && AssetDatabase.AssetPathToGUID(scene.path) == _reopenGuid;
 
         private void OnEnable()
         {
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             Selection.selectionChanged += InvalidateResult;
             EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorSceneManager.sceneSaved += OnSceneSaved;
         }
 
         private void OnDisable()
@@ -39,6 +52,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             Selection.selectionChanged -= InvalidateResult;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
+            EditorSceneManager.sceneSaved -= OnSceneSaved;
             _observedConnection = null;
         }
 
@@ -88,7 +102,7 @@ namespace EunSung.TeamForge
             _result = new Label("NOT RUN — choose the same shared Scene object in both Editors.");
             _result.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_result);
-            content.Add(new HelpBox("Batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a fresh code from the other Editor. Keep this window open. The reopen step observes a matching live state after opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Batch: compare before the edit, after it settles, after saving and reopening this Scene, then after reconnecting this Editor. At each step paste a new code from the other Editor after the action. Test Lab checks for reuse, not when a peer copied the code. Keep this window open. The reopen step observes a save followed by opening a clean Scene; it does not inspect the saved bytes.", HelpBoxMessageType.Info));
             _batchSummary = new Label();
             _batchSummary.style.whiteSpace = WhiteSpace.Normal;
             content.Add(_batchSummary);
@@ -99,6 +113,8 @@ namespace EunSung.TeamForge
             {
                 _batch = new TeamForgeEditComparisonBatch();
                 _reopenPath = null;
+                _reopenGuid = null;
+                _observedSave = false;
                 _observedReopen = false;
                 RefreshBatch();
             }) { text = "Reset batch" });
@@ -127,11 +143,13 @@ namespace EunSung.TeamForge
             }
             var step = _batch.Next;
             if (_batch.TryRecord(step, caseKey, local, peer, IsCurrentPeer,
-                _observedReopen && target.scene.path == _reopenPath && !target.scene.isDirty, out var detail))
+                _observedReopen && IsTargetScene(target.scene) && !target.scene.isDirty, out var detail))
             {
                 if (step == TeamForgeEditComparisonBatch.Checkpoint.AfterEdit)
                 {
                     _reopenPath = target.scene.path;
+                    _reopenGuid = AssetDatabase.AssetPathToGUID(_reopenPath);
+                    _observedSave = false;
                     _observedReopen = false;
                 }
                 _peerCode.SetValueWithoutNotify(string.Empty);
@@ -145,6 +163,7 @@ namespace EunSung.TeamForge
             if (TryCapture(Selection.activeGameObject, _candidate.value, out var receipt, out var error))
             {
                 TrackObservation();
+                receipt.CopyId = Guid.NewGuid().ToString("N");
                 EditorGUIUtility.systemCopyBuffer = TeamForgeEditComparison.Encode(receipt);
                 _result.text = "COPIED — paste into Compare Edits on the other Editor. Copy again after another edit or reconnect.";
             }
@@ -298,10 +317,13 @@ namespace EunSung.TeamForge
         internal static bool TryGetComparisonPlacement(string sceneId, string objectId, GameObject target, out string parentId)
         {
             parentId = string.Empty;
-            if (!_wasConnected || !SnapshotReady || !AuthoritativeSceneIds.Contains(sceneId) ||
+            if (!_wasConnected || !SnapshotReady || IsAwaitingReopenTransform(sceneId) || !AuthoritativeSceneIds.Contains(sceneId) ||
                 !Authoritative.TryGet(sceneId, objectId, out var observed) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var resolved) || resolved != target ||
                 IsReconciliationPendingFor(sceneId, objectId, target) ||
+                (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                 TeamForgeHierarchyState.TryGetActiveSelf(observed.ActiveState, out var sharedActive) && target.activeSelf != sharedActive) ||
+                (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && observed.ObjectSettingsDiffer(target)) ||
                 (observed.Transform == null ||
                  !observed.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)))) return false;
             parentId = observed.ParentObjectId;

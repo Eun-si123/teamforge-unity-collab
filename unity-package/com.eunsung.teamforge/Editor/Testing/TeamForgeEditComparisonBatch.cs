@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
 
         private sealed class Row
         {
-            public string Context, LocalConnection, RemoteConnection, Hierarchy, Pose, Visual, Collider;
+            public string Context, LocalConnection, RemoteConnection, PeerCopyId, Hierarchy, Pose, Visual, Collider;
             public long Revision;
         }
 
@@ -36,11 +36,26 @@ namespace EunSung.TeamForge
                 message = "Use the same candidate and selection, and capture the next step in order.";
                 return false;
             }
-            if (local == null || peer == null || local.Connection == peer.Connection ||
-                isCurrentPeer == null || !isCurrentPeer(peer.Connection) ||
+            if (local == null || peer == null || isCurrentPeer == null)
+            {
+                message = "Both current Editor observations are required.";
+                return false;
+            }
+            if (local.Connection == peer.Connection || !isCurrentPeer(peer.Connection) ||
                 local.Context != peer.Context || local.Revision != peer.Revision || !SameObservation(local, peer))
             {
-                message = "The two current Editor observations must match at this step.";
+                message = Compare(local, peer, isCurrentPeer);
+                return false;
+            }
+            if (string.IsNullOrEmpty(peer.CopyId))
+            {
+                message = "Copy a new code from a Test Lab Editor that supports batch observations.";
+                return false;
+            }
+            for (var i = 0; i < _count; i++)
+            {
+                if (_rows[i].PeerCopyId != peer.CopyId) continue;
+                message = "This code was already recorded. Copy a new observation from the other Editor.";
                 return false;
             }
             if (checkpoint == Checkpoint.AfterEdit)
@@ -79,7 +94,7 @@ namespace EunSung.TeamForge
             _case = caseFingerprint;
             _rows[_count++] = new Row
             {
-                Context = local.Context, LocalConnection = local.Connection, RemoteConnection = peer.Connection,
+                Context = local.Context, LocalConnection = local.Connection, RemoteConnection = peer.Connection, PeerCopyId = peer.CopyId,
                 Hierarchy = local.Hierarchy, Pose = local.Pose, Visual = local.Visual, Collider = local.Collider,
                 Revision = local.Revision,
             };

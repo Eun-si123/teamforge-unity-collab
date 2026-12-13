@@ -401,7 +401,9 @@ that the Editors are on different machines, or that a material, Prefab or Launch
 workflow passed. Keep the manual field gates separate.
 
 To collect the same selection as a batch, keep the Compare Edits window open and
-use **Record** with a fresh code from the other Editor at each step:
+use **Record** with a newly copied code from the other Editor after each action.
+The worksheet rejects reuse within the batch, but does not prove when a peer
+created its code:
 
 1. Record the baseline before changing anything.
 2. Perform the edit normally. Record the matching changed value after it settles.
@@ -410,6 +412,6 @@ use **Record** with a fresh code from the other Editor at each step:
    the same peer. Use **Copy batch summary** to copy the four outcomes together.
 
 This does not save, reopen or reconnect for you. It observes the recording
-Editor's clean Scene-open event and the live value after opening; it does not
+Editor's save and subsequent clean Scene-open events, plus the live value. It does not
 read the saved bytes or prove persistence without the server. It also does not
 prove Host restart recovery or that the Editors are on two physical machines.
