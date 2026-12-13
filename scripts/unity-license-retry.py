@@ -80,7 +80,13 @@ def seat_denial(log):
 
 def api(path, *, post=False, raw=False):
     # Never print remote log content or interpolate it into shell commands.
-    args = ["gh", "api", "--method", "POST" if post else "GET", path]
+    args = ["gh", "api", "--method", "POST" if post else "GET"]
+    # GitHub's raw job logs include colored step commands. Let gh write
+    # those bytes to the private file only; never forward them to a terminal.
+    if raw and not post and re.fullmatch(
+            r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/jobs/[1-9][0-9]*/logs", path):
+        args.append("--allow-escape-sequences")
+    args.append(path)
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(args, stdout=output, stderr=subprocess.DEVNULL,
                                 timeout=60, check=False)
