@@ -119,7 +119,14 @@ function mergeFlow(key, base, local, host) {
   return "  " + key + ": {" + merged.join(", ") + "}";
 }
 
-function mergeDocument(base, local, host, guestLayers) {
+function recordGuestTag(guestTags, doc, guest, result, base, host) {
+  if (guestTags && guest && guest === result &&
+      guest.startsWith("  m_TagString: ") && isGameObject(doc) && !doc.header.endsWith(" stripped") &&
+      host === base && guest !== base)
+    guestTags.set(BigInt(doc.id),guest.slice(15));
+}
+
+function mergeDocument(base, local, host, guestLayers, guestTags) {
   // Equal documents require no combination. For changed documents, inspect
   // structural bindings even when only one side edited that object; those
   // edits could conflict with another object's changes elsewhere in the file.
@@ -152,6 +159,9 @@ function mergeDocument(base, local, host, guestLayers) {
         h === b && l !== b && /^  m_Layer: (?:[0-9]|[12][0-9]|3[01])$/u.test(b) &&
         /^  m_Layer: (?:[89]|[12][0-9]|3[01])$/u.test(l) && base.id.length <= 20)
       guestLayers.set(BigInt(base.id),Number(l.slice(11)));
+    if (guestTags && key === "m_TagString" && isGameObject(base) && !base.header.endsWith(" stripped") &&
+        h === b && l !== b && l.startsWith("  m_TagString: ") && base.id.length <= 20)
+      guestTags.set(BigInt(base.id),l.slice(15));
     merged.push(value);
   }
   return merged.join("\n");
@@ -424,7 +434,7 @@ function renderReferences(key, refs) {
     "  - component: {fileID: " + id + "}" : "  - {fileID: " + id + "}").join("\n");
 }
 
-function mergeStructural(base, local, host) {
+function mergeStructural(base, local, host, guestTags, guestIdsRemapped) {
   const b = graph(base.docs), l = graph(local.docs), h = graph(host.docs);
   if (!b || !l || !h) return null;
   const baseIds = base.docs.map(objectId), localIds = local.docs.map(objectId), hostIds = host.docs.map(objectId);
@@ -475,7 +485,14 @@ function mergeStructural(base, local, host) {
   if (!order) return null;
   const result = [];
   for (const id of order) {
-    if (added.has(id)) { result.push((l.get(id) ?? h.get(id)).doc); continue; }
+    if (added.has(id)) {
+      const node=l.get(id) ?? h.get(id);
+      const tag=node.values.get("m_TagString");
+      if (l.has(id) && !h.has(id) && !guestIdsRemapped)
+        recordGuestTag(guestTags,node.doc,tag,tag);
+      result.push(node.doc);
+      continue;
+    }
     const original = b.get(id), left = l.get(id), right = h.get(id);
     const keys = [...original.values.keys()];
     if (!sameOrder(keys,[...left.values.keys()]) || !sameOrder(keys,[...right.values.keys()])) return null;
@@ -531,10 +548,13 @@ function mergeStructural(base, local, host) {
           (listChanged(right) && lv !== before && lv !== hv)) return null;
       const source = chosen === hv ? right : left;
       if (fatherChanged && reference(source.values,"m_Father") !== mergedParents.get(id)) return null;
+      const key="m_TagString";
+      recordGuestTag(guestTags,original.doc,left.values.get(key),source.values.get(key),
+        original.values.get(key),right.values.get(key));
       const text = [original.doc.lines[0],...keys.map(key => replacements.get(key) ?? source.values.get(key))].join("\n");
       result.push({...right.doc,text,lines:text.split("\n")});
     } else {
-      const text = mergeDocument(original.doc,left.doc,right.doc);
+      const text = mergeDocument(original.doc,left.doc,right.doc,undefined,guestTags);
       if (text === null) return null;
       result.push({...right.doc,text,lines:text.split("\n")});
     }
@@ -582,7 +602,7 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map(), guestLayers } = {}) {
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map(), guestLayers, guestTags } = {}) {
   const parsed = [];
   for (const bytes of [baseBytes,localBytes,hostBytes]) {
     const value = parse(bytes);
@@ -613,7 +633,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
   });
 
   if (structuralChange) {
-    docs = mergeStructural(base,local,host);
+    docs = mergeStructural(base,local,host,guestTags,remappedFileIds.length > 0);
     if (!docs) return { state: "structural_conflict" };
   } else {
     docs = [];
@@ -696,7 +716,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
-      } else text=mergeDocument(b,l,h,guestLayers);
+      } else text=mergeDocument(b,l,h,guestLayers,guestTags);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }

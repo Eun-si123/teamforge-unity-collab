@@ -269,10 +269,10 @@ async function hasOtherSceneGuidReference(manifest, scenePath, guid, store, sign
 
 async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize, signal, localManifest) {
   const merged = [], unresolved = [];
-  // Only the exact final file object can use this evidence. No layer
+  // Only the exact final file object can use this evidence. No assignment
   // provenance is persisted in manifests or in the semantic review.
-  const mergedLayers = new WeakMap();
-  let layerBudget = REFERENCE_REVIEW_MAX_ENTRIES;
+  const mergedAssignments = new WeakMap();
+  let assignmentBudget = REFERENCE_REVIEW_MAX_ENTRIES;
   const replacements = new Map(), recovered = new Set();
   const prefabCache = new Map();
   for (const entry of plan.mergeCandidates) {
@@ -324,9 +324,9 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
         }
       }
     }
-    const guestLayers = new Map();
+    const guestLayers = new Map(), guestTags = new Map();
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, guestLayers });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, guestLayers, guestTags });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;
@@ -346,9 +346,10 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
     }
     const file = { ...entry.host, size: result.bytes.length, fileHash: sha256(result.bytes), chunks };
     replacements.set(entry.name,file);
-    if (guestLayers.size) {
-      mergedLayers.set(file,guestLayers.size <= layerBudget ? guestLayers : null);
-      layerBudget = Math.max(0,layerBudget-guestLayers.size);
+    const assignmentCount=guestLayers.size+guestTags.size;
+    if (assignmentCount) {
+      mergedAssignments.set(file,assignmentCount <= assignmentBudget ? {guestLayers,guestTags} : null);
+      assignmentBudget = Math.max(0,assignmentBudget-assignmentCount);
     }
     // A collision split is a proposal, not proof that the two creations
     // were intended as distinct objects. Retain its exact Guest review copy.
@@ -363,7 +364,7 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
   plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
   plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));
   plan.recovery = plan.recovery.filter(file => !recovered.has(file.path));
-  return { semanticReview:{ merged, unresolved }, mergedLayers };
+  return { semanticReview:{ merged, unresolved }, mergedAssignments };
 }
 
 function rejectProjectIdentity(files) {
@@ -513,7 +514,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       readFile:file=>readMergeInput(file,combinedStore,signal),signal,
     });
     const plan = draftFiles(previous.manifest, local, current.manifest, identityReview, dependencyReview, signal);
-    const { semanticReview, mergedLayers } = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
+    const { semanticReview, mergedAssignments } = await mergeSavedUnityFiles(plan, combinedStore, localStore, captured, current.manifest.chunkSize, signal, local);
     // Explicit whole-Scene choices use fresh evidence, not paths or files
     // from a mutable previous report/draft. Eligible means the original
     // same-path merge contract held; a choice does not prove Unity validity.
@@ -540,7 +541,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
         duplicateGuids: duplicateAssetGuids(snapshot.identities),
       }])),
     };
-    const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,mergedLayers,
+    const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,mergedAssignments,
       inputSnapshots:identityReview.snapshots,store:combinedStore,signal,localFiles:local.files,hostFiles:current.manifest.files});
     const materializationReader = createRecoveryMaterializationReader(combinedStore,
       [...plan.files,...plan.recovery,...selectionReview.replacedHost],signal);

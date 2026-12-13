@@ -114,9 +114,12 @@ export function createRecoveryReviewGuide(report, plan, signal) {
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
     "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.kind==="enabledBuildScene"?"enabled build scene":
       row.kind==="modelMaterialRemap"?"FBX material remap":
+      row.kind==="gameObjectGuestTag"?"Guest tag "+quote(row.guestTag)+" is absent from candidate":
       row.kind==="gameObjectLayer"?"layer "+row.layerIndex+": "+(row.guestLayer ? quote(row.guestLayer) : "(unnamed)")+" → "+(row.candidateLayer ? quote(row.candidateLayer) : "(unnamed)"):"fileID "+row.fileId)+"]");
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
   add();
+  if (report.referenceReview.tagDefinitionCoverage==="unverified_settings")
+    add("Guest tag definitions: not checked (unsupported TagManager settings). Verify in Unity.");
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));
   add("Prefab dependency coverage: "+JSON.stringify(report.prefabDependencyReview.coverage));
   add("Unidentified metadata: "+report.guidReview.unidentifiedMetadata.length+

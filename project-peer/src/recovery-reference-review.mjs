@@ -89,7 +89,7 @@ async function verifiedReferenceText(file, store, signal, first) {
 }
 
 const tagManagerPath = "ProjectSettings/TagManager.asset";
-async function readProjectLayers(file, store, signal) {
+async function readProjectTagManager(file, store, signal) {
   if (!file || !file.chunks.length || file.size > 64*1024) return null;
   throwIfDownloadCancelled(signal);
   const bytes = await store.read(file.chunks[0].hash,file.chunks[0].size);
@@ -97,6 +97,10 @@ async function readProjectLayers(file, store, signal) {
   if (!text?.startsWith(prefix+"\n"+tag+"\n--- !u!78 &1\nTagManager:\n")) return null;
   const lines=text.split("\n");
   if (lines.slice(4).some(line=>line.startsWith("---"))) return null;
+  return lines;
+}
+
+function projectLayers(lines) {
   const at=lines.indexOf("  layers:");
   if (at<0 || lines.lastIndexOf("  layers:")!==at) return null;
   const rows=lines.slice(at+1,at+33);
@@ -105,7 +109,30 @@ async function readProjectLayers(file, store, signal) {
   return rows.map(row=>row.slice(3).trim());
 }
 
-async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, guestLayers = null) {
+// Review only canonical plain user-tag names; quoted or otherwise ambiguous
+// Settings are not evidence that a tag is absent.
+const isPlainUnityTag = value => /^[\p{L}\p{N}_](?:[\p{L}\p{N}\p{M}_. -]{0,126}[\p{L}\p{N}\p{M}_.-])?$/u.test(value);
+function projectTags(lines) {
+  // Refuse quoted keys, merge aliases and other ambiguous root keys, even
+  // when a second tags section appears after the canonical sibling.
+  if (lines.slice(5).some(line=>/^  \S/u.test(line) && !/^  (?:[A-Za-z_][A-Za-z_0-9]*:|-(?:\s|$))/u.test(line))) return null;
+  const headers=lines.map((line,i)=>line.startsWith("  tags:") ? i : -1).filter(i=>i>=0);
+  if (headers.length!==1) return null;
+  const at=headers[0];
+  if (lines[at]==="  tags: []")
+    return /^  [A-Za-z_]/u.test(lines[at+1]??"") ? new Set() : null;
+  if (lines[at]!=="  tags:") return null;
+  const tags=new Set();
+  let i=at+1;
+  for (;lines[i]?.startsWith("  - ");i++) {
+    const name=lines[i].slice(4);
+    if (!isPlainUnityTag(name)||tags.has(name) || tags.size>=1000) return null;
+    tags.add(name);
+  }
+  return tags.size && /^  [A-Za-z_]/u.test(lines[i]??"") ? tags : null;
+}
+
+async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, attribution = null, removedTags = null) {
   if (!file.chunks.length) return { state: "outside_format" };
   const modelMeta = isModelMeta(file.path);
   if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
@@ -164,15 +191,19 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
       if (!m || !validId(m[1]) || ids.has(m[1])) return {state:"unsupported_text"};
       objectId = m[1];
       ids.add(objectId);
-      gameObject = !!layerChanges && /^--- !u!1 /u.test(line) && !line.endsWith(" stripped");
+      gameObject = !!(layerChanges?.size || removedTags?.size) && /^--- !u!1 /u.test(line) && !line.endsWith(" stripped");
       gameObjectRoot = false;
     } else if (gameObject && line === "GameObject:") {
       gameObjectRoot = true;
     } else if (gameObjectRoot && /^  m_Layer: (?:[0-9]|[12][0-9]|3[01])$/u.test(line)) {
       const layerIndex=Number(line.slice(11));
-      const change=layerChanges.get(layerIndex);
-      if (change && (!guestLayers || guestLayers.get(BigInt(objectId))===layerIndex))
+      const change=layerChanges?.get(layerIndex);
+      if (change && (!attribution || attribution.guestLayers.get(BigInt(objectId))===layerIndex))
         refs.push({objectId,line:i+1,kind:"gameObjectLayer",layerIndex,...change});
+    } else if (gameObjectRoot && line.startsWith("  m_TagString: ")) {
+      const guestTag=line.slice(15);
+      if (removedTags?.has(guestTag) && (!attribution || attribution.guestTags.get(BigInt(objectId))===guestTag))
+        refs.push({objectId,line:i+1,kind:"gameObjectGuestTag",guestTag});
     } else if (/\bfileID\s*:/u.test(line)) {
       const lineNumber = i+1;
       let m = pointer.exec(line);
@@ -205,19 +236,29 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
   return {state:partial?"partial":"scanned",ids,refs};
 }
 
-export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal, localFiles, hostFiles, mergedLayers}) {
-  let layerChanges, localByPath, hostByPath;
+export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal, localFiles, hostFiles, mergedAssignments}) {
+  let layerChanges, removedTags, localByPath, hostByPath;
+  let tagDefinitionCoverage="not_applicable";
   const localSettings=localFiles?.find(file=>file.path===tagManagerPath);
   const candidateSettings=localSettings && files.find(file=>file.path===tagManagerPath);
   if (hostFiles && candidateSettings && candidateSettings.fileHash!==localSettings.fileHash) {
-    const guest=await readProjectLayers(localSettings,store,signal);
-    const candidate=guest && await readProjectLayers(candidateSettings,store,signal);
+    tagDefinitionCoverage="unverified_settings";
+    const guest=await readProjectTagManager(localSettings,store,signal);
+    const candidate=guest && await readProjectTagManager(candidateSettings,store,signal);
     if (candidate) {
-      layerChanges=new Map();
-      for (let i=8;i<32;i++)
-        if (guest[i]!==candidate[i])
-          layerChanges.set(i,{guestLayer:guest[i],candidateLayer:candidate[i]});
-      if (layerChanges.size) {
+      const guestLayers=projectLayers(guest), candidateLayers=projectLayers(candidate);
+      const guestTags=projectTags(guest), candidateTags=projectTags(candidate);
+      if (guestLayers && candidateLayers) {
+        layerChanges=new Map();
+        for (let i=8;i<32;i++)
+          if (guestLayers[i]!==candidateLayers[i])
+            layerChanges.set(i,{guestLayer:guestLayers[i],candidateLayer:candidateLayers[i]});
+      }
+      if (guestTags && candidateTags) {
+        tagDefinitionCoverage="canonical_settings_compared";
+        removedTags=new Set([...guestTags].filter(name=>!candidateTags.has(name)));
+      }
+      if (layerChanges?.size || removedTags?.size) {
         localByPath=new Map(localFiles.map(file=>[file.path,file.fileHash]));
         hostByPath=new Map(hostFiles.map(file=>[file.path,file.fileHash]));
       }
@@ -251,9 +292,9 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     // files review only the Guest assignments proved in the merge.
     const guestSelected=localByPath && /\.(?:unity|prefab)$/iu.test(file.path) &&
       localByPath.get(file.path)===file.fileHash && hostByPath.get(file.path)!==file.fileHash;
-    const guestLayers=!guestSelected && localByPath && mergedLayers?.get(file);
+    const attribution=!guestSelected && localByPath && mergedAssignments?.get(file);
     let result;
-    if (guestLayers === null) {
+    if (attribution === null) {
       // Provenance exceeded the review budget; never report a clean scan.
       result={state:"index_budget"};
     } else if (modelMeta && (file.size>modelMetaMaxBytes || modelMetaReviewedBytes+file.size>modelMetaReviewMaxBytes)) {
@@ -261,7 +302,8 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     } else {
       if (modelMeta) modelMetaReviewedBytes += file.size;
       result=await scan(file,store,signal,REFERENCE_REVIEW_MAX_ENTRIES-entries,
-        (guestSelected || guestLayers) ? layerChanges : null,modelGuid,guestLayers);
+        (guestSelected || attribution) ? layerChanges : null,modelGuid,attribution,
+        (guestSelected || attribution) ? removedTags : null);
     }
     coverage[result.state]++;
     if (result.ids) {
@@ -273,14 +315,15 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   }
   const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
-    localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0, gameObjectLayerChanged:0 };
+    localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0, gameObjectLayerChanged:0, gameObjectGuestTagMissing:0 };
   const issueSamples = [], unverifiedSamples = [];
-  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","gameObjectLayerChanged"]);
+  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","gameObjectLayerChanged","gameObjectGuestTagMissing"]);
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
       let status, target;
       if (ref.kind === "gameObjectLayer") status = "gameObjectLayerChanged";
+      else if (ref.kind === "gameObjectGuestTag") status = "gameObjectGuestTagMissing";
       else if (ref.guid === null) {
         status = result.ids.has(ref.fileId) ? "localAnchorPresent" : "localAnchorAbsent";
       } else if (nativeGuids.has(ref.guid) || /^0{32}$/u.test(ref.guid) || ref.type === "0") {
@@ -309,9 +352,9 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       }
     }
   }
-  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.gameObjectLayerChanged;
+  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.gameObjectLayerChanged+counts.gameObjectGuestTagMissing;
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
-  return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
+  return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,tagDefinitionCoverage,
     issueSamples,unverifiedSamples,
     omittedIssueSamples:potentialIssues-issueSamples.length,
     omittedUnverifiedSamples:unverified-counts.builtinOrNonAsset-unverifiedSamples.length,

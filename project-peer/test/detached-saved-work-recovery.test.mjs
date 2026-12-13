@@ -68,6 +68,17 @@ const sceneLayer = (name, layer) => unityText("0","0",name).replace(
 const layeredPair = (name,layer) => sceneLayer(name,layer) +
   sceneLayer("Unchanged",9).split("\n").slice(2).join("\n")
     .replaceAll("9223372036854775807","9223372036854775805").replaceAll("9223372036854775806","9223372036854775804");
+const tagSettings = names => layers("").replace("  tags: []", names.length ?
+  "  tags:\n"+names.map(name=>"  - "+name).join("\n") : "  tags: []");
+const tagScene = (name, value) => unityText("0","0",name).replace(
+  "  m_Name: "+name, "  m_TagString: "+value+"\n  m_Name: "+name);
+const taggedRoot = (id, transform, name, tag) => objectText(id,transform,name)
+  .replace("  m_Name: "+name,"  m_TagString: "+tag+"\n  m_Name: "+name);
+const structuralTagScene = (existing,extra) => sceneGraphText(
+  [taggedRoot("10","11","Original",existing),
+    ...(extra==="Host" ? [taggedRoot("20","21","Host","Untagged")] : []),
+    ...(extra==="Guest" ? [taggedRoot("30","31","Guest","Loot")] : [])],
+  ["11",...(extra==="Host"?["21"]:extra==="Guest"?["31"]:[])]);
 const modelMeta = (remapped = false) => meta("4") + [
   "ModelImporter:", "  serializedVersion: 23",
   ...(remapped ? ["  externalObjects:", "  - first:", "      type: UnityEngine:Material",
@@ -120,6 +131,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const layerChoice = semantic === "layer-slot-choice";
   const layerReuse = semantic === "layer-slot-reuse";
   const layerSameName = semantic === "layer-slot-unchanged";
+  const quotedTagControl = semantic === "tag-removal-ambiguous";
+  const duplicateTagControl = semantic === "tag-removal-duplicate";
+  if (quotedTagControl || duplicateTagControl) semantic = "tag-removal";
   const layerClash = semantic === "layer-slot-clash";
   const layerMerge = semantic === "layer-slot-merged" || layerSameName || layerClash;
   if (layerChoice || layerReuse || layerMerge) semantic = "layer-slot";
@@ -182,6 +196,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/InvalidBinding.unity":invalidPrefabBinding(), "Assets/InvalidBinding.unity.meta":meta("7"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
         "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
+      } : semantic === "tag-removal" ? {
+        "Assets/GuestTagged.unity":tagScene("Fixture","Untagged"), "Assets/GuestTagged.unity.meta":meta("4"),
+        "Assets/SharedTagged.unity":tagScene("Fixture","Untagged"), "Assets/SharedTagged.unity.meta":meta("5"),
+        "Assets/GuestStableTag.unity":tagScene("Fixture","Untagged"), "Assets/GuestStableTag.unity.meta":meta("6"),
+        "Assets/RootTagged.unity":structuralTagScene("Untagged"), "Assets/RootTagged.unity.meta":meta("8"),
+        "Assets/HostTagged.unity":tagScene("Fixture","Untagged"), "Assets/HostTagged.unity.meta":meta("7"),
       } : semantic === "layer-slot" ? {
         [layerScenePath]: layerMerge ? layeredPair("Fixture",0) : sceneLayer("Fixture",9), [layerScenePath+".meta"]: meta("4"),
         "Assets/LayerUnchanged.unity": sceneLayer("Other",9), "Assets/LayerUnchanged.unity.meta": meta("5"),
@@ -240,6 +260,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
     await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
   }
+  if (semantic === "tag-removal") await writeFile(path.join(source,tagManagerPath),tagSettings(["Loot","Door"]));
   const first = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture", baselineRevision: 1 });
   const projectUuid = first.descriptor.projectUuid;
   const managed = new ManagedProjectStore({ managedRoot, projectUuid, chunkStore: first.store });
@@ -337,6 +358,18 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
     await rm(path.join(source,"Assets/Playable.unity"));
     await rm(path.join(source,"Assets/Playable.unity.meta"));
+  } else if (semantic === "tag-removal") {
+    await writeFile(path.join(source,tagManagerPath),duplicateTagControl?
+      tagSettings([]).replace("  m_SortingLayers:",'  "tags":\n  - Loot\n  m_SortingLayers:'):
+      tagSettings(quotedTagControl?["Door",'"Loot"']:["Door"]));
+    await edit(source,"RootTagged.unity",structuralTagScene("Untagged","Host"));
+    await edit(old.activePath,"RootTagged.unity",structuralTagScene("Loot","Guest"));
+    await edit(old.activePath,"GuestTagged.unity",tagScene("Guest edited","Loot"));
+    await edit(old.activePath,"SharedTagged.unity",tagScene("Fixture","Loot"));
+    await edit(source,"SharedTagged.unity",tagScene("Host edited","Untagged"));
+    await edit(old.activePath,"GuestStableTag.unity",tagScene("Guest edited","Door"));
+    await edit(source,"HostTagged.unity",tagScene("Fixture","Loot"));
+    await edit(old.activePath,"HostTagged.unity",tagScene("Guest edited","Untagged"));
   } else if (semantic === "layer-slot") {
     await writeFile(path.join(source,tagManagerPath),layerSameName ?
       layers("Damageable","HUD") : layers("Cutscene"));
@@ -1306,6 +1339,51 @@ test("signed recovery warns when a retained FBX material remap points to a Host-
   assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.line,r.kind,r.status,r.priorPaths]),[
     [fbx,10,"modelMaterialRemap","knownGuidNotIndexed",["Assets/Painted.mat"]]]);
   assert.ok(guide.includes("Model.fbx.meta\":10 [knownGuidNotIndexed; FBX material remap]"));
+});
+
+test("signed recovery warns for Guest-only tags absent from the candidate settings", async t=>{
+  const d=await fixture(t,false,false,"tag-removal");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  for (const [name,payload] of [
+    ["GuestTagged", tagScene("Guest edited","Loot")], ["SharedTagged",tagScene("Host edited","Loot")],
+    ["GuestStableTag",tagScene("Guest edited","Door")], ["HostTagged",tagScene("Guest edited","Loot")],
+  ]) assert.equal(await readFile(path.join(out,"candidate","Assets",name+".unity"),"utf8"),payload);
+  assert.equal(await readFile(path.join(out,"candidate",tagManagerPath),"utf8"),tagSettings(["Door"]));
+  assert.equal(await readFile(path.join(d.old.activePath,tagManagerPath),"utf8"),tagSettings(["Loot","Door"]));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  const mergedRoots=await readFile(path.join(out,"candidate","Assets/RootTagged.unity"),"utf8");
+  for (const name of ["Original","Host","Guest"]) assert.ok(mergedRoots.includes("  m_Name: "+name));
+  assert.equal((mergedRoots.match(/m_TagString: Loot/g)??[]).length,2);
+  assert.equal(report.referenceReview.tagDefinitionCoverage,"canonical_settings_compared");
+  const warnings=report.referenceReview.issueSamples.filter(r=>r.status==="gameObjectGuestTagMissing");
+  assert.deepEqual(warnings.map(r=>[r.source,r.objectId,r.guestTag]).sort(),[
+    ["Assets/GuestTagged.unity","9223372036854775807","Loot"],["Assets/RootTagged.unity","10","Loot"],
+    ["Assets/RootTagged.unity","30","Loot"],["Assets/SharedTagged.unity","9223372036854775807","Loot"],
+  ]);
+  assert.match(await readFile(path.join(out,"recovery-review.txt"),"utf8"), /Guest tag "Loot" is absent from candidate/);
+});
+
+test("signed recovery does not claim missing tags from ambiguous quoted settings", async t=>{
+  const d=await fixture(t,false,false,"tag-removal-ambiguous");
+  const {output}=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+  const settings=await readFile(path.join(output,"candidate",tagManagerPath),"utf8");
+  assert.equal(settings,tagSettings(["Door",'"Loot"']));
+  assert.equal(report.referenceReview.counts.gameObjectGuestTagMissing,0);
+  assert.equal(report.referenceReview.requiresUnityReview,true);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed recovery does not certify tags when a quoted duplicate settings key follows a sibling", async t=>{
+  const d=await fixture(t,false,false,"tag-removal-duplicate");
+  const {output}=await recoverDetachedSavedWork(d.args);
+  const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+  assert.match(await readFile(path.join(output,"candidate",tagManagerPath),"utf8"), /"tags":/);
+  assert.equal(report.referenceReview.counts.gameObjectGuestTagMissing,0);
+  assert.equal(report.referenceReview.requiresUnityReview,true);
 });
 
 test("signed recovery warns when a Guest Scene inherits a changed Project layer slot", async t=>{
