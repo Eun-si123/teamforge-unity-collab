@@ -22,6 +22,8 @@ namespace EunSung.TeamForge
         private static readonly string[] Labels =
             { "Before edit", "After edit", "After local save/reopen", "After local reconnect" };
 
+        internal string CandidateKey { get; private set; }
+
         internal bool HasObservations => _consumed.Count > 0;
         internal bool Complete => _count == _rows.Length;
         internal Checkpoint Next => (Checkpoint)_count;
@@ -34,10 +36,12 @@ namespace EunSung.TeamForge
         private int _count;
 
         internal bool TryRecord(Checkpoint checkpoint, string caseFingerprint, Receipt local, Receipt peer,
-            Func<string, bool> isCurrentPeer, bool observedCleanSceneReopen, out string message)
+            Func<string, bool> isCurrentPeer, bool observedCleanSceneReopen, out string message, string candidateKey)
         {
-            if (string.IsNullOrEmpty(caseFingerprint) || (int)checkpoint != _count || _count >= _rows.Length ||
-                (_case != null && !string.Equals(_case, caseFingerprint, StringComparison.Ordinal)))
+            if (!TeamForgeEditComparisonReport.IsCandidateKey(candidateKey) ||
+                string.IsNullOrEmpty(caseFingerprint) || (int)checkpoint != _count || _count >= _rows.Length ||
+                (_case != null && (!string.Equals(_case, caseFingerprint, StringComparison.Ordinal) ||
+                    !string.Equals(CandidateKey, candidateKey, StringComparison.Ordinal))))
             {
                 message = "Use the same candidate and selection, and capture the next step in order, or reset the batch.";
                 return false;
@@ -96,6 +100,7 @@ namespace EunSung.TeamForge
             }
             _consumed.Add(peer.CopyId);
             _case = caseFingerprint;
+            CandidateKey = candidateKey;
             var row = _rows[_count] ??= new Row();
             row.Context = local.Context;
             row.LocalConnection = local.Connection;
@@ -156,12 +161,31 @@ namespace EunSung.TeamForge
         internal const int MaxBatches = 16;
         private readonly List<string> _summaries = new List<string>();
         internal int Count => _summaries.Count;
+        internal string CandidateKey { get; private set; }
+        internal bool IsLegacy => Count > 0 && CandidateKey == null;
+
+        // The operator's label identifies a report group, not a checked binary.
+        internal static string KeyForLabel(string label)
+        {
+            var trimmed = label?.Trim();
+            return string.IsNullOrEmpty(trimmed) || trimmed.Length > 80 ? null :
+                Fingerprint("kept edit batch candidate", trimmed);
+        }
+
+        internal static bool IsCandidateKey(string key)
+        {
+            if (key == null || key.Length != 64) return false;
+            foreach (var c in key)
+                if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+            return true;
+        }
 
         internal string[] Export() => _summaries.ToArray();
 
-        internal bool TryRestore(string[] summaries)
+        internal bool TryRestore(string[] summaries, string candidateKey)
         {
-            if (summaries == null || summaries.Length > MaxBatches) return false;
+            if (summaries == null || summaries.Length > MaxBatches ||
+                (!string.IsNullOrEmpty(candidateKey) && !IsCandidateKey(candidateKey))) return false;
             foreach (var summary in summaries)
                 if (string.IsNullOrEmpty(summary) || summary.Length > 4096 ||
                     !summary.StartsWith("Selected edit comparison — observations only\n", StringComparison.Ordinal) ||
@@ -169,17 +193,27 @@ namespace EunSung.TeamForge
                     return false;
             _summaries.Clear();
             _summaries.AddRange(summaries);
+            CandidateKey = Count == 0 || string.IsNullOrEmpty(candidateKey) ? null : candidateKey;
             return true;
         }
 
+        internal bool CanKeep(TeamForgeEditComparisonBatch batch) =>
+            batch != null && batch.HasObservations && Count < MaxBatches && IsCandidateKey(batch.CandidateKey) &&
+            (Count == 0 || CandidateKey == batch.CandidateKey);
+
         internal bool TryKeep(TeamForgeEditComparisonBatch batch)
         {
-            if (batch == null || !batch.HasObservations || Count >= MaxBatches) return false;
+            if (!CanKeep(batch)) return false;
+            CandidateKey = batch.CandidateKey;
             _summaries.Add(batch.Summary());
             return true;
         }
 
-        internal void Clear() => _summaries.Clear();
+        internal void Clear()
+        {
+            _summaries.Clear();
+            CandidateKey = null;
+        }
 
         internal string Summary()
         {

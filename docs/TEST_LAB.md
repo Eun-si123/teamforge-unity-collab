@@ -449,8 +449,12 @@ to 16 numbered summaries together, without the raw comparison codes, Scene/objec
 names, or machine identities. Paste the report into your private field log and
 label the scenarios there. Kept summaries survive a script reload or reopening
 the window in the same Editor session; the current unkept batch does not.
-Copy the report before quitting Unity. Clear kept batches before using that
-Editor for a different candidate so results are not mixed.
+Copy the report before quitting Unity. A combined report keeps batches with the
+same operator-entered candidate label only. If the label changes, copy and clear
+the old report before keeping the new batch; the current batch is not discarded.
+Reports kept by older versions remain copyable but cannot accept more batches.
+Neither the label nor its fingerprint appears in the copied report, and the
+label does not verify a package or archive.
 
 This does not save, reopen or reconnect for you. It observes the recording
 Editor's save and subsequent clean Scene-open events, plus the live value. It does not
