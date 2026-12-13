@@ -132,7 +132,7 @@ function projectTags(lines) {
   return tags.size && /^  [A-Za-z_]/u.test(lines[i]??"") ? tags : null;
 }
 
-async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, attribution = null, removedTags = null, paths = null) {
+async function scan(file, store, signal, remaining, layerChanges = null, modelGuid = null, attribution = null, removedTags = null, resolveScenePath = null) {
   if (!file.chunks.length) return { state: "outside_format" };
   const modelMeta = isModelMeta(file.path);
   if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
@@ -194,7 +194,7 @@ async function scan(file, store, signal, remaining, layerChanges = null, modelGu
           // Compare only literal project paths; never interpret a YAML escape or open a file from the row.
           const value = line.slice("    path: ".length);
           scenePath = /^(Assets|Packages)\//u.test(value) && value.endsWith(".unity") &&
-            !value.includes(" #") && !value.includes(": ") && paths.has(value) ? value : undefined;
+            !value.includes(" #") && !value.includes(": ") && resolveScenePath(value) ? value : undefined;
           buildState = "guid";
         } else {
           const guid = buildState === "guid" && /^    guid: ([0-9a-fA-F]{32})$/u.exec(line);
@@ -296,6 +296,17 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     }
   }
   const paths = new Set(files.map(file => file.path));
+  // Use the same folding as the Windows-compatible manifest, but only match
+  // uniquely indexed Scene payloads, never a path read from BuildSettings.
+  const foldedScenes = new Map();
+  if (paths.has("ProjectSettings/EditorBuildSettings.asset")) {
+    for (const path of paths) {
+      if (!/^(Assets|Packages)\/.+\.unity$/u.test(path)) continue;
+      const key = path.toLowerCase();
+      foldedScenes.set(key,foldedScenes.has(key) ? null : path);
+    }
+  }
+  const resolveScenePath = path => paths.has(path) ? path : foldedScenes.get(path.toLowerCase());
   const guidPaths = new Map(), historical = new Map();
   for (const [meta,guid] of candidateIdentities) {
     if (!guidPaths.has(guid)) guidPaths.set(guid,[]);
@@ -334,7 +345,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       if (modelMeta) modelMetaReviewedBytes += file.size;
       result=await scan(file,store,signal,REFERENCE_REVIEW_MAX_ENTRIES-entries,
         (guestSelected || attribution) ? layerChanges : null,modelGuid,attribution,
-        (guestSelected || attribution) ? removedTags : null,paths);
+        (guestSelected || attribution) ? removedTags : null,resolveScenePath);
     }
     coverage[result.state]++;
     if (result.ids) {
@@ -352,7 +363,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
-      let status, target;
+      let status, target, caseInsensitiveOccupant;
       if (ref.kind === "gameObjectLayer") status = "gameObjectLayerChanged";
       else if (ref.kind === "gameObjectGuestTag") status = "gameObjectGuestTagMissing";
       else if (ref.guid === null) {
@@ -368,10 +379,13 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
           if (!paths.has(target)) status = "targetPayloadUnverified";
           else if (ref.kind === "enabledBuildScene") {
             // Moving a Scene is fine. Flag only two distinct, indexed Scene payloads.
-            const occupant = ref.scenePath && candidateIdentities.get(ref.scenePath+".meta");
+            const occupantPath = ref.scenePath && resolveScenePath(ref.scenePath);
+            const occupant = occupantPath && candidateIdentities.get(occupantPath+".meta");
             if (!target.endsWith(".unity")) status = "targetPayloadUnverified";
-            else if (occupant && occupant !== ref.guid) status = "buildScenePathReused";
-            else status = "buildSceneGuidPresent";
+            else if (occupant && occupant !== ref.guid) {
+              status = "buildScenePathReused";
+              if (occupantPath !== ref.scenePath) caseInsensitiveOccupant = occupantPath;
+            } else status = "buildSceneGuidPresent";
           } else if (!scans.has(target)) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
@@ -384,6 +398,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       if (!["localAnchorPresent","externalAnchorPresent","buildSceneGuidPresent","builtinOrNonAsset"].includes(status)) {
         const samples = issueStatuses.has(status) ? issueSamples : unverifiedSamples;
         if (samples.length < sampleLimit) samples.push({source,...ref,status,...(target?{target}:{}),
+          ...(caseInsensitiveOccupant?{caseInsensitiveOccupant}:{}),
           ...(status==="knownGuidNotIndexed"?{priorPaths:[...historical.get(ref.guid)].slice(0,5)}:{})});
       }
     }

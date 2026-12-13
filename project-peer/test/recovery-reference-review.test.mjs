@@ -265,3 +265,24 @@ test("build Scene path reuse needs an enabled row, a unique GUID target and an a
   assert.equal(duplicate.counts.duplicateGuid,2);
   assert.equal(duplicate.counts.buildScenePathReused,0);
 });
+
+test("case-insensitive build Scene fallback requires one real payload with a different known GUID", async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset";
+  const row="Assets/PLAYABLE.unity", occupant="Assets/Playable.unity", moved="Assets/Moved.unity";
+  const text="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_Scenes:\n"+
+    "  - enabled: 1\n    path: "+row+"\n    guid: "+guid("a")+"\n";
+  const files={[settings]:text,[moved]:unityText(),[occupant]:unityText()};
+  const ids=[[moved+".meta",guid("a")],[occupant+".meta",guid("b")]];
+  const check=(entries,identities)=>reviewRecoveryReferences(fixture(entries,identities));
+  const collision=await check(files,ids);
+  assert.deepEqual(collision.issueSamples.map(x=>[x.scenePath,x.caseInsensitiveOccupant,x.target]),[[row,occupant,moved]]);
+  const cases=[
+    [{[settings]:text,[moved]:unityText()},ids], // sidecar alone
+    [{[settings]:text,[occupant]:unityText()},[[occupant+".meta",guid("a")]]], // same Scene, case only
+    [{...files,"Assets/playable.unity":unityText()},ids], // two payload names for one folded key
+    [{...files,[settings]:text.replace("enabled: 1","enabled: 0")},ids],
+    [{...files,[settings]:text.replace(row,row+" # trailing comment")},ids],
+  ];
+  for (const [entries,identities] of cases)
+    assert.equal((await check(entries,identities)).counts.buildScenePathReused,0);
+});

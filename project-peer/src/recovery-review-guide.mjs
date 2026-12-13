@@ -113,7 +113,9 @@ export function createRecoveryReviewGuide(report, plan, signal) {
   if(report.prefabDependencyReview.omittedSamples) add("  Additional dependency samples omitted in JSON: "+report.prefabDependencyReview.omittedSamples);
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
     "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.status==="buildScenePathReused"?
-      "enabled build scene: "+quote(row.scenePath)+" now names a different Scene; GUID points to "+quote(row.target):
+      "enabled build scene: "+quote(row.scenePath)+(row.caseInsensitiveOccupant?
+        " has a case-insensitive path match with "+quote(row.caseInsensitiveOccupant)+" (different Scene)":
+        " now names a different Scene")+"; GUID points to "+quote(row.target):
       row.kind==="enabledBuildScene"?"enabled build scene":
       row.kind==="modelMaterialRemap"?"FBX material remap":
       row.kind==="gameObjectGuestTag"?"Guest tag "+quote(row.guestTag)+" is absent from candidate":

@@ -256,7 +256,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     JSON.stringify({ name: "com.eunsung.teamforge", version: "0.5.1" }));
   const engine = new ProjectPeerEngine({ managedRoot });
   if (semantic === "layer-slot") await writeFile(path.join(source,tagManagerPath),layers(layerReuse ? "" : "Damageable"));
-  if (semantic === "build-scene" || semantic === "build-reuse") {
+  if (semantic === "build-scene" || semantic === "build-reuse" || semantic === "build-reuse-case") {
     await writeFile(path.join(source,buildPath),buildSettings());
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
     await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
@@ -355,8 +355,10 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
     await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
     await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
-  } else if (semantic === "build-reuse") {
-    await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
+  } else if (semantic === "build-reuse" || semantic === "build-reuse-case") {
+    const settings = buildSettings(true);
+    await writeFile(path.join(old.activePath,buildPath),semantic === "build-reuse-case" ?
+      settings.replace("Assets/Playable.unity","Assets/PLAYABLE.unity") : settings);
     for (const suffix of ["",".meta"])
       await rename(path.join(source,"Assets/Playable.unity"+suffix),path.join(source,"Assets/Moved.unity"+suffix));
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph().replace("m_Name: A","m_Name: Replacement"));
@@ -1514,4 +1516,18 @@ test("Guest enabled build Scene path reused by the signed Host is flagged withou
   assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.source,r.line,r.status,r.scenePath,r.target]),[
     [buildPath,10,"buildScenePathReused","Assets/Playable.unity","Assets/Moved.unity"]]);
   assert.ok(guide.includes('enabled build scene: "Assets/Playable.unity" now names a different Scene; GUID points to "Assets/Moved.unity"'));
+});
+
+test("Guest build Scene path warning includes a distinct case-insensitive occupant",async t=>{
+  const d=await fixture(t,false,false,"build-reuse-case");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.referenceReview.issueSamples.map(r=>[r.status,r.scenePath,r.caseInsensitiveOccupant,r.target]),[
+    ["buildScenePathReused","Assets/PLAYABLE.unity","Assets/Playable.unity","Assets/Moved.unity"]]);
+  assert.match(await readFile(path.join(out,"recovery-review.txt"),"utf8"),/case-insensitive path match/u);
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),
+    buildSettings(true).replace("Assets/Playable.unity","Assets/PLAYABLE.unity"));
+  assert.deepEqual(await readFile(path.join(d.managed.currentPath)),d.pointer);
 });
