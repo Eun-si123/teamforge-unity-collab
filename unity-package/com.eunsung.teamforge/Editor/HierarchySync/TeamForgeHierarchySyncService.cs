@@ -831,6 +831,8 @@ namespace EunSung.TeamForge
             // Preflight the whole captured selection before publishing its first delete.
             TeamForgeHierarchyState pendingDelete = null;
             var waitingForDeletionPreflight = false;
+            var deleteRootCount = 0;
+            var deletionLockedByOther = false;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (!TeamForgeColliderSyncService.IsSceneEditReady(sceneId))
@@ -909,6 +911,12 @@ namespace EunSung.TeamForge
                         }
                         continue;
                     }
+                    // Each delete is committed separately. Check the missing descendants
+                    // as well as the parent whose child list would change, before
+                    // skipping rows covered by a deleted ancestor.
+                    if (!deletionLockedByOther && Authority.Locks.Count != 0)
+                        deletionLockedByOther = ParentLockedByOther(sceneId, state.ObjectId) ||
+                            ParentLockedByOther(sceneId, state.ParentObjectId);
                     if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
                     {
                         continue;
@@ -950,6 +958,7 @@ namespace EunSung.TeamForge
                             }
                         }
                     }
+                    deleteRootCount += missingRootIds.Count;
                     pendingDelete ??= firstMissingRoot;
                 }
                 // Keep the original one-operation order while checking later Scenes.
@@ -1191,7 +1200,17 @@ namespace EunSung.TeamForge
                 }
             }
             if (pendingDelete != null && !waitingForDeletionPreflight)
+            {
+                // Keep single deletes and locks acquired after this scan subject
+                // to the Coordinator's normal per-operation authority checks.
+                if (deleteRootCount > 1 && deletionLockedByOther)
+                {
+                    _conflictCount += 1;
+                    PauseHierarchyRecovery("Deletions were not shared because another editor holds a lock on an affected object or parent.");
+                    return;
+                }
                 SendOperation(CreateOperation("delete_object", pendingDelete, null));
+            }
         }
 
         private static bool CanShareAsHierarchyOnly(GameObject root)
