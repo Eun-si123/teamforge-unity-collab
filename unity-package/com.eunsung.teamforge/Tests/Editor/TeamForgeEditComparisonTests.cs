@@ -1,4 +1,5 @@
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -291,6 +292,9 @@ namespace EunSung.TeamForge
         [Test]
         public void CompareEditsStartsWithEmptyReportAndUnavailableCopy()
         {
+            var key = TeamForgeEditComparisonWindow.ReportSessionKey;
+            var previous = SessionState.GetString(key, string.Empty);
+            SessionState.EraseString(key);
             var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
             try
             {
@@ -299,7 +303,60 @@ namespace EunSung.TeamForge
                 Assert.That(window.rootVisualElement.Q<Button>("keep-edit-batch").enabledSelf, Is.False);
                 Assert.That(window.rootVisualElement.Q<Button>("copy-kept-batches").enabledSelf, Is.False);
             }
-            finally { Object.DestroyImmediate(window); }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                RestoreReportSession(key, previous);
+            }
+        }
+
+        [Test]
+        public void KeptSummaryReopensInTheSameEditorSessionAndClearsExplicitly()
+        {
+            var key = TeamForgeEditComparisonWindow.ReportSessionKey;
+            var previous = SessionState.GetString(key, string.Empty);
+            TeamForgeEditComparisonWindow window = null;
+            try
+            {
+                var report = new TeamForgeEditComparisonReport();
+                var batch = new TeamForgeEditComparisonBatch();
+                var local = Receipt("private-host");
+                var peer = Receipt("private-guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _), Is.True);
+                Assert.That(report.TryKeep(batch), Is.True);
+                TeamForgeEditComparisonWindow.SaveKeptReport(report);
+                Assert.That(SessionState.GetString(key, string.Empty),
+                    Does.Contain("MATCH OBSERVED").And.Not.Contain(peer.CopyId).And.Not.Contain("private"));
+
+                window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+                window.CreateGUI();
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Is.EqualTo("Kept batches: 1"));
+                Assert.That(window.rootVisualElement.Q<Button>("copy-kept-batches").enabledSelf, Is.True);
+                Assert.That(window.rootVisualElement.Q<Label>("batch-summary").text, Does.Not.Contain("MATCH OBSERVED"));
+
+                report.Clear();
+                TeamForgeEditComparisonWindow.SaveKeptReport(report);
+                Assert.That(SessionState.GetString(key, string.Empty), Is.Empty);
+                Object.DestroyImmediate(window);
+
+                SessionState.SetString(key, "{");
+                window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+                window.CreateGUI();
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Is.EqualTo("Kept batches: 0"));
+                Assert.That(SessionState.GetString(key, string.Empty), Is.Empty);
+            }
+            finally
+            {
+                if (window != null) Object.DestroyImmediate(window);
+                RestoreReportSession(key, previous);
+            }
+        }
+
+        private static void RestoreReportSession(string key, string previous)
+        {
+            if (string.IsNullOrEmpty(previous)) SessionState.EraseString(key);
+            else SessionState.SetString(key, previous);
         }
 
         [Test]

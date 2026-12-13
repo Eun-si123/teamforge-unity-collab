@@ -157,6 +157,21 @@ namespace EunSung.TeamForge
         private readonly List<string> _summaries = new List<string>();
         internal int Count => _summaries.Count;
 
+        internal string[] Export() => _summaries.ToArray();
+
+        internal bool TryRestore(string[] summaries)
+        {
+            if (summaries == null || summaries.Length > MaxBatches) return false;
+            foreach (var summary in summaries)
+                if (string.IsNullOrEmpty(summary) || summary.Length > 4096 ||
+                    !summary.StartsWith("Selected edit comparison — observations only\n", StringComparison.Ordinal) ||
+                    !summary.EndsWith("This is not signed or full release verification.", StringComparison.Ordinal))
+                    return false;
+            _summaries.Clear();
+            _summaries.AddRange(summaries);
+            return true;
+        }
+
         internal bool TryKeep(TeamForgeEditComparisonBatch batch)
         {
             if (batch == null || !batch.HasObservations || Count >= MaxBatches) return false;
