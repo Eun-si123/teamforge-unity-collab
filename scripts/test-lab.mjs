@@ -702,6 +702,7 @@ function usage() {
   console.log("  node scripts/test-lab.mjs plan <scenario> [scenario...]");
   console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
   console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs] [--keep-going]");
+  console.log("  node scripts/test-lab.mjs field-sheet <published-candidate-zip>");
   console.log("  node scripts/test-lab.mjs validate");
   console.log("Options may appear before, between, or after scenario names.");
 }
@@ -712,6 +713,16 @@ validateConfig(config);
 const [command = "", ...arguments_] = process.argv.slice(2);
 if (command === "validate") {
   console.log(`PASS Test Lab configuration (${Object.keys(config.scenarios).length} scenarios)`);
+} else if (command === "field-sheet") {
+  if (arguments_.length !== 1) fail("field-sheet requires exactly one local archive path.");
+  try {
+    const { createFieldWorksheet } = await import("./test-lab-field-sheet.mjs");
+    const worksheet = await createFieldWorksheet(repoRoot, arguments_[0]);
+    process.stdout.write(worksheet);
+  } catch (error) {
+    console.error(`Test Lab field-sheet: ${error?.code ? "Could not read the candidate archive or repository references." : error.message}`);
+    process.exitCode = 1;
+  }
 } else if (command === "list") {
   for (const [id, scenario] of Object.entries(config.scenarios)) {
     console.log(`${id.padEnd(18)} ${scenario.description}`);

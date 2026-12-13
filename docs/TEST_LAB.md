@@ -320,6 +320,15 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 
 **Before touching either PC:** record the exact candidate tag/commit, ZIP filename and SHA-256, Unity Editor version, Launcher/Runtime identity, Windows versions and test network topology in a *private/local* field log. Use disposable backed-up Projects and a clean Launcher extraction. Keep real access codes, invitation contents, private machine paths, addresses and unredacted diagnostics out of public issues. Verify the packaged Unity source/Launcher are from that **same candidate**; a mixed-source experiment needs a separate evidence label. Run the ordinary `source`, `core`, `launcher`, `unity` and exact `release` gates where supported **before** the physical batch, not as replacements for it.
 
+From a checkout that records the intended **published** candidate, generate the
+private worksheet with `npm run --silent testlab -- field-sheet "path to candidate.zip"`.
+The local SHA-256 must match that checkout's `builds/published-candidate.json`.
+All steps start at **NOT RUN**. The command does not extract or run the package,
+check the newest remote release, or replace the field observations below.
+Redirect its output to a local Markdown file if you want to keep a copy.
+
+<!-- testlab:field-worksheet:start -->
+
 | Order | Hands-on scenario | Required observation / failure proof |
 | --- | --- | --- |
 | 0. Clean Windows Launcher boot | On a supported Windows x64 VM or PC with no separately installed Node.js/npm/.NET runtime or SDK, launch the official extracted Guest Launcher as a standard user from a writable path with spaces and Unicode. Close it, move the entire extracted folder, and launch again | Record whether the normal GUI actually opens both times without installing prerequisites or elevating for setup. A CLI runtime self-test is not this result, and GUI launch alone does not prove Guest bootstrap or Unity |
@@ -329,6 +338,8 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 | 4. Retry and recovery | Interrupted transfer and resumable download, same-invite credential retry, changed-invite code clearing, Host Stop/Start, Seed port collision/fallback, process-loss Project identity fence, Existing-Active verified relaunch | Confirm the previous verified Active survives failures and only TeamForge-owned resources are cleaned up |
 | 5. Realtime collaboration | Two Editors present, selection/camera, Transform and locks under contention, same-Scene supported Hierarchy actions, late join, reconnect and foreign-lock notification | Compare observed authority/revision, ownership, saved Scene state and recovery; do not assume Component/Inspector/Prefab sync exists |
 | 6. Negative boundary & cleanup | Malformed address, mismatched project/invite, absent Seed after apparent Ready, Guest unreachable due to routing/profile, second stop/start and final firewall cleanup | Capture sanitized stable failure codes and whether retries truly recover without bypassing identity/trust/hash checks |
+
+<!-- testlab:field-worksheet:end -->
 
 **Keep Editor options and Host options separate.** For the immutable r11 candidate, before connecting either disposable Editor, enable Collider properties → shared add/remove → shared Cube/Sphere in that order. Those toggles do not configure the Coordinator started by the Host Editor. Use the [r11 Coordinator options](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m1-collider-collaboration-explicit-source-operation) in the process environment used to launch the Host Editor only, with the absolute approved managed Project store. For the M4 restart subtest, [configure the local SQLite path and managed root](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m4-coordinator-restart-recovery), then restart the owned Coordinator against the same database. Verify the same signed Session restores confirmed edits under a new authority epoch, not old locks. Do not set machine-wide defaults or share the database between Coordinators. These r11 requirements do not define defaults for later source or packages.
 
