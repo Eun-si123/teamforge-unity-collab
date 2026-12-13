@@ -7,6 +7,8 @@ namespace EunSung.TeamForge
 {
     public sealed class TeamForgeEditComparisonTests
     {
+        private static readonly string TestCandidateKey = TeamForgeEditComparisonReport.KeyForLabel("source-candidate-A");
+
         private static TeamForgeEditComparison.Receipt Receipt(string peer) => new TeamForgeEditComparison.Receipt
         {
             Context = TeamForgeEditComparison.Fingerprint("same candidate and object"),
@@ -108,7 +110,7 @@ namespace EunSung.TeamForge
                 Assert.That(TeamForgeEditComparison.TryCombine(peer, out var theirs), Is.True);
                 theirs.CopyId = System.Guid.NewGuid().ToString("N");
                 Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(theirs), out var decoded), Is.True);
-                return batch.TryRecord(batch.Next, "selection fingerprint", ours, decoded, _ => true, reopened, out _);
+                return batch.TryRecord(batch.Next, "selection fingerprint", ours, decoded, _ => true, reopened, out _, TestCandidateKey);
             }
 
             Assert.That(Record(), Is.True);
@@ -139,7 +141,7 @@ namespace EunSung.TeamForge
             var local = Receipt("original-host");
             var peer = Receipt("original-guest");
             bool Record(bool reopened = false, string key = "private case key") =>
-                batch.TryRecord(batch.Next, key, local, peer, _ => true, reopened, out _);
+                batch.TryRecord(batch.Next, key, local, peer, _ => true, reopened, out _, TestCandidateKey);
 
             Assert.That(Record(), Is.False, "Old observation tokens remain comparable but cannot be recorded.");
             peer.CopyId = System.Guid.NewGuid().ToString("N");
@@ -185,7 +187,7 @@ namespace EunSung.TeamForge
             var local = Receipt("original-host");
             var peer = Receipt("original-guest");
             bool Record(bool reopened = false, bool present = true, string key = "private case") =>
-                batch.TryRecord(batch.Next, key, local, peer, _ => present, reopened, out _);
+                batch.TryRecord(batch.Next, key, local, peer, _ => present, reopened, out _, TestCandidateKey);
             void Copy() => peer.CopyId = System.Guid.NewGuid().ToString("N");
 
             Copy();
@@ -254,12 +256,12 @@ namespace EunSung.TeamForge
             for (var i = 0; i < 128; i++)
             {
                 peer.CopyId = System.Guid.NewGuid().ToString("N");
-                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var detail), Is.False);
+                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var detail, TestCandidateKey), Is.False);
                 Assert.That(detail, Does.StartWith("DIFFERENT"));
             }
             peer.CopyId = System.Guid.NewGuid().ToString("N");
             peer.Visual = local.Visual;
-            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var limit), Is.False);
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out var limit, TestCandidateKey), Is.False);
             Assert.That(limit, Does.Contain("reset"));
             Assert.That(batch.Next, Is.EqualTo(TeamForgeEditComparisonBatch.Checkpoint.BeforeEdit));
             Assert.That(batch.Summary(), Does.Contain("renderer/mesh presence").And.Not.Contain("MATCH OBSERVED"));
@@ -274,19 +276,77 @@ namespace EunSung.TeamForge
             var peer = Receipt("private-guest");
             peer.CopyId = System.Guid.NewGuid().ToString("N");
             Assert.That(report.TryKeep(batch), Is.False);
-            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => false, false, out _), Is.False);
+            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => false, false, out _, TestCandidateKey), Is.False);
             Assert.That(report.TryKeep(batch), Is.False);
-            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _), Is.True);
+            Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _, TestCandidateKey), Is.True);
             Assert.That(report.TryKeep(batch), Is.True);
 
             var different = new TeamForgeEditComparisonBatch();
             peer.Pose = TeamForgeEditComparison.Fingerprint("private-different-pose");
-            Assert.That(different.TryRecord(different.Next, "private-case", local, peer, _ => true, false, out _), Is.False);
+            Assert.That(different.TryRecord(different.Next, "private-case", local, peer, _ => true, false, out _, TestCandidateKey), Is.False);
             Assert.That(report.TryKeep(different), Is.True);
             var summary = report.Summary();
             Assert.That(summary, Does.Contain("Batch 1").And.Contain("Batch 2").And.Contain("Before edit: MATCH OBSERVED")
                 .And.Contain("After edit: NOT RUN").And.Contain("Before edit: DIFFERENT").And.Contain("Transform")
                 .And.Not.Contain(peer.CopyId).And.Not.Contain("private"));
+        }
+
+        [Test]
+        public void KeptReportRejectsDifferentCandidateAfterRestoreWithoutDiscardingEitherBatch()
+        {
+            var report = new TeamForgeEditComparisonReport();
+            var otherKey = TeamForgeEditComparisonReport.KeyForLabel("source-candidate-B");
+            TeamForgeEditComparisonBatch Record(string key)
+            {
+                var batch = new TeamForgeEditComparisonBatch();
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _, key), Is.True);
+                return batch;
+            }
+            Assert.That(TeamForgeEditComparisonReport.KeyForLabel(" source-candidate-A "), Is.EqualTo(TestCandidateKey));
+            var first = Record(TestCandidateKey);
+            Assert.That(report.TryKeep(first), Is.True);
+            var original = report.Summary();
+            var restored = new TeamForgeEditComparisonReport();
+            Assert.That(restored.TryRestore(report.Export(), "invalid key"), Is.False);
+            Assert.That(restored.TryRestore(report.Export(), report.CandidateKey), Is.True);
+            var second = Record(otherKey);
+            Assert.That(restored.TryKeep(second), Is.False);
+            Assert.That(restored.Summary(), Is.EqualTo(original)
+                .And.Not.Contain(TestCandidateKey).And.Not.Contain("source-candidate-A"));
+            Assert.That(second.HasObservations, Is.True);
+            Assert.That(restored.TryKeep(Record(TestCandidateKey)), Is.True);
+            restored.Clear();
+            Assert.That(restored.TryKeep(second), Is.True);
+            Assert.That(restored.CandidateKey, Is.EqualTo(otherKey));
+
+            var legacy = new TeamForgeEditComparisonReport();
+            Assert.That(legacy.TryRestore(report.Export(), null), Is.True);
+            Assert.That(legacy.IsLegacy, Is.True);
+            Assert.That(legacy.Summary(), Is.EqualTo(original));
+            Assert.That(legacy.TryKeep(first), Is.False);
+        }
+
+        [Test]
+        public void CandidateReportPinComesFromConsumedObservationNotCurrentInput()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("host");
+            var peer = Receipt("guest");
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
+            peer.Pose = "different";
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => false, false, out _, TestCandidateKey), Is.False);
+            Assert.That(batch.CandidateKey, Is.Null);
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _, TestCandidateKey), Is.False);
+            Assert.That(batch.HasObservations, Is.True, "A comparable mismatch is retained and pins its candidate.");
+            Assert.That(batch.CandidateKey, Is.EqualTo(TestCandidateKey));
+            peer.CopyId = System.Guid.NewGuid().ToString("N");
+            peer.Pose = local.Pose;
+            var other = TeamForgeEditComparisonReport.KeyForLabel("source-candidate-B");
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _, other), Is.False);
+            Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _, TestCandidateKey), Is.True);
         }
 
         [Test]
@@ -323,7 +383,7 @@ namespace EunSung.TeamForge
                 var local = Receipt("private-host");
                 var peer = Receipt("private-guest");
                 peer.CopyId = System.Guid.NewGuid().ToString("N");
-                Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _), Is.True);
+                Assert.That(batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, false, out _, TestCandidateKey), Is.True);
                 Assert.That(report.TryKeep(batch), Is.True);
                 TeamForgeEditComparisonWindow.SaveKeptReport(report);
                 Assert.That(SessionState.GetString(key, string.Empty),
@@ -340,6 +400,16 @@ namespace EunSung.TeamForge
                 Assert.That(SessionState.GetString(key, string.Empty), Is.Empty);
                 Object.DestroyImmediate(window);
 
+                var legacy = UnityEngine.JsonUtility.ToJson(new LegacyKeptReport { summaries = new[] { batch.Summary() } });
+                SessionState.SetString(key, legacy);
+                window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+                window.CreateGUI();
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Does.Contain("earlier Test Lab version"));
+                Assert.That(window.rootVisualElement.Q<Button>("copy-kept-batches").enabledSelf, Is.True);
+                Assert.That(window.rootVisualElement.Q<Button>("keep-edit-batch").enabledSelf, Is.False);
+                Assert.That(SessionState.GetString(key, string.Empty), Is.EqualTo(legacy));
+                Object.DestroyImmediate(window);
+
                 SessionState.SetString(key, "{");
                 window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
                 window.CreateGUI();
@@ -351,6 +421,12 @@ namespace EunSung.TeamForge
                 if (window != null) Object.DestroyImmediate(window);
                 RestoreReportSession(key, previous);
             }
+        }
+
+        [System.Serializable]
+        private sealed class LegacyKeptReport
+        {
+            public string[] summaries;
         }
 
         private static void RestoreReportSession(string key, string previous)
@@ -369,7 +445,7 @@ namespace EunSung.TeamForge
                 var local = Receipt("host");
                 var peer = Receipt("guest");
                 peer.CopyId = System.Guid.NewGuid().ToString("N");
-                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _), Is.True);
+                Assert.That(batch.TryRecord(batch.Next, "case", local, peer, _ => true, false, out _, TestCandidateKey), Is.True);
                 Assert.That(report.TryKeep(batch), Is.EqualTo(i < TeamForgeEditComparisonReport.MaxBatches));
                 if (i < TeamForgeEditComparisonReport.MaxBatches) continue;
                 Assert.That(report.Count, Is.EqualTo(TeamForgeEditComparisonReport.MaxBatches));

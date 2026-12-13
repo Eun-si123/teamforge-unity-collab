@@ -28,6 +28,7 @@ namespace EunSung.TeamForge
         private sealed class KeptReport
         {
             public string[] summaries;
+            public string candidateKey;
         }
 
         internal static void SaveKeptReport(TeamForgeEditComparisonReport report)
@@ -35,7 +36,11 @@ namespace EunSung.TeamForge
             if (report.Count == 0)
                 SessionState.EraseString(ReportSessionKey);
             else
-                SessionState.SetString(ReportSessionKey, JsonUtility.ToJson(new KeptReport { summaries = report.Export() }));
+                SessionState.SetString(ReportSessionKey, JsonUtility.ToJson(new KeptReport
+                {
+                    summaries = report.Export(),
+                    candidateKey = report.CandidateKey,
+                }));
         }
 
         private void RestoreKeptReport()
@@ -44,8 +49,11 @@ namespace EunSung.TeamForge
             if (string.IsNullOrEmpty(stored)) return;
             try
             {
-                if (stored.Length <= 131072 &&
-                    _report.TryRestore(JsonUtility.FromJson<KeptReport>(stored)?.summaries)) return;
+                if (stored.Length <= 131072)
+                {
+                    var report = JsonUtility.FromJson<KeptReport>(stored);
+                    if (_report.TryRestore(report?.summaries, report?.candidateKey)) return;
+                }
             }
             catch (ArgumentException) { }
             SessionState.EraseString(ReportSessionKey);
@@ -188,11 +196,15 @@ namespace EunSung.TeamForge
         private void RefreshBatch()
         {
             _batchSummary.text = _batch.Summary();
-            _keepBatch.SetEnabled(_batch.HasObservations && _report.Count < TeamForgeEditComparisonReport.MaxBatches);
+            _keepBatch.SetEnabled(_report.CanKeep(_batch));
             _copyReport.SetEnabled(_report.Count > 0);
-            _reportStatus.text = _report.Count == TeamForgeEditComparisonReport.MaxBatches
-                ? "Report full. Copy and clear the kept batches to keep more."
-                : "Kept batches: " + _report.Count;
+            _reportStatus.text = _report.IsLegacy
+                ? "Kept batches from an earlier Test Lab version. Copy and clear them before keeping another batch."
+                : _report.Count > 0 && _batch.HasObservations && _report.CandidateKey != _batch.CandidateKey
+                    ? "Candidate changed. Copy and clear the kept batches to keep this batch separately."
+                    : _report.Count == TeamForgeEditComparisonReport.MaxBatches
+                        ? "Report full. Copy and clear the kept batches to keep more."
+                        : "Kept batches: " + _report.Count;
             _record.SetEnabled(!_batch.Complete);
             _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
         }
@@ -272,7 +284,8 @@ namespace EunSung.TeamForge
             }
             var step = _batch.Next;
             if (_batch.TryRecord(step, caseKey, local, peer, IsCurrentPeer,
-                _observedReopen && IsTargetScene(target.scene) && !target.scene.isDirty, out var detail))
+                _observedReopen && IsTargetScene(target.scene) && !target.scene.isDirty, out var detail,
+                TeamForgeEditComparisonReport.KeyForLabel(_candidate.value)))
             {
                 if (step == TeamForgeEditComparisonBatch.Checkpoint.AfterEdit)
                 {
