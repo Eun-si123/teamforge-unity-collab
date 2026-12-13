@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
+import { listGuestSavedWork, recoverGuestSavedWork } from "../src/guest-recovery-action.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1606,3 +1607,57 @@ test("Guest cancellation during the final saved-work scan preserves the active p
   assert.equal(received.baselineRevision, 2, "the activation lock must be released for a fresh review");
   assert.notEqual(received.activePath, originalActive);
 });
+
+for (const rotated of [false, true]) {
+  test(`approved signed refresh permits recovery of the retained Guest edits (replacement Publisher: ${rotated})`, { timeout: 15_000 }, async t => {
+    const f = await updateFixture(t, { publisher: rotated ? generateIdentity("Replacement Publisher") : null });
+    const { orchestrator, events, review, completion } = await startUpdate(t, f);
+    assert.equal(events.some(e => e.event === "trust" && e.reason === "mismatch"), rotated);
+    assert.deepEqual(review.savedWork, { state: "compared", localOnly: 1, sameAsHost: 0, differentOnBoth: 1 });
+    const roots = { managedRoot: f.managedRoot, stateRoot: f.stateRoot };
+    const outputParent = path.join(path.dirname(f.managedRoot), "Recovered");
+    await mkdir(outputParent);
+    const request = { ...roots, previousProjectPath: f.first.result.activePath, outputParent };
+    const recover = () => recoverGuestSavedWork({ ...request, type: "recover_saved_work" }, []);
+    // Trusting a Publisher without yet approving the update is not activation.
+    assert.equal((await listGuestSavedWork(roots, [])).revisions.length, 0);
+    await assert.rejects(recover(), { code: "invalid_recovery_selection" });
+    assert.deepEqual(await readdir(outputParent), []);
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+    const fresh = await completion;
+    assert.equal(fresh.baselineRevision, 2);
+    const pointer = await readFile(f.currentPath);
+    const trust = await readGuestTrustPin(path.join(f.stateRoot, "guest-core"), f.host.projectUuid);
+    assert.equal(trust.pin.publisherKeyId, f.revision1.descriptor.publisherKeyId);
+    assert.equal(trust.pin.publisherKeyId !== f.revision2.descriptor.publisherKeyId, rotated);
+    const listed = await listGuestSavedWork(roots, []);
+    const direct = await recover().catch(e => ({ error: e.code }));
+    assert.deepEqual({ count: listed.revisions.length, unavailable: listed.unavailable, error: direct.error },
+      { count: 1, unavailable: 0, error: undefined });
+    const row = listed.revisions[0];
+    const selected = await recoverGuestSavedWork({ ...request, type: "recover_listed_work",
+      expectedPreviousDescriptorHash: row.previousDescriptorHash,
+      expectedCurrentDescriptorHash: row.currentDescriptorHash }, []);
+    for (const result of [direct, selected]) {
+      assert.equal(result.state, "unvalidated_recovery_candidate");
+      assert.equal(await readFile(path.join(result.output, "candidate/Assets/Guest.txt"), "utf8"), "revision 2\n");
+      assert.equal(await readFile(path.join(result.output, "unmerged-local/Assets/Guest.txt"), "utf8"), "guest's unsent local changes\n");
+      assert.equal(await readFile(path.join(result.output, "candidate/Assets/LocalOnly.txt"), "utf8"), "guest's new local asset\n");
+    }
+    assert.equal(await readFile(path.join(fresh.activePath, "Assets/Guest.txt"), "utf8"), "revision 2\n");
+    assert.equal(await readFile(path.join(f.first.result.activePath, "Assets/Guest.txt"), "utf8"), "guest's unsent local changes\n");
+    // The previous signed revision and an intact bootstrap pin alone never suffice.
+    const previousOutputs = await readdir(outputParent);
+    const proof = path.join(f.metadataRoot, "descriptors", row.currentDescriptorHash + ".json");
+    await fs.rename(proof, proof + ".held");
+    try {
+      assert.equal((await listGuestSavedWork(roots, [])).revisions.length, 0);
+      await assert.rejects(recover());
+      assert.deepEqual(await readdir(outputParent), previousOutputs);
+    } finally {
+      await fs.rename(proof + ".held", proof);
+    }
+    assert.deepEqual(await readFile(f.currentPath), pointer);
+    assert.deepEqual(await readGuestTrustPin(path.join(f.stateRoot, "guest-core"), f.host.projectUuid), trust);
+  });
+}

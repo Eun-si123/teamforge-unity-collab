@@ -52,6 +52,8 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
+            ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),
@@ -522,6 +524,59 @@ internal static class Program
         });
     }
 
+    private static void SavedWorkRevisionChoiceDialog()
+    {
+        var choice = new SavedWorkRevisionChoice("Example", "00000000-0000-4000-8000-000000000001",
+            "synthetic", 1, 2, new string('a', 64), new string('b', 64));
+        var dialog = new SavedWorkRevisionDialog(new SavedWorkRevisionList(new[] { choice }, 1, 0));
+        try
+        {
+            var root = (DockPanel)dialog.Content;
+            var list = root.Children.OfType<ListBox>().Single();
+            var buttons = root.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+            Require(list.Items.Count == 1 && !buttons[0].IsEnabled && buttons[1].IsEnabled,
+                "Choose requires a real revision selection; browse remains available.");
+            list.SelectedIndex = 0;
+            Require(buttons[0].IsEnabled && ReferenceEquals(list.SelectedItem, choice),
+                "Selecting the actual list entry enables choosing that revision.");
+            list.SelectedIndex = -1;
+            Require(!buttons[0].IsEnabled, "Clearing the selection disables choosing.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    private static void SavedWorkReviewFolderDialog()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "teamforge-review-ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var result = new SavedWorkRecoveryResult(root, 2, 1, 0, 0, 0, 0, 0) { ReviewGuideAvailable = true };
+            var dialog = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var panel = (DockPanel)dialog.Content;
+                var buttons = panel.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons.Length == 4 && buttons[0].IsEnabled && buttons[1].IsEnabled &&
+                    !buttons[2].IsEnabled && buttons[3].IsCancel && dialog.SelectedTarget is null,
+                    "No preserved folder or implicit action may be selected.");
+                Require(panel.Children.OfType<TextBlock>().Single().Text.Contains("recovery-review.txt"),
+                    "Explain where to start the review.");
+            }
+            finally { dialog.Close(); }
+            Directory.CreateDirectory(Path.Combine(root, "unmerged-local"));
+            var withFiles = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var buttons = ((DockPanel)withFiles.Content).Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons[2].IsEnabled && withFiles.SelectedTarget is null,
+                    "A preserved folder enables only an explicit inspection action.");
+            }
+            finally { withFiles.Close(); }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static void MainWindowStartupProgress()
     {
         WithMainWindow(window =>
@@ -531,6 +586,17 @@ internal static class Program
             Require(progress.IsIndeterminate, "Bundled Runtime startup must show real busy feedback.");
             Require(status.Text.Contains("runtime", StringComparison.OrdinalIgnoreCase),
                 "Startup must explain what the Launcher is doing.");
+            var recovery = (Button)window.FindName("RecoverSavedWorkButton");
+            var cancelRecovery = (Button)window.FindName("CancelSavedWorkRecoveryButton");
+            Require(!recovery.IsEnabled && cancelRecovery.Visibility == Visibility.Collapsed,
+                "Recovery must not run before the verified runtime is ready.");
+            typeof(MainWindow).GetField("_savedWorkRecoveryRunning", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(cancelRecovery.Visibility == Visibility.Visible && cancelRecovery.IsEnabled,
+                "An active saved-work recovery offers a distinct cancellation action.");
+            typeof(MainWindow).GetField("_savedWorkCancelPending", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(!cancelRecovery.IsEnabled, "Duplicate cancellation is disabled while acknowledgement is pending.");
         });
     }
 

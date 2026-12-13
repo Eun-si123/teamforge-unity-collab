@@ -66,6 +66,10 @@
                 <Button x:Name="OpenExistingProjectButton" Content="Open existing verified project (without joining)"
                         Margin="0,8,0,0" HorizontalAlignment="Left" Click="OpenExistingProjectRecovery_Click"
                         Visibility="Collapsed" IsEnabled="False" />
+                <WrapPanel Margin="0,8,0,0">
+                    <Button x:Name="RecoverSavedWorkButton" Content="Recover saved work from an older revision…" Click="RecoverSavedWork_Click" IsEnabled="False" />
+                    <Button x:Name="CancelSavedWorkRecoveryButton" Content="Cancel recovery" Click="CancelSavedWorkRecovery_Click" Visibility="Collapsed" IsEnabled="False" />
+                </WrapPanel>
             </StackPanel>
 
             <Border Grid.Row="5" x:Name="FailureBorder" Margin="0,20,0,0" Padding="14" Background="#FFF4E5" CornerRadius="4" Visibility="Collapsed">
