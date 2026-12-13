@@ -119,15 +119,21 @@ namespace EunSung.TeamForge
         // A native Unity GameObject menu creation may use the authenticated M3
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
-        internal static bool TryIdentifyNativeDefault(GameObject target, out string template) =>
-            TryIdentifyNativePrimitive(target, out template, forNewShare: true);
+        internal static bool TryIdentifyNativeDefault(GameObject target, out string template,
+            string capturedActiveState = null) =>
+            TryIdentifyNativePrimitive(target, out template, capturedActiveState, forNewShare: true);
 
-        private static bool TryIdentifyNativePrimitive(GameObject target, out string template, bool forNewShare)
+        private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
+            string capturedActiveState, bool forNewShare)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
                 target.transform.childCount != 0 || !IsSupportedEditor(out _) ||
-                !target.activeSelf || target.isStatic || target.layer != CreationLayer(target.transform.parent) ||
+                // The active checkbox belongs to the negotiated Hierarchy record,
+                // not the mesh template. Without it only an active copy is safe.
+                (string.IsNullOrEmpty(capturedActiveState) ? !target.activeSelf :
+                    capturedActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
+                target.isStatic || target.layer != CreationLayer(target.transform.parent) ||
                 target.tag != "Untagged")
                 return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
@@ -206,9 +212,10 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template, Component candidate) =>
+        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template,
+            Component candidate, string capturedActiveState = null) =>
             target != null && candidate != null && candidate.gameObject == target &&
-            TryIdentifyNativePrimitive(target, out var actual, forNewShare: false) && actual == template &&
+            TryIdentifyNativePrimitive(target, out var actual, capturedActiveState, forNewShare: false) && actual == template &&
             target.GetComponents<Collider>().Length == 1 &&
             target.GetComponent<Collider>() == candidate;
 

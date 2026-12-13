@@ -123,7 +123,9 @@ namespace EunSung.TeamForge
             { error = "Select one local Cube, Sphere, Capsule or Cylinder that TeamForge has not shared yet."; return false; }
             if (IsUnsafePrefabContext(target))
             { error = "Prefab instances and Prefab Mode are outside the shared primitive scope."; return false; }
-            if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _))
+            var activeState = TeamForgeConnectionService.HierarchyActiveStateAvailable
+                ? TeamForgeHierarchyState.ActiveStateOf(target) : string.Empty;
+            if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _, activeState))
             { error = "Only an unmodified Unity Cube, Sphere, Capsule or Cylinder with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
             if (!TryGetSceneId(target.scene, out var sceneId))
             { error = "The selected object must be in a saved Scene."; return false; }
@@ -137,7 +139,7 @@ namespace EunSung.TeamForge
             { error = "The selected object is already part of the shared Scene."; return false; }
             var state = new TeamForgeHierarchyState
             {
-                SceneId = sceneId, ObjectId = objectId, Name = target.name,
+                SceneId = sceneId, ObjectId = objectId, Name = target.name, ActiveState = activeState,
                 ParentObjectId = parentObjectId, SiblingIndex = target.transform.GetSiblingIndex(),
                 Transform = TeamForgeTransformState.Capture(target.transform),
                 CreatedRevision = 0, HierarchyRevision = Authority.SessionRevision,
@@ -244,7 +246,8 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             if (target == null || state == null ||
-                !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template))
+                !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template,
+                    TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty))
                 return false;
             // A refused share answers one exact operation. Re-sending the same
             // object under a new operation ID on every scan would repeat that
@@ -304,7 +307,7 @@ namespace EunSung.TeamForge
                 !TryGetSceneId(origin.Owner.scene, out var sceneId) ||
                 sceneId != origin.SceneId ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    origin.Owner, origin.Template, origin.NativeCollider)) return false;
+                    origin.Owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState)) return false;
             var current = TeamForgeTransformState.Capture(origin.Owner.transform);
             return current != null && current.ApproximatelyEquals(origin.Before.Transform);
         }
@@ -323,6 +326,7 @@ namespace EunSung.TeamForge
             foreach (var row in changed)
                 if (row.SceneId == origin.SceneId && row.ObjectId == origin.ObjectId &&
                     row.PrimitiveTemplate == origin.Template && row.Name == origin.Before.Name &&
+                    (string.IsNullOrEmpty(origin.Before.ActiveState) || row.ActiveState == origin.Before.ActiveState) &&
                     SameParent(row.ParentObjectId, origin.Before.ParentObjectId) &&
                     row.SiblingIndex == origin.Before.SiblingIndex &&
                     row.Transform.ApproximatelyEquals(origin.Before.Transform))
@@ -440,7 +444,7 @@ namespace EunSung.TeamForge
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
                 state.PrimitiveTemplate != origin.Template || !NativeOriginUnchanged(origin) ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    owner, origin.Template, origin.NativeCollider))
+                    owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState))
                 return false;
             component = origin.NativeCollider;
             return true;
