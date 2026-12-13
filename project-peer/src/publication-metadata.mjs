@@ -42,8 +42,12 @@ function sameContentsIdentity(before, after) {
 
 export async function readPublicationMetadata(destination, maximumBytes = 65_536) {
   const before = await lstat(destination, { bigint: true });
-  if (!before.isFile() || before.size > BigInt(maximumBytes)) {
+  if (!before.isFile()) {
     fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.");
+  }
+  if (before.size > BigInt(maximumBytes)) {
+    fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.",
+      { oversizedRegularFile: true });
   }
   const handle = await open(destination, READ_FLAGS);
   let bytes;
