@@ -1374,6 +1374,99 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(true, false, false)]
+        [TestCase(false, false, false)]
+        [TestCase(true, true, false)]
+        [TestCase(false, true, false)]
+        [TestCase(true, false, true)]
+        [TestCase(false, false, true)]
+        public void LiveInspectorEditLeavesOnlyIndependentLocalFlagsToSend(
+            bool remoteActive, bool bothChanged, bool lockedByPeer)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+                var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var revision = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+                var oldActive = active.GetValue(null);
+                var oldSettings = settings.GetValue(null);
+                var oldRevision = revision.GetValue(null);
+                try
+                {
+                    active.SetValue(null, true);
+                    settings.SetValue(null, true);
+                    revision.SetValue(null, 0L);
+                    var target = scenario.FirstRoot;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var remote), Is.True);
+                    remote.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    remote.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(remote);
+                    var locks = TeamForgeTransformSyncService.Locks;
+                    if (lockedByPeer)
+                    {
+                        Assert.That(locks.Upsert(new TeamForgeLockRecord
+                        {
+                            sceneId = scenario.FirstSceneId, objectId = scenario.FirstRootId,
+                            ownerUserId = "scene-lifecycle-teammate", ownerConnectionId = "other-connection",
+                            ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                            expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                        }, out var error), Is.True, error);
+                    }
+
+                    // The Inspector changed before the local scan. The teammate's
+                    // receipt must not silently reset the other field group.
+                    if (remoteActive)
+                    {
+                        target.tag = "EditorOnly";
+                        target.layer = 2;
+                        GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    }
+                    else if (!bothChanged) target.SetActive(false);
+                    if (remoteActive || bothChanged) remote.ActiveState = TeamForgeHierarchyState.Inactive;
+                    if (!remoteActive || bothChanged) remote.Layer = bothChanged ? 4 : 2;
+                    scenario.ReceiveTeammateChange(remoteActive ? "set_active_state" : "set_object_settings",
+                        scenario.FirstRootId, remote);
+                    if (lockedByPeer)
+                    {
+                        // Releasing before our next scan must not resurrect a refused local edit.
+                        Assert.That(locks.Remove(scenario.FirstSceneId, scenario.FirstRootId), Is.True);
+                    }
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var received), Is.True);
+                    Assert.That(received.ActiveState, Is.EqualTo(remote.ActiveState));
+                    Assert.That(received.Layer, Is.EqualTo(remote.Layer));
+
+                    scenario.Update();
+                    if (bothChanged || lockedByPeer)
+                    {
+                        Assert.That(TeamForgeHierarchyState.ActiveStateOf(target), Is.EqualTo(remote.ActiveState));
+                        Assert.That(remote.ObjectSettingsDiffer(target), Is.False);
+                        Assert.That(scenario.SentOperations, Is.Empty, "Do not echo a full authoritative correction.");
+                        return;
+                    }
+                    Assert.That(target.activeSelf, Is.False);
+                    Assert.That(target.layer, Is.EqualTo(2));
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(remote.HierarchyRevision));
+                    Assert.That(sent.kind, Is.EqualTo(remoteActive ? "set_object_settings" : "set_active_state"));
+                    if (remoteActive)
+                    {
+                        Assert.That(sent.tag, Is.EqualTo("EditorOnly"));
+                        Assert.That(sent.layer, Is.EqualTo(2));
+                        Assert.That(sent.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                    }
+                    else Assert.That(sent.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                }
+                finally
+                {
+                    active.SetValue(null, oldActive);
+                    settings.SetValue(null, oldSettings);
+                    revision.SetValue(null, oldRevision);
+                }
+            }
+        }
+
         [Test]
         public void RefusedSettingsChangeRestoresTheSharedTagLayerAndStaticFlags()
         {
