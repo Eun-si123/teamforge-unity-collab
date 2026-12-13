@@ -1768,6 +1768,7 @@ namespace EunSung.TeamForge
             var scenes = new HashSet<string>(authoritativeSceneIds ?? Array.Empty<string>(), StringComparer.Ordinal);
             foreach (var state in states) scenes.Add(state.SceneId);
             foreach (var tombstone in tombstones) scenes.Add(tombstone.sceneId);
+            HashSet<string> definedTags = null;
             foreach (var sceneId in scenes)
             {
                 if (!TryFindLoadedScene(sceneId, out var scene))
@@ -1782,7 +1783,14 @@ namespace EunSung.TeamForge
                 var authoritativeIds = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var state in states)
                 {
-                    if (state.SceneId == sceneId) authoritativeIds.Add(state.ObjectId);
+                    if (state.SceneId != sceneId) continue;
+                    authoritativeIds.Add(state.ObjectId);
+                    if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.TracksObjectSettings)
+                    {
+                        definedTags ??= TeamForgeHierarchyState.DefinedTags();
+                        // Only query Unity again for the actionable refusal, not for every object.
+                        if (!definedTags.Contains(state.Tag) && !state.CanApplyObjectSettings(out error)) return false;
+                    }
                 }
                 foreach (var tombstone in tombstones)
                 {
@@ -1804,7 +1812,7 @@ namespace EunSung.TeamForge
                             continue;
                         }
                         if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
-                            authoritativeIds.Contains(globalObjectId))
+                            authoritativeIds.Remove(globalObjectId))
                         {
                             continue;
                         }
@@ -1815,6 +1823,18 @@ namespace EunSung.TeamForge
                             "Project baseline or start a new Hierarchy session.";
                         return false;
                     }
+                }
+
+                // A clean Scene can also be missing a saved object. Check all loaded
+                // Scenes before the first live write, not after clearing another
+                // object's Undo. Logical creations and tombstones need no saved row.
+                if (authoritativeIds.Count == 0) continue;
+                foreach (var state in states)
+                {
+                    if (state.SceneId != sceneId || !authoritativeIds.Contains(state.ObjectId) ||
+                        TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) continue;
+                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally; open the matching Project baseline and reconnect.";
+                    return false;
                 }
             }
             error = string.Empty;
