@@ -120,11 +120,11 @@ namespace EunSung.TeamForge
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
         internal static bool TryIdentifyNativeDefault(GameObject target, out string template,
-            string capturedActiveState = null) =>
-            TryIdentifyNativePrimitive(target, out template, capturedActiveState, forNewShare: true);
+            string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
+            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
 
         private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
-            string capturedActiveState, bool forNewShare)
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
@@ -133,8 +133,7 @@ namespace EunSung.TeamForge
                 // not the mesh template. Without it only an active copy is safe.
                 (string.IsNullOrEmpty(capturedActiveState) ? !target.activeSelf :
                     capturedActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
-                target.isStatic || target.layer != CreationLayer(target.transform.parent) ||
-                target.tag != "Untagged")
+                !MatchesObjectSettings(target, capturedSettings))
                 return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
@@ -180,6 +179,28 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Duplicate preserves GameObject settings independently of the mesh
+        // template. Only negotiated, exact values can travel on the create.
+        private static bool MatchesObjectSettings(GameObject target, TeamForgeHierarchyState captured)
+        {
+            var originalDefaults = !target.isStatic && TeamForgeHierarchyState.StaticFlagsOf(target) == 0 &&
+                target.layer == CreationLayer(target.transform.parent) && target.tag == TeamForgeHierarchyState.DefaultTag;
+            if (captured == null || !captured.TracksObjectSettings) return originalDefaults;
+            if (!TeamForgeHierarchyState.IsObjectSettings(captured.Tag, captured.Layer, captured.StaticFlags) ||
+                captured.ObjectSettingsDiffer(target)) return false;
+            // Preserve the original inherited-layer path. Do not widen it to
+            // custom settings: different TagManagers can assign different
+            // meanings to one slot or lack the same tag altogether.
+            return originalDefaults || IsBuiltInObjectSetting(captured.Tag, captured.Layer);
+        }
+
+        // Unity's built-in tags and Default, TransparentFX, Ignore Raycast,
+        // Water and UI layers. Unassigned slots are not portable.
+        internal static bool IsBuiltInObjectSetting(string tag, int layer) =>
+            (layer == 0 || layer == 1 || layer == 2 || layer == 4 || layer == 5) &&
+            (tag == TeamForgeHierarchyState.DefaultTag || tag == "Respawn" || tag == "Finish" ||
+                tag == "EditorOnly" || tag == "MainCamera" || tag == "Player" || tag == "GameController");
+
         // Unity's own creation under a parent gives the child that parent's
         // layer (GameObjectUtility.SetParentAndAlign); at the root it is Default.
         // A shared primitive is materialized the same way in every Editor.
@@ -213,9 +234,9 @@ namespace EunSung.TeamForge
         }
 
         internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template,
-            Component candidate, string capturedActiveState = null) =>
+            Component candidate, string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
             target != null && candidate != null && candidate.gameObject == target &&
-            TryIdentifyNativePrimitive(target, out var actual, capturedActiveState, forNewShare: false) && actual == template &&
+            TryIdentifyNativePrimitive(target, out var actual, capturedActiveState, capturedSettings, forNewShare: false) && actual == template &&
             target.GetComponents<Collider>().Length == 1 &&
             target.GetComponent<Collider>() == candidate;
 

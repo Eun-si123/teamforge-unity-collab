@@ -2121,3 +2121,43 @@ test("M3 inactive native copies keep their own Collider, parent and checkbox thr
     assert.deepEqual(after.components.find(x=>x.objectId===message.objectId),collider);
   }
 });
+
+test("configured native primitive duplicate keeps GameObject settings and Collider through restart (#1143)", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const modern = {activeState:true, objectSettings:true};
+  const a = await f.connect("configured-creator", modern);
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const legacy = await f.connect("no-settings", {activeState:true});
+  await f.join(legacy, 0);
+  const fields = {activeState:"inactive", tag:"Player", layer:2, staticFlags:4,
+    parentObjectId:gid(10), siblingIndex:0, primitiveTemplate:"cylinder-v1"};
+  const blocked = hierarchy(a, initial, "create_object", fields);
+  assertRefused(await a.request(blocked), /hierarchy_object_settings_peer_unsupported/);
+  assert.equal((await f.snapshot(a, initial)).serverRevision, initial.serverRevision);
+  assert.equal(legacy.frames.some(x=>x.operationId===blocked.operationId), false);
+  const departure = a.next(x=>x.type==="user_left" && x.userId===legacy.userId);
+  await legacy.close();
+  await departure;
+  const b = await f.connect("configured-peer", modern);
+  await f.join(b, 0);
+  const copy = await create(f, a, initial, fields);
+  const applied = await b.next(x=>x.type==="hierarchy_applied" && x.operationId===copy.message.operationId);
+  const assertConfigured = rows => {
+    const row = rows.find(x=>x.objectId===copy.message.objectId);
+    for (const [key, value] of Object.entries(fields)) assert.equal(row[key], value, key);
+  };
+  assertConfigured(applied.changedObjects);
+  assert.deepEqual((await topologyAfter(b,applied)).components, [copy.collider]);
+  for (const change of [{tag:"Untagged"},{layer:0},{staticFlags:0}]) {
+    assertRefused(await a.request({...copy.message, requestId:"drift-"+Object.keys(change)[0], ...change}),
+      /operation|reus|fingerprint/);
+  }
+  await f.restart();
+  const old = await f.connect("no-settings-after", {activeState:true,expected:"error"});
+  assert.equal(old.ack.code,"hierarchy_object_settings_upgrade_required");
+  const late = await f.connect("configured-late",modern);
+  assertConfigured((await late.next(x=>x.type==="hierarchy_snapshot")).objects);
+  const after = await f.join(late,copy.topology.serverRevision,{components:[],properties:[]});
+  assert.deepEqual(after.components,[copy.collider]);
+});
