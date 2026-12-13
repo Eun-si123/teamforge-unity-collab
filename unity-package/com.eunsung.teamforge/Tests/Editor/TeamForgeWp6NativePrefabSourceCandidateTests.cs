@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -100,6 +101,56 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (authoring != null) Object.DestroyImmediate(authoring);
+                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
+                    SceneManager.SetActiveScene(previousActive);
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
+        public void ChangingPrefabBytesCanPreserveBothImportedFileIds()
+        {
+            var name = "__TeamForgeNativePrefabRevision_" + Guid.NewGuid().ToString("N");
+            var folder = "Assets/" + name;
+            Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
+            var previousMode = EditorSettings.serializationMode;
+            var previousActive = SceneManager.GetActiveScene();
+            Scene scene = default;
+            GameObject authoring = null;
+            try
+            {
+                EditorSettings.serializationMode = SerializationMode.ForceText;
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var path = folder + "/Revised.prefab";
+                authoring = new GameObject("Source");
+                SceneManager.MoveGameObjectToScene(authoring, scene);
+                var original = PrefabUtility.SaveAsPrefabAsset(authoring, path);
+                Assert.That(original, Is.Not.Null);
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(original, out string guid, out long owner), Is.True);
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(original.transform, out string transformGuid, out long transform), Is.True);
+                Assert.That(transformGuid, Is.EqualTo(guid));
+                var originalText = File.ReadAllText(path);
+                const string originalScale = "m_LocalScale: {x: 1, y: 1, z: 1}";
+                var at = originalText.IndexOf(originalScale, StringComparison.Ordinal);
+                Assert.That(at, Is.GreaterThanOrEqualTo(0));
+                Assert.That(originalText.LastIndexOf(originalScale, StringComparison.Ordinal), Is.EqualTo(at));
+
+                // Test-owned text fixture: the source bytes change, not either
+                // serialized document ID. Import only this temporary asset.
+                File.WriteAllText(path, originalText.Replace(originalScale, "m_LocalScale: {x: 2, y: 1, z: 1}"));
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                Assert.That(TeamForgeWp6NativePrefabSourceCandidate.TryMatchImportedSource(
+                    path, guid, owner.ToString(CultureInfo.InvariantCulture),
+                    transform.ToString(CultureInfo.InvariantCulture), out var nowImported), Is.True);
+                Assert.That(nowImported.transform.localScale, Is.EqualTo(new Vector3(2, 1, 1)));
+                Assert.That(File.ReadAllText(path), Is.Not.EqualTo(originalText));
+            }
+            finally
+            {
+                if (authoring != null) Object.DestroyImmediate(authoring);
+                EditorSettings.serializationMode = previousMode;
                 if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
                     SceneManager.SetActiveScene(previousActive);
                 if (scene.IsValid() && scene.isLoaded)
