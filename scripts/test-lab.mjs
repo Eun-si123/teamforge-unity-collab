@@ -703,6 +703,7 @@ function usage() {
   console.log("  node scripts/test-lab.mjs doctor <scenario> [scenario...] [--json] [--unity-root <path>] [--editor <path>]");
   console.log("  node scripts/test-lab.mjs run <scenario> [scenario...] [--keep-logs] [--keep-going]");
   console.log("  node scripts/test-lab.mjs field-sheet <published-candidate-zip>");
+  console.log("  node scripts/test-lab.mjs field-review <local-worksheet>");
   console.log("  node scripts/test-lab.mjs validate");
   console.log("Options may appear before, between, or after scenario names.");
 }
@@ -721,6 +722,22 @@ if (command === "validate") {
     process.stdout.write(worksheet);
   } catch (error) {
     console.error(`Test Lab field-sheet: ${error?.code ? "Could not read the candidate archive or repository references." : error.message}`);
+    process.exitCode = 1;
+  }
+} else if (command === "field-review") {
+  if (arguments_.length !== 1) fail("field-review requires exactly one local worksheet path.");
+  try {
+    const { inspectFieldWorksheet } = await import("./test-lab-field-sheet.mjs");
+    const review = await inspectFieldWorksheet(repoRoot, arguments_[0]);
+    console.log("Worksheet review only. No tests ran and reported outcomes were not verified.");
+    if (review.missingSetup) console.log("Unfilled setup fields: " + review.missingSetup);
+    for (const row of review.results) {
+      console.log(row.title + ": " + row.status + (row.missingObservation ? " (missing observation)" : ""));
+    }
+    console.log(review.filled ? "All rows marked PASS with observations." : "Worksheet incomplete or reports an unsuccessful outcome.");
+    process.exitCode = review.filled ? 0 : 2;
+  } catch (error) {
+    console.error("Test Lab field-review: " + (error?.code ? "Could not read the worksheet or repository references." : error.message));
     process.exitCode = 1;
   }
 } else if (command === "list") {

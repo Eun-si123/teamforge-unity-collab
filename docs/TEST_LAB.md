@@ -326,6 +326,12 @@ The local SHA-256 must match that checkout's `builds/published-candidate.json`.
 All steps start at **NOT RUN**. The command does not extract or run the package,
 check the newest remote release, or replace the field observations below.
 Redirect its output to a local Markdown file if you want to keep a copy.
+After the batch, run `npm run --silent testlab -- field-review "private worksheet.md"`
+to check the candidate identity, flag incomplete setup and observations, and see
+the reported outcome of each step without printing private notes. Keep the generated
+headings and edit the `Status:` and observation fields in place. Exit 0 means all
+rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
+means invalid input. This is a completeness check, not proof that any test ran or passed.
 
 <!-- testlab:field-worksheet:start -->
 
