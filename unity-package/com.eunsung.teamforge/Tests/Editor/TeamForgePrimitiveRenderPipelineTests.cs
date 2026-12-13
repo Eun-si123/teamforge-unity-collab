@@ -244,6 +244,44 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void InactiveCopyRequiresExactCheckboxFromCaptureThroughAdoption(PrimitiveType shape)
+        {
+            var original = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                original.SetActive(false);
+                copy = Object.Instantiate(original);
+                var collider = copy.GetComponent<Collider>();
+                var captured = TeamForgeHierarchyState.ActiveStateOf(copy);
+                Assert.That(captured, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _), Is.False,
+                    "An Editor without the negotiated checkbox must not create a visible copy.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var template, captured), Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, collider, captured), Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, original.GetComponent<Collider>(), captured), Is.False);
+                collider.isTrigger = true;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _, captured), Is.False);
+                collider.isTrigger = false;
+                copy.SetActive(true);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _, captured), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, collider, captured), Is.False, "A later local toggle must invalidate pending adoption.");
+                Assert.That(copy.activeSelf, Is.True);
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(original);
+            }
+        }
+
         [Test]
         public void NativeCubeUnderAParentUsesTheParentsLayerAsUnityCreationDoes()
         {

@@ -961,6 +961,45 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(copy.transform.parent, Is.SameAs(parent.transform));
                 Assert.That(copy.layer, Is.EqualTo(4));
                 yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
+                // The checkbox can change in the same Editor frame as Duplicate.
+                // It must travel on the create itself, not a later toggle.
+                var inactiveIds = CatalogIds();
+                var inactive = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                inactive.name = nativeChild.name + " (inactive)";
+                inactive.SetActive(false);
+                var inactiveBox = inactive.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "Inactive native duplicate receives signed admission");
+                var inactiveRow = NewlyCreatedPrimitive(inactiveIds, BoxType);
+                Assert.That(ResolvePrimitiveOwner(inactiveRow), Is.SameAs(inactive));
+                Assert.That(Resolve<BoxCollider>(inactiveRow), Is.SameAs(inactiveBox));
+                Assert.That(inactive.activeSelf, Is.False);
+                Assert.That(nativeChild.activeSelf, Is.True);
+                var inactiveRecord = accepted.Single(message => message.objectId == inactiveRow.objectId)
+                    .changedObjects.Single(record => record.objectId == inactiveRow.objectId);
+                Assert.That(inactiveRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(inactiveRecord.parentObjectId, Is.EqualTo(parentId));
+
+                // Creating an inactive copy in the same frame and duplicating
+                // an already inactive source are separate Editor operations.
+                var inheritedInactiveIds = CatalogIds();
+                var inheritedInactive = UnityEngine.Object.Instantiate(inactive, parent.transform);
+                inheritedInactive.name = inactive.name + " (duplicate)";
+                Assert.That(inheritedInactive.activeSelf, Is.False);
+                var inheritedBox = inheritedInactive.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(4), 20, "Duplicate of an already inactive Cube remains inactive");
+                var inheritedRow = NewlyCreatedPrimitive(inheritedInactiveIds, BoxType);
+                Assert.That(Resolve<BoxCollider>(inheritedRow), Is.SameAs(inheritedBox));
+                Assert.That(ResolvePrimitiveOwner(inheritedRow), Is.SameAs(inheritedInactive));
+                var inheritedRecord = accepted.Single(message => message.objectId == inheritedRow.objectId)
+                    .changedObjects.Single(record => record.objectId == inheritedRow.objectId);
+                Assert.That(inheritedRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(inheritedRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(inactive.activeSelf, Is.False);
+                yield return DeleteSharedPrimitive(inheritedInactive, inheritedRow, 3, "Duplicate of inactive source");
+                yield return DeleteSharedPrimitive(inactive, inactiveRow, 2, "Inactive native copy");
+                Debug.Log("TeamForge verified inactive native copies and their existing Colliders.");
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
