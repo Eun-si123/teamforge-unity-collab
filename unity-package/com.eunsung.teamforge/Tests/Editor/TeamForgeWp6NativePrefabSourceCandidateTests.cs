@@ -20,10 +20,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
             var previousActive = SceneManager.GetActiveScene();
             Scene scene = default;
+            var replacedUntitled = false;
             GameObject authoring = null;
             try
             {
-                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                scene = OpenFixtureScene(ref replacedUntitled);
                 var path = folder + "/Source.prefab";
                 authoring = new GameObject("Source");
                 SceneManager.MoveGameObjectToScene(authoring, scene);
@@ -78,8 +79,12 @@ namespace EunSung.TeamForge.Tests
                     folder + "/source.prefab", original.Guid, original.Owner, original.Transform, out var wrongSpelling), Is.False);
                 Assert.That(wrongSpelling, Is.Null);
                 Assert.That(scene.rootCount, Is.EqualTo(2));
-                Assert.That(EditorSceneManager.CloseScene(scene, removeScene: true), Is.True);
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                if (replacedUntitled)
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                else
+                    Assert.That(EditorSceneManager.CloseScene(scene, removeScene: true), Is.True);
+                scene = EditorSceneManager.OpenScene(scenePath,
+                    replacedUntitled ? OpenSceneMode.Single : OpenSceneMode.Additive);
 
                 var restoredFirst = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(firstId) as GameObject;
                 var restoredSecond = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(secondId) as GameObject;
@@ -102,10 +107,7 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (authoring != null) Object.DestroyImmediate(authoring);
-                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
-                    SceneManager.SetActiveScene(previousActive);
-                if (scene.IsValid() && scene.isLoaded)
-                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                CloseFixtureScene(scene, previousActive, replacedUntitled);
                 AssetDatabase.DeleteAsset(folder);
             }
         }
@@ -119,11 +121,12 @@ namespace EunSung.TeamForge.Tests
             var previousMode = EditorSettings.serializationMode;
             var previousActive = SceneManager.GetActiveScene();
             Scene scene = default;
+            var replacedUntitled = false;
             GameObject authoring = null;
             try
             {
                 EditorSettings.serializationMode = SerializationMode.ForceText;
-                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                scene = OpenFixtureScene(ref replacedUntitled);
                 var path = folder + "/Revised.prefab";
                 authoring = new GameObject("Source");
                 SceneManager.MoveGameObjectToScene(authoring, scene);
@@ -152,10 +155,7 @@ namespace EunSung.TeamForge.Tests
             {
                 if (authoring != null) Object.DestroyImmediate(authoring);
                 EditorSettings.serializationMode = previousMode;
-                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
-                    SceneManager.SetActiveScene(previousActive);
-                if (scene.IsValid() && scene.isLoaded)
-                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                CloseFixtureScene(scene, previousActive, replacedUntitled);
                 AssetDatabase.DeleteAsset(folder);
             }
         }
@@ -169,10 +169,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(directory, Is.Not.Empty);
             var previousActive = SceneManager.GetActiveScene();
             Scene scene = default;
+            var replacedUntitled = false;
             GameObject source = null;
             try
             {
-                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                scene = OpenFixtureScene(ref replacedUntitled);
                 var path = folder + "/Shape.prefab";
                 source = new GameObject("Shape");
                 SceneManager.MoveGameObjectToScene(source, scene);
@@ -238,12 +239,41 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (source != null) Object.DestroyImmediate(source);
-                if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
-                    SceneManager.SetActiveScene(previousActive);
-                if (scene.IsValid() && scene.isLoaded)
-                    EditorSceneManager.CloseScene(scene, removeScene: true);
+                CloseFixtureScene(scene, previousActive, replacedUntitled);
                 AssetDatabase.DeleteAsset(folder);
             }
+        }
+
+        private static Scene OpenFixtureScene(ref bool replacedUntitled)
+        {
+            // Unity rejects additive creation with an untitled Scene loaded.
+            // Only the explicitly disposable CI project may replace that Scene.
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var open = SceneManager.GetSceneAt(i);
+                if (!open.isLoaded || !string.IsNullOrEmpty(open.path)) continue;
+                if (!Application.isBatchMode ||
+                    Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
+                    Assert.Ignore("Save untitled Scenes before running this fixture outside disposable TeamForge CI.");
+                replacedUntitled = true;
+                break;
+            }
+            return EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
+                replacedUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
+        }
+
+        private static void CloseFixtureScene(Scene scene, Scene previousActive, bool replacedUntitled)
+        {
+            if (replacedUntitled)
+            {
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                return;
+            }
+            if (previousActive.IsValid() && previousActive.isLoaded && SceneManager.GetActiveScene() != previousActive)
+                SceneManager.SetActiveScene(previousActive);
+            if (scene.IsValid() && scene.isLoaded)
+                EditorSceneManager.CloseScene(scene, removeScene: true);
         }
     }
 }
