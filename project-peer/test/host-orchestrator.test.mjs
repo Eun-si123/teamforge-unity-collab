@@ -1485,15 +1485,28 @@ test("real Host publication and realtime authority survive two bridge reattachme
     return reply;
   }
 
-  const plan = await request(child.stdin, pipe, "planHost", {
-    launchSettingsPath: fixture.launchPath, preferredSeedPort: seedPort,
-  });
-  assert.equal(plan.state, "awaiting_publish_confirmation", plan.failure?.rawCode);
-  const ready = await request(child.stdin, pipe, "commitHost", {
-    planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
-    realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
-  });
-  assert.equal(ready.state, "host_ready", ready.failure?.rawCode);
+  let ready;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      fixture.serverPort = await unusedPort();
+      const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+      settings.serverAddress = "http://127.0.0.1:" + fixture.serverPort;
+      await writeFile(fixture.launchPath, JSON.stringify(settings));
+    }
+    const plan = await request(child.stdin, pipe, "planHost", {
+      launchSettingsPath: fixture.launchPath, preferredSeedPort: seedPort,
+    });
+    assert.equal(plan.state, "awaiting_publish_confirmation", plan.failure?.rawCode);
+    ready = await request(child.stdin, pipe, "commitHost", {
+      planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
+      realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+    });
+    // Other test files can claim our released ephemeral Coordinator port.
+    // Retry only this pre-publication bind conflict, with a fresh plan.
+    if (ready.state !== "needs_action" || ready.failure?.rawCode !== "port_conflict" ||
+        ready.failure?.stage !== "start_coordinator") break;
+  }
+  assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
   assert.equal(ready.server.owned, true);
   assert.equal(ready.seed.owned, true);
   assert.equal(ready.baseline.revision, 1);
