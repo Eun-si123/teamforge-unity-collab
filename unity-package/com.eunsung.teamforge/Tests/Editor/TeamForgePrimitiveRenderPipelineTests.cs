@@ -243,6 +243,45 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(PrimitiveType.Cube)]
         [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsProbeAnchorLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            var anchor = new GameObject("Lighting Anchor");
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var renderer = source.GetComponent<MeshRenderer>();
+                renderer.probeAnchor = anchor.transform;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(local.probeAnchor, Is.SameAs(anchor.transform));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.probeAnchor, Is.SameAs(anchor.transform));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "A local lighting edit must not strand a pending Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, original), Is.False, "A duplicate must not adopt another object's Collider.");
+
+                local.probeAnchor = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.probeAnchor, Is.SameAs(anchor.transform));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(anchor);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
         public void NativeDuplicateKeepsColliderLayerOverridesLocalUntilRestored(PrimitiveType shape)
         {
             var source = GameObject.CreatePrimitive(shape);

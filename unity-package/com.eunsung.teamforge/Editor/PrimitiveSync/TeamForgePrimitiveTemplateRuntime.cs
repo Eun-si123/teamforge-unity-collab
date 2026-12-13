@@ -175,6 +175,11 @@ namespace EunSung.TeamForge
             // submitted object's native Collider during receipt/adoption.
             if (forNewShare && (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows))
                 return false;
+            // Anchor Override references a local Transform. A duplicate retains
+            // it, but the remote template would sample lighting at the Renderer
+            // instead. Keep the copy local without blocking a pending receipt.
+            if (forNewShare && renderer.probeAnchor != null)
+                return false;
             template = candidate;
             return true;
         }
