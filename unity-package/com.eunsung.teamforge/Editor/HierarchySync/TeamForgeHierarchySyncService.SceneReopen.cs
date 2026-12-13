@@ -382,12 +382,14 @@ namespace EunSung.TeamForge
 
         // Reparenting appends a child, even when its old index was already
         // the requested one. Only after every parent exists are indexes final.
-        // SceneSnapshot sorts by parent then ascending sibling index.
-        private static bool FinishReopenedSiblingOrder(List<TeamForgeHierarchyState> states, out string error)
+        // Both callers supply ascending sibling indices within each loaded group.
+        private static bool FinishSnapshotSiblingOrder(List<TeamForgeHierarchyState> states, out string error,
+            bool initial = false)
         {
             foreach (var state in states)
             {
-                error = "The reopened Scene did not reach the shared sibling order.";
+                error = initial ? "The initial Scene did not reach the shared sibling order." :
+                    "The reopened Scene did not reach the shared sibling order.";
                 if (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var target) || target == null)
                     return false;
                 GameObject parent = null;
@@ -396,10 +398,23 @@ namespace EunSung.TeamForge
                     return false;
                 if (target.transform.parent != (parent != null ? parent.transform : null)) return false;
                 if (target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
-                if (!EnsureAndApplyObject(state, out _, out error, false)) return false;
+                if (initial)
+                {
+                    // Correct only placement, never replay Inspector fields or clear
+                    // personal Undo history just because another child moved.
+                    if (HasPrefabDefinedPlacement(target) ||
+                        !TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId ||
+                        !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var exact) || exact != target)
+                        return false;
+                    target.transform.SetSiblingIndex(state.SiblingIndex);
+                    RecordPrefabOverride(target.transform, target);
+                    EditorSceneManager.MarkSceneDirty(target.scene);
+                }
+                else if (!EnsureAndApplyObject(state, out _, out error, false)) return false;
                 if (target.transform.GetSiblingIndex() != state.SiblingIndex)
                 {
-                    error = "Unity did not apply the reopened sibling order.";
+                    error = initial ? "Unity did not apply the initial sibling order." :
+                        "Unity did not apply the reopened sibling order.";
                     return false;
                 }
             }

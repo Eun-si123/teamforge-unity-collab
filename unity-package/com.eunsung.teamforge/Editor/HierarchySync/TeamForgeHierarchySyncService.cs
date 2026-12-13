@@ -1921,6 +1921,9 @@ namespace EunSung.TeamForge
                     // A Session Scene that is not open here keeps its shared
                     // state in the model and is brought up to it when opened.
                     var remaining = states.FindAll(state => TryFindLoadedScene(state.SceneId, out _));
+                    // On first join, finalize only the Scenes admitted and materialized
+                    // here. Closed additive Scenes stay in the registry until reopen.
+                    var initialOrder = initial ? new List<TeamForgeHierarchyState>(remaining) : null;
                     var appliedIds = new HashSet<string>(StringComparer.Ordinal);
                     var guard = remaining.Count + 1;
                     while (remaining.Count > 0 && guard-- > 0)
@@ -1950,7 +1953,14 @@ namespace EunSung.TeamForge
                             return false;
                         }
                     }
-                    if (_reconcilingCleanReopenedScene && !FinishReopenedSiblingOrder(states, out error))
+                    if (initialOrder != null)
+                    {
+                        // A reverse pass can append equal-index children to the wrong
+                        // end of their new parent, or clamp not-yet-present siblings.
+                        initialOrder.Sort(CompareHierarchyStates);
+                        if (!FinishSnapshotSiblingOrder(initialOrder, out error, initial: true)) return false;
+                    }
+                    else if (_reconcilingCleanReopenedScene && !FinishSnapshotSiblingOrder(states, out error))
                         return false;
                 }
             }
