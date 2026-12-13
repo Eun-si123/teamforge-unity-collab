@@ -353,6 +353,38 @@ means invalid input. This is a completeness check, not proof that any test ran o
 
 **Primitive evidence is candidate-specific.** Use the [exact candidate's documented M3 scope](STATUS.md) to choose the creation command. The r11 ZIP includes the opt-in TeamForge shared Cube/Sphere command; ordinary Unity-menu Cube/Sphere auto-sharing arrived after r11 in [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601). Run and record these paths separately rather than substituting one for the other. On the receiving Editor, inspect the actual MeshFilter, MeshRenderer and matching Box/SphereCollider, not just the object name or Transform. Unsupported Prefab or custom Component behavior is a separate boundary. A Test Lab connection smoke PASS does not validate any primitive creation path.
 
+### Reuse the same lab session for open acceptance checks
+
+These are observations to attach to existing worksheet rows, **not additional
+rows or completed evidence**. Follow each flow only if the exact candidate
+contains it. Use test-only credentials, disposable Scenes and harmless files.
+
+- **Row 3 / Guest join ([#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302)):**
+  On the disconnected Guest, preserve a different test-only saved manual code.
+  Cancel the one-join prompt first and confirm no join. Then explicitly choose
+  **Use for this join**, confirm that the intended session connects and the saved
+  manual code was not replaced. Once connected, run checks without another join.
+  Record those observations separately from the actual edits and transfers.
+- **Row 4 / Launcher retry ([#225](https://github.com/Eun-si123/teamforge-unity-collab/issues/225)):**
+  With the same verified invite and the session-only retry option enabled, check
+  a cancellation or temporary connection failure, then retry without entering
+  the test code again. Change the invite identity, opt out or close the window
+  and check that a stale code is not reused. Do not include test secrets in
+  evidence, local worksheets or exported diagnostics.
+- **Row 5 / native handles ([#79](https://github.com/Eun-si123/teamforge-unity-collab/issues/79)):**
+  While one Editor holds the shared object's lock, try ordinary move gestures
+  and rapid reselection on the other. Check the view-only/owner cue, whether
+  navigation and selection still work, and whether the actual shared value stays
+  unchanged. After release, verify the other Editor can move the object. Record
+  native handles separately from any already-installed custom tool, Play/reload
+  or Undo checks; leave untried combinations **NOT RUN**.
+- **Row 6 / diagnostics save ([#711](https://github.com/Eun-si123/teamforge-unity-collab/issues/711)):**
+  In the actual Windows Launcher dialog, choose an existing disposable archive
+  and confirm its bytes stay unchanged without misleading overwrite guidance.
+  Retry with a new name. Record permission refusal and a collision after dialog
+  selection separately if safely exercised; do not edit permissions or create
+  that race on a working Project. Keep any exported archive private.
+
 For **each row and each retry**, mark `PASS`, `FAIL`, `BLOCKED`, or `NOT RUN`; attach exact candidate identity, steps, expected/actual result, timestamps and sanitized diagnostics/screenshots. A blocked earlier stage leaves dependent later stages **NOT RUN**, not PASS. If a fix requires rebuilding, assign the next distinct artifact identity and rerun the affected end-to-end steps, preserving prior failed evidence. Do not test future WP6 Component synchronization, no-code trusted LAN or one-paste scoped invites as existing features before their own explicit release gates are implemented.
 
 At the end, update [STATUS.md](STATUS.md) with verified capability/readiness changes only, and link detailed evidence from the relevant Issue or dated field record. This document provides **execution order**, not a second current-status table.
