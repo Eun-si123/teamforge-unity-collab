@@ -7,6 +7,63 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeHomeSessionActionTests
     {
+        [TestCase("invalid_join_code", "session code", "세션 코드")]
+        [TestCase("scene_unsaved_changes", "unsaved changes", "저장하지 않은")]
+        [TestCase("scene_open_cancelled", "Join cancelled", "참가 취소")]
+        [TestCase("scene_open_failed", "Check the Host Scene", "호스트 씬을 확인")]
+        [TestCase("scene_baseline_unreadable", "Check the Host Scene", "호스트 씬을 확인")]
+        [TestCase("scene_not_open", "Check the Host Scene", "호스트 씬을 확인")]
+        [TestCase("collaboration_already_connected", "operation is active", "작업이 진행")]
+        [TestCase("future_join_failure", "TeamForge", "TeamForge")]
+        public void GuestJoinFailureOffersOneWorkingCopyAndClose(string code, string english, string korean)
+        {
+            foreach (var ko in new[] { false, true })
+            foreach (var copy in new[] { false, true })
+            {
+                var calls = 0;
+                var action = TeamForgeRecoveryUx.PromptGuestJoin(code, true, (en, kr) => ko ? kr : en,
+                    (title, message, ok, cancel) =>
+                    {
+                        calls++;
+                        Assert.That(title, Does.Contain(ko ? korean : english));
+                        Assert.That(message, Does.Contain(code));
+                        Assert.That(ok, Is.EqualTo(ko ? "진단 복사" : "Copy diagnostics"));
+                        Assert.That(cancel, Is.EqualTo(ko ? "닫기" : "Close"));
+                        return copy;
+                    },
+                    (title, message, ok, cancel, alt) => throw new InvalidOperationException("Unexpected third action."));
+                Assert.That(calls, Is.EqualTo(1));
+                Assert.That(action, Is.EqualTo(copy
+                    ? TeamForgeRecoveryUx.GuestJoinAction.CopyDiagnostics : TeamForgeRecoveryUx.GuestJoinAction.Close));
+            }
+        }
+
+        [TestCase("scene_baseline_mismatch", true)]
+        [TestCase("scene_baseline_mismatch", false)]
+        [TestCase("project_identity_mismatch", true)]
+        [TestCase("project_identity_mismatch", false)]
+        public void GuestJoinMismatchKeepsRecoverySeparateFromCopyAndClose(string code, bool windows)
+        {
+            var launcher = windows && code == "scene_baseline_mismatch";
+            var primary = launcher ? TeamForgeRecoveryUx.GuestJoinAction.SwitchToLauncher
+                : TeamForgeRecoveryUx.GuestJoinAction.OpenProjectTools;
+            foreach (var button in new[] { 0, 1, 2 })
+            {
+                var action = TeamForgeRecoveryUx.PromptGuestJoin(code, windows, (en, kr) => en,
+                    (title, message, ok, cancel) => throw new InvalidOperationException("Missing recovery action."),
+                    (title, message, ok, cancel, alt) =>
+                    {
+                        Assert.That(message, Does.Contain(code));
+                        Assert.That(ok, Is.EqualTo(launcher ? "Switch to Guest Launcher" : "Open Project Tools"));
+                        Assert.That(cancel, Is.EqualTo("Close"));
+                        Assert.That(alt, Is.EqualTo("Copy diagnostics"));
+                        return button;
+                    });
+                Assert.That(action, Is.EqualTo(button == 0 ? primary : button == 2
+                    ? TeamForgeRecoveryUx.GuestJoinAction.CopyDiagnostics : TeamForgeRecoveryUx.GuestJoinAction.Close));
+            }
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting, false)]
         [TestCase(TeamForgeHostFlowState.Ready, false)]
         [TestCase(TeamForgeHostFlowState.Stopping, false)]
