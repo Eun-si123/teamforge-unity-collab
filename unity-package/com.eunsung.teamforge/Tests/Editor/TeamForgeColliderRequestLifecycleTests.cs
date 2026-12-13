@@ -314,7 +314,13 @@ namespace EunSung.TeamForge.Tests
             Vector3? saved = null;
             try
             {
-                scenario.Box.center = playOnly;
+                var playScene = SceneManager.GetSceneByPath(scenario.ScenePath);
+                Assert.That(playScene.IsValid() && playScene.isLoaded, Is.True, "Reloaded Play fixture Scene.");
+                var roots = playScene.GetRootGameObjects();
+                Assert.That(roots, Has.Length.EqualTo(1));
+                var runtimeBox = roots[0].GetComponent<BoxCollider>();
+                Assert.That(runtimeBox != null, Is.True, "The disposable Play project must load the built-in Physics module.");
+                runtimeBox.center = playOnly;
                 sawRealRuntimeValue = EditorApplication.isPlaying &&
                     TeamForgeColliderProperty.TryRead(scenario.Before, out var live, out _) && live.Vector == playOnly;
                 scenario.PreserveDisconnect();
@@ -559,6 +565,7 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal BoxCollider Box { get; }
+            internal string ScenePath => scenePath;
             internal TeamForgeColliderProperty Before { get; }
             internal RecordingTransport Transport { get; } = new RecordingTransport();
             internal Dictionary<string, TeamForgeColliderProperty> Authoritative => Get<Dictionary<string, TeamForgeColliderProperty>>("Authoritative");
@@ -629,7 +636,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     Set("_ready", false); Set("_pending", null); Set("_scenePath", string.Empty);
                     ConnectionField("<State>k__BackingField").SetValue(null, TeamForgeConnectionState.Disconnected);
-                    if (Box != null) EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    if (SceneManager.GetSceneByPath(scenePath).isLoaded)
+                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     AssetDatabase.DeleteAsset(scenePath);
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
