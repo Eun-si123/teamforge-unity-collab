@@ -347,13 +347,60 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void InitialChildExchangeKeepsTheStationaryTailAndDoesNotEchoAReorder()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+                scenario.CheckExchangedChildren(false, initial: true);
+        }
+
+        [Test]
+        public void InitialSnapshotOrdersNewRootsWithoutOpeningAClosedScene()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.CloseFirstScene();
+                var ids = new List<string>();
+                try
+                {
+                    for (var index = 1; index <= 3; index++)
+                    {
+                        var id = "tf:" + Guid.NewGuid().ToString("N");
+                        ids.Add(id);
+                        scenario.Registry.Upsert(new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.SecondSceneId, ObjectId = id,
+                            Name = "New root " + index, ParentObjectId = string.Empty,
+                            SiblingIndex = index, CreatedRevision = index, HierarchyRevision = index,
+                            Transform = TeamForgeTransformState.Capture(scenario.SecondRoot.transform),
+                        });
+                    }
+                    scenario.ReceiveFirstSnapshot();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstRootId, out _), Is.False);
+                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstRootId), Is.True);
+                    Assert.That(scenario.SecondRoot.scene.rootCount, Is.EqualTo(4));
+                    Assert.That(scenario.SecondRoot.transform.GetSiblingIndex(), Is.Zero);
+                    for (var index = 0; index < ids.Count; index++)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[index], out var actual), Is.True);
+                        Assert.That(actual.scene, Is.EqualTo(scenario.SecondRoot.scene));
+                        Assert.That(actual.transform.GetSiblingIndex(), Is.EqualTo(index + 1));
+                    }
+                }
+                finally
+                {
+                    foreach (var id in ids) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+                }
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
-                scenario.CheckExchangedChildrenOnReopen(extraLocalSibling);
+                scenario.CheckExchangedChildren(extraLocalSibling);
             }
         }
 
@@ -1155,7 +1202,41 @@ namespace EunSung.TeamForge.Tests
                 Registry.Upsert(state);
             }
 
-            internal void CheckExchangedChildrenOnReopen(bool extraLocalSibling)
+            internal void ReceiveFirstSnapshot()
+            {
+                var incoming = Registry.SceneSnapshot(FirstSceneId);
+                incoming.AddRange(Registry.SceneSnapshot(SecondSceneId));
+                var message = new HierarchySnapshotMessage
+                {
+                    type = "hierarchy_snapshot", serverRevision = 3,
+                    sceneIds = new[] { FirstSceneId, SecondSceneId },
+                    objects = incoming.ConvertAll(state => state.ToRecord()).ToArray(),
+                    tombstones = Array.Empty<TeamForgeHierarchyTombstoneRecord>(),
+                };
+                Registry.ReplaceAll(Array.Empty<TeamForgeHierarchyState>(), message.tombstones);
+                var service = typeof(TeamForgeHierarchySyncService);
+                var revision = Field(service, "_appliedHierarchyRevision");
+                var oldRevision = revision.GetValue(null);
+                var notice = Field(service, "_hierarchyOnlyCreationNoticeIssued");
+                var oldNotice = notice.GetValue(null);
+                try
+                {
+                    Field(service, "_receivedSnapshot").SetValue(null, false);
+                    service.GetMethod("HandleHierarchySnapshot", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { message });
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Update();
+                    Assert.That(SentOperations, Is.Empty, "Receiving a snapshot must not originate a reorder.");
+                    Assert.That(SentSeeds, Is.Empty);
+                }
+                finally
+                {
+                    revision.SetValue(null, oldRevision);
+                    notice.SetValue(null, oldNotice);
+                }
+            }
+
+            internal void CheckExchangedChildren(bool extraLocalSibling, bool initial = false)
             {
                 var other = new GameObject("Other parent");
                 SceneManager.MoveGameObjectToScene(other, _firstScene);
@@ -1186,16 +1267,24 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
                 }
 
-                CloseFirstScene();
-                // Supply the final authoritative registry, not a simulated wire receipt.
+                if (!initial) CloseFirstScene();
+                // Both parents exchange index-zero children. The higher parent keeps its tail.
                 Assert.That(Registry.TryGet(FirstSceneId, FirstChildId, out var first), Is.True);
                 Assert.That(Registry.TryGet(FirstSceneId, childId, out var second), Is.True);
                 first.ParentObjectId = otherId;
                 second.ParentObjectId = FirstRootId;
                 Registry.Upsert(first);
                 Registry.Upsert(second);
-                OpenFirstScene();
-                Update();
+                if (initial)
+                {
+                    ReceiveFirstSnapshot();
+                    Assert.That(SecondRoot.scene.isDirty, Is.False, "The untouched additive Scene stays clean.");
+                }
+                else
+                {
+                    OpenFirstScene();
+                    Update();
+                }
                 if (extraLocalSibling)
                 {
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
