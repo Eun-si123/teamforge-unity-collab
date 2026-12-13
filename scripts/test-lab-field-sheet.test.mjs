@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fieldWorksheetRows, renderFieldWorksheet } from "./test-lab-field-sheet.mjs";
+import { fieldWorksheetRows, renderFieldWorksheet, reviewFieldWorksheet } from "./test-lab-field-sheet.mjs";
 
 const guide = await readFile(new URL("../docs/TEST_LAB.md", import.meta.url), "utf8");
 const current = JSON.parse(await readFile(new URL("../builds/published-candidate.json", import.meta.url), "utf8"));
@@ -78,6 +78,37 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal((result.stdout.match(/^Status: NOT RUN$/gmu) ?? []).length, 7);
     assert.ok(result.stdout.includes(candidate.sha256));
     assert.ok(!result.stdout.includes(filename));
+
+    const worksheet = path.join(dir, "private worksheet.md");
+    const review = () => spawnSync(process.execPath, [path.join(checkout, "scripts/test-lab.mjs"), "field-review", worksheet],
+      { cwd: dir, encoding: "utf8", timeout: 10_000 });
+    const inspect = sheet => reviewFieldWorksheet({ sheet, candidate, guide });
+    await writeFile(worksheet, result.stdout);
+    const blank = review();
+    assert.equal(blank.status, 2, blank.stderr);
+    assert.match(blank.stdout, /Unfilled setup fields: 3/u);
+    assert.equal(inspect(result.stdout).results.filter(row => row.status === "NOT RUN").length, 7);
+
+    const setup = result.stdout.replace(/^(- (?:Test date|Windows \/ Unity|Launcher\/runtime).+:)$/gmu, "$1 synthetic setup");
+    const noObservations = setup.replaceAll("Status: NOT RUN", "Status: PASS");
+    assert.equal(inspect(noObservations).results.filter(row => row.missingObservation).length, 7);
+    const filled = noObservations.replaceAll("Actual observation / sanitized evidence:\n", "Actual observation / sanitized evidence:\nSynthetic observation non-public marker.\n");
+    assert.equal(inspect(filled.replaceAll("\n", "\r\n")).filled, true);
+    assert.equal(inspect(filled.replace("Status: PASS", "Status: FAIL")).filled, false);
+    assert.equal(inspect(filled.replace("Status: PASS", "Status: BLOCKED")).filled, false);
+    assert.throws(() => inspect(filled.replace(candidate.sha256, "0".repeat(64))), /identity does not match/u);
+    assert.throws(() => inspect(filled.replace("## 1. Host", "## 0. Host")), /do not match/u);
+    assert.throws(() => inspect(filled.replace("Status: PASS", "Status: UNKNOWN")), /Invalid worksheet status/u);
+    await writeFile(worksheet, filled);
+    const reviewed = review();
+    assert.equal(reviewed.status, 0, reviewed.stderr);
+    assert.match(reviewed.stdout, /reported outcomes were not verified/u);
+    assert.ok(!reviewed.stdout.includes("non-public marker"));
+    assert.ok(!reviewed.stdout.includes(dir));
+    await writeFile(worksheet, filled.replace(candidate.sha256, "0".repeat(64)));
+    const wrong = review();
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stderr, /identity does not match/u);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

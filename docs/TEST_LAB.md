@@ -326,6 +326,12 @@ The local SHA-256 must match that checkout's `builds/published-candidate.json`.
 All steps start at **NOT RUN**. The command does not extract or run the package,
 check the newest remote release, or replace the field observations below.
 Redirect its output to a local Markdown file if you want to keep a copy.
+After the batch, run `npm run --silent testlab -- field-review "private worksheet.md"`
+to check the candidate identity, flag incomplete setup and observations, and see
+the reported outcome of each step without printing private notes. Keep the generated
+headings and edit the `Status:` and observation fields in place. Exit 0 means all
+rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
+means invalid input. This is a completeness check, not proof that any test ran or passed.
 
 <!-- testlab:field-worksheet:start -->
 
@@ -427,6 +433,11 @@ created its code:
 3. Save and reopen the Scene in the recording Editor, then record the match again.
 4. Reconnect only the recording Editor to the same live session and compare with
    the same peer. Use **Copy batch summary** to copy the four outcomes together.
+
+A comparable mismatch stays in the batch, even after a matching retry. If both
+Editors agree after reopen or reconnect but no longer show the recorded edit, the
+step reports **STATE CHANGED**. Missing or invalid observations are not mismatches.
+After 128 recorded attempts, copy the summary and reset before starting another batch.
 
 This does not save, reopen or reconnect for you. It observes the recording
 Editor's save and subsequent clean Scene-open events, plus the live value. It does not

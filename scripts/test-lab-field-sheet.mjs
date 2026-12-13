@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 
+const worksheetFooter = "Replace NOT RUN with PASS, FAIL or BLOCKED only from direct observation; preserve failed attempts and leave dependent steps NOT RUN.";
+const observationLabel = "Actual observation / sanitized evidence:";
 const sectionStart = "<!-- testlab:field-worksheet:start -->";
 const sectionEnd = "<!-- testlab:field-worksheet:end -->";
 
@@ -21,12 +23,16 @@ export function fieldWorksheetRows(guide) {
   });
 }
 
-export async function renderFieldWorksheet({ archive, candidate, guide }) {
+function validateCandidate(candidate) {
   if (!candidate || candidate.schemaVersion !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(candidate.tag ?? "") ||
       !/^[a-z0-9][a-z0-9._-]{0,179}\.zip$/iu.test(candidate.filename ?? "") ||
       !/^[a-f0-9]{40}$/u.test(candidate.sourceCommit ?? "") || !/^[a-f0-9]{64}$/u.test(candidate.sha256 ?? "")) {
     throw new Error("Published candidate identity is invalid.");
   }
+}
+
+export async function renderFieldWorksheet({ archive, candidate, guide }) {
+  validateCandidate(candidate);
   const rows = fieldWorksheetRows(guide);
   const file = await open(archive, "r");
   let actual;
@@ -73,10 +79,10 @@ export async function renderFieldWorksheet({ archive, candidate, guide }) {
       "",
       `Required evidence: ${evidence}`,
       "",
-      "Actual observation / sanitized evidence:",
+      observationLabel,
       "",
     ]),
-    "Replace NOT RUN with PASS, FAIL or BLOCKED only from direct observation; preserve failed attempts and leave dependent steps NOT RUN.",
+    worksheetFooter,
     "",
   ].join("\n");
 }
@@ -87,4 +93,46 @@ export async function createFieldWorksheet(repoRoot, archive) {
     readFile(path.join(repoRoot, "docs/TEST_LAB.md"), "utf8"),
   ]);
   return renderFieldWorksheet({ archive, candidate: JSON.parse(candidate), guide });
+}
+
+export function reviewFieldWorksheet({ sheet, candidate, guide }) {
+  validateCandidate(candidate);
+  const lines = sheet.split(/\r?\n/u);
+  const identity = [
+    "# TeamForge physical field worksheet", "",
+    "- Candidate: \`" + candidate.tag + "\`",
+    "- Source commit: \`" + candidate.sourceCommit + "\`",
+    "- Expected asset: \`" + candidate.filename + "\`",
+    "- Local bytes match checked-in SHA-256: \`" + candidate.sha256 + "\`",
+  ];
+  if (!identity.every((line, index) => lines[index] === line)) {
+    throw new Error("Worksheet identity does not match this checkout’s published candidate.");
+  }
+  const metadataPrefixes = ["- Test date/time + timezone:", "- Windows / Unity versions (Host and Guest):", "- Launcher/runtime and network setup:"];
+  const missingSetup = metadataPrefixes.filter((prefix, index) =>
+    !lines[identity.length + index]?.startsWith(prefix) || !lines[identity.length + index].slice(prefix.length).trim()).length;
+  const rows = fieldWorksheetRows(guide);
+  const headings = lines.flatMap((line, index) => /^## \d+\./u.test(line) ? [index] : []);
+  if (headings.length !== rows.length) throw new Error("Worksheet is missing a scenario or has extra scenarios.");
+  const results = rows.map(({ title }, index) => {
+    const start = headings[index];
+    const end = headings[index + 1] ?? lines.length;
+    if (lines[start] !== "## " + index + ". " + title) throw new Error("Worksheet scenarios do not match the current guide.");
+    const status = /^Status: (NOT RUN|PASS|FAIL|BLOCKED)$/u.exec(lines[start + 2] ?? "")?.[1];
+    const rowLines = lines.slice(start + 3, end);
+    const evidence = rowLines.indexOf(observationLabel);
+    if (!status || evidence < 0) throw new Error("Invalid worksheet status or missing evidence field in scenario " + index + ".");
+    const observation = rowLines.slice(evidence + 1).filter(line => line !== worksheetFooter).join("\n").trim();
+    return { title, status, missingObservation: status !== "NOT RUN" && !observation };
+  });
+  return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
+}
+
+export async function inspectFieldWorksheet(repoRoot, worksheet) {
+  const [candidate, guide, sheet] = await Promise.all([
+    readFile(path.join(repoRoot, "builds/published-candidate.json"), "utf8"),
+    readFile(path.join(repoRoot, "docs/TEST_LAB.md"), "utf8"),
+    readFile(worksheet, "utf8"),
+  ]);
+  return reviewFieldWorksheet({ sheet, candidate: JSON.parse(candidate), guide });
 }
