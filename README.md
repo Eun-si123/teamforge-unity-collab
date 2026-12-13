@@ -130,6 +130,8 @@ npm run testlab -- run source core --keep-going
 
 `doctor` only checks readiness. `run` executes the batch and writes a `summary.json` with the observed checkout and each result. A local batch does not replace required PR checks, Unity, or field validation. Use `npm run testlab -- plan all-local` to preview broader local checks.
 
+To check edits in the Editor, open **Window → TeamForge → Test Lab → Compare edits between Editors** in both Editors using a package built from the same source. Select the same 1–16 shared objects in one saved Scene, then copy an observation from one Editor into the other. The [four-step batch guide](docs/TEST_LAB.md#compare-selected-edits-between-editors) covers edits, save/reopen and reconnect. This comparison is available in the current source, not the published r11 ZIP. It records observations, not a complete [two-PC field result](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate).
+
 ### Automated checks
 
 GitHub Actions checks the Server, Project Peer, launcher runtime-loader, and .NET Windows launcher paths. Relevant pull requests and `main` pushes also run Unity `6000.3.21f1` EditMode / real-server E2E automation, deterministic authority/recovery chaos testing, and repository security automation.
