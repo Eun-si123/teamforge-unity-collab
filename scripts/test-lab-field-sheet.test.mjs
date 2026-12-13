@@ -92,6 +92,16 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     const setup = result.stdout.replace(/^(- (?:Test date|Windows \/ Unity|Launcher\/runtime).+:)$/gmu, "$1 synthetic setup");
     const noObservations = setup.replaceAll("Status: NOT RUN", "Status: PASS");
     assert.equal(inspect(noObservations).results.filter(row => row.missingObservation).length, 7);
+    const label = "Actual observation / sanitized evidence:";
+    const footer = noObservations.trimEnd().split("\n").at(-1);
+    // Previously e.g. a pasted marker counted as a nonempty observation.
+    for (const placeholder of [label, "Status: NOT RUN", footer]) {
+      const malformed = noObservations.replaceAll(label, label + "\n" + placeholder);
+      assert.throws(() => inspect(malformed), /Duplicate worksheet evidence fields/u);
+    }
+    assert.throws(() => inspect(noObservations.replace("Required evidence:", "Copied instructions:")), /evidence fields/u);
+    assert.throws(() => inspect(noObservations.replace(footer, "An unrelated note.")), /footer/u);
+    assert.throws(() => inspect(noObservations + "An unrelated note.\n"), /footer/u);
     const filled = noObservations.replaceAll("Actual observation / sanitized evidence:\n", "Actual observation / sanitized evidence:\nSynthetic observation non-public marker.\n");
     assert.equal(inspect(filled.replaceAll("\n", "\r\n")).filled, true);
     assert.equal(inspect(filled.replace("Status: PASS", "Status: FAIL")).filled, false);

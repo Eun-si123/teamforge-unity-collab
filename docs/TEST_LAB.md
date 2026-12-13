@@ -330,7 +330,8 @@ The worksheet reviewer accepts UTF-8 and BOM-marked UTF-16, including output red
 After the batch, run `npm run --silent testlab -- field-review "private worksheet.md"`
 to check the candidate identity, flag incomplete setup and observations, and see
 the reported outcome of each step without printing private notes. Keep the generated
-headings and edit the `Status:` and observation fields in place. Exit 0 means all
+headings, prompts and footer intact. Edit the `Status:` and observation fields in place;
+put notes in the corresponding observation field. Exit 0 means all
 rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
 means invalid input. This is a completeness check, not proof that any test ran or passed.
 
