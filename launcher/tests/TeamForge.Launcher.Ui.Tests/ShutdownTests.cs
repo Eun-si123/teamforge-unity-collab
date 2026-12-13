@@ -1051,22 +1051,25 @@ internal static class ShutdownTests
             destination.Text = paths.DefaultProjectsRoot;
             code.Password = RetryFixtureCode;
             Require(choice.IsEnabled, "The copy picker should be available.");
-            void Choose(Func<string?> pick)
+            void Choose(string label, Func<string?> pick, string expectedCode = RetryFixtureCode)
             {
                 var action = (Task)Invoke(fixture.Window, "ChooseMatchingCopyAndReceiveAsync", pick)!;
-                Require(action.IsCompleted, "A cancelled, stale or failed picker must not begin receive.");
+                Require(action.IsCompleted, label + ": a cancelled, stale or failed picker must not begin receive.");
                 action.GetAwaiter().GetResult();
                 Require(PendingCount(fixture.Bridge) == 0 && !(bool)GetField(fixture.Window, "_receiving")! &&
-                    code.Password == RetryFixtureCode && !File.Exists(paths.StateFile),
-                    "The picker must not start the Bridge, retire the access code, or write preferences.");
+                    !File.Exists(paths.StateFile), label + ": the picker must not start the Bridge or write preferences.");
+                Require(code.Password == expectedCode, label + ": the picker must leave the access-code lifecycle unchanged.");
             }
-            Choose(() => null);
-            Choose(() => { invite.Text = RetryFixtureInvite + " updated"; return RetryFixtureCopy; });
+            Choose("cancel", () => null);
+            // Changing invites intentionally retires the former invite's code.
+            Choose("changed invite", () => { invite.Text = RetryFixtureInvite + " updated"; return RetryFixtureCopy; }, string.Empty);
             invite.Text = RetryFixtureInvite;
-            Choose(() => { destination.Text = paths.DefaultProjectsRoot + "-changed"; return RetryFixtureCopy; });
+            code.Password = RetryFixtureCode;
+            Choose("changed destination", () => { destination.Text = paths.DefaultProjectsRoot + "-changed"; return RetryFixtureCopy; });
             destination.Text = paths.DefaultProjectsRoot;
-            Choose(() => { SetField(fixture.Window, "_receiveEpoch", 1L); return RetryFixtureCopy; });
-            Choose(() => throw new System.Runtime.InteropServices.COMException("private-synthetic-path"));
+            var epoch = (long)GetField(fixture.Window, "_receiveEpoch")!;
+            Choose("completed receive", () => { SetField(fixture.Window, "_receiveEpoch", epoch + 1); return RetryFixtureCopy; });
+            Choose("picker error", () => throw new System.Runtime.InteropServices.COMException("private-synthetic-path"));
             var failure = (TextBlock)fixture.Window.FindName("FailureCodeText");
             var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
             var title = (TextBlock)fixture.Window.FindName("FailureTitleText");
