@@ -125,7 +125,9 @@ namespace EunSung.TeamForge
             { error = "Prefab instances and Prefab Mode are outside the shared primitive scope."; return false; }
             var activeState = TeamForgeConnectionService.HierarchyActiveStateAvailable
                 ? TeamForgeHierarchyState.ActiveStateOf(target) : string.Empty;
-            if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _, activeState))
+            var state = new TeamForgeHierarchyState { ActiveState = activeState };
+            if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(target);
+            if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _, activeState, state))
             { error = "Only an unmodified Unity Cube, Sphere, Capsule or Cylinder with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
             if (!TryGetSceneId(target.scene, out var sceneId))
             { error = "The selected object must be in a saved Scene."; return false; }
@@ -137,13 +139,13 @@ namespace EunSung.TeamForge
                 !TryResolveLocalPrimitiveIdentity(target, out objectId) ||
                 Authoritative.Contains(sceneId, objectId))
             { error = "The selected object is already part of the shared Scene."; return false; }
-            var state = new TeamForgeHierarchyState
-            {
-                SceneId = sceneId, ObjectId = objectId, Name = target.name, ActiveState = activeState,
-                ParentObjectId = parentObjectId, SiblingIndex = target.transform.GetSiblingIndex(),
-                Transform = TeamForgeTransformState.Capture(target.transform),
-                CreatedRevision = 0, HierarchyRevision = Authority.SessionRevision,
-            };
+            state.SceneId = sceneId;
+            state.ObjectId = objectId;
+            state.Name = target.name;
+            state.ParentObjectId = parentObjectId;
+            state.SiblingIndex = target.transform.GetSiblingIndex();
+            state.Transform = TeamForgeTransformState.Capture(target.transform);
+            state.HierarchyRevision = Authority.SessionRevision;
             if (!TryShareNativePrimitive(state, target, out error, retryRefusedShare: true))
             {
                 if (string.IsNullOrEmpty(error)) error = "The selected object could not be shared right now.";
@@ -247,7 +249,8 @@ namespace EunSung.TeamForge
             error = string.Empty;
             if (target == null || state == null ||
                 !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template,
-                    TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty))
+                    TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty,
+                    TeamForgeConnectionService.HierarchyObjectSettingsAvailable ? state : null))
                 return false;
             // A refused share answers one exact operation. Re-sending the same
             // object under a new operation ID on every scan would repeat that
@@ -307,7 +310,7 @@ namespace EunSung.TeamForge
                 !TryGetSceneId(origin.Owner.scene, out var sceneId) ||
                 sceneId != origin.SceneId ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    origin.Owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState)) return false;
+                    origin.Owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState, origin.Before)) return false;
             var current = TeamForgeTransformState.Capture(origin.Owner.transform);
             return current != null && current.ApproximatelyEquals(origin.Before.Transform);
         }
@@ -327,6 +330,8 @@ namespace EunSung.TeamForge
                 if (row.SceneId == origin.SceneId && row.ObjectId == origin.ObjectId &&
                     row.PrimitiveTemplate == origin.Template && row.Name == origin.Before.Name &&
                     (string.IsNullOrEmpty(origin.Before.ActiveState) || row.ActiveState == origin.Before.ActiveState) &&
+                    (!origin.Before.TracksObjectSettings || (row.Tag == origin.Before.Tag &&
+                        row.Layer == origin.Before.Layer && row.StaticFlags == origin.Before.StaticFlags)) &&
                     SameParent(row.ParentObjectId, origin.Before.ParentObjectId) &&
                     row.SiblingIndex == origin.Before.SiblingIndex &&
                     row.Transform.ApproximatelyEquals(origin.Before.Transform))
@@ -444,7 +449,7 @@ namespace EunSung.TeamForge
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
                 state.PrimitiveTemplate != origin.Template || !NativeOriginUnchanged(origin) ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState))
+                    owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState, origin.Before))
                 return false;
             component = origin.NativeCollider;
             return true;

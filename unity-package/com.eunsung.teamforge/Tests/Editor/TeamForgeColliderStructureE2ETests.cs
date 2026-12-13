@@ -1000,6 +1000,33 @@ namespace EunSung.TeamForge.Tests
                 yield return DeleteSharedPrimitive(inheritedInactive, inheritedRow, 3, "Duplicate of inactive source");
                 yield return DeleteSharedPrimitive(inactive, inactiveRow, 2, "Inactive native copy");
                 Debug.Log("TeamForge verified inactive native copies and their existing Colliders.");
+                // Duplicate can retain a child's own layer rather than the
+                // parent's. All three values must arrive on the create itself.
+                Assert.That(TeamForgeConnectionService.HierarchyObjectSettingsAvailable, Is.True);
+                var configuredIds = CatalogIds();
+                var configured = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
+                configured.name = nativeChild.name + " (configured)";
+                configured.tag = "Player";
+                configured.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(configured, StaticEditorFlags.BatchingStatic);
+                var configuredBox = configured.GetComponent<BoxCollider>();
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => CatalogReady(3), 20, "Native Cube duplicate with independent GameObject settings");
+                var configuredRow = NewlyCreatedPrimitive(configuredIds, BoxType);
+                Assert.That(Resolve<BoxCollider>(configuredRow), Is.SameAs(configuredBox));
+                Assert.That(ResolvePrimitiveOwner(configuredRow), Is.SameAs(configured));
+                var configuredRecord = accepted.Single(message => message.objectId == configuredRow.objectId)
+                    .changedObjects.Single(record => record.objectId == configuredRow.objectId);
+                Assert.That(configuredRecord.tag, Is.EqualTo("Player"));
+                Assert.That(configuredRecord.layer, Is.EqualTo(2));
+                Assert.That(configuredRecord.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                Assert.That(configuredRecord.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(configured.tag, Is.EqualTo("Player"));
+                Assert.That(configured.layer, Is.EqualTo(2));
+                Assert.That(GameObjectUtility.GetStaticEditorFlags(configured), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                Assert.That(nativeChild.layer, Is.EqualTo(4));
+                yield return DeleteSharedPrimitive(configured, configuredRow, 2, "Configured native Cube");
+                Debug.Log("TeamForge verified native copy Tag, Layer and Static flags on creation.");
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();

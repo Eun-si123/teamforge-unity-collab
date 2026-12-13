@@ -1,4 +1,5 @@
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -279,6 +280,119 @@ namespace EunSung.TeamForge.Tests
             {
                 if (copy != null) Object.DestroyImmediate(copy);
                 Object.DestroyImmediate(original);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeCopiesRequireExactNegotiatedGameObjectSettings(PrimitiveType shape)
+        {
+            var original = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                original.tag = "Player";
+                original.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(original, StaticEditorFlags.BatchingStatic);
+                copy = Object.Instantiate(original);
+                var settings = new TeamForgeHierarchyState();
+                settings.CaptureObjectSettings(copy);
+                var collider = copy.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out var template, capturedSettings: settings), Is.True);
+                bool CanAdopt() => TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, collider, capturedSettings: settings);
+                Assert.That(CanAdopt(), Is.True);
+                copy.layer = 0;
+                Assert.That(CanAdopt(), Is.False);
+                copy.layer = 2;
+                copy.tag = "Untagged";
+                Assert.That(CanAdopt(), Is.False);
+                copy.tag = "Player";
+                GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.OccluderStatic);
+                Assert.That(CanAdopt(), Is.False);
+                GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.BatchingStatic);
+                Assert.That(CanAdopt(), Is.True);
+                collider.includeLayers = 1 << 8;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out _, capturedSettings: settings), Is.False, "A Collider override is not a GameObject layer.");
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(original);
+            }
+        }
+
+        [TestCase("Untagged", true)]
+        [TestCase("Respawn", true)]
+        [TestCase("Finish", true)]
+        [TestCase("EditorOnly", true)]
+        [TestCase("MainCamera", true)]
+        [TestCase("Player", true)]
+        [TestCase("GameController", true)]
+        [TestCase("Enemy", false)]
+        [TestCase("player", false)]
+        public void NativeCopyOnlyExpandsToBuiltInTags(string tag, bool supported)
+        {
+            Assert.That(TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(tag, 2), Is.EqualTo(supported));
+        }
+
+        [TestCase(0, true)]
+        [TestCase(1, true)]
+        [TestCase(2, true)]
+        [TestCase(3, false)]
+        [TestCase(4, true)]
+        [TestCase(5, true)]
+        [TestCase(6, false)]
+        [TestCase(7, false)]
+        [TestCase(9, false)]
+        [TestCase(31, false)]
+        public void NativeCopyDoesNotGuessProjectLayerMeaning(int layer, bool supported)
+        {
+            var parent = new GameObject("Layered parent") { layer = layer };
+            var source = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                GameObjectUtility.SetParentAndAlign(source, parent);
+                var copy = Object.Instantiate(source, parent.transform);
+                var captured = new TeamForgeHierarchyState();
+                captured.CaptureObjectSettings(copy);
+                Assert.That(copy.layer, Is.EqualTo(layer));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _), Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out _, capturedSettings: captured), Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
+                    capturedSettings: captured), Is.True);
+                copy.tag = "Player";
+                captured.CaptureObjectSettings(copy);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out _, capturedSettings: captured), Is.EqualTo(supported));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
+                    capturedSettings: captured), Is.EqualTo(supported));
+                copy.tag = "Untagged";
+                GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.BatchingStatic);
+                captured.CaptureObjectSettings(copy);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out _, capturedSettings: captured), Is.EqualTo(supported));
+                GameObjectUtility.SetStaticEditorFlags(copy, 0);
+                parent.layer = 0;
+                captured.CaptureObjectSettings(copy);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
+                    copy, out _, capturedSettings: captured), Is.EqualTo(supported));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
+                    capturedSettings: captured), Is.EqualTo(supported));
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+                if (source != null) Object.DestroyImmediate(source);
             }
         }
 
