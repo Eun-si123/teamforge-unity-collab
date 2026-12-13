@@ -2171,7 +2171,8 @@ namespace EunSung.TeamForge
                 target.transform.localRotation = transformState.LocalRotation;
                 target.transform.localScale = transformState.LocalScale;
             }
-            if (siblingChanged)
+            // SetParent can change the index even when the old index matched.
+            if (parentChanged ? target.transform.GetSiblingIndex() != state.SiblingIndex : siblingChanged)
             {
                 target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
             }

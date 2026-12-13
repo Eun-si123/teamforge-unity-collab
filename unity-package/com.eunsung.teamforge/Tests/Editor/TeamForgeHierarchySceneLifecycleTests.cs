@@ -347,6 +347,14 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LiveReparentInsertsAtTheSameIndexAmongTwoExistingSiblings(bool asRoot)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+                scenario.CheckLiveReparentAtUnchangedIndex(asRoot);
+        }
+
         [Test]
         public void InitialChildExchangeKeepsTheStationaryTailAndDoesNotEchoAReorder()
         {
@@ -1236,6 +1244,52 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            internal void CheckLiveReparentAtUnchangedIndex(bool asRoot)
+            {
+                var other = new GameObject("Destination");
+                if (other.scene != _firstScene) SceneManager.MoveGameObjectToScene(other, _firstScene);
+                var moving = FirstRoot.transform.GetChild(0);
+                var first = asRoot ? FirstRoot : new GameObject("Destination first");
+                var second = asRoot ? other : new GameObject("Destination second");
+                if (!asRoot)
+                {
+                    foreach (var child in new[] { first, second })
+                    {
+                        if (child.scene != _firstScene) SceneManager.MoveGameObjectToScene(child, _firstScene);
+                        child.transform.SetParent(other.transform, false);
+                    }
+                }
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                var otherId = Register(other, FirstSceneId, string.Empty);
+                var destinationId = asRoot ? string.Empty : otherId;
+                var firstId = Register(first, FirstSceneId, destinationId);
+                var secondId = Register(second, FirstSceneId, destinationId);
+
+                var changed = new List<TeamForgeHierarchyState>();
+                foreach (var id in new[] { FirstChildId, firstId, secondId })
+                {
+                    Assert.That(Registry.TryGet(FirstSceneId, id, out var original), Is.True);
+                    var row = original.Clone();
+                    row.ParentObjectId = destinationId;
+                    row.SiblingIndex = changed.Count;
+                    changed.Add(row);
+                }
+
+                Assert.That(moving.GetSiblingIndex(), Is.Zero, "The index equals the requested index before moving.");
+                Assert.That(first.transform.GetSiblingIndex(), Is.Zero);
+                Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(1));
+                ReceiveTeammateChange("reparent_object", FirstChildId, changed[0], additionalChanged: changed.GetRange(1, 2).ToArray());
+
+                Assert.That(moving.parent, Is.EqualTo(asRoot ? null : other.transform));
+                Assert.That(moving.gameObject.scene, Is.EqualTo(_firstScene));
+                Assert.That(moving.GetSiblingIndex(), Is.Zero, TeamForgeHierarchySyncService.Status);
+                Assert.That(first.transform.GetSiblingIndex(), Is.EqualTo(1));
+                Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(2));
+                Update();
+                Assert.That(SentOperations, Is.Empty, "The confirmed order must not be sent back as a local edit.");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+            }
+
             internal void CheckExchangedChildren(bool extraLocalSibling, bool initial = false)
             {
                 var other = new GameObject("Other parent");
@@ -1342,10 +1396,24 @@ namespace EunSung.TeamForge.Tests
             }
 
             // A teammate's change to the first Scene, as the Coordinator confirms it.
-            internal void ReceiveTeammateChange(string kind, string objectId, TeamForgeHierarchyState changed, params string[] deleted)
+            internal void ReceiveTeammateChange(string kind, string objectId, TeamForgeHierarchyState changed, params string[] deleted) =>
+                ReceiveTeammateChange(kind, objectId, changed, Array.Empty<TeamForgeHierarchyState>(), deleted);
+
+            private void ReceiveTeammateChange(string kind, string objectId, TeamForgeHierarchyState changed,
+                TeamForgeHierarchyState[] additionalChanged, params string[] deleted)
             {
                 var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
-                if (changed != null) changed.HierarchyRevision = revision;
+                var rows = new List<TeamForgeHierarchyObjectRecord>();
+                if (changed != null)
+                {
+                    changed.HierarchyRevision = revision;
+                    rows.Add(changed.ToRecord());
+                }
+                foreach (var row in additionalChanged)
+                {
+                    row.HierarchyRevision = revision;
+                    rows.Add(row.ToRecord());
+                }
                 var message = new HierarchyAppliedMessage
                 {
                     type = "hierarchy_applied",
@@ -1356,9 +1424,7 @@ namespace EunSung.TeamForge.Tests
                     objectId = objectId,
                     baseRevision = revision - 1,
                     serverRevision = revision,
-                    changedObjects = changed == null
-                        ? Array.Empty<TeamForgeHierarchyObjectRecord>()
-                        : new[] { changed.ToRecord() },
+                    changedObjects = rows.ToArray(),
                     deletedObjectIds = deleted,
                 };
                 var method = typeof(TeamForgeHierarchySyncService).GetMethod(
