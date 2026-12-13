@@ -76,6 +76,49 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void MissingSeedReplyIsVisibleWithoutResendingAndLateAckIsAccepted()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                scenario.AddCleanSeedScene();
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                Invoke(hierarchy, "TrySeedMissingCleanScenes");
+                Assert.That(scenario.SentSeeds, Has.Count.EqualTo(1));
+                var seed = scenario.SentSeeds[0];
+                var pending = (IDictionary)Field(hierarchy, "PendingSeeds").GetValue(null);
+                var check = hierarchy.GetMethod("CheckSeedReplyDelay", BindingFlags.Static | BindingFlags.NonPublic);
+                var sentAt = (double)pending[seed.requestId].GetType().GetProperty("SentAt").GetValue(pending[seed.requestId]);
+                var delay = (double)Field(hierarchy, "SeedReplyDelaySeconds").GetRawConstantValue();
+                const string warning = "A Hierarchy baseline reply is delayed";
+                var notifications = 0;
+                void OnChanged() => notifications++;
+                TeamForgeHierarchySyncService.Changed += OnChanged;
+                try
+                {
+                    check.Invoke(null, new object[] { sentAt + delay - 0.25 });
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Not.Contain(warning));
+                    check.Invoke(null, new object[] { sentAt + delay + 0.25 });
+                    check.Invoke(null, new object[] { sentAt + delay + 1 });
+                    Assert.That(notifications, Is.EqualTo(1));
+                    scenario.SetStatus("Another Scene was updated.");
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.StartWith("Another Scene was updated.").And.Contain(warning));
+                    Assert.That(pending.Contains(seed.requestId), Is.True);
+                    Assert.That(scenario.SentSeeds, Has.Count.EqualTo(1));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    scenario.FinishSeed(0, "accepted");
+                    Assert.That(pending.Count, Is.Zero);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Not.Contain(warning));
+                    Assert.That(scenario.SentSeeds, Has.Count.EqualTo(1));
+                    Assert.That(scenario.Registry.SceneSnapshot(seed.sceneId), Has.Count.EqualTo(1));
+                }
+                finally
+                {
+                    TeamForgeHierarchySyncService.Changed -= OnChanged;
+                }
+            }
+        }
+
+        [Test]
         public void SeedRevisionConflictRetriesOnceAtTheNewRevisionWithoutBlockingOtherScenes()
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -867,6 +910,7 @@ namespace EunSung.TeamForge.Tests
             private readonly List<CollectionSnapshot> _collections = new List<CollectionSnapshot>();
             private readonly RecordingTransport _transport = new RecordingTransport();
             private readonly object _oldStatus;
+            private readonly object _oldSeedReplyDelayed;
             private readonly object _oldUnsupportedCreationNotice;
             private readonly string _firstPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly string _secondPath = $"{Folder}/{Guid.NewGuid():N}.unity";
@@ -878,6 +922,8 @@ namespace EunSung.TeamForge.Tests
             {
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
+                _oldSeedReplyDelayed = Field(hierarchy, "_seedReplyDelayed").GetValue(null);
+                Field(hierarchy, "_seedReplyDelayed").SetValue(null, false);
                 _oldUnsupportedCreationNotice = Field(hierarchy, "_componentOnlyCreationWarningIssued").GetValue(null);
                 try
                 {
@@ -1180,6 +1226,7 @@ namespace EunSung.TeamForge.Tests
                     NativeShares.Clear();
                     _shared.Dispose();
                     Field(typeof(TeamForgeHierarchySyncService), "_status").SetValue(null, _oldStatus);
+                    Field(typeof(TeamForgeHierarchySyncService), "_seedReplyDelayed").SetValue(null, _oldSeedReplyDelayed);
                     Field(typeof(TeamForgeHierarchySyncService), "_componentOnlyCreationWarningIssued").SetValue(null, _oldUnsupportedCreationNotice);
                 }
             }

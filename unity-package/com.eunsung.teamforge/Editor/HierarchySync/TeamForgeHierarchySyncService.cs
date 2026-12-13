@@ -11,6 +11,7 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         private const int MaximumPendingSeedRequests = 16;
+        private const double SeedReplyDelaySeconds = 8;
         private const string HierarchyOnlyCreationNotice =
             "A newly received live Hierarchy GameObject has Transform only. " +
             "Mesh, Renderer, Collider, Material, Prefab and other Component data are not synchronized. " +
@@ -34,6 +35,7 @@ namespace EunSung.TeamForge
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
         private static bool _retrySeedScanInEditMode;
+        private static bool _seedReplyDelayed;
         private static bool _activeStateCheckScheduled;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
@@ -63,7 +65,12 @@ namespace EunSung.TeamForge
         }
 
         public static event Action Changed;
-        public static string Status => _status;
+        internal static event Action SeedReplyDelayChanged;
+        internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
+        internal static string StatusSummary => _status;
+        public static string Status => _seedReplyDelayed
+            ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
+            : _status;
         public static bool SnapshotReady => _receivedSnapshot && !_recoveryBlocked;
         public static int ConflictCount => _conflictCount;
         public static int TrackedObjectCount => Authoritative.Count;
@@ -185,6 +192,7 @@ namespace EunSung.TeamForge
                         ? "Server does not support Hierarchy Sync."
                         : "Offline");
             }
+            if (_seedReplyDelayed) CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
         }
 
         private static void OnObjectChangesPublished(ref ObjectChangeEventStream stream)
@@ -289,6 +297,8 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             TickPrimitiveOperation();
+            if (PendingSeeds.Count != 0 || _seedReplyDelayed)
+                CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;
@@ -490,6 +500,7 @@ namespace EunSung.TeamForge
 
         private static void ResumeAfterSeedBatch()
         {
+            if (_seedReplyDelayed) CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
             if (PendingSeeds.Count != 0) return;
             _scanScheduled = true;
             TrySeedMissingCleanScenes();
@@ -1547,9 +1558,27 @@ namespace EunSung.TeamForge
                 {
                     return;
                 }
-                PendingSeeds[requestId] = new SeedRequest(sceneId, message.baseRevision, states, objects);
+                PendingSeeds[requestId] = new SeedRequest(
+                    sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
                 SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
+        }
+
+        private static void CheckSeedReplyDelay(double now)
+        {
+            // A missing reply is not a refusal. Keep the exact request in flight
+            // so a late result can still resolve it without repeating the seed.
+            var delayed = false;
+            foreach (var pending in PendingSeeds.Values)
+            {
+                if (now - pending.SentAt < SeedReplyDelaySeconds) continue;
+                delayed = true;
+                break;
+            }
+            if (delayed == _seedReplyDelayed) return;
+            _seedReplyDelayed = delayed;
+            SeedReplyDelayChanged?.Invoke();
+            RaiseChanged();
         }
 
         private static bool SeedRequestExists(string sceneId)
@@ -2360,9 +2389,11 @@ namespace EunSung.TeamForge
                 string sceneId,
                 long baseRevision,
                 List<TeamForgeHierarchyState> states,
-                Dictionary<string, GameObject> localObjects)
+                Dictionary<string, GameObject> localObjects,
+                double sentAt)
             {
                 SceneId = sceneId;
+                SentAt = sentAt;
                 BaseRevision = baseRevision;
                 States = states;
                 LocalObjects = new Dictionary<string, GameObject>(StringComparer.Ordinal);
@@ -2378,6 +2409,7 @@ namespace EunSung.TeamForge
 
             public string SceneId { get; }
             public long BaseRevision { get; }
+            public double SentAt { get; }
             public List<TeamForgeHierarchyState> States { get; }
             public Dictionary<string, GameObject> LocalObjects { get; }
         }
