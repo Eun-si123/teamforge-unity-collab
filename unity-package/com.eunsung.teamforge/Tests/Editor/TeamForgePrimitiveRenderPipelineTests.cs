@@ -2,9 +2,79 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge.Tests
 {
+    // Separate from the synthetic SRP fixture: never switch the active pipeline
+    // or assign a material to the native object. The Unity Editor menu uses
+    // ObjectFactory, while the receiving Editor uses GameObject.CreatePrimitive.
+    public sealed class TeamForgeConfiguredPrimitivePipelineTests
+    {
+        [TestCase("Built-in")]
+        [TestCase("UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset")]
+        [TestCase("UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")]
+        public void EditorFactoryAndLocalReconstructionAgreeInConfiguredPipeline(string expectedPipeline)
+        {
+            var arguments = System.Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (System.Array.IndexOf(arguments, "-teamforgeConfiguredPipelineVerification") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiE2E") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Opt in only in a disposable batch-mode Project; the Editor factory can affect its Scene and Undo history.");
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            var actual = pipeline == null ? "Built-in" : pipeline.GetType().FullName;
+            if (actual != expectedPipeline)
+                Assert.Ignore("This Project uses " + actual + "; the requested pipeline was not exercised.");
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve any active collaboration connection.");
+
+            var scene = SceneManager.GetActiveScene();
+            Assert.That(scene.IsValid() && scene.isLoaded, Is.True, "Fixture setup: the disposable Project needs a loaded active Scene.");
+            var previousSelection = Selection.objects;
+            try
+            {
+                foreach (var shape in new[] { PrimitiveType.Cube, PrimitiveType.Sphere, PrimitiveType.Capsule, PrimitiveType.Cylinder })
+                {
+                    GameObject native = null;
+                    GameObject remote = null;
+                    try
+                    {
+                        native = ObjectFactory.CreatePrimitive(shape);
+                        Assert.That(native.scene, Is.EqualTo(scene), "Fixture setup: use the disposable Project’s active Scene.");
+                        var source = native.GetComponent<MeshRenderer>();
+                        Assert.That(source.sharedMaterial, Is.Not.Null, shape.ToString());
+                        if (pipeline != null)
+                            Assert.That(source.sharedMaterial, Is.SameAs(pipeline.defaultMaterial), shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template),
+                            Is.True, shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.DisplayName(template), Is.EqualTo(shape.ToString()));
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                            native, template, native.GetComponent<Collider>()), Is.True, shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out remote, out var error),
+                            Is.True, error);
+                        Assert.That(remote.scene, Is.EqualTo(scene), "Keep reconstruction inside the disposable Project’s active Scene.");
+                        var replica = remote.GetComponent<MeshRenderer>();
+                        Assert.That(replica.sharedMaterial, Is.SameAs(source.sharedMaterial), shape.ToString());
+                        Assert.That(replica.renderingLayerMask, Is.EqualTo(source.renderingLayerMask), shape.ToString());
+                        Assert.That(remote.GetComponent<MeshFilter>().sharedMesh,
+                            Is.SameAs(native.GetComponent<MeshFilter>().sharedMesh), shape.ToString());
+                        Assert.That(remote.GetComponents<Collider>(), Is.Empty, "Collider ownership stays with the catalog.");
+                    }
+                    finally
+                    {
+                        if (remote != null) Object.DestroyImmediate(remote);
+                        if (native != null) Object.DestroyImmediate(native);
+                    }
+                }
+            }
+            finally
+            {
+                Selection.objects = previousSelection;
+            }
+        }
+    }
+
     // URP and HDRP are not installed in the CI test Project. A minimal
     // scriptable pipeline exercises the contract both of them use: the
     // pipeline asset's defaultMaterial is the material Unity's own

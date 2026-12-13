@@ -879,13 +879,27 @@ test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed s
   try {
     const fixture = await hostFixture(root);
 
-    const firstPlan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
-    const firstReady = await orchestrator.commitHost({
-      planId: firstPlan.planId,
-      reviewFingerprint: firstPlan.reviewFingerprint,
-      confirmation: "PUBLISH",
-    });
-    assert.equal(firstReady.state, "host_ready");
+    let firstReady;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        fixture.serverPort = await unusedPort();
+        const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+        settings.serverAddress = "http://127.0.0.1:" + fixture.serverPort;
+        await writeFile(fixture.launchPath, JSON.stringify(settings));
+      }
+      const firstPlan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+      assert.equal(firstPlan.state, "awaiting_publish_confirmation", firstPlan.failure?.rawCode);
+      firstReady = await orchestrator.commitHost({
+        planId: firstPlan.planId,
+        reviewFingerprint: firstPlan.reviewFingerprint,
+        confirmation: "PUBLISH",
+      });
+      // A different test file can claim our released port before the first bind.
+      // Retry only this pre-publication bind conflict, never a published baseline.
+      if (firstReady.state !== "needs_action" || firstReady.failure?.rawCode !== "port_conflict" ||
+          firstReady.failure?.stage !== "start_coordinator") break;
+    }
+    assert.equal(firstReady.state, "host_ready", JSON.stringify(firstReady.failure));
     assert.equal(firstReady.baseline.revision, 1);
     assert.equal(firstReady.bootstrapInvite, undefined);
     await orchestrator.stop();
@@ -901,7 +915,7 @@ test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed s
       reviewFingerprint: secondPlan.reviewFingerprint,
       confirmation: "PUBLISH",
     });
-    assert.equal(secondReady.state, "host_ready");
+    assert.equal(secondReady.state, "host_ready", JSON.stringify(secondReady.failure));
     assert.equal(secondReady.baseline.revision, 2);
     assert.equal(validateInvite(JSON.parse(secondReady.invite)).projectUuid, fixture.projectUuid);
     assert.equal(JSON.parse(await readFile(
@@ -922,7 +936,7 @@ test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed s
       reviewFingerprint: resumePlan.reviewFingerprint,
       confirmation: "PUBLISH",
     });
-    assert.equal(resumed.state, "host_ready");
+    assert.equal(resumed.state, "host_ready", JSON.stringify(resumed.failure));
     assert.equal(resumed.baseline.revision, 2);
     assert.equal(validateInvite(JSON.parse(resumed.invite)).projectUuid, fixture.projectUuid);
     assert.equal(JSON.parse(await readFile(
