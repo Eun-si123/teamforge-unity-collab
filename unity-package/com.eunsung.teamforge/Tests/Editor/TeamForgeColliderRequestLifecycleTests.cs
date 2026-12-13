@@ -446,6 +446,36 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(1, 0, true)]  // Typed the original value again before acceptance.
+        [TestCase(1, 2, true)]  // Typed a third value.
+        [TestCase(1, 1, false)] // Unchanged Inspector edit.
+        [TestCase(0, 0, false)] // UI resubmission does not write the Inspector first.
+        public void AcceptedColliderEditPreservesOnlyDivergentInspectorIntent(int sent, int latest, bool recover)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.one);
+                scenario.Box.center = Vector3.one * sent;
+                scenario.Pending(desired);
+                var local = Vector3.one * latest;
+                scenario.Box.center = local;
+                scenario.Accept(desired.WithRevision(1));
+
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                Assert.That(scenario.Authoritative[desired.Key].Revision, Is.EqualTo(1));
+                Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector), "The accepted value remains authoritative.");
+                var checkpoint = ReadRecoveryCheckpoint(scenario);
+                Assert.That(scenario.Recovery.Count, Is.EqualTo(recover ? 1 : 0));
+                Assert.That(checkpoint.Count, Is.EqualTo(scenario.Recovery.Count));
+                if (recover)
+                {
+                    Assert.That(scenario.Recovery[desired.Key].Vector, Is.EqualTo(local));
+                    Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(local));
+                }
+            }
+        }
+
         [Test]
         public void DirtySceneGuardIgnoresNestedFixtureBeforeMutatingTheOwnedSceneOrService()
         {
@@ -603,6 +633,29 @@ namespace EunSung.TeamForge.Tests
                 foreach (var field in fields)
                     type.GetField(field.Key, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(pending, field.Value);
                 Set("_pending", pending); return pending;
+            }
+            internal void Accept(TeamForgeColliderProperty row)
+            {
+                var source = new TeamForgeComponentSource { scenePath = scenePath };
+                var message = new TeamForgeComponentMessage
+                {
+                    sceneId = row.SceneId, epoch = "11111111-1111-4111-8111-111111111111",
+                    requestId = "property-current", operationId = "operation-current",
+                    userId = TeamForgeConnectionService.Settings.UserId.Trim(), serverRevision = row.Revision,
+                };
+                Set("_source", source); Set("_epoch", message.epoch); Set("_structureVersion", 0);
+                Set("_revision", 0L); Set("_ready", true);
+                var rows = new List<TeamForgeColliderProperty>();
+                var order = Get<List<string>>("RowOrder");
+                foreach (var pair in Authoritative)
+                {
+                    order.Add(pair.Key);
+                    rows.Add(pair.Key == row.Key ? row : pair.Value);
+                }
+                message.snapshotHash = TeamForgeColliderSnapshotDigest.Compute(source, message.epoch,
+                    row.SceneId, row.Revision, rows);
+                var json = row.ToWireJson();
+                Invoke("ApplyOperation", message, json.Substring(0, json.Length - 1) + ",\"serverRevision\":1}");
             }
             internal static object PendingField(object pending, string name) =>
                 pending.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pending);
