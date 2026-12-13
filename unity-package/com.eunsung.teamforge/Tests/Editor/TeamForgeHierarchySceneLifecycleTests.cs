@@ -261,6 +261,77 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("target", true)]
+        [TestCase("additive", true)]
+        [TestCase("descendant", true)]
+        [TestCase("parent", true)]
+        [TestCase("own", false)]
+        [TestCase("unrelated", false)]
+        public void MixedDeletionChecksKnownLocksBeforeItsFirstRoot(string locked, bool blocked)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var additive = locked == "additive";
+                var first = additive ? scenario.FirstRoot : scenario.SecondRoot;
+                var firstId = additive ? scenario.FirstRootId : scenario.SecondRootId;
+                var scene = scenario.SecondRoot.scene;
+                var second = new GameObject("Other root");
+                if (second.scene != scene) SceneManager.MoveGameObjectToScene(second, scene);
+                var child = new GameObject("Child");
+                if (child.scene != scene) SceneManager.MoveGameObjectToScene(child, scene);
+                child.transform.SetParent(second.transform, false);
+                scenario.SaveSecondGroup(second, child);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(second, out var secondId), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(child, out var childId), Is.True);
+                var locks = TeamForgeTransformSyncService.Locks;
+                Assert.That(locks.Upsert(new TeamForgeLockRecord
+                {
+                    sceneId = locked == "unrelated" ? scenario.FirstSceneId : scenario.SecondSceneId,
+                    objectId = locked == "unrelated" ? scenario.FirstRootId : locked == "descendant" ? childId : secondId,
+                    ownerUserId = "scene-lifecycle-editor",
+                    ownerConnectionId = locked == "own" ? TeamForgeConnectionService.ConnectionId : "other-connection",
+                    ownerDisplayName = "Editor", ownerColor = "#3366FF",
+                    expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                }, out var error), Is.True, error);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    Undo.DestroyObjectImmediate(first);
+                    Undo.DestroyObjectImmediate(locked == "parent" ? child : second);
+                    Undo.CollapseUndoOperations(group);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    scenario.Update();
+                    if (!blocked)
+                    {
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                        Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("delete_object"));
+                        Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(firstId));
+                        return;
+                    }
+                    Assert.That(first == null && child == null, Is.True);
+                    Assert.That(second == null, Is.EqualTo(locked != "parent"));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("holds a lock"));
+                    Assert.That(scenario.Registry.TombstoneCount, Is.Zero);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out var restored), Is.True);
+                    Assert.That(restored.transform.GetSiblingIndex(), Is.Zero);
+                    Assert.That(restored.transform.childCount, Is.EqualTo(additive ? 1 : 0));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(secondId, out var other), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out var restoredChild), Is.True);
+                    Assert.That(restoredChild.transform.parent, Is.EqualTo(other.transform));
+                }
+                finally
+                {
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void MixedLocalDeletionPausesBeforePublishingEitherRootAndLeavesUndoIntact(bool cubeFirst)
