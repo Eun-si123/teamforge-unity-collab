@@ -1,6 +1,5 @@
 using NUnit.Framework;
 using UnityEditor;
-using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -17,8 +16,12 @@ namespace EunSung.TeamForge.Tests
         [TestCase("UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")]
         public void EditorFactoryAndLocalReconstructionAgreeInConfiguredPipeline(string expectedPipeline)
         {
-            if (!Application.isBatchMode)
-                Assert.Ignore("Use a disposable batch-mode Project so the test does not use your working Scene or Undo history.");
+            var arguments = System.Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (System.Array.IndexOf(arguments, "-teamforgeConfiguredPipelineVerification") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiE2E") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Opt in only in a disposable batch-mode Project; the Editor factory can affect its Scene and Undo history.");
             var pipeline = GraphicsSettings.currentRenderPipeline;
             var actual = pipeline == null ? "Built-in" : pipeline.GetType().FullName;
             if (actual != expectedPipeline)
@@ -26,15 +29,11 @@ namespace EunSung.TeamForge.Tests
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("Preserve any active collaboration connection.");
 
-            var previousScene = SceneManager.GetActiveScene();
-            if (!previousScene.IsValid() || !previousScene.isLoaded)
-                Assert.Ignore("This test needs a loaded Scene to restore as active.");
+            var scene = SceneManager.GetActiveScene();
+            Assert.That(scene.IsValid() && scene.isLoaded, Is.True, "Fixture setup: the disposable Project needs a loaded active Scene.");
             var previousSelection = Selection.objects;
-            var scratch = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             try
             {
-                Assert.That(SceneManager.GetActiveScene() == scratch || SceneManager.SetActiveScene(scratch), Is.True,
-                    "Fixture setup: Unity could not activate the disposable Scene; no product assertion ran.");
                 foreach (var shape in new[] { PrimitiveType.Cube, PrimitiveType.Sphere, PrimitiveType.Capsule, PrimitiveType.Cylinder })
                 {
                     GameObject native = null;
@@ -42,7 +41,7 @@ namespace EunSung.TeamForge.Tests
                     try
                     {
                         native = ObjectFactory.CreatePrimitive(shape);
-                        Assert.That(native.scene, Is.EqualTo(scratch), "Use the disposable active Scene.");
+                        Assert.That(native.scene, Is.EqualTo(scene), "Fixture setup: use the disposable Project’s active Scene.");
                         var source = native.GetComponent<MeshRenderer>();
                         Assert.That(source.sharedMaterial, Is.Not.Null, shape.ToString());
                         if (pipeline != null)
@@ -54,7 +53,7 @@ namespace EunSung.TeamForge.Tests
                             native, template, native.GetComponent<Collider>()), Is.True, shape.ToString());
                         Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out remote, out var error),
                             Is.True, error);
-                        Assert.That(remote.scene, Is.EqualTo(scratch), "Keep reconstruction inside the disposable Scene.");
+                        Assert.That(remote.scene, Is.EqualTo(scene), "Keep reconstruction inside the disposable Project’s active Scene.");
                         var replica = remote.GetComponent<MeshRenderer>();
                         Assert.That(replica.sharedMaterial, Is.SameAs(source.sharedMaterial), shape.ToString());
                         Assert.That(replica.renderingLayerMask, Is.EqualTo(source.renderingLayerMask), shape.ToString());
@@ -71,9 +70,6 @@ namespace EunSung.TeamForge.Tests
             }
             finally
             {
-                if (SceneManager.GetActiveScene() != previousScene)
-                    SceneManager.SetActiveScene(previousScene);
-                EditorSceneManager.CloseScene(scratch, true);
                 Selection.objects = previousSelection;
             }
         }
