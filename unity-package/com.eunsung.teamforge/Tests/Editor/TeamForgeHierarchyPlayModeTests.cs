@@ -44,8 +44,35 @@ namespace EunSung.TeamForge.Tests
                 rows[0].Name == "Saved Edit root" && !string.IsNullOrEmpty(rows[0].ObjectId);
         }
 
+        // A default primitive-capable Editor must not open a doomed socket in Play.
+        // The regular Hierarchy-only mode really reconnects there, so it must exercise
+        // the seed guard against a live Coordinator instead of passing by silence.
         [UnityTest]
-        public IEnumerator ReloadReconnectSeedsOnlyTheRestoredEditorScene()
+        public IEnumerator PrimitiveOfferWaitsAcrossBothReloadsForEditMode() => VerifyReload(true);
+
+        [UnityTest]
+        public IEnumerator ReloadReconnectSeedsOnlyTheRestoredEditorScene() => VerifyReload(false);
+
+        private static bool DeferredWithoutSocket()
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var service = typeof(TeamForgeConnectionService);
+            return TeamForgeConnectionService.WaitingForEditMode &&
+                TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected &&
+                !TeamForgeConnectionService.ConnectionDesired &&
+                string.IsNullOrEmpty(TeamForgeConnectionService.ConnectionId) &&
+                (int)service.GetField("_connectionEpoch", flags).GetValue(null) == 0 &&
+                service.GetField("_transport", flags).GetValue(null) == null;
+        }
+
+        private static void ConfigureOffers(bool property, bool structure, bool primitive)
+        {
+            Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(property, out var error), Is.True, error);
+            Assert.That(TeamForgeConnectionService.TrySetComponentStructureSyncOptIn(structure, out error), Is.True, error);
+            Assert.That(TeamForgeConnectionService.TrySetPrimitiveTemplateSyncOptIn(primitive, out error), Is.True, error);
+        }
+
+        private static IEnumerator VerifyReload(bool primitives)
         {
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
@@ -58,6 +85,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(string.IsNullOrEmpty(settings.EffectiveAuthenticationToken) &&
                     !TeamForgeConnectionSettings.HasGuestTransientAuthenticationToken &&
                     !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride, Is.True);
+                SessionState.SetBool(Key + "property", TeamForgeConnectionService.ComponentPropertySyncOptIn);
+                SessionState.SetBool(Key + "structure", TeamForgeConnectionService.ComponentStructureSyncOptIn);
+                SessionState.SetBool(Key + "primitive", TeamForgeConnectionService.PrimitiveTemplateSyncOptIn);
                 SessionState.SetBool(Key + "options", EditorSettings.enterPlayModeOptionsEnabled);
                 SessionState.SetBool(Key + "resume", settings.ResumeAfterAssemblyReload);
                 SessionState.SetBool(Key + "auto", settings.AutoReconnect);
@@ -68,6 +98,9 @@ namespace EunSung.TeamForge.Tests
                 SessionState.SetString(Key + "domain", Domain);
                 var scenePath = "Assets/__TeamForgePlayReload_" + Guid.NewGuid().ToString("N") + ".unity";
                 SessionState.SetString(Key + "scene", scenePath);
+                ConfigureOffers(primitives, primitives, primitives);
+                TeamForgeConnectionService.ResolveComponentOffers(out _, out _, out var offered);
+                Assert.That(offered, Is.EqualTo(primitives));
                 EditorSettings.enterPlayModeOptionsEnabled = false;
                 Selection.activeObject = null;
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -95,7 +128,22 @@ namespace EunSung.TeamForge.Tests
 
             // No Editor references or iterator locals survive the domain change.
             // Capture observations before Exit; report failures back in Edit Mode.
-            if (Application.isPlaying)
+            if (Application.isPlaying && primitives)
+            {
+                var deadline = EditorApplication.timeSinceStartup + 20;
+                while (!TeamForgeConnectionService.WaitingForEditMode &&
+                       EditorApplication.timeSinceStartup < deadline) yield return null;
+                var deferred = EditorApplication.isPlaying && DeferredWithoutSocket() &&
+                    Domain != SessionState.GetString(Key + "domain", Domain);
+                for (var frame = 0; frame < 3; frame++)
+                {
+                    yield return null;
+                    deferred &= DeferredWithoutSocket();
+                }
+                SessionState.SetBool(Key + "deferred", deferred);
+                SessionState.SetString(Key + "playDomain", Domain);
+            }
+            else if (Application.isPlaying)
             {
                 var deadline = EditorApplication.timeSinceStartup + 20;
                 while (!Ready && EditorApplication.timeSinceStartup < deadline) yield return null;
@@ -115,18 +163,33 @@ namespace EunSung.TeamForge.Tests
 
             yield return new ExitPlayMode();
             Assert.That(Application.isPlaying, Is.False);
-            Assert.That(SessionState.GetBool(Key + "reconnected", false), Is.True,
-                "A new managed domain must actually reconnect and receive the real Hierarchy snapshot in Play Mode.");
-            Assert.That(SessionState.GetBool(Key + "quiet", false), Is.True,
-                "The clean, saved Play Scene must be capturable but have no queued or acknowledged seed.");
+            if (primitives)
+            {
+                Assert.That(SessionState.GetBool(Key + "deferred", false), Is.True,
+                    "The default offer must wait in a fresh Play domain without creating a socket.");
+                Assert.That(Domain, Is.Not.EqualTo(SessionState.GetString(Key + "playDomain", Domain)),
+                    "Exit must reload the deferred connection intent in a new Edit domain.");
+            }
+            else
+            {
+                Assert.That(SessionState.GetBool(Key + "reconnected", false), Is.True,
+                    "A new managed domain must actually reconnect and receive the real Hierarchy snapshot in Play Mode.");
+                Assert.That(SessionState.GetBool(Key + "quiet", false), Is.True,
+                    "The clean, saved Play Scene must be capturable but have no queued or acknowledged seed.");
+            }
             var restoredDeadline = EditorApplication.timeSinceStartup + 20;
             while ((!Ready || TeamForgeHierarchySyncService.TrackedObjectCount != 1) &&
                    EditorApplication.timeSinceStartup < restoredDeadline) yield return null;
             Assert.That(Ready, Is.True, TeamForgeConnectionService.LastError);
+            Assert.That(TeamForgeConnectionService.WaitingForEditMode, Is.False);
+            Assert.That(TeamForgeConnectionService.ConnectionId, Is.Not.EqualTo(
+                SessionState.GetString(Key + "connection", TeamForgeConnectionService.ConnectionId)));
             Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
             var restored = SceneManager.GetSceneByPath(SessionState.GetString(Key + "scene", string.Empty));
             Assert.That(restored.GetRootGameObjects()[0].name, Is.EqualTo("Saved Edit root"));
-            Debug.Log("TeamForge verified domain reload reconnect and Edit-only Hierarchy seed.");
+            Debug.Log(primitives
+                ? "TeamForge verified deferred primitive reconnect after Edit Mode restoration."
+                : "TeamForge verified domain reload reconnect and Edit-only Hierarchy seed.");
         }
 
         [UnityTearDown]
@@ -149,9 +212,11 @@ namespace EunSung.TeamForge.Tests
             settings.SaveSettings();
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             AssetDatabase.DeleteAsset(SessionState.GetString(Key + "scene", string.Empty));
-            foreach (var field in new[] { "address", "path", "project", "session", "domain", "connection", "scene" })
+            ConfigureOffers(SessionState.GetBool(Key + "property", true),
+                SessionState.GetBool(Key + "structure", true), SessionState.GetBool(Key + "primitive", true));
+            foreach (var field in new[] { "playDomain", "address", "path", "project", "session", "domain", "connection", "scene" })
                 SessionState.EraseString(Key + field);
-            foreach (var field in new[] { "reconnected", "quiet", "auto", "options", "resume" })
+            foreach (var field in new[] { "deferred", "property", "structure", "primitive", "reconnected", "quiet", "auto", "options", "resume" })
                 SessionState.EraseBool(Key + field);
         }
     }
