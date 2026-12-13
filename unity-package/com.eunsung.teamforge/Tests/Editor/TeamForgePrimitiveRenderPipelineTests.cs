@@ -309,6 +309,48 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(PrimitiveType.Cube)]
         [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsVertexStreamsLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            var stream = new Mesh();
+            GameObject copy = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var original = source.GetComponent<Collider>();
+                var mesh = source.GetComponent<MeshFilter>().sharedMesh;
+                var positions = new Vector3[mesh.vertexCount];
+                positions[0] = new Vector3(3, 2, 1);
+                stream.vertices = positions;
+                source.GetComponent<MeshRenderer>().additionalVertexStreams = stream;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(copy.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
+                Assert.That(local.additionalVertexStreams, Is.SameAs(stream));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.additionalVertexStreams, Is.SameAs(stream));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "A local vertex edit must not strand a pending Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, copy, out var error), Is.True, error);
+
+                local.additionalVertexStreams = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(source.GetComponent<MeshRenderer>().additionalVertexStreams, Is.SameAs(stream));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(stream);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
         public void NativeDuplicateKeepsColliderLayerOverridesLocalUntilRestored(PrimitiveType shape)
         {
             var source = GameObject.CreatePrimitive(shape);
