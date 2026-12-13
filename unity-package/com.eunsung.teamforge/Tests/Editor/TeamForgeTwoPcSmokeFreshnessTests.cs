@@ -99,6 +99,47 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("disconnected")]
+        [TestCase("epoch")]
+        [TestCase("transport")]
+        public void DisplayedPassExpiresOnConnectionChangeAndNeedsAFreshCheck(string change)
+        {
+            using (var fixture = new SmokeFixture())
+            using (var replacementTransport = new RecordingTransport())
+            {
+                fixture.Run();
+                var old = fixture.Probe;
+                fixture.DeliverPong(old.RequestId);
+                fixture.Refresh();
+                var passed = fixture.Status;
+                Assert.That(passed, Does.StartWith("PASS (connection smoke only)"));
+
+                fixture.NotifyConnectionChanged();
+                Assert.That(fixture.Status, Is.EqualTo(passed), "An unchanged live connection must keep its result.");
+                if (change == "disconnected") fixture.SetConnection("<State>k__BackingField", TeamForgeConnectionState.Disconnected);
+                else if (change == "epoch") fixture.SetConnection("_connectionEpoch", fixture.Epoch + 1);
+                else fixture.SetConnection("_transport", replacementTransport);
+                fixture.NotifyConnectionChanged();
+                Assert.That(fixture.Status, Does.StartWith("NOT RUN"));
+                Assert.That(fixture.Active, Is.False);
+                Assert.That(fixture.Probe, Is.Null);
+                Assert.That(fixture.Transport.Sent.Count, Is.EqualTo(1));
+                Assert.That(replacementTransport.Sent, Is.Empty, "Never silently start a new check.");
+
+                fixture.SetConnection("<State>k__BackingField", TeamForgeConnectionState.Connected);
+                fixture.SetConnection("_transport", fixture.Transport);
+                fixture.NotifyConnectionChanged();
+                Assert.That(fixture.Status, Does.StartWith("NOT RUN"), "A new connection cannot resurrect the old PASS.");
+                fixture.Run();
+                var fresh = fixture.Probe;
+                Assert.That(fresh.RequestId, Is.Not.EqualTo(old.RequestId));
+                Assert.That(fixture.Status, Does.StartWith("RUNNING"));
+                fixture.DeliverPong(fresh.RequestId);
+                fixture.Refresh();
+                Assert.That(fixture.Status, Does.StartWith("PASS (connection smoke only)"));
+            }
+        }
+
         [Test]
         public void GuestStyleConnectingAttemptIssuesOneNewProbeOnlyAfterConnected()
         {
@@ -283,6 +324,7 @@ namespace EunSung.TeamForge.Tests
             }
             internal void SetWindow(string name, object value) => Field(typeof(TeamForgeTestLabWindow), name).SetValue(_window, value);
             internal void SetConnection(string name, object value) => Field(typeof(TeamForgeConnectionService), name).SetValue(null, value);
+            internal void NotifyConnectionChanged() => Method(typeof(TeamForgeConnectionService), "RaiseChanged").Invoke(null, null);
             internal void InvokeWindow(string name) => Method(typeof(TeamForgeTestLabWindow), name).Invoke(_window, null);
             internal void DeliverPong(string requestId, int? epoch = null, IRealtimeTransport origin = null)
             {

@@ -348,6 +348,26 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ComparisonRequiresRegisteredSelectionWithCurrentHierarchyAndTransform()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var child = scenario.FirstRoot.transform.GetChild(0);
+                bool IsCurrent() => TeamForgeHierarchySyncService.TryGetComparisonPlacement(
+                    scenario.FirstSceneId, scenario.FirstChildId, child.gameObject, out _);
+                Assert.That(IsCurrent(), Is.True);
+                Assert.That(TeamForgeHierarchySyncService.TryGetComparisonPlacement(
+                    scenario.SecondSceneId, scenario.FirstChildId, child.gameObject, out _), Is.False);
+                child.localPosition = new Vector3(1, 2, 3);
+                Assert.That(IsCurrent(), Is.False, "A locally changed pose must not look confirmed.");
+                child.localPosition = Vector3.zero;
+                child.name = "Local rename";
+                Assert.That(IsCurrent(), Is.False, "A local rename must not look confirmed.");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
         public void LiveReparentKeepsTheStationarySiblingsPersonalPositionUndo()
         {
             using (var scenario = new SceneLifecycleScenario())

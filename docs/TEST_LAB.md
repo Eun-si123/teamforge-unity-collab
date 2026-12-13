@@ -379,3 +379,23 @@ In the current source, open **Window > TeamForge > Collaboration > Health > Chec
 - **Copy Report** includes only bounded observations, ports, codes and timestamp from the current snapshot. The LAN report omits addresses, adapter/SSID names, authentication data and raw PowerShell output.
 
 Developer checks include `TeamForgeHostLanDiagnosticsTests`, the Home view/report tests and `node --test project-peer/test/host-lan-diagnostics.test.mjs`. The latter executes actual generated scripts under mocked Windows cmdlets in the Windows CI lane; default non-Windows runs skip it. Mocked scripts, isolated C# tests and Unity automation remain separate from real Windows policy and the [physical field matrix](#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate). This source feature does not change the immutable r9 package or current release readiness.
+
+### Compare selected edits between Editors
+
+In **Window → TeamForge → Test Lab**, choose **Compare edits between Editors**.
+Use the same candidate label on both Editors and keep both connected. Perform the
+ordinary edit, select the same shared object on both, and wait for synchronization.
+Choose **Copy selected observation** on one Editor, share that code privately, then
+paste it into the other Editor and choose **Compare with current selection**.
+Use a new code after a revision or connection change, including after reconnecting.
+
+The comparison distinguishes Hierarchy, Transform (rounded to five decimal places),
+renderer/mesh presence, and basic Box/Sphere/Capsule Collider values. It reports
+when the selected Collider arrangement is outside that coverage. The code contains
+digests, not raw object names, session IDs, join information or access codes. It does
+not send network requests, modify the Project, or write files. Codes are unsigned
+observations, not authenticated reports. The candidate label is supplied by the person
+running the check, not a measurement of the ZIP. A **MATCH** only compares the two live
+observations: it does not assert that an edit occurred, that it was saved to disk,
+that the Editors are on different machines, or that a material, Prefab or Launcher
+workflow passed. Keep the manual field gates separate.
