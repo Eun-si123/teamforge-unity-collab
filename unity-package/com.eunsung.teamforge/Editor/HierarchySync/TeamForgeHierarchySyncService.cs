@@ -2108,9 +2108,13 @@ namespace EunSung.TeamForge
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
                             state.ObjectId == message.objectId;
-                        var liveObjectFlags = state.ObjectId == message.objectId &&
-                            (message.kind == "set_active_state" || message.kind == "set_object_settings");
-                        if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false, liveObjectFlags))
+                        var liveRename = message.kind == "rename_object" && !message.replayed &&
+                            !message.componentTopologyChanged && message.deletedObjectIds.Length == 0 &&
+                            changed.Count == 1 && state.SceneId == message.sceneId;
+                        var liveObjectEdit = state.ObjectId == message.objectId &&
+                            (liveRename || message.kind == "set_active_state" || message.kind == "set_object_settings")
+                            ? message.kind : null;
+                        if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false, liveObjectEdit))
                         {
                             return false;
                         }
@@ -2203,7 +2207,7 @@ namespace EunSung.TeamForge
             out string error,
             bool applyTransform,
             bool reopenedScene,
-            bool liveObjectFlags = false)
+            string liveObjectEdit = null)
         {
             target = null;
             error = string.Empty;
@@ -2323,12 +2327,15 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery(error);
                 return false;
             }
-            // A teammate's live Active/Tag/Layer/Static edit replaces GameObject
-            // history, not the user's own Transform move. Never extend this to
-            // placement changes, authoritative poses or snapshot reconciliation.
-            var flagsOnly = liveObjectFlags && exists && !applyTransform && !parentChanged &&
-                !siblingChanged && !nameChanged && (activeChanged || settingsChanged);
-            if (keepLocalPose || flagsOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
+            // A live name or flag edit replaces GameObject history, not the
+            // user's own Transform move. A rename without durable recovery
+            // must be a single live edit with the same placement and pose.
+            var objectOnly = liveObjectEdit != null && exists && !applyTransform && !parentChanged && !siblingChanged &&
+                (liveObjectEdit == "rename_object"
+                    ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
+                        capturedTransform.ApproximatelyEquals(transformState)
+                    : !nameChanged && (activeChanged || settingsChanged));
+            if (keepLocalPose || objectOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);
             else ClearLocalUndo(target);
             if (nameChanged)
