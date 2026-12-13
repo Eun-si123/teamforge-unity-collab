@@ -133,6 +133,8 @@ internal static class UnityLaunchTests
             new InvalidDataException("public mismatched probe"),
             new Win32Exception(5, "public OS Editor probe start refusal"),
             new UnauthorizedAccessException("public Editor path access refusal"),
+            new FileNotFoundException("public Editor disappeared after discovery"),
+            new DirectoryNotFoundException("public Editor directory disappeared during verification"),
         })
         {
             using var f = new Fixture(pump);
@@ -477,6 +479,8 @@ internal static class UnityLaunchTests
             new InvalidDataException("public mismatched probe"),
             new Win32Exception(5, "public OS Editor probe start refusal"),
             new UnauthorizedAccessException("public Editor path access refusal"),
+            new FileNotFoundException("public Editor disappeared after discovery"),
+            new DirectoryNotFoundException("public Editor directory disappeared during verification"),
         })
         {
             using var f = new Fixture(pump);
