@@ -14,6 +14,28 @@ namespace EunSung.TeamForge
         internal const int MaxSelection = 16;
         private const string Prefix = "TFEDIT1";
 
+        internal sealed class DisplayStamp
+        {
+            private readonly string _connection;
+            private readonly string _epoch;
+            private readonly long _revision;
+            private readonly string _peerUserId;
+            private readonly string _peerConnection;
+
+            internal DisplayStamp(string connection, string epoch, long revision, string peerUserId, string peerConnection)
+            {
+                _connection = connection;
+                _epoch = epoch;
+                _revision = revision;
+                _peerUserId = peerUserId;
+                _peerConnection = peerConnection;
+            }
+
+            internal bool IsCurrent(bool ready, string connection, string epoch, long revision, Func<string, string, bool> isCurrentPeer) =>
+                ready && connection == _connection && epoch == _epoch && revision == _revision &&
+                (_peerUserId == null || (isCurrentPeer != null && isCurrentPeer(_peerUserId, _peerConnection)));
+        }
+
         internal sealed class Receipt
         {
             internal string Context, Connection, Hierarchy, Pose, Visual, Collider, CopyId;
