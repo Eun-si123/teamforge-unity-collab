@@ -153,7 +153,11 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator PrivatePlayRestoresPeerActiveAndLatestLayerBeforeNextLocalEdit() =>
             PrivatePlayHandoff(inspector: true);
 
-        private IEnumerator PrivatePlayHandoff(bool inspector)
+        [UnityTest]
+        public IEnumerator PrivatePlayRestoresActiveAndSettingsOnTheSameObjectInEitherOrder() =>
+            PrivatePlayHandoff(inspector: true, combined: true);
+
+        private IEnumerator PrivatePlayHandoff(bool inspector, bool combined = false)
         {
             PrepareLoopback();
             Selection.activeObject = null;
@@ -235,8 +239,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(runtimeB, Is.Not.Null);
                 runtimeB.layer = 5;
             }
-            // Exercise one negotiated group per target on the same socket.
-            var commands = inspector ? new[] {
+            // In the combined case A gets Active first and B gets Layer first.
+            var commands = combined ? new[] {
+                new HierarchyOperationMessage { kind = "set_active_state", objectId = id, activeState = "inactive" },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = id, tag = "Untagged", layer = 2 },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 2 },
+                new HierarchyOperationMessage { kind = "set_active_state", objectId = otherId, activeState = "inactive" },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 4 },
+            } : inspector ? new[] {
                 new HierarchyOperationMessage { kind = "set_active_state", objectId = id, activeState = "inactive" },
                 new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 2 },
                 new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 4 },
@@ -272,6 +282,11 @@ namespace EunSung.TeamForge.Tests
                 {
                     Assert.That(runtime.activeSelf, Is.True);
                     Assert.That(runtimeB.layer, Is.EqualTo(5));
+                    if (combined)
+                    {
+                        Assert.That(runtime.layer, Is.Zero);
+                        Assert.That(runtimeB.activeSelf, Is.True);
+                    }
                 }
             }
 
@@ -285,6 +300,11 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(restored.activeSelf, Is.False);
                 Assert.That(companion.layer, Is.EqualTo(4));
+            }
+            if (combined)
+            {
+                Assert.That(restored.layer, Is.EqualTo(2));
+                Assert.That(companion.activeSelf, Is.False);
             }
             Undo.RecordObject(companion, "Independent edit after Play");
             companion.name = "Edit B";
@@ -302,6 +322,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(restored.activeSelf, Is.False);
                 Assert.That(companion.layer, Is.EqualTo(4));
                 Assert.That(edit.changedObjects[0].layer, Is.EqualTo(4));
+                if (combined) Assert.That(edit.changedObjects[0].activeState, Is.EqualTo("inactive"));
             }
         }
 
