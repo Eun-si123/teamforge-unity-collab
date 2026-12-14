@@ -893,6 +893,68 @@ namespace EunSung.TeamForge
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DiscardCurrentBatchRequiresConfirmationForRecordedObservations(bool different)
+        {
+            var key = TeamForgeEditComparisonWindow.ReportSessionKey;
+            var previous = SessionState.GetString(key, string.Empty);
+            TeamForgeEditComparisonWindow window = null;
+            try
+            {
+                var kept = new TeamForgeEditComparisonReport();
+                var keptBatch = new TeamForgeEditComparisonBatch();
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(keptBatch.TryRecord(keptBatch.Next, "kept", local, peer, _ => true, 0, out _, TestCandidateKey), Is.True);
+                Assert.That(kept.TryKeep(keptBatch), Is.True);
+                TeamForgeEditComparisonWindow.SaveKeptReport(kept);
+                var originalKept = SessionState.GetString(key, string.Empty);
+
+                var current = new TeamForgeEditComparisonBatch();
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                if (different) peer.Pose = "different pose in the current batch";
+                Assert.That(current.TryRecord(current.Next, "current", local, peer, _ => true, 0, out _, TestCandidateKey), Is.EqualTo(!different));
+                Assert.That(current.HasObservations, Is.True, "Both a match and a recorded difference are evidence.");
+                window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+                var field = typeof(TeamForgeEditComparisonWindow).GetField("_batch",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                Assert.That(field, Is.Not.Null);
+                field.SetValue(window, current);
+                window.CreateGUI();
+                var summary = window.rootVisualElement.Q<Label>("batch-summary");
+                var code = window.rootVisualElement.Q<TextField>("peer-observation");
+                code.SetValueWithoutNotify("temporary comparison input");
+                var original = summary.text;
+                Assert.That(original, Does.Contain(different ? "Before edit: DIFFERENT" : "Before edit: MATCH OBSERVED"));
+
+                var prompts = 0;
+                window.DiscardCurrentBatch(() => { prompts++; return false; });
+                Assert.That(prompts, Is.EqualTo(1));
+                Assert.That(summary.text, Is.EqualTo(original));
+                Assert.That(code.value, Is.EqualTo("temporary comparison input"));
+                Assert.That(SessionState.GetString(key, string.Empty), Is.EqualTo(originalKept));
+
+                window.DiscardCurrentBatch(() => { prompts++; return true; });
+                Assert.That(prompts, Is.EqualTo(2));
+                Assert.That(summary.text, Does.Contain("Before edit: NOT RUN"));
+                Assert.That(code.value, Is.Empty);
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Is.EqualTo("Kept batches: 1"));
+                Assert.That(SessionState.GetString(key, string.Empty), Is.EqualTo(originalKept));
+
+                code.SetValueWithoutNotify("scratch input");
+                window.DiscardCurrentBatch(() => { prompts++; return false; });
+                Assert.That(prompts, Is.EqualTo(2), "No prompt is needed on an empty batch.");
+                Assert.That(code.value, Is.Empty);
+            }
+            finally
+            {
+                if (window != null) Object.DestroyImmediate(window);
+                RestoreReportSession(key, previous);
+            }
+        }
+
         [Test]
         public void KeptSummaryReopensInTheSameEditorSessionAndClearsExplicitly()
         {
