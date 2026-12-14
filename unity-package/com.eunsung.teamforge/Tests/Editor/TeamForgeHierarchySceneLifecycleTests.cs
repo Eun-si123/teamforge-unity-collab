@@ -908,6 +908,116 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("rename")]
+        [TestCase("wrapped")]
+        [TestCase("active")]
+        [TestCase("create")]
+        [TestCase("undo")]
+        [TestCase("delete")]
+        public void LocalPrefabKeepsIndependentHierarchyEditsAvailable(string edit)
+        {
+            var path = $"Assets/__TeamForgeLocalPrefab_{Guid.NewGuid():N}.prefab";
+            var connection = typeof(TeamForgeConnectionService);
+            var active = Field(connection, "<HierarchyActiveStateAvailable>k__BackingField");
+            var rename = Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField");
+            var wasActive = active.GetValue(null);
+            var wasRename = rename.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    rename.SetValue(null, false);
+                    active.SetValue(null, true);
+                    var shared = scenario.SecondRoot;
+                    var scene = shared.scene;
+                    Assert.That(scenario.Registry.TryGet(scenario.SecondSceneId, scenario.SecondRootId, out var state), Is.True);
+                    state.ActiveState = TeamForgeHierarchyState.Active;
+                    scenario.Registry.Upsert(state);
+                    // A Transform-only instance still carries a link to its asset.
+                    var prefab = PrefabUtility.SaveAsPrefabAsset(scenario.FirstRoot, path);
+                    Assert.That(prefab, Is.Not.Null);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(instance), Is.True);
+                    var tree = instance;
+                    if (edit == "wrapped")
+                    {
+                        tree = new GameObject("Local group");
+                        if (tree.scene != scene) SceneManager.MoveGameObjectToScene(tree, scene);
+                        instance.transform.SetParent(tree.transform, false);
+                        instance.SetActive(false);
+                    }
+                    tree.transform.SetSiblingIndex(0);
+                    if (edit == "undo")
+                    {
+                        Undo.IncrementCurrentGroup();
+                        Undo.RegisterCreatedObjectUndo(instance, "Place local Prefab");
+                        Undo.IncrementCurrentGroup();
+                    }
+                    void Scan()
+                    {
+                        Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                        scenario.Update();
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    }
+                    Scan();
+                    Assert.That(scenario.SentOperations, Is.Empty, "No empty replica, partial parent or shifted sibling.");
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
+                    Assert.That(instance.transform.childCount, Is.EqualTo(1));
+                    Assert.That(shared.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    var expected = "rename_object";
+                    switch (edit)
+                    {
+                        case "active":
+                            shared.SetActive(false);
+                            expected = "set_active_state";
+                            break;
+                        case "create":
+                        case "undo":
+                            var local = new GameObject("Supported addition");
+                            if (local.scene != scene) SceneManager.MoveGameObjectToScene(local, scene);
+                            if (edit == "create") local.transform.SetParent(shared.transform, false);
+                            else
+                            {
+                                Scan();
+                                Assert.That(scenario.SentOperations, Is.Empty, "Do not submit an index that counts the Prefab.");
+                                Undo.PerformUndo();
+                                Assert.That(instance == null, Is.True);
+                            }
+                            expected = "create_object";
+                            break;
+                        case "delete":
+                            Object.DestroyImmediate(shared);
+                            expected = "delete_object";
+                            break;
+                        default:
+                            shared.name = "Independent rename";
+                            break;
+                    }
+                    Scan();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo(expected));
+                    if (expected == "create_object")
+                    {
+                        Assert.That(sent.name, Is.EqualTo("Supported addition"));
+                        Assert.That(sent.parentObjectId, Is.EqualTo(edit == "create" ? scenario.SecondRootId : string.Empty));
+                        Assert.That(sent.siblingIndex, Is.EqualTo(edit == "create" ? 0 : 1));
+                    }
+                    else Assert.That(sent.objectId, Is.EqualTo(scenario.SecondRootId));
+                    if (edit == "undo") return;
+                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(instance), Is.EqualTo(prefab));
+                    Assert.That(instance.activeSelf, Is.EqualTo(edit != "wrapped"));
+                    Assert.That(tree.transform.GetSiblingIndex(), Is.Zero);
+                }
+            }
+            finally
+            {
+                active.SetValue(null, wasActive);
+                rename.SetValue(null, wasRename);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void NewRectTransformStaysLocalWithoutBlockingIndependentCreates(bool inactiveChild)

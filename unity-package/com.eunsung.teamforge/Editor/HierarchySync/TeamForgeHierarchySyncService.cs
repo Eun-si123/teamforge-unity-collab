@@ -970,6 +970,34 @@ namespace EunSung.TeamForge
                 // Keep the original one-operation order while checking later Scenes.
                 if (pendingDelete != null) continue;
 
+                Dictionary<string, int> prefabSlots = null;
+                bool CountsLocalPrefab(TeamForgeHierarchyState row) =>
+                    prefabSlots != null && prefabSlots.TryGetValue(row.ParentObjectId, out var first) && row.SiblingIndex >= first;
+                if (current.Count > previous.Count &&
+                    !TryFindNewPrefabSlots(sceneId, current, previousById, currentById, currentObjects, out prefabSlots))
+                {
+                    PauseHierarchyRecovery("The local Prefab instance could not be distinguished from a shared object.");
+                    return;
+                }
+                if (prefabSlots != null)
+                {
+                    const string message = "The new Prefab instance and its new local parents were NOT shared. " +
+                        "Dependent placements stay local. Publish a saved Project baseline to include the Prefab.";
+                    SetStatus(message);
+                    if (!_componentOnlyCreationWarningIssued)
+                    {
+                        _componentOnlyCreationWarningIssued = true;
+                        TeamForgeDiagnostics.Warning(message);
+                    }
+                    // A withheld move still occupies its old shared slot. Do
+                    // not use shifted source indices in the create pass below.
+                    if (departing != null)
+                        foreach (var row in previous)
+                            if (currentById.TryGetValue(row.ObjectId, out var live) && row.ParentObjectId != live.ParentObjectId &&
+                                (CountsLocalPrefab(live) || (!string.IsNullOrEmpty(live.ParentObjectId) && !previousById.ContainsKey(live.ParentObjectId))))
+                                (incompleteSiblingGroups ??= new HashSet<string>()).Add(row.ParentObjectId);
+                }
+
                 // A departing sibling is missing from local creation indices until
                 // the move is acknowledged. Prefer the move only if the surviving
                 // siblings on both sides are still in their original relative order.
@@ -1034,12 +1062,15 @@ namespace EunSung.TeamForge
                     }
                     if (!currentObjects.TryGetValue(Key(sceneId, state.ObjectId), out var target) || IsUnsafePrefabContext(target))
                     {
+                        if (target != null && CountsLocalPrefab(state) && !IsPrefabModeObject(target) &&
+                            PrefabUtility.IsOutermostPrefabInstanceRoot(target)) continue;
                         RevertUnsafeLocalChange(
                             "Prefab instance/Prefab Mode Hierarchy creation is outside Phase 4 MVP scope.",
                             state.SceneId,
                             state.ObjectId);
                         return;
                     }
+                    if (CountsLocalPrefab(state)) continue;
                     if (ParentLockedByOther(state.SceneId, state.ParentObjectId))
                     {
                         // Defer only the dependent insertion. The durable mover checks
@@ -1064,6 +1095,9 @@ namespace EunSung.TeamForge
                     // server-authorized operation can represent it.
                     if (!CanShareAsHierarchyOnly(target))
                     {
+                        // A plain earlier insert keeps its true index. A native
+                        // M3 receipt still requires complete sibling membership.
+                        if (prefabSlots?.ContainsKey(state.ParentObjectId) == true) continue;
                         // Native built-in Cube/Sphere uses the same signed M3
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
@@ -1104,6 +1138,11 @@ namespace EunSung.TeamForge
                     }
                     if (currentState.ParentObjectId != previousState.ParentObjectId)
                     {
+                        if (CountsLocalPrefab(currentState))
+                        {
+                            SetStatus("A local Prefab changes this move's destination index. Preserve the Scene or undo the local placement.");
+                            continue;
+                        }
                         // New parents that could be shared were submitted above. Do not
                         // send a move to an unknown parent (missing_parent would undo
                         // local work), or let it starve unrelated edits in recovery mode.
@@ -1242,7 +1281,8 @@ namespace EunSung.TeamForge
                         continue;
                     }
                     if (currentState.SiblingIndex != previousState.SiblingIndex &&
-                        incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true)
+                        incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true &&
+                        prefabSlots?.ContainsKey(previousState.ParentObjectId) != true)
                     {
                         if (current.Count > previous.Count && OnlyLocalSlotsShifted(index, out var end))
                         {
@@ -1291,6 +1331,43 @@ namespace EunSung.TeamForge
                     // RectTransform derives from Transform, but peers create a
                     // plain GameObject with no anchors, pivot or layout size.
                     if (component == null || component.GetType() != typeof(Transform)) return false;
+                }
+            }
+            return true;
+        }
+
+        // Even a Transform-only Prefab must not become an empty replica.
+        // Find the first local-only slot in each list, including an unshared
+        // enclosing tree. Do not change existing shared Prefab overrides.
+        private static bool TryFindNewPrefabSlots(string sceneId, List<TeamForgeHierarchyState> current,
+            Dictionary<string, TeamForgeHierarchyState> previousById, Dictionary<string, TeamForgeHierarchyState> currentById,
+            Dictionary<string, GameObject> currentObjects, out Dictionary<string, int> slots)
+        {
+            slots = null;
+            foreach (var added in current)
+            {
+                if (previousById.ContainsKey(added.ObjectId) ||
+                    !currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var instance) ||
+                    instance == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
+                if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out var id) ||
+                    id != added.ObjectId || Authoritative.IsTombstoned(sceneId, id) ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) || exact != instance ||
+                    (TeamForgeObjectIdentity.TryGetGlobalObjectId(instance, out var saved) &&
+                     (previousById.ContainsKey(saved) || Authoritative.IsTombstoned(sceneId, saved)))) return false;
+
+                slots ??= new Dictionary<string, int>(StringComparer.Ordinal);
+                var child = added;
+                while (true)
+                {
+                    var parent = child.ParentObjectId;
+                    if (slots.TryGetValue(parent, out var first))
+                    {
+                        if (child.SiblingIndex < first) slots[parent] = child.SiblingIndex;
+                        break; // The ancestors of this list have already been visited.
+                    }
+                    slots.Add(parent, child.SiblingIndex);
+                    if (string.IsNullOrEmpty(parent) || previousById.ContainsKey(parent)) break;
+                    if (!currentById.TryGetValue(parent, out child)) return false;
                 }
             }
             return true;
