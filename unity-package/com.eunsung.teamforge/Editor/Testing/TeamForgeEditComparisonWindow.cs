@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using UnityEditor;
@@ -428,18 +429,47 @@ namespace EunSung.TeamForge
                     Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
                 Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(filter != null && filter.sharedMesh != null),
                     Flag(renderer != null), Flag(renderer != null && renderer.enabled)),
-                Collider = ColliderFingerprint(selected),
+                Collider = ColliderFingerprint(selected, sceneId, objectId),
             };
             error = string.Empty;
             return true;
         }
 
-        internal static string ColliderFingerprint(GameObject selected)
+        internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)
         {
             var colliders = selected.GetComponents<Collider>();
-            if (colliders.Length == 0) return TeamForgeEditComparison.Fingerprint("none");
-            if (colliders.Length != 1) return "-";
-            switch (colliders[0])
+            var rows = TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId);
+            if (rows.Length <= 1 && colliders.Length <= 1)
+                return colliders.Length == 0 ? TeamForgeEditComparison.Fingerprint("none") : ColliderValue(colliders[0]);
+            if (TeamForgeColliderSyncService.Pending || string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) ||
+                !TeamForgeColliderComponentBindings.IsActiveFor(sceneId)) return "-";
+            return MultipleColliderFingerprint(colliders, rows);
+        }
+
+        // Native component order and saved aliases can differ between Editors.
+        // A shared ID must resolve to exactly one of the owner's live Colliders.
+        internal static string MultipleColliderFingerprint(Collider[] colliders, TeamForgeColliderComponentCatalogRow[] rows)
+        {
+            if (colliders.Length < 2 || colliders.Length > TeamForgeColliderContract.MaximumColliders ||
+                rows.Length != colliders.Length) return "-";
+            var remaining = new HashSet<Collider>(colliders);
+            var values = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                if (!row.IsValid || values.ContainsKey(row.componentId) ||
+                    !TeamForgeColliderComponentBindings.TryResolve(row.sceneId, row.objectId, row.componentId, row.typeName,
+                        out var resolved, out _) || !(resolved is Collider collider) || collider == null ||
+                    !remaining.Remove(collider)) return "-";
+                var value = ColliderValue(collider);
+                if (value == "-") return "-";
+                values.Add(row.componentId, TeamForgeEditComparison.Fingerprint(row.componentId, value));
+            }
+            return TeamForgeEditComparison.Fingerprint("shared-colliders-v1", TeamForgeEditComparison.Fingerprint(values.Values.ToArray()));
+        }
+
+        private static string ColliderValue(Collider collider)
+        {
+            switch (collider)
             {
                 case BoxCollider box when Finite(box.center) && Finite(box.size):
                     return TeamForgeEditComparison.Fingerprint("box", Flag(box.enabled), Flag(box.isTrigger), ExactVec(box.center), ExactVec(box.size));
@@ -463,6 +493,16 @@ namespace EunSung.TeamForge
         private static string Vec(Vector3 value) => Scalar(value.x) + "," + Scalar(value.y) + "," + Scalar(value.z);
         private static string Exact(float value) => (value == 0 ? 0 : value).ToString("R", CultureInfo.InvariantCulture);
         private static string ExactVec(Vector3 value) => Exact(value.x) + "," + Exact(value.y) + "," + Exact(value.z);
+    }
+
+    internal static partial class TeamForgeColliderSyncService
+    {
+        // Only explicit Compare, Copy and Record actions need this owner's rows.
+        internal static TeamForgeColliderComponentCatalogRow[] ComparisonRows(string sceneId, string objectId) =>
+            !StructureReady || SceneId != sceneId || string.IsNullOrEmpty(objectId)
+                ? Array.Empty<TeamForgeColliderComponentCatalogRow>()
+                : Catalog.Values.Where(row => row.sceneId == sceneId && row.objectId == objectId)
+                    .Select(row => row.Copy()).ToArray();
     }
 
     public static partial class TeamForgeHierarchySyncService
