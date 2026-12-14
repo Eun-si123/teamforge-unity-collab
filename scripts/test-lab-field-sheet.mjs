@@ -102,8 +102,24 @@ function hasObservation(lines, guidePrompts) {
   // even if a Markdown editor turns them into a quote, list or checklist.
   // Compare the remaining text, not its formatting; free-form observations
   // are still self-reported, not semantically verified here.
+  let fence;
   const plainLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
-    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""));
+    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""))
+    // Markdown wrappers carry no observation on their own. Keep each
+    // enclosed line so pasted guidance is recognized but actual notes remain.
+    .filter(line => {
+      const delimiter = /^(```+|~~~+)(.*)$/u.exec(line.trim());
+      if (!delimiter) return true;
+      const [, marker, info] = delimiter;
+      if (fence) {
+        if (marker[0] !== fence[0] || marker.length < fence.length || info.trim()) return true;
+        fence = undefined;
+        return false;
+      }
+      if (marker[0] === "`" && info.includes("`")) return true;
+      fence = marker;
+      return false;
+    });
   return plainLines.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {

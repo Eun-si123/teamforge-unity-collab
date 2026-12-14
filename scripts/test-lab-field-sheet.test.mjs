@@ -106,6 +106,11 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     };
     for (const form of [
       row => row.steps,
+      row => "```text\n" + row.steps + "\n" + row.evidence + "\n```",
+      row => "````text title=\"worksheet\"\n" + row.steps + "\n" + row.evidence + "\n`````",
+      row => "```{.text}\n" + row.steps + "\n" + row.evidence + "\n```",
+      row => "> ~~~~markdown\n> " + row.steps + "\n> " + row.evidence + "\n> ~~~~",
+      () => "```\n```",
       row => "Required evidence: " + row.evidence,
       row => "- " + row.steps,
       row => "1. Required evidence: " + row.evidence,
@@ -124,6 +129,9 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
       await writeFile(worksheet, copied);
       assert.equal(review().status, 2);
     }
+    assert.equal(inspect(paste(() => "`````text\n```literal-code\n`````")).filled, true);
+    assert.equal(inspect(paste(row => "```text\n" + row.steps + "\n관찰: 다시 열어도 값이 남았음.\n```")).filled, true);
+    assert.equal(inspect(paste(row => "> ~~~\n> " + row.evidence + "\n> -3.50 → -4.25 (Host/Guest).\n> ~~~")).filled, true);
     assert.equal(inspect(paste(row => row.steps + "\nActual follow-up detail: the Guest opened the saved Scene.")).filled, true);
     assert.equal(inspect(paste(row => "> " + row.steps + "\n> Guest opened.")).filled, true);
     assert.equal(inspect(paste(row => "- " + row.steps + "\n- Guest reopened the same Scene; observed X=3.5.")).filled, true);
