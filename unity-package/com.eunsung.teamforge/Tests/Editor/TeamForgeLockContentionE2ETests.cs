@@ -243,6 +243,41 @@ namespace EunSung.TeamForge.Tests
                         out var selectedSet, out var selectedSetError), Is.True, selectedSetError);
                     AssertLiveTestLabRecordsTwoObjectBaseline(selectedSet, comparisonLabel, peer);
                 }
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out var cueTarget, out var cueOwner, out var secondaryCue), Is.True);
+                Assert.That(cueTarget, Is.SameAs(target));
+                Assert.That(cueOwner, Is.Not.Empty);
+                Assert.That(secondaryCue, Is.False);
+
+                // Now the unlocked object is primary; the same live peer lock
+                // must still be visible on the secondary, without hiding tools.
+                // Begin from a decoy-only selection so Unity can preserve the
+                // active object even if it keeps it across array permutations.
+                Selection.objects = new UnityEngine.Object[] { decoy };
+                yield return null;
+                Selection.objects = new UnityEngine.Object[] { decoy, target };
+                yield return null;
+                if (Selection.activeGameObject != decoy)
+                {
+                    Selection.objects = new UnityEngine.Object[] { decoy };
+                    yield return null;
+                    Selection.objects = new UnityEngine.Object[] { target, decoy };
+                    yield return null;
+                }
+                Assert.That(Selection.activeGameObject, Is.SameAs(decoy));
+                Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target, decoy }));
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out cueTarget, out var secondaryOwner, out secondaryCue), Is.True);
+                Assert.That(cueTarget, Is.SameAs(target));
+                Assert.That(secondaryOwner, Is.EqualTo(cueOwner));
+                Assert.That(secondaryCue, Is.True);
+                Assert.That(Tools.hidden, Is.False);
+
+                Selection.objects = new UnityEngine.Object[] { decoy };
+                yield return null;
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out _, out _, out _), Is.False, "Deselection must remove the cue even while the peer still holds the lock.");
+                Assert.That(Tools.hidden, Is.False);
                 Selection.objects = new UnityEngine.Object[] { target };
                 yield return null;
                 Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target }));
@@ -418,6 +453,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(unityLock, Is.Not.Null, "Unity A could not recover authority after contention ended.");
                 AssertForeignLockCueMatchesLiveOwner(unityLock, expectedForeign: false);
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(out _, out _, out _), Is.False,
+                    "The cue should go away after the real peer releases and Unity owns the object.");
 
                 Assert.That(Tools.hidden, Is.False,
                     "Native tools must reappear after the real peer releases and Unity regains the lock.");
