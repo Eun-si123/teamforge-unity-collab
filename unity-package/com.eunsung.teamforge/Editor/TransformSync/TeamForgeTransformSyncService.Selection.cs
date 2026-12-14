@@ -101,12 +101,26 @@ namespace EunSung.TeamForge
 
                 if (Array.IndexOf(selection, prior.Object) < 0 || Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
                     HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
-                    (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId)) ||
-                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object)) continue;
+                    (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId))) continue;
+                var reconciling = TeamForgeHierarchySyncService.IsReconciliationPendingFor(
+                    prior.SceneId, prior.ObjectId, prior.Object);
+                if (reconciling && (prior.AwaitingColliderScene || PlayModeActive ||
+                    !TeamForgeHierarchySyncService.CanRetainLockDuringRename(
+                        prior.SceneId, prior.ObjectId, prior.Object, prior.LastConfirmed))) continue;
 
                 var identity = ResolveTransformSelectionIdentity(prior.Object);
                 if (!identity.CanTrack || identity.SceneId != prior.SceneId || identity.ObjectId != prior.ObjectId ||
                     identity.ParentObjectId != prior.ParentObjectId) continue;
+
+                // A dropped socket clears its Project pin before the disconnect
+                // callback. Keep the scope that ending this drag would have
+                // captured, but not a stale pose if the user next undoes it.
+                if (reconciling && TeamForgeConnectionService.DurableSessionRecoveryAvailable)
+                {
+                    if (!TryRecoveryScope(out var scope)) continue;
+                    _lastRecoveryScope = scope;
+                    _lastRecoveryEpoch = TeamForgeConnectionService.AuthorityEpoch;
+                }
 
                 var retained = prior.CloneTrackingState();
                 retained.PendingLockRequestId = prior.PendingLockRequestId;

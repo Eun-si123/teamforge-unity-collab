@@ -139,6 +139,29 @@ namespace EunSung.TeamForge
                    target.transform.GetSiblingIndex() != authoritative.SiblingIndex;
         }
 
+        // Keep only the first outstanding Transform request across a selection
+        // change. Sending still waits for the normal reconciliation gate.
+        internal static bool CanRetainLockDuringRename(
+            string sceneId, string objectId, GameObject target, TeamForgeTransformState confirmed)
+        {
+            if (!_wasConnected || !Authority.HierarchySyncAvailable || !SnapshotReady || IsAwaitingReopenTransform(sceneId) ||
+                (IsOperationPendingFor(sceneId, objectId) &&
+                    (_pendingOperation.Kind != "rename_object" || _renamePending?.Reviewed == true)) ||
+                !Authoritative.TryGet(sceneId, objectId, out var shared) ||
+                confirmed == null || !confirmed.ApproximatelyEquals(shared.Transform) ||
+                !TryRenameTarget(shared, out var exact) || exact != target || target.name == shared.Name ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) ||
+                confirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)) ||
+                (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
+                    !TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(objectId, target)) ||
+                (!string.IsNullOrEmpty(shared.ActiveState) && shared.ActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
+                shared.ObjectSettingsDiffer(target)) return false;
+
+            var parent = ResolveParent(shared);
+            return (string.IsNullOrEmpty(shared.ParentObjectId) || parent != null) &&
+                   target.transform.parent == parent && target.transform.GetSiblingIndex() == shared.SiblingIndex;
+        }
+
         private static void OnConnectionChanged()
         {
             var connected = Authority.IsConnected && Authority.HierarchySyncAvailable;
