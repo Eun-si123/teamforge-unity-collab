@@ -480,6 +480,42 @@ internal static class UnityLaunchTests
         }
     }
 
+    public static void OfflineHostRecovery(Action pump)
+    {
+        foreach (var (reported, verified) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            using var f = new Fixture(pump);
+            Set(f.Window, "_readyProject", null);
+            Set(f.Window, "_readyResult", null);
+            Set(f.Window, "_existingVerifiedProject", verified ? f.Existing : null);
+            using var diagnostics = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                previousVerifiedActiveAvailable = reported,
+                activePath = f.Existing.ActivePath,
+            }));
+            var error = new BridgeException("coordinator_error", "Host cannot be reached.", "",
+                "fixture: finished receive with Host offline", diagnostics.RootElement);
+            typeof(MainWindow).GetMethod("ShowBridgeFailure", Private)!.Invoke(f.Window, new object[] { error });
+
+            var retry = (Button)f.Window.FindName("RetryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var canOpen = reported && verified;
+            Require(retry.Visibility == Visibility.Visible && f.Starts == 0 && !f.ExistingValidated,
+                "A Host connection failure must still offer Retry and never open Unity automatically.");
+            Require(reopen.Visibility == (canOpen ? Visibility.Visible : Visibility.Collapsed) &&
+                reopen.IsEnabled == canOpen,
+                "Only a prior project locally verified for this invite should be available to open.");
+            if (!canOpen) continue;
+
+            reopen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => f.Starts == 1, pump, "Offline recovery button did not reach Unity start.");
+            Require(f.ExistingValidated && !f.TokenSeen && f.Refreshed is null &&
+                !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+                f.Status.Text.Contains("does not join the failed session", StringComparison.Ordinal),
+                "Offline recovery must reverify the local project and start without auth or session handoff.");
+        }
+    }
+
     public static void EditorSelection(Action pump, bool changeContext)
     {
         using var f = new Fixture(pump);
