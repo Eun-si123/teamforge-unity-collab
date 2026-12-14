@@ -40,7 +40,9 @@ internal static class UnityLaunchTests
         f.ValidateActive = (_, _, _, _) => ++validations == 1 ? gate.Task : Task.FromResult(f.Project);
         f.Install();
         var receive = f.CompleteReceive();
-        Require(validations == 1 && !receive.IsCompleted, "Receive must wait for final Active validation.");
+        var stageCard = (Border)f.Window.FindName("ReadyBorder");
+        Require(validations == 1 && !receive.IsCompleted && stageCard.Visibility == Visibility.Collapsed,
+            "Receive must not present verified files until final Active validation completes.");
         if (cancel)
         {
             Set(f.Window, "_cancellingReceive", true); // Same intent set synchronously by the tested real-Bridge control owner.
@@ -49,13 +51,27 @@ internal static class UnityLaunchTests
         gate.SetResult(f.Project);
         f.Wait(receive);
         Require(f.Starts == (cancel ? 0 : 1), "Late cancellation must suppress automatic Unity start; healthy completion still starts once.");
+        if (!cancel)
+        {
+            Require(stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+                && f.Status.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Process start must replace the files card with loading and join guidance, not collaboration readiness.");
+        }
         if (cancel)
         {
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) && Get(f.Window, "_receiving") is false,
                 "Already committed and validated Active must remain available for manual opening.");
-            Require(((Border)f.Window.FindName("ReadyBorder")).Visibility == Visibility.Visible
+            Require(stageCard.Visibility == Visibility.Visible
                 && ((Button)f.Window.FindName("OpenUnityButton")).IsEnabled,
                 "Cancelled automatic opening must offer the normal manual verified-project action.");
+            var stageText = (TextBlock)f.Window.FindName("ReadyStageText");
+            var nextStep = (TextBlock)f.Window.FindName("ReadyNextStepText");
+            Require(stageText.Text == "Project files received and verified"
+                && ((TextBlock)f.Window.FindName("ReadySummaryText")).Text.Contains(Version, StringComparison.Ordinal)
+                && nextStep.Text.Contains("wait for loading", StringComparison.Ordinal)
+                && nextStep.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Manual opening distinguishes verified files, pending Unity loading and collaboration connection.");
             Require(f.Status.Text.Contains("Automatic Unity opening was cancelled", StringComparison.Ordinal), "Cancellation outcome must explain manual opening.");
             Require(f.Refreshed is null && File.Exists(f.Project.HandoffPath) && Directory.Exists(f.Project.ActivePath),
                 "Cancellation must not refresh a handoff or remove committed Active data.");
