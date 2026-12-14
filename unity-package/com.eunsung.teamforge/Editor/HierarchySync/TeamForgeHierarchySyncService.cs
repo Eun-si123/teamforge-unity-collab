@@ -2448,13 +2448,30 @@ namespace EunSung.TeamForge
                 row.TracksObjectSettings && prior.Tag == row.Tag && prior.Layer == row.Layer && prior.StaticFlags == row.StaticFlags;
         }
 
+        // An Inspector request changes only its target. While its reply is in flight,
+        // a teammate can win the revision on another object. Do not let the unchanged
+        // fields in that receipt erase independent native edits before the next scan.
+        private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
+        {
+            var pending = _pendingOperation;
+            if (pending == null) return true;
+            return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
+                !pending.AuthorityBeforeLocalMutation && pending.SceneId == message.sceneId &&
+                pending.ObjectId != message.objectId && pending.OperationId != message.operationId &&
+                (message.kind == "set_active_state" || message.kind == "set_object_settings" || message.kind == "rename_object") &&
+                _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
+                AuthoritativeSceneIds.Contains(message.sceneId) && !ReopenedSceneIds.Contains(message.sceneId) &&
+                TeamForgeColliderSyncService.IsSceneEditReady(message.sceneId) &&
+                message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
+        }
+
         // A live name, Inspector or placement edit carries a full row. Only
         // an exact single-group change may leave unrelated fields for the next scan.
         private static TeamForgeHierarchyState IsolatedObjectEditBaseline(HierarchyAppliedMessage message, TeamForgeHierarchyState state)
         {
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
                 message.sceneId != state.SceneId || message.serverRevision <= _appliedHierarchyRevision ||
-                state.HierarchyRevision != message.serverRevision || _pendingOperation != null ||
+                state.HierarchyRevision != message.serverRevision || !CanIsolateLiveEdit(message) ||
                 ParentLockedByOther(state.SceneId, state.ObjectId) ||
                 !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
