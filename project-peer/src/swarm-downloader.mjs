@@ -284,6 +284,7 @@ export class SwarmDownloader {
       client,
       inventory: null,
       inventoryFailure: null,
+      inventoryRefresh: null,
       permanentFailure: false,
       successes: 0,
       chunkAttempts: 0,
@@ -714,32 +715,30 @@ export class SwarmDownloader {
         wakeWaiters();
       }
     };
-    // A partial Seed can exchange one available chunk for another without
-    // changing its advertised count. One shared refresh on missing coverage
-    // can recover that change without polling once per worker or chunk.
-    let inventoryRefresh;
-    const canRefreshInventory = peer => !peer.permanentFailure &&
-      peer.inventory instanceof Set && peer.inventory.size < chunkMap.size &&
-      peer.cooldownUntil <= Date.now();
-    const refreshInventories = () => {
-      inventoryRefresh ??= Promise.allSettled(peers.filter(canRefreshInventory).map(async peer => {
-        try {
-          await this.#reservePeer(peer, workerSignal);
-          throwIfDownloadCancelled(workerSignal);
-          const inventory = await peer.client.inventory(workerSignal);
-          throwIfDownloadCancelled(workerSignal);
-          peer.inventory = validateInventory(inventory, manifest.projectUuid, manifest.manifestHash, chunkMap);
-        } catch (error) {
-          throwIfDownloadCancelled(workerSignal);
-          if (error?.code === "download_cancelled") throw error;
-          // Refresh is optional. Do not replace validated hints on failure.
-        }
-      })).then(results => {
+    // Each partial Seed may replace a chunk without changing its count.
+    // Share one paced refresh per Seed, not one worker's exhausted set:
+    // concurrent missing chunks may need different fallback Seeds.
+    const refreshInventory = async peer => {
+      try {
+        await this.#reservePeer(peer, workerSignal);
         throwIfDownloadCancelled(workerSignal);
-        const cancelled = results.find(result => result.status === "rejected");
-        if (cancelled) throw cancelled.reason;
-      });
-      return inventoryRefresh;
+        const inventory = await peer.client.inventory(workerSignal);
+        throwIfDownloadCancelled(workerSignal);
+        peer.inventory = validateInventory(inventory, manifest.projectUuid, manifest.manifestHash, chunkMap);
+      } catch (error) {
+        throwIfDownloadCancelled(workerSignal);
+        if (error?.code === "download_cancelled") throw error;
+        // Refresh is optional. Do not replace validated hints on failure.
+      }
+    };
+    const refreshInventories = async eligible => {
+      const results = await Promise.allSettled(eligible.map(peer => {
+        peer.inventoryRefresh ??= refreshInventory(peer);
+        return peer.inventoryRefresh;
+      }));
+      throwIfDownloadCancelled(workerSignal);
+      const cancelled = results.find(result => result.status === "rejected");
+      if (cancelled) throw cancelled.reason;
     };
     const failedAttempt = () => {
       if (!adaptive) return;
@@ -789,13 +788,14 @@ export class SwarmDownloader {
           const baseCandidates = peers.filter((peer) => !peer.permanentFailure &&
             !unavailable.has(peer) && (peer.inventory === null || peer.inventory.has(chunk.hash)));
           if (baseCandidates.length === 0) {
-            if (!refreshedCoverage && unavailable.size === 0 &&
-                (inventoryRefresh || peers.some(canRefreshInventory))) {
-              refreshedCoverage = true;
-              await refreshInventories();
-              continue;
-            }
-            break;
+            if (refreshedCoverage) break;
+            const eligible = peers.filter(peer => !unavailable.has(peer) && !peer.permanentFailure &&
+              peer.inventory instanceof Set && peer.inventory.size < chunkMap.size &&
+              (peer.inventoryRefresh || peer.cooldownUntil <= Date.now()));
+            if (!eligible.length) break;
+            refreshedCoverage = true;
+            await refreshInventories(eligible);
+            continue;
           }
           const rotation = itemIndex % peers.length;
           const candidates = orderedPeers(baseCandidates, rotation, peers.length, this.peerSelectionMode, itemIndex);
