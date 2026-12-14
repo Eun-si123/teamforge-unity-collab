@@ -99,6 +99,28 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
       const malformed = noObservations.replaceAll(label, label + "\n" + placeholder);
       assert.throws(() => inspect(malformed), /Duplicate worksheet evidence fields/u);
     }
+    const instructions = fieldWorksheetRows(guide);
+    const paste = makeText => {
+      let row = 0;
+      return noObservations.replaceAll(label + "\n", () => label + "\n" + makeText(instructions[row++]) + "\n");
+    };
+    for (const form of [
+      row => row.steps,
+      row => "Required evidence: " + row.evidence,
+      row => "> " + row.steps.replace(/ /u, "\n> ") + "\n\n> " + row.evidence,
+      row => "> " + row.steps.replace(/ /u, "\n> ") + "\n> " +
+        ("Required evidence: " + row.evidence).replace(/: (.+?) /u, ": $1\n> "),
+
+    ]) {
+      const copied = paste(form);
+      assert.equal(inspect(copied).filled, false, "Copies of worksheet prompts are not actual observations");
+      assert.equal(inspect(copied).results.filter(row => row.missingObservation).length, 7);
+      await writeFile(worksheet, copied);
+      assert.equal(review().status, 2);
+    }
+    assert.equal(inspect(paste(row => row.steps + "\nActual follow-up detail: the Guest opened the saved Scene.")).filled, true);
+    assert.equal(inspect(paste(row => "> " + row.steps + "\n> Guest opened.")).filled, true);
+
     assert.throws(() => inspect(noObservations.replace("Required evidence:", "Copied instructions:")), /evidence fields/u);
     assert.throws(() => inspect(noObservations.replace(footer, "An unrelated note.")), /footer/u);
     assert.throws(() => inspect(noObservations + "An unrelated note.\n"), /footer/u);
