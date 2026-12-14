@@ -25,6 +25,12 @@ namespace EunSung.TeamForge
             public TeamForgeVector3Dto localPosition, localScale;
             public TeamForgeQuaternionDto localRotation;
         }
+        private sealed class ReviewedTransformSubmission
+        {
+            internal GameObject Target;
+            internal string ConnectionId;
+            internal RecoveryTransformCommand Command;
+        }
         internal static string TransformRecoveryArchiveError { get; private set; } = string.Empty;
         private static void InitializeTransformRecovery()
         {
@@ -163,7 +169,7 @@ namespace EunSung.TeamForge
                 if (current != null && pending.LiveAtSend != null && !current.ApproximatelyEquals(pending.LiveAtSend))
                     if (!ArchiveTransformIntent(current, null, true, out _, out var captureError))
                     { SetStatus(captureError); return; }
-                if (pending.ManualRecovery && pending.Desired != null && state.ApproximatelyEquals(pending.Desired))
+                if (pending.Review != null && pending.Desired != null && state.ApproximatelyEquals(pending.Desired))
                 {
                     if (!TryRecoveryTarget(pending.RecoveryKey, out _, out var target, out _, out _, out _) ||
                         target != _selectedObject || !TeamForgeTransformState.ApplyRemote(target, state))
@@ -175,7 +181,39 @@ namespace EunSung.TeamForge
                     SetStatus("Recovery Transform accepted by the Coordinator. Saving the Scene remains a separate action.");
                 }
             }
+            else if (pending.Review != null)
+            {
+                ApplyReviewedPoseAfterDeselect(pending, message, state);
+            }
         }
+
+        // A reviewed submission is not optimistic. Its own receipt normally never
+        // reaches the remote-apply path, even if another selection is now active.
+        private static void ApplyReviewedPoseAfterDeselect(PendingTransformOperation pending,
+            TransformAppliedMessage message, TeamForgeTransformState state)
+        {
+            var review = pending.Review;
+            var command = review.Command;
+            if (review.Target == null || PlayModeActive || review.ConnectionId != Authority.ConnectionId ||
+                message.userId != command.userId || message.baseRevision != command.baseRevision ||
+                message.serverRevision != command.baseRevision + 1 || !state.ApproximatelyEquals(pending.Desired) ||
+                ProtectedConflictKeys.Contains(ObjectKey(pending.SceneId, pending.ObjectId)) ||
+                RecoverableTransformConflicts.IsKeepingLocal(pending.SceneId, pending.ObjectId) ||
+                TeamForgeHierarchySyncService.IsAwaitingReopenTransform(pending.SceneId) ||
+                !TryRecoveryTarget(pending.RecoveryKey, out var row, out var target, out var shared, out var revision, out _) ||
+                !ReferenceEquals(target, review.Target) || revision != command.expectedTransformRevision ||
+                row.operationId != command.operationId || row.authorityEpoch != TeamForgeConnectionService.AuthorityEpoch ||
+                !row.desired.ApproximatelyEquals(pending.Desired) || !shared.ApproximatelyEquals(pending.LiveAtSend)) return;
+
+            // Do not touch newer edits (including their Undo), or the newly
+            // selected object's tracking, even when the reviewed pose was accepted.
+            var live = target.transform;
+            if (live.localPosition.Equals(pending.LiveAtSend.LocalPosition) &&
+                live.localRotation.Equals(pending.LiveAtSend.LocalRotation) &&
+                live.localScale.Equals(pending.LiveAtSend.LocalScale))
+                TeamForgeTransformState.ApplyRemote(target, state, keepLocalUndoWhenUnchanged: true);
+        }
+
         private static void MarkRejectedRecovery(PendingTransformOperation pending)
         {
             if (pending.RecoveryKey != null && _transformRecovery.TryGet(pending.RecoveryKey, out var row))
@@ -234,7 +272,8 @@ namespace EunSung.TeamForge
             if (!TryRecoveryTarget(key, out var row, out var target, out var shared, out var revision, out error)) return false;
             if (reviewedRevision != revision) { error = "The shared pose changed. Review it again before resubmitting."; return false; }
             if (row.desired.ApproximatelyEquals(shared)) return _transformRecovery.Remove(key, out error);
-            if (_selectedObject != target || _syncBlocked || !TeamForgeTransformState.Capture(target.transform).ApproximatelyEquals(shared) ||
+            var live = TeamForgeTransformState.Capture(target.transform);
+            if (_selectedObject != target || _syncBlocked || !live.ApproximatelyEquals(shared) ||
                 HasPendingTransformForObject(row.sceneId, row.objectId) || !Authority.Locks.TryGet(row.sceneId, row.objectId, out var lease) ||
                 lease.ownerConnectionId != Authority.ConnectionId || !_selectedLockGranted ||
                 PendingLocalOperations.Count >= MaximumPendingLocalOperations ||
@@ -250,7 +289,10 @@ namespace EunSung.TeamForge
             if (!_transformRecovery.Put(row, out error)) return false;
             PendingLocalOperations.Add(command.operationId);
             PendingOperationByRequestId[command.requestId] = new PendingTransformOperation(command.operationId, row.sceneId, row.objectId)
-            { Desired = row.desired.Clone(), LiveAtSend = shared.Clone(), RecoveryKey = key, ManualRecovery = true };
+            {
+                Desired = row.desired.Clone(), LiveAtSend = live, RecoveryKey = key,
+                Review = new ReviewedTransformSubmission { Target = target, ConnectionId = Authority.ConnectionId, Command = command },
+            };
             if (!TeamForgeConnectionService.SendTransform(command, "Reviewed Transform recovery"))
             { RemovePendingOperation(command.operationId, command.requestId); error = "The reviewed command was not sent; its local intent remains preserved."; return false; }
             _dirty = false; SetStatus("Recovery Transform pending — awaiting Coordinator acceptance."); return true;
