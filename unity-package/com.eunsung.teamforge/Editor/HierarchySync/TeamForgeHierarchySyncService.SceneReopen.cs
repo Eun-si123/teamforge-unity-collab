@@ -225,6 +225,47 @@ namespace EunSung.TeamForge
                 TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) && id == message.objectId;
         }
 
+        // A non-final leaf deletion also carries complete rows for every
+        // shifted sibling. Deleting now can discard a local rename or clear
+        // its Undo before reopen preflight. Do not defer just one shift:
+        // the next receipt in the batch relies on the new native order.
+        private static bool WouldLoseReopenedName(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.kind != "delete_object" || changed.Count == 0 || message.componentTopologyChanged ||
+                !ReopenedSceneIds.Contains(message.sceneId) || !AuthoritativeSceneIds.Contains(message.sceneId) ||
+                message.replayed || !SnapshotReady || !_wasConnected || EditorApplication.isPlayingOrWillChangePlaymode ||
+                message.serverRevision <= _appliedHierarchyRevision || message.baseRevision != message.serverRevision - 1 ||
+                Authority.SessionRevision != message.baseRevision || !TryFindLoadedScene(message.sceneId, out var scene) ||
+                !scene.isDirty || !IsLiveLeafRemoval(message, changed) ||
+                !LocalObjectByKey.TryGetValue(Key(message.sceneId, message.objectId), out var target) ||
+                target == null || target.scene != scene || target.transform.parent != null ||
+                target.transform.GetType() != typeof(Transform) || target.GetComponents<Component>().Length != 1) return false;
+
+            // Require the complete saved before-order, including the prefix.
+            // A prior remote write can itself mark the Scene dirty; only hold
+            // if a name in this deletion actually differs.
+            var removedIndex = target.transform.GetSiblingIndex();
+            var index = 0;
+            var different = false;
+            foreach (var row in Authoritative.SceneSnapshot(message.sceneId))
+            {
+                if (row.ParentObjectId == message.objectId) return false;
+                if (!string.IsNullOrEmpty(row.ParentObjectId)) continue;
+                if (row.SiblingIndex != index || row.HierarchyRevision > message.baseRevision ||
+                    TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
+                    !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var root) ||
+                    root == null || root.scene != scene || root.transform.parent != null ||
+                    root.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(root) ||
+                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(root, null, out var id) || id != row.ObjectId) return false;
+                var shifted = index - removedIndex - 1;
+                if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
+                    !OnlyShiftedSibling(changed[shifted], root, -1))) return false;
+                if (index >= removedIndex && root.name != row.Name) different = true;
+                index++;
+            }
+            return different && index == scene.rootCount;
+        }
+
         private static void NoteReopenedScene(string sceneId)
         {
             ReopenedSceneIds.Add(sceneId);
