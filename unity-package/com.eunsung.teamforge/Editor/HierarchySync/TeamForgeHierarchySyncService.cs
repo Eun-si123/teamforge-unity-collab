@@ -595,15 +595,16 @@ namespace EunSung.TeamForge
                     // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
+                    var nativeChanges = changed;
                     var canApply = IsPendingNativeCreationReceipt(message)
-                        ? ValidateNativeCreationSiblingReceipt(message, changed, out var preserveError)
+                        ? ValidateNativeCreationSiblingReceipt(message, changed, out nativeChanges, out var preserveError)
                         : PreserveSiblingBeforeRemoteApply(message, changed, out restoredSiblingGroup, out preserveError);
                     if (!canApply)
                     {
                         PauseHierarchyRecovery(preserveError);
                         return;
                     }
-                    if (!ApplyRemoteAppliedMessage(message, changed, out var applyError))
+                    if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
                         if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
@@ -858,6 +859,11 @@ namespace EunSung.TeamForge
                 TeamForgeHierarchyState firstMissingRoot = null;
                 HashSet<string> missingRootIds = null;
                 HashSet<string> incompleteSiblingGroups = null;
+                // A scan can fall between the Hierarchy and Collider frames.
+                // The reserved local slots are not sibling reorder gestures.
+                if (_nativePrimitiveOrigin is { Accepted: true, Following: not null } awaiting &&
+                    awaiting.SceneId == sceneId && awaiting.Before.SiblingIndex < awaiting.SharedSiblings.Length)
+                    incompleteSiblingGroups = new HashSet<string> { awaiting.Before.ParentObjectId };
                 Dictionary<string, bool> localTrees = null;
                 TeamForgeHierarchyState departing = null, movingPlacement = null;
                 var multipleMoves = false;
@@ -1200,8 +1206,37 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                foreach (var currentState in current)
+                // A retained local copy can become unsupported even between the
+                // first Hierarchy ACK and Collider adoption. Never send an index
+                // shift caused solely by such local slots as a shared reorder.
+                // Both snapshots are sorted by parent and index. Walk each
+                // affected group once; any ambiguity keeps the normal path.
+                var sharedCursor = 0;
+                bool OnlyLocalSlotsShifted(int index, out int end)
                 {
+                    var parent = current[index].ParentObjectId;
+                    while (index > 0 && current[index - 1].ParentObjectId == parent) index--;
+                    while (sharedCursor < previous.Count &&
+                        string.CompareOrdinal(previous[sharedCursor].ParentObjectId, parent) < 0) sharedCursor++;
+                    var start = sharedCursor;
+                    for (end = index; end < current.Count && current[end].ParentObjectId == parent; end++)
+                    {
+                        var live = current[end];
+                        if (live.SiblingIndex != end - index) return false;
+                        if (!previousById.ContainsKey(live.ObjectId)) continue;
+                        if (sharedCursor >= previous.Count) return false;
+                        var shared = previous[sharedCursor];
+                        if (shared.ParentObjectId != parent || shared.ObjectId != live.ObjectId ||
+                            shared.SiblingIndex != sharedCursor - start) return false;
+                        sharedCursor++;
+                    }
+                    return end - index > sharedCursor - start &&
+                        (sharedCursor == previous.Count || previous[sharedCursor].ParentObjectId != parent);
+                }
+
+                for (var index = 0; index < current.Count; index++)
+                {
+                    var currentState = current[index];
                     if (!TryGetSameParentState(currentState, out var previousState))
                     {
                         continue;
@@ -1209,6 +1244,11 @@ namespace EunSung.TeamForge
                     if (currentState.SiblingIndex != previousState.SiblingIndex &&
                         incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true)
                     {
+                        if (current.Count > previous.Count && OnlyLocalSlotsShifted(index, out var end))
+                        {
+                            index = end - 1;
+                            continue;
+                        }
                         if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable)
                         {
                             SendDurableLocalSibling(sceneId, previousState.ParentObjectId, previous);

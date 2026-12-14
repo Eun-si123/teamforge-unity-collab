@@ -1317,6 +1317,42 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void LocalOnlyCopyBeforeTwoSiblingsDoesNotReorderThemButAnIntentionalMoveStillSends()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchySiblingRecoveryAvailable>k__BackingField");
+                var prior = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var shared = scenario.AddSavedSharedCube(first: false, inSecond: true);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(shared, out var id), Is.True);
+                    var local = Object.Instantiate(shared);
+                    if (local.scene != shared.scene) SceneManager.MoveGameObjectToScene(local, shared.scene);
+                    local.GetComponent<BoxCollider>().isTrigger = true;
+                    local.transform.SetSiblingIndex(0);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(scenario.SecondRoot.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    Assert.That(shared.transform.GetSiblingIndex(), Is.EqualTo(2));
+
+                    shared.transform.SetSiblingIndex(0);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("reorder_sibling"));
+                    Assert.That(sent.siblingIndex, Is.Zero);
+                    Assert.That(sent.objectId, Is.EqualTo(id));
+                    Assert.That(local.GetComponent<BoxCollider>().isTrigger, Is.True);
+                }
+                finally { recovery.SetValue(null, prior); }
+            }
+        }
+
+        [Test]
         public void UnrelatedLocalUiDoesNotHideAnIntentionalSharedSiblingMove()
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -1498,6 +1534,74 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativePairRequiresUnchangedSharedSuffix()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var type = Field(service, "_nativePrimitiveOrigin").FieldType;
+                var capture = service.GetMethod("CaptureFollowingCopies", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(capture, Is.Not.Null);
+                var sibling = scenario.SecondRoot;
+                var sceneId = scenario.SecondSceneId;
+                var siblingId = scenario.SecondRootId;
+                Assert.That(scenario.Registry.TryGet(sceneId, siblingId, out var row), Is.True);
+                row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(sibling);
+                row.CaptureObjectSettings(sibling);
+                scenario.Registry.Upsert(row);
+                var first = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var second = Object.Instantiate(first);
+                var locks = TeamForgeTransformSyncService.Locks;
+                var secondId = string.Empty;
+                try
+                {
+                    if (first.scene != sibling.scene) SceneManager.MoveGameObjectToScene(first, sibling.scene);
+                    if (second.scene != sibling.scene) SceneManager.MoveGameObjectToScene(second, sibling.scene);
+                    first.transform.SetSiblingIndex(0);
+                    second.transform.SetSiblingIndex(1);
+                    secondId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(second);
+                    bool Captured()
+                    {
+                        var origin = Activator.CreateInstance(type, true);
+                        Field(type, "Owner").SetValue(origin, first);
+                        Field(type, "Before").SetValue(origin, new TeamForgeHierarchyState { SceneId = sceneId, SiblingIndex = 0 });
+                        capture.Invoke(null, new[] { origin });
+                        return Field(type, "Following").GetValue(origin) is Array following && following.Length == 1;
+                    }
+                    Assert.That(Captured(), Is.True);
+                    sibling.name = "Pending rename";
+                    Assert.That(Captured(), Is.False);
+                    sibling.name = row.Name;
+                    sibling.layer = 2;
+                    Assert.That(Captured(), Is.False);
+                    sibling.layer = 0;
+                    sibling.transform.localPosition = Vector3.right;
+                    Assert.That(Captured(), Is.False);
+                    sibling.transform.localPosition = Vector3.zero;
+                    second.GetComponent<BoxCollider>().isTrigger = true;
+                    Assert.That(Captured(), Is.False);
+                    second.GetComponent<BoxCollider>().isTrigger = false;
+                    Assert.That(Captured(), Is.True);
+                    Assert.That(locks.Upsert(new TeamForgeLockRecord
+                    {
+                        sceneId = sceneId, objectId = siblingId, ownerConnectionId = "other-connection",
+                        ownerUserId = "scene-lifecycle-teammate", ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                        expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                    }, out var error), Is.True, error);
+                    Assert.That(Captured(), Is.False);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+                finally
+                {
+                    locks.Remove(sceneId, siblingId);
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(secondId);
+                    Object.DestroyImmediate(second);
+                    Object.DestroyImmediate(first);
+                }
+            }
+        }
+
+        [Test]
         public void NativeCreationReceiptCannotOverwriteShiftedSiblingObjectFlags()
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -1558,7 +1662,7 @@ namespace EunSung.TeamForge.Tests
                     var method = service.GetMethod("ValidateNativeCreationSiblingReceipt", BindingFlags.NonPublic | BindingFlags.Static);
                     Assert.That(method, Is.Not.Null);
                     bool Accept() => (bool)method.Invoke(null, new object[]
-                        { message, new List<TeamForgeHierarchyState> { created, shifted }, null });
+                        { message, new List<TeamForgeHierarchyState> { created, shifted }, null, null });
                     Assert.That(Accept(), Is.True);
                     target.SetActive(false);
                     Assert.That(Accept(), Is.False);
