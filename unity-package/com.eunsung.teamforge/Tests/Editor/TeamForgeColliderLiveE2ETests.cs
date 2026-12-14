@@ -35,6 +35,12 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_ContinuousColliderUndoRemoteApplyAndReconnectRecovery()
         {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeComponentE2E") >= 0 &&
+                TeamForgeColliderRequestLifecycleTests.RequestLateSdkReload())
+            {
+                yield return new WaitForDomainReload();
+                TeamForgeColliderRequestLifecycleTests.VerifyLateSdkReload();
+            }
             var enabled = false;
             var exerciseAutomaticReconnect = false;
             foreach (var argument in Environment.GetCommandLineArgs())
@@ -71,7 +77,12 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                 10, "Disconnect before M1 E2E");
             var messages = new List<string>();
-            Action<string, string> capture = (type, json) => { if (type == "component_property_applied") messages.Add(json); };
+            var snapshots = new List<TeamForgeComponentMessage>();
+            Action<string, string> capture = (type, json) =>
+            {
+                if (type == "component_property_applied") messages.Add(json);
+                if (type == "component_snapshot") snapshots.Add(JsonUtility.FromJson<TeamForgeComponentMessage>(json));
+            };
             TeamForgeConnectionService.ComponentMessageReceived += capture;
             var releases = new List<LockReleasedMessage>();
             Action<string, string> captureRelease = (type, json) =>
@@ -149,6 +160,44 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeColliderSyncService.Ready, 30,
                     "Automatic signed Collider Scene admission and Editor snapshot apply");
                 Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(inventory.SceneId));
+                // No manual join or new Scene seed. Exercise the production
+                // Play callbacks before the first real Inspector commit.
+                var connection = TeamForgeConnectionService.ConnectionId;
+                Assert.That(connection, Is.Not.Empty);
+                Assert.That(snapshots, Has.Count.EqualTo(1));
+                Assert.That(scene.isDirty, Is.False);
+                var oldEnabled = EditorSettings.enterPlayModeOptionsEnabled;
+                var oldOptions = EditorSettings.enterPlayModeOptions;
+                try
+                {
+                    EditorSettings.enterPlayModeOptionsEnabled = true;
+                    EditorSettings.enterPlayModeOptions =
+                        EnterPlayModeOptions.DisableSceneReload | EnterPlayModeOptions.DisableDomainReload;
+                    yield return new EnterPlayMode(false);
+                    var paused = EditorApplication.isPlaying && !TeamForgeColliderSyncService.Ready &&
+                        !TeamForgeColliderSyncService.IsSceneEditReady(inventory.SceneId) && snapshots.Count == 1;
+                    yield return new ExitPlayMode();
+                    Assert.That(paused, Is.True, "No Collider traffic or readiness in private Play.");
+                }
+                finally
+                {
+                    EditorSettings.enterPlayModeOptions = oldOptions;
+                    EditorSettings.enterPlayModeOptionsEnabled = oldEnabled;
+                }
+                yield return Wait(() => TeamForgeColliderSyncService.IsSceneEditReady(inventory.SceneId) &&
+                    TeamForgeColliderSyncService.Ready && snapshots.Count > 1, 20, "Automatic Collider return from clean Play");
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
+                Assert.That(snapshots, Has.Count.EqualTo(2));
+                Assert.That(snapshots[1].requestId, Is.Not.EqualTo(snapshots[0].requestId));
+                Assert.That(snapshots[1].sceneId, Is.EqualTo(inventory.SceneId));
+                Assert.That(snapshots[1].epoch, Is.EqualTo(snapshots[0].epoch));
+                Assert.That(snapshots[1].snapshotHash, Is.EqualTo(snapshots[0].snapshotHash));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(messages, Is.Empty);
+                owner = scene.GetRootGameObjects()[0];
+                box = owner.GetComponent<BoxCollider>();
+                sphere = owner.GetComponent<SphereCollider>();
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
 
@@ -159,6 +208,12 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
                     15, "First production Inspector Collider commit");
+                Assert.That(snapshots, Has.Count.EqualTo(2));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                var firstCommit = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+                Assert.That(firstCommit.epoch, Is.EqualTo(snapshots[1].epoch));
+                Assert.That(firstCommit.userId, Is.EqualTo(settings.UserId));
+                Assert.That(firstCommit.serverRevision, Is.GreaterThan(snapshots[1].serverRevision));
                 Assert.That(box.center, Is.EqualTo(new Vector3(0.1f, 0.2f, 0.3f)),
                     "Decimal binary32 values must converge through the production wire codec.");
                 count = messages.Count;
@@ -287,7 +342,7 @@ namespace EunSung.TeamForge.Tests
                     if (recovered.Path == "m_IsTrigger" && recovered.Kind == "boolean" &&
                         !recovered.Boolean) recoveredTrigger = true;
                 }
-                _diagnostics = "Native Undo group=" + nativeUndoGroup + " callbacks=" + nativeEvents +
+                _diagnostics = "Clean Play return: same connection, one refresh, first commit accepted | Native Undo group=" + nativeUndoGroup + " callbacks=" + nativeEvents +
                     " finalCenter=" + box.center + " finalTrigger=" + box.isTrigger +
                     " recoveredHistoricalCenter=" + recoveredCenter + " recoveredHistoricalTrigger=" + recoveredTrigger +
                     " ready=" + TeamForgeColliderSyncService.Ready +
@@ -572,6 +627,7 @@ namespace EunSung.TeamForge.Tests
         {
             var cleanup = _cleanup;
             if (cleanup == null) yield break;
+            if (EditorApplication.isPlaying) yield return new ExitPlayMode();
             try
             {
                 BeginCleanupDisconnect();
