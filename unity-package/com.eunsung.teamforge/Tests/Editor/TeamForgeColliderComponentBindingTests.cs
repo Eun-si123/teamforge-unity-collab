@@ -104,6 +104,35 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void TestLabRequiresExactMembershipEvenForZeroOrOneSharedCollider()
+        {
+            string Compare(params TeamForgeColliderComponentCatalogRow[] rows) =>
+                TeamForgeEditComparisonWindow.CatalogColliderFingerprint(owner.GetComponents<Collider>(), rows);
+            var row = LogicalRow();
+            row.componentId = GlobalObjectId.GetGlobalObjectIdSlow(initial).ToString();
+            var value = TeamForgeEditComparisonWindow.ColliderFingerprint(owner);
+            Assert.That(value, Is.Not.EqualTo("-"));
+            Assert.That(Compare(row), Is.EqualTo(value), "An exact saved target keeps the existing value digest.");
+            Assert.That(Compare(), Is.EqualTo("-"), "An unshared local add is not an observed edit.");
+
+            UnityEngine.Object.DestroyImmediate(initial);
+            Assert.That(Compare(row), Is.EqualTo("-"), "A missing live component is not a confirmed removal.");
+            Assert.That(Compare(), Is.EqualTo(TeamForgeEditComparison.Fingerprint("none")));
+
+            var logical = LogicalRow();
+            var shared = owner.AddComponent<BoxCollider>();
+            Assert.That(TeamForgeColliderComponentBindings.TryBind(logical, shared, out var error), Is.True, error);
+            Assert.That(Compare(logical), Is.EqualTo(value));
+            var wrongType = logical.Copy();
+            wrongType.typeName = "UnityEngine.SphereCollider";
+            Assert.That(Compare(wrongType), Is.EqualTo("-"));
+            UnityEngine.Object.DestroyImmediate(shared);
+            owner.AddComponent<BoxCollider>();
+            Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(owner), Is.EqualTo(value));
+            Assert.That(Compare(logical), Is.EqualTo("-"), "A same-value replacement is not the bound instance.");
+        }
+
+        [Test]
         public void SameTypeLogicalComponentsKeepDistinctCanonicalIdsDuringDirtyPropertyEdits()
         {
             var first = owner.AddComponent<BoxCollider>();

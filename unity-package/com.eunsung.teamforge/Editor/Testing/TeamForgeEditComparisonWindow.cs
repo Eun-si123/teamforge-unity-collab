@@ -438,12 +438,29 @@ namespace EunSung.TeamForge
         internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)
         {
             var colliders = selected.GetComponents<Collider>();
-            var rows = TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId);
-            if (rows.Length <= 1 && colliders.Length <= 1)
-                return colliders.Length == 0 ? TeamForgeEditComparison.Fingerprint("none") : ColliderValue(colliders[0]);
-            if (TeamForgeColliderSyncService.Pending || string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) ||
+            // Standalone and property-only observations have no negotiated topology.
+            if (!TeamForgeConnectionService.ComponentStructureSyncAvailable ||
+                string.IsNullOrEmpty(sceneId) || string.IsNullOrEmpty(objectId))
+                return colliders.Length == 0 ? TeamForgeEditComparison.Fingerprint("none") :
+                    colliders.Length == 1 ? ColliderValue(colliders[0]) : "-";
+
+            // A missing/stale catalog is not evidence of an empty owner.
+            if (TeamForgeColliderSyncService.Pending || TeamForgeColliderSyncService.SceneId != sceneId ||
+                string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) ||
                 !TeamForgeColliderComponentBindings.IsActiveFor(sceneId)) return "-";
-            return MultipleColliderFingerprint(colliders, rows);
+            return CatalogColliderFingerprint(colliders, TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId));
+        }
+
+        internal static string CatalogColliderFingerprint(Collider[] colliders, TeamForgeColliderComponentCatalogRow[] rows)
+        {
+            if (rows.Length != colliders.Length) return "-";
+            if (colliders.Length == 0) return TeamForgeEditComparison.Fingerprint("none");
+            if (colliders.Length > 1) return MultipleColliderFingerprint(colliders, rows);
+            var row = rows[0];
+            if (row == null || !row.IsValid || colliders[0] == null ||
+                !TeamForgeColliderComponentBindings.TryResolve(row.sceneId, row.objectId, row.componentId, row.typeName,
+                    out var resolved, out _) || resolved != colliders[0]) return "-";
+            return ColliderValue(colliders[0]);
         }
 
         // Native component order and saved aliases can differ between Editors.
