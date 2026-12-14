@@ -1098,6 +1098,26 @@ static Task TestWp5RecoveryModelAsync()
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
 
+    foreach (var code in new[] { "coordinator_error", "coordinator_closed", "coordinator_timeout", "host_unreachable" })
+    {
+        foreach (var (available, path) in new[] {
+            (false, ""), (true, ""), (false, "fixture-verified-active"), (true, "fixture-verified-active"),
+        })
+        {
+            var recovery = RecoveryUx.Resolve(code, new DiagnosticContext
+            {
+                PreviousVerifiedActiveAvailable = available,
+                ActivePath = path,
+            });
+            var expectOpen = available && path.Length > 0;
+            Equal("Host cannot be reached", recovery.Title);
+            True(recovery.Actions.SequenceEqual(expectOpen
+                ? new[] { RecoveryActionKind.Retry, RecoveryActionKind.OpenExistingVerifiedProject, RecoveryActionKind.CopyDiagnostics }
+                : new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+            Equal(expectOpen, recovery.Message.Contains("does not join the session", StringComparison.Ordinal));
+        }
+    }
+
     var port = RecoveryUx.Resolve("port_conflict", new DiagnosticContext { Role = "Host" });
     Equal("Collaboration service is already using this port", port.Title);
     True(port.Message.Contains("did not stop the unknown process", StringComparison.Ordinal));

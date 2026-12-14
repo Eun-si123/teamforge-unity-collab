@@ -93,6 +93,9 @@ public static class RecoveryUx
                 title = "Host cannot be reached";
                 message = "Check that the Host collaboration is running and reachable, then retry.";
                 actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                if (actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject))
+                    message += " If Open existing verified project is available, it opens the local copy and does not join the session.";
                 break;
             case "baseline_unavailable":
                 title = "The Host Project is not ready to receive";
