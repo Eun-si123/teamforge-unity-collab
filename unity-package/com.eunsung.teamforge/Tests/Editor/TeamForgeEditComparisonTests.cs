@@ -1,9 +1,11 @@
+using System.Collections;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
+using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge
 {
@@ -78,6 +80,57 @@ namespace EunSung.TeamForge
                 UnityEngine.Object.DestroyImmediate(first);
                 UnityEngine.Object.DestroyImmediate(second);
                 UnityEngine.Object.DestroyImmediate(unrelated);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NativeUndoableInspectorEditInvalidatesTheLiveDisplay()
+        {
+            if (!Application.isBatchMode || TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("The Inspector event fixture uses an isolated Editor batch.");
+            var selection = Selection.objects;
+            var selected = new GameObject("observed");
+            var other = new GameObject("other");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            try
+            {
+                Selection.objects = new UnityEngine.Object[] { selected };
+                window.CreateGUI();
+                // Drain selection/create events before establishing the live result.
+                yield return null;
+                yield return null;
+                Assert.That(Selection.Contains(selected), Is.True);
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                stamp.SetValue(window, new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 2, "user-B", "editor-B"));
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH — selected live observation only";
+                Undo.RecordObject(other.transform, "Unrelated Inspector edit");
+                other.transform.localPosition = Vector3.one;
+                Undo.FlushUndoRecordObjects();
+                yield return null;
+                yield return null;
+                Assert.That(result.text, Does.StartWith("MATCH"));
+
+                Undo.RecordObject(selected.transform, "Observed Inspector edit");
+                selected.transform.localPosition = Vector3.one;
+                Undo.FlushUndoRecordObjects();
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (stamp.GetValue(window) != null && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(stamp.GetValue(window), Is.Null, "The native property-change event must expire the selected receipt.");
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Undo.RevertAllDownToGroup(group);
+                UnityEngine.Object.DestroyImmediate(selected);
+                UnityEngine.Object.DestroyImmediate(other);
             }
         }
 
