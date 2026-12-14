@@ -18,11 +18,11 @@ namespace EunSung.TeamForge
             internal long ParentCreatedRevision, ParentHierarchyRevision;
             internal TeamForgeHierarchyState Before;
             internal bool Accepted;
-            internal (GameObject Owner, string Id, long Created, long Hierarchy)[] Prefix;
-            internal LocalAppend[] Following;
+            internal (GameObject Owner, string Id, long Created, long Hierarchy)[] SharedSiblings;
+            internal LocalCopy[] Following;
         }
 
-        private sealed class LocalAppend
+        private sealed class LocalCopy
         {
             internal GameObject Owner;
             internal Collider Collider;
@@ -291,26 +291,34 @@ namespace EunSung.TeamForge
                 Before = state.Clone(), OperationId = operation.operationId,
                 Parent = exactParent, ParentCreatedRevision = parentCreated, ParentHierarchyRevision = parentHierarchy,
             };
-            CaptureFollowingAppends(origin);
+            CaptureFollowingCopies(origin);
             if (!SendPrimitiveOperation(operation, out error)) return false;
             _nativePrimitiveOrigin = origin;
             return true;
         }
 
-        // Unity can append multiple native copies before our first scan. These
+        // Unity can insert several adjacent native copies before our first scan. These
         // references prove which local objects were already there, NOT permission
         // to send them. Each still needs its own scan, signed create and catalog.
-        private static void CaptureFollowingAppends(NativePrimitiveOrigin origin)
+        private static void CaptureFollowingCopies(NativePrimitiveOrigin origin)
         {
             var first = origin.Before;
             var owner = origin.Owner;
             var parent = origin.Parent;
             var start = first.SiblingIndex + 1;
-            var count = (parent == null ? owner.scene.rootCount : parent.childCount) - start;
-            if (count <= 0 || count >= TeamForgeColliderContract.MaximumColliders) return;
+            var total = parent == null ? owner.scene.rootCount : parent.childCount;
+            if (total <= start) return;
             var roots = parent == null ? owner.scene.GetRootGameObjects() : null;
             GameObject NativeAt(int index) => parent == null ? roots[index] : parent.GetChild(index).gameObject;
-            LocalAppend[] following = null;
+            // Stop at the first shared sibling. The rest must be the complete,
+            // unchanged suffix, not more local inserts interleaved with it.
+            var count = 0;
+            while (start + count < total &&
+                TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(NativeAt(start + count), out var candidate) &&
+                !Authoritative.Contains(first.SceneId, candidate))
+                if (++count >= TeamForgeColliderContract.MaximumColliders) return;
+            if (count == 0) return;
+            LocalCopy[] following = null;
             for (var i = 0; i < count; i++)
             {
                 var item = NativeAt(start + i);
@@ -323,25 +331,33 @@ namespace EunSung.TeamForge
                         ? TeamForgeHierarchyState.ActiveStateOf(item) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) before.CaptureObjectSettings(item);
-                var next = new LocalAppend { Owner = item, Before = before, Collider = item.GetComponent<Collider>() };
-                if (!MatchesLocalAppend(item, next, out var template)) return;
+                var next = new LocalCopy { Owner = item, Before = before, Collider = item.GetComponent<Collider>() };
+                if (!MatchesLocalCopy(item, next, out var template)) return;
                 next.Template = template;
-                (following ??= new LocalAppend[count])[i] = next;
+                (following ??= new LocalCopy[count])[i] = next;
             }
-            var prefix = new (GameObject, string, long, long)[first.SiblingIndex];
-            for (var i = 0; i < prefix.Length; i++)
+            var shared = new (GameObject, string, long, long)[total - 1 - count];
+            for (var i = 0; i < shared.Length; i++)
             {
-                var item = NativeAt(i);
+                var shifted = i >= first.SiblingIndex;
+                var item = NativeAt(shifted ? i + 1 + count : i);
                 if (!TryGetSharedObjectId(first.SceneId, item, out var id) ||
                     !Authoritative.TryPeekByKey(Key(first.SceneId, id), out var row) ||
                     !SameParent(first.ParentObjectId, row.ParentObjectId) || row.SiblingIndex != i) return;
-                prefix[i] = (item, id, row.CreatedRevision, row.HierarchyRevision);
+                if (shifted && !MatchesStationarySibling(row, item)) return;
+                shared[i] = (item, id, row.CreatedRevision, row.HierarchyRevision);
             }
-            origin.Prefix = prefix;
+            origin.SharedSiblings = shared;
             origin.Following = following;
         }
 
-        private static bool MatchesLocalAppend(GameObject item, LocalAppend next, out string template)
+        private static bool MatchesStationarySibling(TeamForgeHierarchyState row, GameObject target) =>
+            !IsUnsafePrefabContext(target) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+            row.Name == target.name && row.ActiveState == TeamForgeHierarchyState.ActiveStateOf(target) &&
+            row.TracksObjectSettings && !row.ObjectSettingsDiffer(target) &&
+            row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
+
+        private static bool MatchesLocalCopy(GameObject item, LocalCopy next, out string template)
         {
             template = null;
             var before = next.Before;
@@ -419,10 +435,12 @@ namespace EunSung.TeamForge
         // slot (at the Scene root or under its shared parent) before its signed
         // M3 create acknowledgement. The ordinary sibling recovery guard expects
         // pre-create membership. Require exact order and membership, including
-        // any supported unsubmitted copies observed after a pure append.
+        // any supported unsubmitted copies observed at the same insertion.
         private static bool ValidateNativeCreationSiblingReceipt(
-            HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, out string error)
+            HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed,
+            out List<TeamForgeHierarchyState> nativeChanges, out string error)
         {
+            nativeChanges = changed;
             error = "Native primitive receipt conflicts with a changed sibling group. Preserve the Scene and reconnect.";
             var origin = _nativePrimitiveOrigin;
             if (origin == null || origin.Accepted ||
@@ -440,25 +458,21 @@ namespace EunSung.TeamForge
             GameObject NativeAt(int index) => parent == null ? roots[index] : parent.GetChild(index).gameObject;
             var inserted = origin.Before.SiblingIndex;
             if (inserted < 0 || inserted >= nativeCount || NativeAt(inserted) != origin.Owner) return false;
-            if (nativeCount != siblings.Count + 1)
+            var extra = nativeCount - siblings.Count - 1;
+            // Undo removing all later copies retains the existing solo path.
+            var projected = extra > 0 && inserted < siblings.Count;
+            if (extra != 0)
             {
-                // Only a pure append leaves the complete shared prefix untouched.
-                // An Undo that removed all later copies follows the original solo path.
-                if (inserted != siblings.Count || origin.Following == null ||
-                    origin.Following.Length != nativeCount - inserted - 1 ||
+                if (inserted > siblings.Count || origin.Following == null || origin.Following.Length != extra ||
                     string.IsNullOrEmpty(origin.Epoch) || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
-                    origin.Prefix == null || origin.Prefix.Length != inserted) return false;
-                for (var i = 0; i < inserted; i++)
-                {
-                    var prior = origin.Prefix[i];
-                    if (prior.Owner == null || prior.Owner != NativeAt(i) || prior.Id != siblings[i].ObjectId ||
-                        prior.Created != siblings[i].CreatedRevision || prior.Hierarchy != siblings[i].HierarchyRevision)
-                        return false;
-                }
+                    origin.SharedSiblings == null || origin.SharedSiblings.Length != siblings.Count) return false;
+                if (projected && (message.replayed || origin.Before.HierarchyRevision != message.baseRevision ||
+                    message.serverRevision != message.baseRevision + 1 || Authority.SessionRevision != message.baseRevision ||
+                    ParentLockedByOther(origin.SceneId, parentId))) return false;
                 for (var i = 0; i < origin.Following.Length; i++)
                 {
                     var next = origin.Following[i];
-                    if (!MatchesLocalAppend(NativeAt(inserted + 1 + i), next, out var template) ||
+                    if (!MatchesLocalCopy(NativeAt(inserted + 1 + i), next, out var template) ||
                         template != next.Template) return false;
                 }
             }
@@ -469,7 +483,14 @@ namespace EunSung.TeamForge
                 var state = siblings[i];
                 if (state.SiblingIndex != i ||
                     !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var existing) ||
-                    existing != NativeAt(nativeIndex)) return false;
+                    existing != NativeAt(i < inserted ? i : nativeIndex + extra)) return false;
+                if (extra != 0)
+                {
+                    var prior = origin.SharedSiblings[i];
+                    if (prior.Owner == null || prior.Owner != existing || prior.Id != state.ObjectId ||
+                        prior.Created != state.CreatedRevision || prior.Hierarchy != state.HierarchyRevision ||
+                        (i >= inserted && !MatchesStationarySibling(state, existing))) return false;
+                }
                 if (nativeIndex != i)
                 {
                     // The receipt only shifts this sibling; it cannot also
@@ -512,6 +533,10 @@ namespace EunSung.TeamForge
                 (!TryRenameScope(out var scope) ||
                  SiblingRecovery.TryGetGroup(scope.Key, origin.SceneId, parentId, out _)))
                 return false;
+            // The shared model still receives every row. Only the native apply
+            // omits the verified suffix: moving it to its interim server index
+            // here would move the next unsent copy past it.
+            if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
             error = string.Empty;
             return true;
         }
