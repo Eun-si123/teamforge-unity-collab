@@ -364,9 +364,12 @@ function sourceReceiptScenarios(code = "process.exit(0)") {
 }
 
 function fixtureGit(root, ...args) {
+  // Linked worktree setup also performs a checkout. It can exceed the short
+  // lookup/setup budget on shared Windows CI even for this tiny fixture.
+  const timeout = args[0] === "worktree" && args[1] === "add" ? 12_000 : 3_000;
   const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "core.hooksPath=.git/no-fixture-hooks", "-c", "commit.gpgsign=false", ...args],
-  { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  { cwd: root, encoding: "utf8", timeout, windowsHide: true });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   return result.stdout.trim();
 }
