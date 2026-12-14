@@ -359,6 +359,17 @@ These are observations to attach to existing worksheet rows, **not additional
 rows or completed evidence**. Follow each flow only if the exact candidate
 contains it. Use test-only credentials, disposable Scenes and harmless files.
 
+- **Rows 2–3 / Host self-connection and Guest reachability ([#223](https://github.com/Eun-si123/teamforge-unity-collab/issues/223)):**
+  Use this check only if the candidate contains the Host local-route fix from
+  [#630](https://github.com/Eun-si123/teamforge-unity-collab/pull/630). The published
+  r11 source predates that fix. After starting collaboration, record whether
+  the Host Editor itself connects and can run
+  Test Lab checks; a Launcher or bridge Ready label is not a connection result.
+  Separately record whether the other PC can join using the unchanged
+  Guest-advertised route. If the Guest cannot join, record that outcome and its
+  sanitized error code without treating the Host result as a Guest pass.
+  Use the existing test network and firewall rules; if a distinct Guest route
+  cannot be exercised safely, record that route as **NOT RUN**.
 - **Row 3 / Guest join ([#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302)):**
   On the disconnected Guest, preserve a different test-only saved manual code.
   Cancel the one-join prompt first and confirm no join. Then explicitly choose
