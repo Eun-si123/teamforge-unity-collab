@@ -110,6 +110,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "Receiving was cancelled.",
     "Start again to reuse completed verified data.",
   ],
+  guest_handoff_write_failed: [
+    "The verified Project was kept, but TeamForge could not prepare it to open.",
+    "Check that the Launcher state folder is writable and has free space. Retry with the same invite to reuse the verified Project.",
+  ],
   guest_handoff_cleanup_failed: [
     "TeamForge stopped before opening the received Project.",
     "Close TeamForge and ask for help before trying to open the Project.",
@@ -944,18 +948,32 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       let handoff = { handoffPath: "", handoffSha256: "" };
       if (envelope && sessionJoin) {
         this.#assertContinuing(active);
-        handoff = await this.handoffWriter(active.guestStateRoot, {
-          schemaVersion: 1,
-          projectUuid: current.projectUuid,
-          baselineRevision: current.baselineRevision,
-          manifestHash: current.manifestHash,
-          descriptorHash: current.descriptorHash,
-          ownerKeyId: synced.descriptor.ownerKeyId,
-          publisherKeyId: synced.descriptor.publisherKeyId,
-          activeProjectPath: current.activePath,
-          sessionJoinCode: envelope.sessionJoinCode,
-          createdAtUnixMs: Date.now(),
-        });
+        try {
+          handoff = await this.handoffWriter(active.guestStateRoot, {
+            schemaVersion: 1,
+            projectUuid: current.projectUuid,
+            baselineRevision: current.baselineRevision,
+            manifestHash: current.manifestHash,
+            descriptorHash: current.descriptorHash,
+            ownerKeyId: synced.descriptor.ownerKeyId,
+            publisherKeyId: synced.descriptor.publisherKeyId,
+            activeProjectPath: current.activePath,
+            sessionJoinCode: envelope.sessionJoinCode,
+            createdAtUnixMs: Date.now(),
+          });
+        } catch {
+          this.#assertContinuing(active);
+          this.lastDiagnosticState = Object.freeze({
+            ...this.lastDiagnosticState,
+            operation: "guest_handoff",
+            transferState: "Failed",
+            baselineRevision: current.baselineRevision,
+            activeRevision: current.baselineRevision,
+            activePath: current.activePath,
+            unityVersion: current.unityVersion,
+          });
+          fail("guest_handoff_write_failed", "The verified Active Project could not be handed off to the Launcher.");
+        }
         try {
           this.#assertContinuing(active);
         } catch (error) {

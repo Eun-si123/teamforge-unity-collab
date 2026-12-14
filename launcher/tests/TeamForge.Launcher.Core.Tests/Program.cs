@@ -1110,6 +1110,16 @@ static Task TestWp5RecoveryModelAsync()
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
 
+    var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActiveRevision = 2,
+        ActivePath = @"C:\TF\project\active\2-abcdefabcdef",
+    });
+    True(failedHandoff.Title.Contains("did not open", StringComparison.Ordinal));
+    True(failedHandoff.Message.Contains("same invite", StringComparison.Ordinal));
+    True(failedHandoff.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+
     var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
     Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);
     True(failedActivation.Message.Contains("writable", StringComparison.Ordinal));
