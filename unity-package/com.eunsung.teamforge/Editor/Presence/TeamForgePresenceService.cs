@@ -378,9 +378,11 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static Bounds CalculateBounds(GameObject gameObject)
+        internal static Bounds CalculateBounds(GameObject gameObject)
         {
-            var renderers = gameObject.GetComponentsInChildren<Renderer>(true);
+            // Reuse only the scratch list, never bounds or Renderer references across repaints.
+            using var lease = UnityEngine.Pool.ListPool<Renderer>.Get(out var renderers);
+            gameObject.GetComponentsInChildren(true, renderers);
             var hasBounds = false;
             var bounds = new Bounds(gameObject.transform.position, Vector3.zero);
             foreach (var renderer in renderers)
