@@ -237,6 +237,71 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("redo")]
+        [TestCase("typed-back")]
+        [TestCase("undo-only")]
+        [TestCase("independent")]
+        [TestCase("peer-match")]
+        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.right * 55);
+                var trigger = new List<TeamForgeColliderProperty>(scenario.Authoritative.Values)
+                    .Find(item => item.Path == "m_IsTrigger").WithValue(true);
+                scenario.Recovery[trigger.Key] = trigger;
+                Undo.IncrementCurrentGroup();
+                try
+                {
+                    Undo.RegisterCompleteObjectUndo(scenario.Box, "Pending Collider center");
+                    scenario.Box.center = desired.Vector;
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                    var pending = scenario.Pending(desired);
+                    scenario.Set("_ready", true);
+                    Undo.PerformUndo();
+                    Assert.That(scenario.Box.center, Is.EqualTo(scenario.Before.Vector));
+                    Assert.That(scenario.Recovery[desired.Key].Vector, Is.EqualTo(scenario.Before.Vector));
+                    Assert.That(ReadRecoveryCheckpoint(scenario)[desired.Key].Vector, Is.EqualTo(scenario.Before.Vector));
+                    if (action == "typed-back") scenario.Box.center = desired.Vector;
+                    else if (action != "undo-only") Undo.PerformRedo();
+                    if (action != "undo-only") Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
+                    Assert.That(scenario.Get<object>("_pending"), Is.SameAs(pending));
+                    // The same numeric value in an unrelated recovery row is not ours to discard.
+                    if (action == "independent") scenario.Recovery[desired.Key] = scenario.Before;
+
+                    var peer = action == "peer-match";
+                    scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current", broadcast: peer);
+                    if (peer)
+                    {
+                        Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                        Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.False);
+                        Assert.That(ReadRecoveryCheckpoint(scenario)[desired.Key].Vector, Is.EqualTo(desired.Vector));
+                        scenario.Reject(new TeamForgeComponentMessage
+                        {
+                            requestId = "property-current", operationId = "operation-current",
+                            sceneId = desired.SceneId, epoch = scenario.Get<string>("_epoch"),
+                            error = "component_property_stale_revision",
+                        });
+                    }
+
+                    var keep = action == "independent" || action == "undo-only";
+                    Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                    Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
+                    Assert.That(scenario.Authoritative[desired.Key].Vector, Is.EqualTo(desired.Vector));
+                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer ? 0 : 1));
+                    Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(keep));
+                    Assert.That(scenario.Recovery[trigger.Key], Is.SameAs(trigger));
+                    var checkpoint = ReadRecoveryCheckpoint(scenario);
+                    Assert.That(checkpoint[trigger.Key].Boolean, Is.True);
+                    Assert.That(checkpoint.ContainsKey(desired.Key), Is.EqualTo(keep));
+                    if (keep) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(scenario.Before.Vector));
+                    Assert.That(scenario.Transport.Messages.Exists(json => json.Contains("component_property_set")), Is.False);
+                }
+                finally { Undo.ClearUndo(scenario.Box); }
+            }
+        }
+
         [TestCase("inspector", 55)]
         [TestCase("ui", 55)]
         [TestCase("undo-before", 0)]

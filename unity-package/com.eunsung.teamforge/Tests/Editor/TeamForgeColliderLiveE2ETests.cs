@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using NUnit.Framework;
 using UnityEditor;
@@ -562,6 +563,26 @@ namespace EunSung.TeamForge.Tests
                         }
                         Undo.FlushUndoRecordObjects();
                         Undo.IncrementCurrentGroup();
+                        if (step == 1)
+                        {
+                            // Send now, but do not yield to the main-thread WebSocket
+                            // pump until both native gestures have run. Step 2 must
+                            // still compensate this exact receipt once it arrives.
+                            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                            var service = typeof(TeamForgeColliderSyncService);
+                            service.GetField("_nextObservation", flags).SetValue(null, 0d);
+                            service.GetMethod("Update", flags).Invoke(null, null);
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Undo.PerformUndo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[0]));
+                            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                            Undo.PerformRedo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[1]));
+                            Assert.That(directions, Is.EqualTo(new[] { false, true }));
+                            directions.Clear();
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Assert.That(messages.Count, Is.EqualTo(count));
+                        }
                     }
                     else if (step < 4) Undo.PerformUndo();
                     else Undo.PerformRedo();
