@@ -494,7 +494,8 @@ namespace EunSung.TeamForge
             foreach (var selected in local) selected.Connection = Receipt("editor-a-reconnected").Connection;
             Assert.That(Record(), Is.True);
             Assert.That(batch.Complete, Is.True);
-            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED (some Collider configurations not covered)"));
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED (some Collider configurations not covered)")
+                .And.Contain("Selected objects: " + count + "\n").And.Contain("Observed edit groups: Transform\n"));
         }
 
         [Test]
@@ -812,6 +813,45 @@ namespace EunSung.TeamForge
             Assert.That(summary, Does.Contain("Batch 1").And.Contain("Batch 2").And.Contain("Before edit: MATCH OBSERVED")
                 .And.Contain("After edit: NOT RUN").And.Contain("Before edit: DIFFERENT").And.Contain("Transform")
                 .And.Not.Contain(peer.CopyId).And.Not.Contain("private"));
+        }
+
+        [TestCase(true, false, false, "Hierarchy")]
+        [TestCase(false, true, false, "Transform")]
+        [TestCase(false, false, true, "Collider")]
+        [TestCase(true, true, true, "Hierarchy, Transform, Collider")]
+        public void KeptBatchReportsOnlyConfirmedEditGroupsAfterRestore(bool rename, bool move, bool resize, string groups)
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("private-host");
+            var peer = Receipt("private-guest");
+            bool Record(long reopen = 0)
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                return batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, reopen, out _, TestCandidateKey);
+            }
+
+            Assert.That(batch.Summary(), Does.Not.Contain("Selected objects:"));
+            Assert.That(Record(), Is.True);
+            peer.Revision = ++local.Revision;
+            if (rename) local.Hierarchy = peer.Hierarchy = "private rename";
+            if (move) local.Pose = peer.Pose = "private move";
+            if (resize) local.Collider = peer.Collider = "private radius";
+            local.Visual = "private mesh";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After edit: DIFFERENT").And.Not.Contain("Observed edit groups:"));
+
+            peer.Visual = local.Visual;
+            Assert.That(Record(), Is.True);
+            Assert.That(Record(1), Is.True);
+            local.Connection = "private-reconnect";
+            Assert.That(Record(), Is.True);
+            var report = new TeamForgeEditComparisonReport();
+            Assert.That(report.TryKeep(batch), Is.True);
+            var restored = new TeamForgeEditComparisonReport();
+            Assert.That(restored.TryRestore(report.Export(), report.CandidateKey), Is.True);
+            Assert.That(restored.Summary(), Does.Contain("Selected objects: 1\n")
+                .And.Contain("Observed edit groups: " + groups + "\n").And.Contain("last discrepancy before retry")
+                .And.Not.Contain("private").And.Not.Contain(peer.CopyId).And.Not.Contain(TestCandidateKey));
         }
 
         [Test]
