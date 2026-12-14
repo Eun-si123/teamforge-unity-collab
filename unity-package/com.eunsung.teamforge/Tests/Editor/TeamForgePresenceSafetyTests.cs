@@ -93,11 +93,17 @@ namespace EunSung.TeamForge.Tests
                 // source before adding the destination.
                 source = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
                     replaceEmptyUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
-                Assert.That(SceneManager.SetActiveScene(source), Is.True);
+                Assert.That(source.IsValid() && source.isLoaded, Is.True, "Fixture source must be loaded.");
+                if (SceneManager.GetActiveScene() != source)
+                    SceneManager.SetActiveScene(source);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(source), "Fixture source must be active.");
                 var target = new GameObject("Shared selection");
                 Assert.That(EditorSceneManager.SaveScene(source, sourcePath), Is.True);
                 destination = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.That(SceneManager.SetActiveScene(destination), Is.True);
+                Assert.That(destination.IsValid() && destination.isLoaded, Is.True, "Fixture destination must be loaded.");
+                if (SceneManager.GetActiveScene() != destination)
+                    SceneManager.SetActiveScene(destination);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(destination), "Fixture destination must be active.");
                 var sentinel = new GameObject("Do not change my selection");
                 Assert.That(EditorSceneManager.SaveScene(destination, destinationPath), Is.True);
                 var sourceId = AssetDatabase.AssetPathToGUID(sourcePath);
