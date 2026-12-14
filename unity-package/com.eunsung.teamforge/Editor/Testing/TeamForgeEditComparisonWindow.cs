@@ -95,6 +95,7 @@ namespace EunSung.TeamForge
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
+            ObjectChangeEvents.changesPublished += OnLocalPropertiesChanged;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
         }
@@ -105,10 +106,35 @@ namespace EunSung.TeamForge
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
+            ObjectChangeEvents.changesPublished -= OnLocalPropertiesChanged;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
             _displayStamp = null;
+        }
+
+        private void OnLocalPropertiesChanged(ref ObjectChangeEventStream stream)
+        {
+            if (_displayStamp == null) return;
+            for (var i = 0; i < stream.length; i++)
+            {
+                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
+                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
+#if UNITY_6000_6_OR_NEWER
+                var edited = Resources.EntityIdToObject(change.entityId);
+#else
+                var edited = EditorUtility.InstanceIDToObject(change.instanceId);
+#endif
+                if (ExpireSelectionObservation(edited)) return;
+            }
+        }
+
+        internal bool ExpireSelectionObservation(UnityEngine.Object edited)
+        {
+            var owner = edited is Component component ? component.gameObject : edited as GameObject;
+            if (_displayStamp == null || owner == null || !Selection.Contains(owner)) return false;
+            InvalidateResult();
+            return true;
         }
 
         private void OnPlayModeChanged(PlayModeStateChange _) => InvalidateResult();
