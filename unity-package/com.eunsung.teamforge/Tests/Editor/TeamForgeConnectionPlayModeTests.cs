@@ -1,8 +1,14 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 using Connection = EunSung.TeamForge.TeamForgeConnectionService;
@@ -137,6 +143,115 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Epoch, Is.EqualTo(firstEpoch + 4), "Only one socket should be opened after Play.");
             Assert.That(Connection.ConnectionId, Is.Not.EqualTo(firstId));
             Assert.That(Connection.ReconnectAttempt, Is.Zero);
+        }
+
+        [UnityTest]
+        public IEnumerator PrivatePlayKeepsRuntimeNameAndRestoresLatestPeerRenameBeforeNextLocalEdit()
+        {
+            PrepareLoopback();
+            Selection.activeObject = null;
+            var path = "Assets/__TeamForgePrivateNames_" + Guid.NewGuid().ToString("N") + ".unity";
+            _restore += () =>
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            };
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var target = new GameObject("Saved A");
+            var other = new GameObject("Saved B");
+            Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+            yield return null;
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(other, out var otherId), Is.True);
+            var sceneId = AssetDatabase.AssetPathToGUID(path);
+            Connection.Connect();
+            var deadline = EditorApplication.timeSinceStartup + 20;
+            while ((!Ready || TeamForgeHierarchySyncService.TrackedObjectCount != 2) &&
+                   EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.That(Ready && TeamForgeHierarchySyncService.TrackedObjectCount == 2, Is.True, Connection.LastError);
+            var connectionId = Connection.ConnectionId;
+
+            using var peer = new ClientWebSocketTransport(new Uri("ws://127.0.0.1:5080/ws"), new ClientWebSocket());
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            var inbox = new ConcurrentQueue<string>();
+            peer.TextReceived += inbox.Enqueue;
+            string response = null;
+            IEnumerator Await(Task write, string type)
+            {
+                var end = EditorApplication.timeSinceStartup + 10;
+                while (EditorApplication.timeSinceStartup < end)
+                {
+                    if (write.IsCompleted)
+                    {
+                        write.GetAwaiter().GetResult();
+                        if (type == null) yield break;
+                        while (inbox.TryDequeue(out var json))
+                        {
+                            Assert.That(TeamForgeProtocol.TryReadEnvelope(json, out var header, out var error), Is.True, error);
+                            Assert.That(header.type, Is.Not.EqualTo("error"));
+                            Assert.That(header.type, Is.Not.EqualTo("hierarchy_conflict"));
+                            if (header.type != type) continue;
+                            response = json;
+                            yield break;
+                        }
+                    }
+                    yield return null;
+                }
+                Assert.Fail("Timed out waiting for the test peer: " + type);
+            }
+            const string user = "play-name-peer";
+            yield return Await(peer.ConnectAsync(limit.Token), null);
+            var hello = new HelloMessage {
+                type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = "play-peer",
+                userId = user, userName = user, userColor = "#AABBCC", supportsPresence = true,
+                projectId = Connection.Settings.ProjectId, sessionId = Connection.Settings.SessionId,
+                supportsHierarchySync = true, supportsTransformSync = true,
+            };
+            yield return Await(peer.SendTextAsync(TeamForgeProtocol.Serialize(hello), limit.Token), "hierarchy_snapshot");
+            var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(response);
+            Assert.That(Array.Exists(snapshot.objects, x => x.sceneId == sceneId && x.objectId == id && x.name == "Saved A"), Is.True);
+            var revision = snapshot.serverRevision;
+            yield return new EnterPlayMode(false);
+            Assert.That(EditorApplication.isPlaying && Connection.ConnectionId == connectionId, Is.True);
+            var runtime = Array.Find(SceneManager.GetSceneByPath(path).GetRootGameObjects(), x => x.name == "Saved A");
+            Assert.That(runtime, Is.Not.Null);
+            runtime.name = "Private runtime A";
+            foreach (var name in new[] { "Peer one", "Peer two" })
+            {
+                var op = new HierarchyOperationMessage {
+                    type = "hierarchy_operation", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = Guid.NewGuid().ToString("N"), operationId = Guid.NewGuid().ToString("N"),
+                    kind = "rename_object", userId = user, sceneId = sceneId, objectId = id,
+                    baseRevision = revision, name = name,
+                };
+                yield return Await(peer.SendTextAsync(TeamForgePrimitiveHierarchyWire.SerializeOperation(op), limit.Token), "hierarchy_applied");
+                var ack = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(response);
+                Assert.That(ack.operationId, Is.EqualTo(op.operationId));
+                revision++;
+                Assert.That(ack.serverRevision, Is.EqualTo(revision));
+                deadline = EditorApplication.timeSinceStartup + 10;
+                while (TeamForgeAuthorityView.Current.SessionRevision < revision &&
+                       EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(revision));
+                Assert.That(runtime.name, Is.EqualTo("Private runtime A"));
+            }
+
+            yield return new ExitPlayMode();
+            yield return null;
+            Assert.That(Ready && Connection.ConnectionId == connectionId, Is.True, Connection.LastError);
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var restored), Is.True);
+            Assert.That(restored.name, Is.EqualTo("Peer two"));
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var companion), Is.True);
+            Undo.RecordObject(companion, "Independent edit after Play");
+            companion.name = "Edit B";
+            Undo.FlushUndoRecordObjects();
+            EditorSceneManager.MarkSceneDirty(companion.scene);
+            yield return Await(Task.CompletedTask, "hierarchy_applied");
+            var edit = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(response);
+            Assert.That(edit.serverRevision, Is.EqualTo(revision + 1), "No stale A may precede the independent B edit.");
+            Assert.That(edit.objectId, Is.EqualTo(otherId));
+            Assert.That(edit.changedObjects[0].name, Is.EqualTo("Edit B"));
+            Assert.That(restored.name, Is.EqualTo("Peer two"));
         }
 
         private static bool Waiting(int epoch, int attempt, long sent) =>

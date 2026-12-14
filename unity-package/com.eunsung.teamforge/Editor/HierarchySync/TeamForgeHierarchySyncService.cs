@@ -161,6 +161,7 @@ namespace EunSung.TeamForge
                 _hierarchyOnlyCreationNoticeIssued = false;
                 _componentOnlyCreationWarningIssued = false;
                 if (canReadHierarchy) Authoritative.Clear();
+                PlayRenames.Clear();
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
                 ReopenedSceneIds.Clear();
@@ -303,7 +304,7 @@ namespace EunSung.TeamForge
             {
                 return;
             }
-            if (!ReconcileReopenedScenes()) return;
+            if (PlayRenames.Count != 0 || !ReconcileReopenedScenes()) return;
             if (_activeStateCheckScheduled)
             {
                 _activeStateCheckScheduled = false;
@@ -448,6 +449,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            PlayRenames.Clear();
             Authoritative.ReplaceAll(states, snapshot.tombstones);
             ConfirmSharedRenames(states);
             ConfirmSharedReparents(states);
@@ -576,7 +578,17 @@ namespace EunSung.TeamForge
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
             // Keep recording remote authority while the Scene is closed or
             // the deferred reopen still owns this native write.
-            var deferWrite = !ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message);
+            var playRename = !ownPending && DeferPlayRename(message, changed);
+            // A different kind of commit can carry the same name in a
+            // complete row. Do not replay that row onto the private copy.
+            if (!playRename && PlayRenames.Count > 0 &&
+                (changed.Exists(row => PlayRenames.ContainsKey(Key(row.SceneId, row.ObjectId))) ||
+                 Array.Exists(message.deletedObjectIds, id => PlayRenames.ContainsKey(Key(message.sceneId, id)))))
+            {
+                PauseHierarchyRecovery("The same object received another kind of edit while its name was waiting for Edit Mode.");
+                return;
+            }
+            var deferWrite = playRename || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -628,7 +640,7 @@ namespace EunSung.TeamForge
             {
                 Authoritative.Upsert(state);
                 AuthoritativeSceneIds.Add(state.SceneId);
-                if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
+                if (!playRename && TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                 {
                     LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
                     if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -1789,7 +1801,9 @@ namespace EunSung.TeamForge
 
         private static void ResumeSeedScanInEditMode(PlayModeStateChange state)
         {
-            if (state != PlayModeStateChange.EnteredEditMode || !_retrySeedScanInEditMode) return;
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            RestorePlayRenames();
+            if (!_retrySeedScanInEditMode) return;
             _retrySeedScanInEditMode = false;
             TrySeedMissingCleanScenes();
         }

@@ -231,6 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(--require-method EunSung.TeamForge.Tests.TeamForgeHostBridgeRestartTests.HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration)
+          args+=(--require-method EunSung.TeamForge.Tests.TeamForgeConnectionPlayModeTests.PrivatePlayKeepsRuntimeNameAndRestoresLatestPeerRenameBeforeNextLocalEdit)
           if [ '${{ matrix.editor }}' = '6000.3.28f1' ]; then
             args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable)
             args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation)
