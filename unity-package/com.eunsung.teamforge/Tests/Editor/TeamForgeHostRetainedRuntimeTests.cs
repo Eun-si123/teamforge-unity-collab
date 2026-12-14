@@ -11,6 +11,9 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
+using Connection = EunSung.TeamForge.TeamForgeConnectionService;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -301,9 +304,19 @@ namespace EunSung.TeamForge.Tests
         private static readonly string DomainMarker = Guid.NewGuid().ToString("N");
 
         [UnityTest]
-        public IEnumerator ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable()
+        public IEnumerator ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable() =>
+            VerifyOwnedReload(privatePlay: false);
+
+        // Real disposable Node bridge and separately hosted CI Coordinator. The
+        // bridge fixture supplies Ready; this does not publish a Project or Seed.
+        [UnityTest]
+        public IEnumerator OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation() =>
+            VerifyOwnedReload(privatePlay: true);
+
+        private static IEnumerator VerifyOwnedReload(bool privatePlay)
         {
-            if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), ReloadFlag) < 0)
+            if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), ReloadFlag) < 0 ||
+                (privatePlay && Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0))
                 Assert.Ignore("Requires an explicitly selected disposable batch Editor.");
             var oldRoot = SessionState.GetString(ReloadKey + "root", string.Empty);
             if (string.IsNullOrEmpty(oldRoot))
@@ -361,6 +374,7 @@ namespace EunSung.TeamForge.Tests
                 SessionState.SetString(ReloadKey + "listen", settings.CoordinatorListenHost);
                 SessionState.SetBool(ReloadKey + "removeLanRules", settings.RemoveLanFirewallRulesOnStop);
                 SessionState.SetBool(ReloadKey + "resume", settings.ResumeAfterAssemblyReload);
+                if (privatePlay) PrepareOwnedPlay(settings);
                 settings.ServerAddress = "http://127.0.0.1:5080";
                 settings.CoordinatorListenHost = "127.0.0.1";
                 settings.RemoveLanFirewallRulesOnStop = false;
@@ -397,39 +411,93 @@ namespace EunSung.TeamForge.Tests
                 AssertOwnedRouteDoesNotFollowSettings(settings);
                 Assert.That(File.Exists(TeamForgeHostRuntimeRecordStore.RecordPath(ReloadProjectRoot())), Is.False, "The real unload hook must create the ownership record.");
                 SessionState.SetString(ReloadKey + "initialDomain", DomainMarker);
-                WriteReloadScript(script, 1);
+                if (privatePlay)
+                {
+                    // Same public Connect as Host start. No test calls Connect or
+                    // injects connection intent after this original Edit domain.
+                    Connection.Connect();
+                    yield return WaitForSavedEdit();
+                    SessionState.SetString(ReloadKey + "editConnection", Connection.ConnectionId);
+                }
+                else WriteReloadScript(script, 1);
+            }
+
+            if (privatePlay)
+            {
+                yield return new EnterPlayMode();
+                if (Application.isPlaying)
+                {
+                    var until = EditorApplication.timeSinceStartup + 30;
+                    while (!RetainedHostReady() && EditorApplication.timeSinceStartup < until) yield return null;
+                    var held = DomainMarker != SessionState.GetString(ReloadKey + "initialDomain", DomainMarker) &&
+                        HeldWithoutSocket() && SameRecordedBridge();
+                    var scene = SceneManager.GetSceneByPath(SessionState.GetString(ReloadKey + "scene", string.Empty));
+                    var runtimeRoot = scene.IsValid() && scene.isLoaded && scene.rootCount == 1
+                        ? scene.GetRootGameObjects()[0] : null;
+                    if (runtimeRoot != null && runtimeRoot.name == "Saved Edit root")
+                        runtimeRoot.name = "Private runtime edit";
+                    else held = false;
+                    for (var frame = 0; frame < 3; frame++)
+                    {
+                        yield return null;
+                        held &= HeldWithoutSocket() && runtimeRoot != null && runtimeRoot.name == "Private runtime edit";
+                    }
+                    SessionState.SetBool(ReloadKey + "held", held);
+                }
+                yield return new ExitPlayMode();
+                if (string.IsNullOrEmpty(SessionState.GetString(ReloadKey + "exitDomain", string.Empty)))
+                {
+                    Assert.That(SessionState.GetBool(ReloadKey + "held", false), Is.True,
+                        "A fresh Play domain must reattach its owned control while holding the automatic Editor connection.");
+                    yield return WaitForSavedEdit();
+                    AssertResumedEditor("editConnection");
+                    SessionState.SetString(ReloadKey + "exitConnection", Connection.ConnectionId);
+                    SessionState.SetString(ReloadKey + "exitDomain", DomainMarker);
+                    WriteReloadScript(SessionState.GetString(ReloadKey + "script", string.Empty), 1);
+                }
             }
 
             // Unity restores the iterator program counter, not its local
             // variables. Re-read fixture identity from SessionState after
             // each compile and prove that the managed domain really changed.
             yield return new RecompileScripts();
-            Assert.That(DomainMarker, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "initialDomain", DomainMarker)));
-            var firstDeadline = EditorApplication.timeSinceStartup + 30;
-            while (!RetainedHostReady() && EditorApplication.timeSinceStartup < firstDeadline)
-                yield return null;
-            AssertReloadedBridge(ReloadProjectRoot(), expectedRevision: 3);
-
-            var priorDomain = SessionState.GetString(ReloadKey + "secondDomain", string.Empty);
-            if (string.IsNullOrEmpty(priorDomain))
+            Assert.That(DomainMarker, Is.Not.EqualTo(SessionState.GetString(
+                ReloadKey + (privatePlay ? "exitDomain" : "initialDomain"), DomainMarker)));
+            if (privatePlay)
             {
-                SessionState.SetString(ReloadKey + "secondDomain", DomainMarker);
-                WriteReloadScript(SessionState.GetString(ReloadKey + "script", string.Empty), 2);
+                yield return WaitForSavedEdit();
+                AssertResumedEditor("exitConnection");
+                Assert.That(Connection.ConnectionId, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "editConnection", string.Empty)));
             }
+            else
+            {
+                var firstDeadline = EditorApplication.timeSinceStartup + 30;
+                while (!RetainedHostReady() && EditorApplication.timeSinceStartup < firstDeadline)
+                    yield return null;
+                AssertReloadedBridge(expectedRevision: 3);
 
-            yield return new RecompileScripts();
-            Assert.That(DomainMarker, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "secondDomain", DomainMarker)));
-            var secondDeadline = EditorApplication.timeSinceStartup + 30;
-            while (!RetainedHostReady() && EditorApplication.timeSinceStartup < secondDeadline)
-                yield return null;
-            AssertReloadedBridge(ReloadProjectRoot(), expectedRevision: 3);
+                var priorDomain = SessionState.GetString(ReloadKey + "secondDomain", string.Empty);
+                if (string.IsNullOrEmpty(priorDomain))
+                {
+                    SessionState.SetString(ReloadKey + "secondDomain", DomainMarker);
+                    WriteReloadScript(SessionState.GetString(ReloadKey + "script", string.Empty), 2);
+                }
+
+                yield return new RecompileScripts();
+                Assert.That(DomainMarker, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "secondDomain", DomainMarker)));
+                var secondDeadline = EditorApplication.timeSinceStartup + 30;
+                while (!RetainedHostReady() && EditorApplication.timeSinceStartup < secondDeadline)
+                    yield return null;
+                AssertReloadedBridge(expectedRevision: 3);
+            }
 
             var pid = SessionState.GetInt(ReloadKey + "pid", 0);
             using var retained = Process.GetProcessById(pid);
             Assert.That(retained.HasExited, Is.False);
             TeamForgeHostFlow.StopCollaboration();
             var stopDeadline = EditorApplication.timeSinceStartup + 15;
-            while ((!retained.HasExited || TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle) &&
+            while ((!retained.HasExited || TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle ||
+                    (privatePlay && Connection.State != TeamForgeConnectionState.Disconnected)) &&
                    EditorApplication.timeSinceStartup < stopDeadline)
                 yield return null;
             Assert.That(retained.HasExited, Is.True, "Public Stop must end the original process.");
@@ -438,6 +506,81 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHostFlow.State, Is.EqualTo(TeamForgeHostFlowState.Idle), TeamForgeHostFlow.Detail);
             Assert.That(TeamForgeHostFlow.HasCollaborationInvite, Is.False);
             Assert.That(File.Exists(TeamForgeHostRuntimeRecordStore.RecordPath(ReloadProjectRoot())), Is.False);
+            if (privatePlay)
+            {
+                Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
+                Assert.That(Connection.ConnectionDesired, Is.False);
+                Assert.That(Connection.Settings.ResumeAfterAssemblyReload, Is.False);
+            }
+        }
+
+        private static void PrepareOwnedPlay(TeamForgeConnectionSettings settings)
+        {
+            Assert.That(string.IsNullOrEmpty(settings.EffectiveAuthenticationToken) &&
+                !TeamForgeConnectionSettings.HasGuestTransientAuthenticationToken &&
+                !TeamForgeConnectionSettings.HasTestLabGuestAuthenticationOverride, Is.True);
+            Connection.ResolveComponentOffers(out _, out _, out var primitives);
+            Assert.That(primitives, Is.True, "Use the default primitive-capable CI Editor.");
+            SessionState.SetString(ReloadKey + "project", settings.ProjectId);
+            SessionState.SetString(ReloadKey + "session", settings.SessionId);
+            SessionState.SetString(ReloadKey + "path", settings.RealtimePath);
+            SessionState.SetBool(ReloadKey + "auto", settings.AutoReconnect);
+            SessionState.SetBool(ReloadKey + "options", EditorSettings.enterPlayModeOptionsEnabled);
+            var path = "Assets/__TeamForgeOwnedPlay_" + Guid.NewGuid().ToString("N") + ".unity";
+            SessionState.SetString(ReloadKey + "scene", path);
+            settings.ProjectId = "ci-owned-host-play";
+            settings.SessionId = Guid.NewGuid().ToString("N");
+            SessionState.SetString(ReloadKey + "room", settings.SessionId);
+            settings.RealtimePath = "ws";
+            settings.AutoReconnect = true;
+            EditorSettings.enterPlayModeOptionsEnabled = false;
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            new GameObject("Saved Edit root");
+            Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+        }
+
+        private static int ConnectionEpoch =>
+            (int)typeof(Connection).GetField("_connectionEpoch", HostMembers).GetValue(null);
+
+        private static bool HeldWithoutSocket() =>
+            EditorApplication.isPlaying && RetainedHostReady() && TeamForgeHostFlow.CanStopCollaboration &&
+            Connection.OwnedHostConnectionDesired && Connection.State == TeamForgeConnectionState.Reconnecting &&
+            Connection.ReconnectAttempt == 1 && ConnectionEpoch == 0 && Connection.MessagesSent == 0 &&
+            string.IsNullOrEmpty(Connection.ConnectionId) &&
+            typeof(Connection).GetField("_transport", HostMembers).GetValue(null) == null;
+
+        private static IEnumerator WaitForSavedEdit()
+        {
+            var deadline = EditorApplication.timeSinceStartup + 30;
+            while ((Connection.State != TeamForgeConnectionState.Connected ||
+                   !TeamForgeHierarchySyncService.SnapshotReady || TeamForgeHierarchySyncService.TrackedObjectCount != 1) &&
+                   EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.That(Application.isPlaying || EditorApplication.isPlaying, Is.False);
+            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Connected), Connection.LastError);
+            Assert.That(Connection.OwnedHostConnectionDesired && Connection.HierarchySyncAvailable &&
+                TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+            Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
+            Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.Zero);
+            Assert.That(Connection.ConnectionId, Is.Not.Null.And.Not.Empty);
+            Assert.That(Connection.Settings.ProjectId, Is.EqualTo("ci-owned-host-play"));
+            Assert.That(Connection.Settings.SessionId, Is.EqualTo(SessionState.GetString(ReloadKey + "room", string.Empty)));
+            // The standalone realtime CI Coordinator does not itself enable M3.
+            Assert.That((bool)typeof(Connection).GetField("_primitiveTemplateOffered", HostMembers).GetValue(null), Is.True);
+            var scene = SceneManager.GetSceneByPath(SessionState.GetString(ReloadKey + "scene", string.Empty));
+            Assert.That(scene.IsValid() && scene.isLoaded, Is.True);
+            var roots = scene.GetRootGameObjects();
+            Assert.That(roots.Length, Is.EqualTo(1));
+            Assert.That(roots[0].name, Is.EqualTo("Saved Edit root"));
+        }
+
+        private static void AssertResumedEditor(string previousKey)
+        {
+            AssertReloadedBridge(expectedRevision: 3, connected: true);
+            var previous = SessionState.GetString(ReloadKey + previousKey, string.Empty);
+            Assert.That(previous, Is.Not.Null.And.Not.Empty);
+            Assert.That(Connection.ConnectionId, Is.Not.EqualTo(previous));
+            Assert.That(Connection.ReconnectAttempt, Is.Zero);
+            Assert.That(ConnectionEpoch, Is.EqualTo(1), "Exactly one socket in this fresh Editor domain.");
         }
 
         private static string ReloadProjectRoot() => Path.GetDirectoryName(Application.dataPath);
@@ -478,27 +621,35 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static void AssertReloadedBridge(string project, long expectedRevision)
+        private static void AssertReloadedBridge(long expectedRevision, bool connected = false)
         {
             Assert.That(TeamForgeHostFlow.State, Is.EqualTo(TeamForgeHostFlowState.Ready), TeamForgeHostFlow.Detail);
             Assert.That(TeamForgeHostFlow.HasRetainedRuntimeControl, Is.True);
             Assert.That(TeamForgeHostFlow.BaselineRevision, Is.EqualTo(expectedRevision));
             Assert.That(TeamForgeHostFlow.HasCollaborationInvite, Is.True);
             Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True);
-            Assert.That(TeamForgeConnectionService.ConnectionDesired, Is.False,
-                "The fixture deliberately did not request an Editor realtime connection.");
-            Assert.That(TeamForgeHostRuntimeRecordStore.TryRead(project, out var record, out var error), Is.True, error);
-            Assert.That(record.bridgePid, Is.EqualTo(SessionState.GetInt(ReloadKey + "pid", 0)));
+            Assert.That(Connection.ConnectionDesired, Is.EqualTo(connected),
+                "Only the fixture that originally requested a realtime connection may rejoin.");
+            Assert.That(SameRecordedBridge(), Is.True, "The same retained bridge must own every domain.");
+        }
+
+        private static bool SameRecordedBridge()
+        {
+            if (!TeamForgeHostRuntimeRecordStore.TryRead(ReloadProjectRoot(), out var record, out _)) return false;
             var identity = record.bridgeStartedAtUnixMs + ":" + record.workspaceRootHash + ":" + record.controlPort;
-            var original = SessionState.GetString(ReloadKey + "verifiedIdentity", string.Empty);
-            Assert.That(identity, Is.EqualTo(original));
+            return record.bridgePid == SessionState.GetInt(ReloadKey + "pid", 0) &&
+                identity == SessionState.GetString(ReloadKey + "verifiedIdentity", string.Empty);
         }
 
         [UnityTearDown]
         public IEnumerator CleanOwnedHostScriptReloadFixture()
         {
+            if (!string.IsNullOrEmpty(SessionState.GetString(ReloadKey + "scene", string.Empty)) &&
+                (EditorApplication.isPlaying || Application.isPlaying))
+                yield return new ExitPlayMode();
             var root = SessionState.GetString(ReloadKey + "root", string.Empty);
             if (string.IsNullOrEmpty(root)) yield break;
+            var scenePath = SessionState.GetString(ReloadKey + "scene", string.Empty);
             var pid = SessionState.GetInt(ReloadKey + "pid", 0);
             if (TryGetOwnedReloadFixture(pid, out var remaining))
             {
@@ -516,6 +667,21 @@ namespace EunSung.TeamForge.Tests
             if (SessionState.GetBool(ReloadKey + "hasSettings", false))
             {
                 var settings = TeamForgeConnectionService.Settings;
+                if (!string.IsNullOrEmpty(scenePath))
+                {
+                    if (Connection.State != TeamForgeConnectionState.Disconnecting &&
+                        Connection.State != TeamForgeConnectionState.Disconnected) Connection.Disconnect();
+                    var timeout = EditorApplication.timeSinceStartup + 10;
+                    while (Connection.State == TeamForgeConnectionState.Disconnecting &&
+                           EditorApplication.timeSinceStartup < timeout) yield return null;
+                    EditorSettings.enterPlayModeOptionsEnabled = SessionState.GetBool(ReloadKey + "options", false);
+                    settings.ProjectId = SessionState.GetString(ReloadKey + "project", string.Empty);
+                    settings.SessionId = SessionState.GetString(ReloadKey + "session", string.Empty);
+                    settings.RealtimePath = SessionState.GetString(ReloadKey + "path", string.Empty);
+                    settings.AutoReconnect = SessionState.GetBool(ReloadKey + "auto", true);
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    AssetDatabase.DeleteAsset(scenePath);
+                }
                 settings.ServerAddress = SessionState.GetString(ReloadKey + "address", settings.ServerAddress);
                 settings.CoordinatorListenHost = SessionState.GetString(ReloadKey + "listen", settings.CoordinatorListenHost);
                 settings.RemoveLanFirewallRulesOnStop = SessionState.GetBool(ReloadKey + "removeLanRules", true);
@@ -530,10 +696,11 @@ namespace EunSung.TeamForge.Tests
                 File.Delete(script + ".meta");
             }
             DeleteRoot(root);
-            foreach (var field in new[] { "root", "script", "start", "address", "listen", "initialDomain", "secondDomain", "verifiedIdentity" })
+            foreach (var field in new[] { "root", "script", "start", "address", "listen", "initialDomain", "secondDomain", "verifiedIdentity",
+                         "project", "session", "room", "path", "scene", "editConnection", "exitConnection", "exitDomain" })
                 SessionState.EraseString(ReloadKey + field);
             SessionState.EraseInt(ReloadKey + "pid");
-            foreach (var field in new[] { "hasSettings", "removeLanRules", "resume" })
+            foreach (var field in new[] { "hasSettings", "removeLanRules", "resume", "auto", "options", "held" })
                 SessionState.EraseBool(ReloadKey + field);
         }
 
