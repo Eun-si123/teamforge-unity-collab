@@ -2180,8 +2180,14 @@ namespace EunSung.TeamForge
                             ? message.kind : null;
                         var isolatedBefore = changed.Count == 1 && liveObjectEdit != null
                             ? IsolatedObjectEditBaseline(message, state) : null;
+                        // Only a fresh flag-only receipt may carry an unchanged name over an
+                        // unsent local rename. Negotiated name recovery retains its review path.
+                        var allowUnsentRename = isolatedBefore != null && isolatedBefore.Name == state.Name &&
+                            _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
+                            !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
+                            message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore))
+                                liveObjectEdit, isolatedBefore, allowUnsentRename))
                         {
                             return false;
                         }
@@ -2304,7 +2310,8 @@ namespace EunSung.TeamForge
             bool applyTransform,
             bool reopenedScene,
             string liveObjectEdit = null,
-            TeamForgeHierarchyState isolatedBefore = null)
+            TeamForgeHierarchyState isolatedBefore = null,
+            bool allowUnsentRename = false)
         {
             target = null;
             error = string.Empty;
@@ -2392,13 +2399,16 @@ namespace EunSung.TeamForge
             var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
-            if (isolatedBefore != null && exists && (!nameChanged || target.name == isolatedBefore.Name) &&
-                !parentChanged && !siblingChanged &&
+            if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
+                (!nameChanged || target.name == isolatedBefore.Name ||
+                 (allowUnsentRename && capturedTransform != null && capturedTransform.ApproximatelyEquals(transformState) &&
+                  TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
             {
-                // Do not replace an unsent local setting with the unchanged
+                // Do not replace an unsent local value with the unchanged
                 // before-image accompanying a teammate's independent edit.
+                if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
