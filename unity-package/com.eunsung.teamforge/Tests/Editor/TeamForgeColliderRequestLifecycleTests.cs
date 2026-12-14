@@ -143,6 +143,36 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void LateClosedSceneBroadcastCannotOverwritePendingColliderRecoveryWithSavedValue()
+        {
+            using (var scenario = new RequestScenario())
+            {
+                scenario.Set("_source", new TeamForgeComponentSource { scenePath = scenario.ScenePath });
+                scenario.Set("_ready", true);
+                // The saved, confirmed and personal values are all different.
+                var saved = new Vector3(7, 8, 9);
+                var draft = new Vector3(55, 56, 57);
+                scenario.Box.center = saved;
+                EditorSceneManager.MarkSceneDirty(scenario.Box.gameObject.scene);
+                Assert.That(EditorSceneManager.SaveScene(scenario.Box.gameObject.scene, scenario.ScenePath), Is.True);
+                scenario.Box.center = draft;
+                scenario.Pending(scenario.Before.WithValue(draft));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(ReadRecoveryCheckpoint(scenario)[scenario.Before.Key].Vector, Is.EqualTo(draft));
+                var reopened = EditorSceneManager.OpenScene(scenario.ScenePath, OpenSceneMode.Single);
+                var box = reopened.GetRootGameObjects()[0].GetComponent<BoxCollider>();
+                Assert.That(box.center, Is.EqualTo(saved));
+                scenario.BroadcastWhileClosed();
+                scenario.Update();
+                Assert.That(box.center, Is.EqualTo(saved));
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+                Assert.That(scenario.Recovery[scenario.Before.Key].Vector, Is.EqualTo(draft));
+                Assert.That(ReadRecoveryCheckpoint(scenario)[scenario.Before.Key].Vector, Is.EqualTo(draft));
+            }
+        }
+
+        [Test]
         public void TerminalPropertyRefusalPreservesNewerLiveValueRatherThanImmutablePendingValue()
         {
             using (var scenario = new RequestScenario())
@@ -647,6 +677,9 @@ namespace EunSung.TeamForge.Tests
             internal T Get<T>(string name) => (T)RequiredField(name).GetValue(null);
             internal void Set(string name, object value) => RequiredField(name).SetValue(null, value);
             internal void Reject(TeamForgeComponentMessage message) => Invoke("HandleRejection", message);
+            internal void BroadcastWhileClosed() => Invoke("OnMessage", "component_property_applied",
+                JsonUtility.ToJson(new TeamForgeComponentMessage
+                { type = "component_property_applied", sceneId = Before.SceneId, operationId = "peer-edit" }));
             internal void FirstJoinInFlight()
             {
                 // Keep the isolated project/session ids: the checkpoint path is
