@@ -95,7 +95,7 @@ namespace EunSung.TeamForge
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
-            ObjectChangeEvents.changesPublished += OnLocalPropertiesChanged;
+            ObjectChangeEvents.changesPublished += OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
         }
@@ -106,25 +106,41 @@ namespace EunSung.TeamForge
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
-            ObjectChangeEvents.changesPublished -= OnLocalPropertiesChanged;
+            ObjectChangeEvents.changesPublished -= OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
             _displayStamp = null;
         }
 
-        private void OnLocalPropertiesChanged(ref ObjectChangeEventStream stream)
+        internal void OnLocalSelectionEdited(ref ObjectChangeEventStream stream)
         {
             if (_displayStamp == null) return;
             for (var i = 0; i < stream.length; i++)
             {
-                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
-                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
+                UnityEngine.Object edited;
+                switch (stream.GetEventType(i))
+                {
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
 #if UNITY_6000_6_OR_NEWER
-                var edited = Resources.EntityIdToObject(change.entityId);
+                        edited = Resources.EntityIdToObject(change.entityId);
 #else
-                var edited = EditorUtility.InstanceIDToObject(change.instanceId);
+                        edited = EditorUtility.InstanceIDToObject(change.instanceId);
 #endif
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // A removed component is already gone. Unity identifies the live owner.
+                        stream.GetChangeGameObjectStructureEvent(i, out var structure);
+#if UNITY_6000_6_OR_NEWER
+                        edited = Resources.EntityIdToObject(structure.entityId);
+#else
+                        edited = EditorUtility.InstanceIDToObject(structure.instanceId);
+#endif
+                        break;
+                    default:
+                        continue;
+                }
                 if (ExpireSelectionObservation(edited)) return;
             }
         }

@@ -236,6 +236,115 @@ namespace EunSung.TeamForge
             }
         }
 
+        [UnityTest]
+        public IEnumerator NativeColliderAddAndRemoveExpireOnlyTheSelectedLiveResult()
+        {
+            if (!Application.isBatchMode || TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("The component event fixture uses an isolated Editor batch.");
+            var selection = Selection.objects;
+            var first = new GameObject("first");
+            var second = new GameObject("second");
+            var unrelated = new GameObject("unrelated");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            GameObject observed = null;
+            ChangeGameObjectStructureEventArgs? observedChange = null;
+            var sawUnrelated = false;
+            void Watch(ref ObjectChangeEventStream stream)
+            {
+                for (var i = 0; i < stream.length; i++)
+                {
+                    if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectStructure) continue;
+                    stream.GetChangeGameObjectStructureEvent(i, out var change);
+#if UNITY_6000_6_OR_NEWER
+                    var owner = Resources.EntityIdToObject(change.entityId);
+#else
+                    var owner = EditorUtility.InstanceIDToObject(change.instanceId);
+#endif
+                    if (owner == observed) observedChange = change;
+                    if (owner == unrelated) sawUnrelated = true;
+                }
+            }
+
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            ObjectChangeEvents.changesPublished += Watch;
+            try
+            {
+                Selection.objects = new UnityEngine.Object[] { first, second };
+                window.CreateGUI();
+                yield return null;
+                yield return null;
+                Assert.That(Selection.activeGameObject == first || Selection.activeGameObject == second, Is.True);
+                observed = Selection.activeGameObject == first ? second : first;
+                Assert.That(Selection.Contains(observed), Is.True);
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                var receipt = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 2, "user-B", "editor-B");
+                stamp.SetValue(window, receipt);
+                result.text = "MATCH — selected live observation only";
+                var before = TeamForgeEditComparisonWindow.ColliderFingerprint(observed);
+                sawUnrelated = false;
+                Undo.AddComponent<BoxCollider>(unrelated);
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (!sawUnrelated && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(sawUnrelated, Is.True);
+                Assert.That(result.text, Does.StartWith("MATCH"));
+
+                observedChange = null;
+                var added = Undo.AddComponent<BoxCollider>(observed);
+                deadline = EditorApplication.timeSinceStartup + 5;
+                while (!observedChange.HasValue && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(observedChange.HasValue, Is.True);
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(observed), Is.Not.EqualTo(before));
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                stamp.SetValue(window, receipt);
+                result.text = "COPIED";
+                observedChange = null;
+                Undo.DestroyObjectImmediate(added);
+                deadline = EditorApplication.timeSinceStartup + 5;
+                while (!observedChange.HasValue && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(observedChange.HasValue, Is.True);
+                Assert.That(Selection.Contains(observed), Is.True);
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(observed), Is.EqualTo(before));
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                // Native Undo can publish a property change in the same frame.
+                // Replay only the actual structure event, without another edit.
+                var removal = observedChange.Value;
+                var builder = new ObjectChangeEventStream.Builder(Unity.Collections.Allocator.Temp);
+                try
+                {
+                    builder.PushChangeGameObjectStructureEvent(ref removal);
+                    var isolated = builder.ToStream(Unity.Collections.Allocator.Temp);
+                    try
+                    {
+                        stamp.SetValue(window, receipt);
+                        result.text = "MATCH";
+                        window.OnLocalSelectionEdited(ref isolated);
+                        Assert.That(stamp.GetValue(window), Is.Null);
+                        Assert.That(result.text, Does.StartWith("NOT RUN"));
+                    }
+                    finally { isolated.Dispose(); }
+                }
+                finally { builder.Dispose(); }
+            }
+            finally
+            {
+                ObjectChangeEvents.changesPublished -= Watch;
+                UnityEngine.Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Undo.RevertAllDownToGroup(group);
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+                UnityEngine.Object.DestroyImmediate(unrelated);
+            }
+        }
+
         [Test]
         public void SelectionComparisonIsOrderIndependentAndNamesChangedGroups()
         {
