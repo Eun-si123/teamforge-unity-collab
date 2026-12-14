@@ -24,6 +24,7 @@ const deadline = Date.now() + 15 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 const relaySockets = new Set();
+let reopenTraffic;
 const relayFault = createOwnedRelayFault();
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `ci-component-${++sequence}`, ...fields });
 
@@ -108,6 +109,11 @@ async function startOwnedRelay(upstreamUrl) {
     const queued = [];
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (reopenTraffic) {
+        const message = JSON.parse(data.toString("utf8"));
+        if (["component_snapshot_request", "component_scene_join", "component_property_set",
+          "component_structure_set", "hierarchy_seed"].includes(message.type)) reopenTraffic.push(message.type);
+      }
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
       else queued.push(data.toString("utf8"));
     });
@@ -255,10 +261,52 @@ try {
   assert.equal(released.objectId, phase.objectId);
   assert.equal(released.previousOwnerUserId, userId);
   assert.equal(released.previousOwnerConnectionId, lock.lockState.ownerConnectionId);
+  reopenTraffic = [];
   await output("peer-result.json", {
     remoteCommitted: true, serverRevision: committed.serverRevision, radiusHistory,
     releaseRequestId: released.requestId, releasedOwnerConnectionId: released.previousOwnerConnectionId,
   });
+  await waitJson("phase.json", value => value.phase === "scene_closed");
+  assert.deepEqual(reopenTraffic, []);
+  const recover = () => peer.request(envelope("component_snapshot_request", { sceneId: request.sceneId, epoch: snapshot.epoch }));
+  const trigger = view => view.properties.find(row => row.componentId === phase.componentId &&
+    row.objectId === phase.objectId && row.typeName === "UnityEngine.BoxCollider" && row.propertyPath === "m_IsTrigger");
+  const saved = await recover();
+  assert.equal(trigger(saved).value, true);
+  const lease = await peer.request(envelope("lock_request", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
+  assert.equal(lease.type, "lock_granted");
+  const closed = await peer.request(envelope("component_property_set", {
+    operationId: "ci-m1-peer-trigger", sceneId: request.sceneId, objectId: phase.objectId,
+    componentId: phase.componentId, typeName: "UnityEngine.BoxCollider", propertyPath: "m_IsTrigger", valueKind: "boolean",
+    value: false, epoch: snapshot.epoch, baseRevision: saved.serverRevision,
+    expectedRevision: trigger(saved).serverRevision, expectedValue: true, compensatesOperationId: "",
+  }));
+  assert.equal(closed.type, "component_property_applied");
+  assert.equal(closed.value, false);
+  const unlocked = await peer.request(envelope("lock_release", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
+  assert.equal(unlocked.type, "lock_released");
+  await output("closed-edit.json", { operationId: closed.operationId, serverRevision: closed.serverRevision,
+    snapshotHash: closed.snapshotHash, releaseRequestId: unlocked.requestId });
+  await waitJson("phase.json", value => value.phase === "reopened_edit");
+  assert.deepEqual(reopenTraffic, ["component_snapshot_request", "component_property_set"]);
+  const observedRequests = reopenTraffic;
+  reopenTraffic = null;
+  const next = await peer.next(value => value.type === "component_property_applied" && value.serverRevision > closed.serverRevision);
+  assert.equal(next.requestId, "");
+  assert.equal(next.userId, "ci-m1-unity");
+  assert.equal(next.sceneId, request.sceneId);
+  assert.equal(next.epoch, snapshot.epoch);
+  assert.equal(next.objectId, sphere.objectId);
+  assert.equal(next.componentId, sphere.componentId);
+  assert.equal(next.propertyPath, "m_Radius");
+  assert.equal(next.value, 2.75);
+  assert.equal(next.baseRevision, closed.serverRevision);
+  const current = await recover();
+  assert.equal(trigger(current).value, false);
+  assert.equal(radius(current).value, next.value);
+  assert.equal(radius(current).serverRevision, next.serverRevision);
+  await output("reopened-edit.json", { operationId: next.operationId, serverRevision: next.serverRevision,
+    observedRequests, baseRevision: next.baseRevision, trigger: trigger(current).value, radius: radius(current).value });
   await waitJson("phase.json", value => value.phase === "hold_next_ack");
   holdNextAck = true;
   await output("fault-ready.json", { ready: true, fault: "origin-commit-ack-loss" });
