@@ -71,7 +71,49 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void BeginTrackingSelection(bool requestImmediately)
+        // A drag may start before the first lock reply. Changing the rest of
+        // the selection must not end that request, archive a still-live edit
+        // or silently promote the dragged pose to the confirmed baseline.
+        private static Dictionary<GameObject, TrackedTransformTarget> TakeContinuousLockRequests()
+        {
+            if (!_wasConnected || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) || TeamForgeRemoteApplyScope.IsActive) return null;
+
+            var selection = Selection.gameObjects;
+            if (Selection.activeGameObject == null || selection == null || selection.Length == 0 ||
+                selection.Length > MaximumTrackedSelection) return null;
+            StoreFocusedTarget();
+            Dictionary<GameObject, TrackedTransformTarget> pending = null;
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
+            {
+                var prior = SelectionSlot(i);
+                if (prior.Object == null || prior.LockGranted || prior.SyncBlocked || prior.LockLimitRefused ||
+                    prior.AwaitingColliderScene || !string.IsNullOrEmpty(prior.AdmissionReleaseRequestId) ||
+                    string.IsNullOrEmpty(prior.PendingLockRequestId) || prior.PendingConnectionId != Authority.ConnectionId ||
+                    Array.IndexOf(selection, prior.Object) < 0 || Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
+                    HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
+                    !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId) ||
+                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object)) continue;
+
+                var identity = ResolveTransformSelectionIdentity(prior.Object);
+                if (!identity.CanTrack || identity.SceneId != prior.SceneId || identity.ObjectId != prior.ObjectId ||
+                    identity.ParentObjectId != prior.ParentObjectId) continue;
+
+                var retained = prior.CloneTrackingState();
+                retained.PendingLockRequestId = prior.PendingLockRequestId;
+                retained.PendingConnectionId = prior.PendingConnectionId;
+                retained.Status = prior.Status;
+                (pending ??= new Dictionary<GameObject, TrackedTransformTarget>()).Add(prior.Object, retained);
+                using (FocusOn(prior)) ResetSelectionTracking();
+            }
+            return pending;
+        }
+
+        private static void BeginTrackingSelection(bool requestImmediately) =>
+            BeginChangedSelection(requestImmediately, null);
+
+        private static void BeginChangedSelection(bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending)
         {
             using (FocusOn(PrimaryTarget))
             {
@@ -80,7 +122,7 @@ namespace EunSung.TeamForge
                 FinishSecondaryTargets(false);
                 var selection = Selection.gameObjects;
                 var active = Selection.activeGameObject;
-                BeginTrackingTarget(active, requestImmediately);
+                BeginTrackingTarget(active, requestImmediately, pending);
                 if (selection == null || selection.Length <= 1 ||
                     selection.Length > MaximumTrackedSelection ||
                     EditorApplication.isPlayingOrWillChangePlaymode)
@@ -91,13 +133,14 @@ namespace EunSung.TeamForge
                 foreach (var selected in selection)
                 {
                     if (selected == null || selected == active) continue;
-                    TrackSecondarySelection(selected, requestImmediately);
+                    TrackSecondarySelection(selected, requestImmediately, pending);
                 }
                 RaiseChanged();
             }
         }
 
-        private static void TrackSecondarySelection(GameObject selected, bool requestImmediately)
+        private static void TrackSecondarySelection(GameObject selected, bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
             UntrackedSelectionNotes.RemoveAll(note => note.Key == selected);
             var target = new TrackedTransformTarget();
@@ -105,7 +148,7 @@ namespace EunSung.TeamForge
             string rejection;
             using (FocusOn(target))
             {
-                BeginTrackingTarget(selected, requestImmediately);
+                BeginTrackingTarget(selected, requestImmediately, pending);
                 rejection = _selectedObject == null ? _selectedLockStatus : null;
             }
             if (rejection != null)
@@ -307,6 +350,7 @@ namespace EunSung.TeamForge
             target.ObjectId = _selectedObjectId;
             target.ParentObjectId = _selectedParentObjectId;
             target.PendingLockRequestId = _pendingLockRequestId;
+            target.PendingConnectionId = _pendingLockConnectionId;
             target.AdmissionReleaseRequestId = _colliderAdmissionReleaseRequestId;
             target.AdmissionReleaseSceneId = _colliderAdmissionReleaseSceneId;
             target.AdmissionReleaseObjectId = _colliderAdmissionReleaseObjectId;
@@ -333,6 +377,7 @@ namespace EunSung.TeamForge
             _selectedObjectId = target.ObjectId ?? string.Empty;
             _selectedParentObjectId = target.ParentObjectId ?? string.Empty;
             _pendingLockRequestId = target.PendingLockRequestId ?? string.Empty;
+            _pendingLockConnectionId = target.PendingConnectionId;
             _colliderAdmissionReleaseRequestId = target.AdmissionReleaseRequestId ?? string.Empty;
             _colliderAdmissionReleaseSceneId = target.AdmissionReleaseSceneId ?? string.Empty;
             _colliderAdmissionReleaseObjectId = target.AdmissionReleaseObjectId ?? string.Empty;
@@ -487,6 +532,7 @@ namespace EunSung.TeamForge
             public string ObjectId = string.Empty;
             public string ParentObjectId = string.Empty;
             public string PendingLockRequestId = string.Empty;
+            public string PendingConnectionId;
             public string AdmissionReleaseRequestId = string.Empty;
             public string AdmissionReleaseSceneId = string.Empty;
             public string AdmissionReleaseObjectId = string.Empty;

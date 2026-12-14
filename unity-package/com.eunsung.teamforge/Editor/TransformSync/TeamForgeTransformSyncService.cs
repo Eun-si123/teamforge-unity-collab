@@ -94,6 +94,7 @@ namespace EunSung.TeamForge
         private static string _selectedObjectId = string.Empty;
         private static string _selectedParentObjectId = string.Empty;
         private static string _pendingLockRequestId = string.Empty;
+        private static string _pendingLockConnectionId;
         // An exact release caused by a rejected Collider admission is not
         // an unrelated loss of Transform authority.
         private static string _colliderAdmissionReleaseRequestId = string.Empty;
@@ -478,8 +479,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests();
             FinishTrackingSelection();
-            BeginTrackingSelection(!suppressAutomaticLock);
+            BeginChangedSelection(!suppressAutomaticLock, pending);
             RefreshNativeHandleVisibility();
         }
 
@@ -637,7 +639,8 @@ namespace EunSung.TeamForge
             InitialSnapshotLocalDirtyScenes.Add(scene);
         }
 
-        private static void BeginTrackingTarget(GameObject selected, bool requestImmediately)
+        private static void BeginTrackingTarget(GameObject selected, bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
             ResetSelectionTracking();
             var resolution = ResolveTransformSelectionIdentity(selected);
@@ -657,6 +660,18 @@ namespace EunSung.TeamForge
             _selectedObjectId = resolution.ObjectId;
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
+            if (pending != null && pending.TryGetValue(selected, out var prior) &&
+                prior.PendingConnectionId == Authority.ConnectionId && prior.SceneId == _selectedSceneId &&
+                prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
+            {
+                _pendingLockConnectionId = prior.PendingConnectionId;
+                _pendingLockRequestId = prior.PendingLockRequestId;
+                _lastObservedState = prior.LastObserved;
+                _lastConfirmedState = prior.LastConfirmed;
+                _stateAtLockRequest = prior.StateAtLockRequest;
+                SetStatus(prior.Status);
+                return;
+            }
             _lastObservedState = TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
@@ -973,6 +988,7 @@ namespace EunSung.TeamForge
             _selectedObjectId = string.Empty;
             _selectedParentObjectId = string.Empty;
             _pendingLockRequestId = string.Empty;
+            _pendingLockConnectionId = null;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
