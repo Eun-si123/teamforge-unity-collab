@@ -228,6 +228,110 @@ namespace EunSung.TeamForge.Tests
         }
 
         [TestCase("extend")]
+        [TestCase("shrink")]
+        [TestCase("remove")]
+        [TestCase("undo")]
+        [TestCase("redo")]
+        [TestCase("ready-before-change")]
+        public void SelectionChangeBeforeSceneAdmissionKeepsOnlyContinuousFirstDrags(string action)
+        {
+            using (var scenario = new ReadinessScenario(includeOther: true))
+            {
+                scenario.KnownSource();
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+                var messages = scenario.Transport.Messages;
+                var box = scenario.Box.gameObject;
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(box, out var boxId), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(scenario.SceneId), Is.False);
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                // Batch Editors can defer or coalesce Selection changes. Drive
+                // each transition once through the real production handler.
+                Selection.selectionChanged -= dispatch;
+                try
+                {
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                    dispatch();
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(0));
+                    if (action == "shrink") Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    else TeamForgeSharedEditorStateScope.SetSingleSelection(box);
+                    dispatch();
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(action == "shrink" ? 2 : 1));
+                    Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(Selection.activeGameObject));
+                    Assert.That(TeamForgeTransformSyncService.SelectedObjectId,
+                        Is.EqualTo(Selection.activeGameObject == scenario.Other ? otherId : boxId));
+                    Assert.That(scenario.ReadTransform<bool>("_awaitingColliderScene"), Is.True);
+                    if (action == "undo" || action == "redo") Undo.RecordObject(box.transform, "Pre-admission drag");
+                    box.transform.localPosition = new Vector3(11, 12, 13);
+                    Undo.FlushUndoRecordObjects();
+                    scenario.UpdateTransform();
+                    Assert.That(messages, Is.Empty);
+                    void Admit()
+                    {
+                        scenario.ColliderField("_ready", true);
+                        scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                    }
+                    if (action == "ready-before-change") Admit();
+                    if (action == "remove") TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
+                    else if (action == "shrink") TeamForgeSharedEditorStateScope.SetSingleSelection(box);
+                    else Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    dispatch();
+                    Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(Selection.activeGameObject));
+                    if (action == "undo" || action == "redo")
+                    {
+                        Undo.PerformUndo();
+                        Assert.That(box.transform.localPosition, Is.EqualTo(Vector3.zero));
+                        if (action == "redo") Undo.PerformRedo();
+                    }
+                    if (action != "shrink") scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
+                    if (action != "ready-before-change")
+                    {
+                        scenario.UpdateTransform();
+                        Assert.That(messages, Is.Empty);
+                        Admit();
+                    }
+                    scenario.UpdateTransform();
+                    scenario.UpdateTransform();
+                    var requests = new Dictionary<string, string>();
+                    foreach (var json in messages)
+                    {
+                        var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(json);
+                        Assert.That(request.type, Is.EqualTo("lock_request"));
+                        requests.Add(request.objectId, request.requestId);
+                    }
+                    Assert.That(requests.Count, Is.EqualTo(action == "remove" || action == "shrink" ? 1 : 2));
+                    Assert.That(requests.ContainsKey(boxId), Is.EqualTo(action != "remove"));
+                    Assert.That(requests.ContainsKey(otherId), Is.EqualTo(action != "shrink"));
+                    messages.Clear();
+                    foreach (var request in requests) scenario.GrantSelectedLock(request.Value, request.Key);
+                    scenario.UpdateTransform();
+                    var sent = new Dictionary<string, float>();
+                    foreach (var json in messages)
+                    {
+                        var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(json);
+                        Assert.That(move.type, Is.EqualTo("transform_update"));
+                        sent.Add(move.objectId, move.localPosition.x);
+                    }
+                    Assert.That(sent.ContainsKey(boxId), Is.EqualTo(action != "undo" && action != "remove"),
+                        "A continuously selected drag must not become the baseline while waiting for admission.");
+                    Assert.That(sent.ContainsKey(otherId), Is.EqualTo(action != "shrink"));
+                    if (sent.ContainsKey(boxId)) Assert.That(sent[boxId], Is.EqualTo(11f));
+                    if (sent.ContainsKey(otherId)) Assert.That(sent[otherId], Is.EqualTo(21f));
+                }
+                finally
+                {
+                    try { using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group); }
+                    finally { Selection.selectionChanged += dispatch; }
+                }
+            }
+        }
+
+        [TestCase("extend")]
         [TestCase("swap")]
         [TestCase("shrink")]
         [TestCase("stale-grant")]

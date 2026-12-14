@@ -385,6 +385,7 @@ namespace EunSung.TeamForge
                 _selectedLockGranted = false;
                 _selectedLockExpiresAt = 0;
                 _pendingLockRequestId = string.Empty;
+                _focus.InitialAdmissionConnection = null;
                 SetStatus("Lock release requested.");
             }
             return sent;
@@ -698,9 +699,12 @@ namespace EunSung.TeamForge
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
-                prior.PendingConnectionId == Authority.ConnectionId && prior.SceneId == _selectedSceneId &&
+                (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId &&
+                prior.SceneId == _selectedSceneId &&
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
             {
+                _focus.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                _awaitingColliderScene = prior.AwaitingColliderScene;
                 _pendingLockConnectionId = prior.PendingConnectionId;
                 _pendingLockRequestId = prior.PendingLockRequestId;
                 _lastObservedState = prior.LastObserved;
@@ -726,7 +730,9 @@ namespace EunSung.TeamForge
 
             if (requestImmediately)
             {
-                SendLockRequest(false);
+                if (!SendLockRequest(false) && _awaitingColliderScene &&
+                    !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _))
+                    _focus.InitialAdmissionConnection = Authority.ConnectionId;
             }
             else
             {
@@ -1026,6 +1032,7 @@ namespace EunSung.TeamForge
             _selectedParentObjectId = string.Empty;
             _pendingLockRequestId = string.Empty;
             _pendingLockConnectionId = null;
+            _focus.InitialAdmissionConnection = null;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
