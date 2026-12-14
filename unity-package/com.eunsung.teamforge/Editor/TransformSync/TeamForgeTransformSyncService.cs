@@ -1566,7 +1566,7 @@ namespace EunSung.TeamForge
             public string ObjectId { get; }
             public TeamForgeTransformState Desired, LiveAtSend;
             public string RecoveryKey;
-            public bool ManualRecovery;
+            public ReviewedTransformSubmission Review;
         }
 
         [Serializable]
