@@ -104,7 +104,9 @@ namespace EunSung.TeamForge
                     (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId))) continue;
                 var reconciling = TeamForgeHierarchySyncService.IsReconciliationPendingFor(
                     prior.SceneId, prior.ObjectId, prior.Object);
-                if (reconciling && (prior.AwaitingColliderScene || PlayModeActive ||
+                // The first drag can span both Scene admission and a rename.
+                // Keep its original baseline; neither gate is permission to send.
+                if (reconciling && (PlayModeActive ||
                     !TeamForgeHierarchySyncService.CanRetainLockDuringRename(
                         prior.SceneId, prior.ObjectId, prior.Object, prior.LastConfirmed))) continue;
 

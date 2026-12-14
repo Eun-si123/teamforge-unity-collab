@@ -336,16 +336,27 @@ namespace EunSung.TeamForge.Tests
         [TestCase("drop-before-grant")]
         [TestCase("undo-before-selection")]
         [TestCase("undo")]
+        [TestCase("admission")]
+        [TestCase("admission-ready")]
+        [TestCase("admission-undo")]
+        [TestCase("admission-drop")]
+        [TestCase("admission-remove")]
         public void AddingToSelectionDuringRenameDoesNotConfirmTheFirstDrag(string action)
         {
             using (var scenario = new ReadinessScenario(includeOther: true))
             {
                 scenario.KnownSource();
-                scenario.ColliderField("_ready", true);
-                scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                void Admit()
+                {
+                    scenario.ColliderField("_ready", true);
+                    scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                }
+                var deferred = action.StartsWith("admission", StringComparison.Ordinal);
+                var drop = action == "drop-before-grant" || action == "admission-drop";
+                if (!deferred) Admit();
                 scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
                 scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
-                if (action == "drop-before-grant") scenario.PrepareScopedRecovery();
+                if (drop) scenario.PrepareScopedRecovery();
                 scenario.ConnectionField("<HierarchyRenameRecoveryAvailable>k__BackingField", false);
                 scenario.ConnectionField("<HierarchyReparentRecoveryAvailable>k__BackingField", false);
                 scenario.ConnectionField("<HierarchySiblingRecoveryAvailable>k__BackingField", false);
@@ -375,13 +386,30 @@ namespace EunSung.TeamForge.Tests
                 try
                 {
                     registry.Upsert(shared);
-                    Assert.That(scenario.SendLock(), Is.True);
-                    Assert.That(messages, Has.Count.EqualTo(1));
-                    var first = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
-                    Assert.That(first.type, Is.EqualTo("lock_request"));
-                    Assert.That(first.objectId, Is.EqualTo(shared.ObjectId));
-                    messages.Clear();
-                    var undo = action == "undo" || action == "undo-before-selection";
+                    LockRequestMessage ReadRequest(string objectId)
+                    {
+                        Assert.That(messages, Has.Count.EqualTo(1));
+                        var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                        Assert.That(request.type, Is.EqualTo("lock_request"));
+                        Assert.That(request.objectId, Is.EqualTo(objectId));
+                        messages.Clear();
+                        return request;
+                    }
+                    LockRequestMessage first = null;
+                    if (deferred)
+                    {
+                        // Only a real selection starts an initial admission wait;
+                        // a manual request or rejected renewal must not qualify.
+                        dispatch();
+                        Assert.That(scenario.ReadTransform<bool>("_awaitingColliderScene"), Is.True);
+                        Assert.That(messages, Is.Empty);
+                    }
+                    else
+                    {
+                        Assert.That(scenario.SendLock(), Is.True);
+                        first = ReadRequest(shared.ObjectId);
+                    }
+                    var undo = action == "undo" || action == "undo-before-selection" || action == "admission-undo";
                     if (undo) Undo.RecordObject(box.transform, "Pending first drag");
                     box.transform.localPosition = new Vector3(11, 12, 13);
                     Undo.FlushUndoRecordObjects();
@@ -403,14 +431,26 @@ namespace EunSung.TeamForge.Tests
                     }
                     if (action == "awaiting-rename") SendRename();
                     if (action == "undo-before-selection") Undo.PerformUndo();
+                    if (action == "admission-ready") Admit();
                     Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
                     dispatch();
-                    Assert.That(messages, Has.Count.EqualTo(1));
-                    var second = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
-                    Assert.That(second.type, Is.EqualTo("lock_request"));
-                    Assert.That(second.objectId, Is.EqualTo(otherId));
-                    messages.Clear();
-                    if (action == "drop-before-grant")
+                    if (deferred && action != "admission-ready")
+                    {
+                        if (action == "admission-remove")
+                        {
+                            TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
+                            dispatch();
+                        }
+                        scenario.UpdateTransform();
+                        Assert.That(messages, Is.Empty, "No request before Scene admission.");
+                        if (!drop)
+                        {
+                            Admit();
+                            scenario.UpdateTransform();
+                        }
+                    }
+                    var second = deferred && drop ? null : ReadRequest(otherId);
+                    if (drop)
                     {
                         var epoch = TeamForgeConnectionService.AuthorityEpoch;
                         Assert.That(TeamForgeTransformSyncService.RecoveryRows(), Is.Empty);
@@ -423,8 +463,8 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(messages, Is.Empty);
                         return;
                     }
-                    if (action == "undo") Undo.PerformUndo();
-                    scenario.GrantSelectedLock(first.requestId, first.objectId);
+                    if (action == "undo" || action == "admission-undo") Undo.PerformUndo();
+                    if (!deferred) scenario.GrantSelectedLock(first.requestId, first.objectId);
                     scenario.GrantSelectedLock(second.requestId, second.objectId);
                     scenario.UpdateTransform();
                     Assert.That(messages, Is.Empty, "The rename still blocks Transform sends.");
@@ -446,6 +486,14 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
                     Assert.That(registry.TryGet(shared.SceneId, shared.ObjectId, out var accepted), Is.True);
                     Assert.That(accepted.Name, Is.EqualTo(rename.name));
+                    if (deferred && action != "admission-remove")
+                    {
+                        scenario.UpdateTransform();
+                        var late = ReadRequest(shared.ObjectId);
+                        scenario.UpdateTransform();
+                        Assert.That(messages, Is.Empty, "Wait for the original object's own lock.");
+                        scenario.GrantSelectedLock(late.requestId, late.objectId);
+                    }
                     scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
                     scenario.UpdateTransform();
                     var sent = new Dictionary<string, float>();
@@ -457,7 +505,7 @@ namespace EunSung.TeamForge.Tests
                     }
                     Assert.That(sent[otherId], Is.EqualTo(21f));
                     Assert.That(box.transform.localPosition.x, Is.EqualTo(undo ? 0f : 11f));
-                    if (undo) Assert.That(sent.ContainsKey(shared.ObjectId), Is.False);
+                    if (undo || action == "admission-remove") Assert.That(sent.ContainsKey(shared.ObjectId), Is.False);
                     else Assert.That(sent[shared.ObjectId], Is.EqualTo(11f));
                 }
                 finally
