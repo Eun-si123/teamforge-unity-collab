@@ -102,10 +102,12 @@ public partial class MainWindow
         var selectedEditor = _explicitlyVerifiedEditor;
         try
         {
+            StatusText.Text = "Checking the existing local project before opening Unity…";
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
+            StatusText.Text = "Preparing the existing project without joining the session…";
             var preparedPath = await _unityLaunchOperations.PrepareExisting(existing, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
@@ -140,11 +142,13 @@ public partial class MainWindow
         var started = false;
         try
         {
+            StatusText.Text = "Checking the received project before opening Unity…";
             var sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
+            StatusText.Text = "Preparing the received project for Unity…";
             launchProject = await _unityLaunchOperations.RefreshHandoff(sourceProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var preparedPath = await _unityLaunchOperations.PrepareActive(launchProject, operation.Token);
@@ -225,6 +229,7 @@ public partial class MainWindow
     {
         try
         {
+            StatusText.Text = $"Checking for Unity {version}…";
             var editor = await _unityLaunchOperations.FindEditor(version, operation.Token);
             if (editor is null && IsCurrentUnityOperation(operation)) ShowMissingUnityEditor(version);
             return editor;

@@ -35,6 +35,22 @@ namespace EunSung.TeamForge
         private static string MeshResource(string template) =>
             template == Cube ? "Cube.fbx" : template == Sphere ? "New-Sphere.fbx" :
             template == Capsule ? "New-Capsule.fbx" : "New-Cylinder.fbx";
+
+        // Identity only, not template admission: never instantiate MeshFilter.mesh
+        // or infer the shared mesh from a mutable name or the Collider type.
+        private static readonly string[] MeshTemplates = { Cube, Sphere, Capsule, Cylinder };
+        internal static string BuiltInMeshTemplate(Mesh mesh)
+        {
+            if (mesh == null) return null;
+            try
+            {
+                foreach (var template in MeshTemplates)
+                    if (Resources.GetBuiltinResource<Mesh>(MeshResource(template)) == mesh) return template;
+            }
+            catch (Exception) { /* A missing engine resource is not proof of identity. */ }
+            return null;
+        }
+
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
         // A Project property: every Editor of the same Project agrees on it, so a

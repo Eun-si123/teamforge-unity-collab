@@ -93,9 +93,10 @@ namespace EunSung.TeamForge
             RestoreKeptReport();
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
+            TeamForgeColliderSyncService.Changed += OnColliderChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
-            ObjectChangeEvents.changesPublished += OnLocalPropertiesChanged;
+            ObjectChangeEvents.changesPublished += OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
         }
@@ -104,27 +105,44 @@ namespace EunSung.TeamForge
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
+            TeamForgeColliderSyncService.Changed -= OnColliderChanged;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
-            ObjectChangeEvents.changesPublished -= OnLocalPropertiesChanged;
+            ObjectChangeEvents.changesPublished -= OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
             _displayStamp = null;
         }
 
-        private void OnLocalPropertiesChanged(ref ObjectChangeEventStream stream)
+        internal void OnLocalSelectionEdited(ref ObjectChangeEventStream stream)
         {
             if (_displayStamp == null) return;
             for (var i = 0; i < stream.length; i++)
             {
-                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
-                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
+                UnityEngine.Object edited;
+                switch (stream.GetEventType(i))
+                {
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
 #if UNITY_6000_6_OR_NEWER
-                var edited = Resources.EntityIdToObject(change.entityId);
+                        edited = Resources.EntityIdToObject(change.entityId);
 #else
-                var edited = EditorUtility.InstanceIDToObject(change.instanceId);
+                        edited = EditorUtility.InstanceIDToObject(change.instanceId);
 #endif
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // A removed component is already gone. Unity identifies the live owner.
+                        stream.GetChangeGameObjectStructureEvent(i, out var structure);
+#if UNITY_6000_6_OR_NEWER
+                        edited = Resources.EntityIdToObject(structure.entityId);
+#else
+                        edited = EditorUtility.InstanceIDToObject(structure.instanceId);
+#endif
+                        break;
+                    default:
+                        continue;
+                }
                 if (ExpireSelectionObservation(edited)) return;
             }
         }
@@ -154,11 +172,27 @@ namespace EunSung.TeamForge
             if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
         }
 
-        private void TrackObservation(PresenceRecord peer = null)
+        // Refresh and additive Scene switches can suspend and restore coverage at
+        // the same revision. An unchanged report acknowledgement is not an edit.
+        private static string ReadyCatalogScene => TeamForgeColliderSyncService.StructureReady &&
+            !TeamForgeColliderSyncService.Pending && TeamForgeColliderComponentBindings.IsActiveFor(TeamForgeColliderSyncService.SceneId)
+                ? TeamForgeColliderSyncService.SceneId : null;
+
+        private void OnColliderChanged()
+        {
+            if (_displayStamp != null && !_displayStamp.HasSameCatalog(ReadyCatalogScene))
+                InvalidateResult();
+        }
+
+        private void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
         {
             var authority = TeamForgeAuthorityView.Current;
+            // Only resolve Scene IDs on explicit capture, never on a status notification.
+            var scenes = TeamForgeConnectionService.ComponentStructureSyncAvailable
+                ? selected.Select(item => AssetDatabase.AssetPathToGUID(item.scene.path)).ToArray() : null;
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
-                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId);
+                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
+                scenes, ReadyCatalogScene);
         }
 
         [MenuItem("Window/TeamForge/Test Lab: Compare Edits", priority = 132)]
@@ -175,7 +209,7 @@ namespace EunSung.TeamForge
             root.Clear();
             var content = new ScrollView();
             root.Add(content);
-            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. Only built-in Cube, Sphere, Capsule and Cylinder mesh references are identified. A match compares this selection only, not geometry, materials, disk persistence, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
             _candidate = new TextField("Candidate label") { name = "candidate-label", maxLength = 80 };
             _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_candidate);
@@ -244,11 +278,14 @@ namespace EunSung.TeamForge
             _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
         }
 
-        private bool TryCaptureSelection(out TeamForgeEditComparison.Receipt receipt, out string error)
+        private bool TryCaptureSelection(out GameObject[] selected, out TeamForgeEditComparison.Receipt receipt, out string error)
         {
-            var selected = Selection.gameObjects;
+            selected = Selection.gameObjects;
             if (selected.Length <= 1)
-                return TryCapture(Selection.activeGameObject, _candidate.value, out receipt, out error);
+            {
+                selected = new[] { Selection.activeGameObject };
+                return TryCapture(selected[0], _candidate.value, out receipt, out error);
+            }
 
             return TryCaptureSelection(selected, _candidate.value, out receipt, out error);
         }
@@ -333,9 +370,9 @@ namespace EunSung.TeamForge
         private void CopyCode()
         {
             _displayStamp = null;
-            if (TryCaptureSelection(out var receipt, out var error))
+            if (TryCaptureSelection(out var selected, out var receipt, out var error))
             {
-                TrackObservation();
+                TrackObservation(selected);
                 receipt.CopyId = Guid.NewGuid().ToString("N");
                 EditorGUIUtility.systemCopyBuffer = TeamForgeEditComparison.Encode(receipt);
                 _result.text = "COPIED — paste into Compare Edits on the other Editor. Copy again after another edit or reconnect.";
@@ -351,14 +388,14 @@ namespace EunSung.TeamForge
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
                 return;
             }
-            if (!TryCaptureSelection(out var local, out var error))
+            if (!TryCaptureSelection(out var selected, out var local, out var error))
             {
                 _result.text = error;
                 return;
             }
             var peer = FindCurrentPeer(remote.Connection);
             _result.text = TeamForgeEditComparison.Compare(local, remote, _ => peer != null);
-            if (remote.Connection != local.Connection && peer != null) TrackObservation(peer);
+            if (remote.Connection != local.Connection && peer != null) TrackObservation(selected, peer);
         }
 
         private static bool IsCurrentPeer(string connection) => FindCurrentPeer(connection) != null;
@@ -435,14 +472,13 @@ namespace EunSung.TeamForge
             }
             if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
                 q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
-            var filter = selected.GetComponent<MeshFilter>();
-            var renderer = selected.GetComponent<MeshRenderer>();
             caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
                 settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                 baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
-                Context = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
+                // Older Test Lab codes recorded presence alone. Never compare across those policies.
+                Context = TeamForgeEditComparison.Fingerprint("built-in-mesh-v1", label.Trim(), Application.unityVersion, package.version,
                     settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                     TeamForgeConnectionService.AuthorityEpoch, baseline, sceneId, objectId),
                 Connection = TeamForgeEditComparison.Fingerprint("connection", authority.ConnectionId),
@@ -453,12 +489,22 @@ namespace EunSung.TeamForge
                     ((int)GameObjectUtility.GetStaticEditorFlags(selected)).ToString(CultureInfo.InvariantCulture)),
                 Pose = TeamForgeEditComparison.Fingerprint(Vec(tr.localPosition),
                     Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
-                Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(filter != null && filter.sharedMesh != null),
-                    Flag(renderer != null), Flag(renderer != null && renderer.enabled)),
                 Collider = ColliderFingerprint(selected, sceneId, objectId),
             };
+            CaptureVisual(selected, receipt);
             error = string.Empty;
             return true;
+        }
+
+        internal static void CaptureVisual(GameObject selected, TeamForgeEditComparison.Receipt receipt)
+        {
+            var filter = selected.GetComponent<MeshFilter>();
+            var renderer = selected.GetComponent<MeshRenderer>();
+            var mesh = filter == null ? null : filter.sharedMesh;
+            var template = TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(mesh);
+            receipt.UnverifiedMesh = mesh != null && template == null;
+            receipt.Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(mesh != null),
+                Flag(renderer != null), Flag(renderer != null && renderer.enabled), template);
         }
 
         internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)

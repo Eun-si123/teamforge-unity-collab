@@ -12,6 +12,7 @@ import {
   prepareGuestDestination,
 } from "./guest-destination.mjs";
 import { inspectGuestStateRoot, prepareGuestStateRoot } from "./guest-state.mjs";
+import { DOWNLOAD_STATES } from "./constants.mjs";
 import {
   compareGuestTrustPin,
   readGuestTrustPin,
@@ -109,6 +110,10 @@ const FRIENDLY_ERRORS = Object.freeze({
   guest_cancelled: [
     "Receiving was cancelled.",
     "Start again to reuse completed verified data.",
+  ],
+  guest_handoff_write_failed: [
+    "The verified Project was kept, but TeamForge could not prepare it to open.",
+    "Check that the Launcher state folder is writable and has free space. Retry with the same invite to reuse the verified Project.",
   ],
   guest_handoff_cleanup_failed: [
     "TeamForge stopped before opening the received Project.",
@@ -878,6 +883,16 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         } : undefined,
         onProgress: (progress) => {
           if (transferSignal.aborted) return;
+          // Swarm can report a different Seed/chunk without advancing a
+          // visible counter. Only skip an adjacent identical display frame;
+          // intervening status, review, pause, diagnostics or file-progress
+          // events must preserve the next update even at the old counters.
+          const last = this.currentRunHistory.at(-1);
+          if (progress.state === DOWNLOAD_STATES.Downloading && last?.event === "progress" &&
+              last.state === progress.state && last.operationId === active.operationId &&
+              last.completedBytes === progress.completedBytes && last.remainingBytes === progress.remainingBytes &&
+              last.totalBytes === progress.totalBytes && last.completedChunks === progress.completedChunks &&
+              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks) return;
           this.#event(active, {
             event: "progress",
             state: progress.state,
@@ -944,18 +959,32 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       let handoff = { handoffPath: "", handoffSha256: "" };
       if (envelope && sessionJoin) {
         this.#assertContinuing(active);
-        handoff = await this.handoffWriter(active.guestStateRoot, {
-          schemaVersion: 1,
-          projectUuid: current.projectUuid,
-          baselineRevision: current.baselineRevision,
-          manifestHash: current.manifestHash,
-          descriptorHash: current.descriptorHash,
-          ownerKeyId: synced.descriptor.ownerKeyId,
-          publisherKeyId: synced.descriptor.publisherKeyId,
-          activeProjectPath: current.activePath,
-          sessionJoinCode: envelope.sessionJoinCode,
-          createdAtUnixMs: Date.now(),
-        });
+        try {
+          handoff = await this.handoffWriter(active.guestStateRoot, {
+            schemaVersion: 1,
+            projectUuid: current.projectUuid,
+            baselineRevision: current.baselineRevision,
+            manifestHash: current.manifestHash,
+            descriptorHash: current.descriptorHash,
+            ownerKeyId: synced.descriptor.ownerKeyId,
+            publisherKeyId: synced.descriptor.publisherKeyId,
+            activeProjectPath: current.activePath,
+            sessionJoinCode: envelope.sessionJoinCode,
+            createdAtUnixMs: Date.now(),
+          });
+        } catch {
+          this.#assertContinuing(active);
+          this.lastDiagnosticState = Object.freeze({
+            ...this.lastDiagnosticState,
+            operation: "guest_handoff",
+            transferState: "Failed",
+            baselineRevision: current.baselineRevision,
+            activeRevision: current.baselineRevision,
+            activePath: current.activePath,
+            unityVersion: current.unityVersion,
+          });
+          fail("guest_handoff_write_failed", "The verified Active Project could not be handed off to the Launcher.");
+        }
         try {
           this.#assertContinuing(active);
         } catch (error) {

@@ -148,6 +148,31 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reviewed reparent"):
                 self.verify(require_durable_reparent=True)
         self.write("durable-reparent-result.json", placement)
+        clean_close = {**before_placement, "serverRevision": 35, "name": "Saved child", "operationId": "old-op"}
+        reopened = {**clean_close, "serverRevision": 36, "name": "Peer rename", "operationId": "ci-m3-rename-closed-child"}
+        self.write("durable-inflight-insertion-result.json", clean_close)
+        self.write("durable-dirty-reopen-restored.json", clean_close)
+        self.write("durable-dirty-reopen-closed.json", clean_close)
+        self.write("durable-dirty-reopen-result.json", reopened)
+        self.write("durable-dirty-reopen-observed.json", reopened)
+        for name, row, field, wrong in [
+            ("verified", {**reopened, "editorHierarchyCommands": 0}, "editorHierarchyCommands", 1),
+            ("verified", {**reopened, "editorHierarchyCommands": 0}, "editorHierarchyCommands", False),
+            ("observed", reopened, "operationId", clean_close["operationId"]),
+            ("result", reopened, "authorityEpoch", restart["oldEpoch"]),
+            ("closed", clean_close, "objectId", restart["cubeObjectId"]),
+            ("restored", clean_close, "serverRevision", reopened["serverRevision"]),
+        ]:
+            self.write("durable-dirty-reopen-verified.json", {**reopened, "editorHierarchyCommands": 0})
+            file = "durable-dirty-reopen-" + name + ".json"
+            self.write(file, {**row, field: wrong})
+            with self.assertRaisesRegex(ValueError, "Dirty reopen"):
+                self.verify(require_durable_reparent=True)
+            self.write(file, row)
+        (self.root / "durable-dirty-reopen-verified.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing .*durable-dirty-reopen-verified"):
+            self.verify(require_durable_reparent=True)
+        self.write("durable-dirty-reopen-verified.json", {**reopened, "editorHierarchyCommands": 0})
         self.verify(require_durable_reparent=True)
 
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),

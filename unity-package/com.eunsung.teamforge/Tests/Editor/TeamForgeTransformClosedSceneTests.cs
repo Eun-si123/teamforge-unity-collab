@@ -65,12 +65,24 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Layer", "local")]
         [TestCase("Delete", "local")]
         [TestCase("Delete", "clean")]
+        [TestCase("ShiftedDelete", "local")]
+        [TestCase("ShiftedDelete", "sibling")]
+        [TestCase("ShiftedDelete", "move")]
+        [TestCase("ShiftedDelete", "inactive")]
+        [TestCase("ShiftedDelete", "siblingLayer")]
+        [TestCase("ShiftedDelete", "siblingActive")]
+        [TestCase("ShiftedDelete", "peerActive")]
+        [TestCase("ShiftedDelete", "peerPose")]
+        [TestCase("ShiftedDelete", "activeAgain")]
+        [TestCase("ShiftedDelete", "layerAgain")]
+        [TestCase("ShiftedDelete", "clean")]
+        [TestCase("ShiftedDelete", "other")]
         [TestCase("Name", "other")]
         public void LiveReceiptBeforeReopenUpdateUsesTheSameUnsavedEditPreflight(string field, string edit) =>
             CheckReopenedInspectorSource(field, false, duringReopen: edit);
 
         private static void CheckPendingReceipt(string field, string edit, string path,
-            TeamForgeHierarchyRegistry registry, TeamForgeHierarchyState initial,
+            TeamForgeHierarchyRegistry registry, TeamForgeHierarchyState initial, TeamForgeHierarchyState sibling,
             System.Collections.Generic.HashSet<string> pending)
         {
             var service = typeof(TeamForgeHierarchySyncService);
@@ -78,15 +90,32 @@ namespace EunSung.TeamForge.Tests
             var status = service.GetField("_status", StaticNonPublic);
             var oldRevision = revision.GetValue(null);
             var oldStatus = status.GetValue(null);
-            var change = initial.Clone();
+            var shifted = field == "ShiftedDelete";
+            var change = shifted ? sibling.Clone() : initial.Clone();
             var id = initial.ObjectId;
             var sceneId = initial.SceneId;
-            var deleting = field == "Delete";
-            if (field == "Active")
+            var deleting = field == "Delete" || shifted;
+            if (field == "Active" || edit == "peerActive" || edit == "siblingLayer" || edit == "activeAgain")
             {
-                // Peer deactivated A while closed, then reactivates it after sceneOpened.
+                // Peer deactivated the object while closed. For a shifted
+                // sibling this stale disk flag alone is not an unsent edit.
                 change.ActiveState = TeamForgeHierarchyState.Inactive;
                 registry.Upsert(change);
+            }
+            else if (edit == "layerAgain")
+            {
+                change.Layer = 4;
+                registry.Upsert(change);
+            }
+            else if (edit == "peerPose")
+            {
+                // The saved pose is stale, but no local edit followed reopen.
+                var moved = initial.Transform.Clone();
+                moved.LocalPosition = Vector3.right;
+                TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
+                    sceneId, id, moved, TeamForgeAuthorityView.Current.SessionRevision);
+                Assert.That(registry.TryGet(sceneId, id, out var updated), Is.True);
+                Assert.That(updated.Transform.LocalPosition, Is.EqualTo(Vector3.right));
             }
             var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
             Assert.That(pending.Contains(sceneId), Is.True);
@@ -103,13 +132,38 @@ namespace EunSung.TeamForge.Tests
                     else if (field == "Layer") a.layer = 2;
                     else a.name = "Local";
                 }
-                else if (edit == "other") b.center = new Vector3(3, 5, 7);
-                if (edit != "clean") EditorSceneManager.MarkSceneDirty(reopened);
+                else if (edit == "sibling")
+                {
+                    Undo.RegisterCompleteObjectUndo(b.gameObject, "Rename shifted sibling before Hierarchy replay");
+                    b.gameObject.name = "Local B";
+                }
+                else if (edit == "move")
+                {
+                    Undo.RegisterCompleteObjectUndo(a.transform, "Move before Hierarchy replay");
+                    a.transform.localPosition = new Vector3(7, 2, 4);
+                }
+                else if (edit == "inactive" || edit == "siblingActive" || edit == "siblingLayer")
+                {
+                    var target = edit == "inactive" ? a : b.gameObject;
+                    Undo.RegisterCompleteObjectUndo(target, "Edit Inspector before Hierarchy replay");
+                    if (edit == "siblingLayer") target.layer = 2;
+                    else target.SetActive(false);
+                }
+                else if (edit == "other" || edit == "peerActive") b.center = new Vector3(3, 5, 7);
+                if (edit == "peerPose") Assert.That(a.transform.localPosition, Is.EqualTo(Vector3.zero));
+                if (edit != "clean" && edit != "peerPose") EditorSceneManager.MarkSceneDirty(reopened);
                 else Assert.That(reopened.isDirty, Is.False);
                 if (field == "Name") change.Name = "Peer";
                 if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Active;
                 if (field == "Layer") change.Layer = 4;
                 var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                if (shifted)
+                {
+                    Assert.That(a.transform.GetSiblingIndex(), Is.Zero);
+                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    change.SiblingIndex = 0;
+                    revision.SetValue(null, next - 1);
+                }
                 change.HierarchyRevision = next;
                 var message = new HierarchyAppliedMessage
                 {
@@ -117,16 +171,76 @@ namespace EunSung.TeamForge.Tests
                     operationId = Guid.NewGuid().ToString("N"), baseRevision = next - 1, serverRevision = next,
                     kind = deleting ? "delete_object" : field == "Active" ? "set_active_state" :
                         field == "Layer" ? "set_object_settings" : "rename_object",
-                    changedObjects = deleting ? Array.Empty<TeamForgeHierarchyObjectRecord>() : new[] { change.ToRecord() },
+                    changedObjects = deleting && !shifted ? Array.Empty<TeamForgeHierarchyObjectRecord>() : new[] { change.ToRecord() },
                     deletedObjectIds = deleting ? new[] { id } : Array.Empty<string>(),
                 };
-                service.GetMethod("HandleHierarchyApplied", StaticNonPublic).Invoke(null, new object[] { message });
+                void Deliver() => service.GetMethod("OnHierarchyMessageReceived", StaticNonPublic)
+                    .Invoke(null, new object[] { message.type, JsonUtility.ToJson(message) });
+                Deliver();
+                if (shifted && (edit == "local" || edit == "sibling" || edit == "move" ||
+                    edit == "inactive" || edit == "siblingActive" || edit == "siblingLayer"))
+                {
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(status.GetValue(null) as string, Does.Contain("local Scene was kept"));
+                    Deliver(); // A later receipt must not bypass the refusal.
+                    Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(next - 1));
+                    Assert.That(registry.IsTombstoned(sceneId, id), Is.False);
+                    Assert.That(registry.TryGet(sceneId, sibling.ObjectId, out var survivor), Is.True);
+                    Assert.That(survivor.SiblingIndex, Is.EqualTo(1));
+                    Assert.That(pending.Contains(sceneId), Is.True);
+                    Assert.That(a != null, Is.True);
+                    Assert.That(a.name, Is.EqualTo(edit == "local" ? "Local" : "A"));
+                    Assert.That(b.gameObject.name, Is.EqualTo(edit == "sibling" ? "Local B" : "B"));
+                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    Assert.That(a.transform.localPosition, Is.EqualTo(edit == "move" ? new Vector3(7, 2, 4) : Vector3.zero));
+                    Assert.That(a.activeSelf, Is.EqualTo(edit != "inactive"));
+                    Assert.That(b.gameObject.activeSelf, Is.EqualTo(edit != "siblingActive"));
+                    Assert.That(b.gameObject.layer, Is.EqualTo(edit == "siblingLayer" ? 2 : 0));
+                    Undo.PerformUndo();
+                    Assert.That(a.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    Assert.That(a.activeSelf && b.gameObject.activeSelf, Is.True);
+                    Assert.That(b.gameObject.layer, Is.Zero);
+                    Assert.That(a.name, Is.EqualTo("A"));
+                    Assert.That(b.gameObject.name, Is.EqualTo("B"));
+                    return;
+                }
                 Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(next));
                 Assert.That(registry.IsTombstoned(sceneId, id), Is.EqualTo(deleting));
                 if (!deleting)
                 {
                     Assert.That(registry.TryGet(sceneId, id, out var row), Is.True);
                     Assert.That(row.HierarchyRevision, Is.EqualTo(next));
+                }
+                if (shifted)
+                {
+                    Assert.That(a == null, Is.True);
+                    Assert.That(b.transform.GetSiblingIndex(), Is.Zero);
+                    if (edit == "activeAgain" || edit == "layerAgain")
+                    {
+                        // The first live write consumed this field's disk value.
+                        // A new edit back to that value must keep its Undo.
+                        var activeAgain = edit == "activeAgain";
+                        Assert.That(b.gameObject.activeSelf, Is.EqualTo(!activeAgain));
+                        Assert.That(b.gameObject.layer, Is.EqualTo(activeAgain ? 0 : 4));
+                        Undo.RegisterCompleteObjectUndo(b.gameObject, "Edit after a sibling shift");
+                        if (activeAgain) b.gameObject.SetActive(true);
+                        else b.gameObject.layer = 0;
+                        Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(pending.Contains(sceneId), Is.True);
+                        Assert.That(b.gameObject.activeSelf, Is.True);
+                        Assert.That(b.gameObject.layer, Is.Zero);
+                        Undo.PerformUndo();
+                        Assert.That(b.gameObject.activeSelf, Is.EqualTo(!activeAgain));
+                        Assert.That(b.gameObject.layer, Is.EqualTo(activeAgain ? 0 : 4));
+                        return;
+                    }
+                    Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.True);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                    Assert.That(pending.Contains(sceneId), Is.False);
+                    if (edit == "peerActive") Assert.That(b.gameObject.activeSelf, Is.False);
+                    if (edit == "other" || edit == "peerActive") Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
+                    return;
                 }
                 Assert.That(a != null, Is.True, "The receipt must not delete A ahead of deferred preflight.");
                 Assert.That(pending.Contains(sceneId), Is.True);
@@ -233,7 +347,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(receipts.Contains(sceneId), Is.True, "Capture a clean, saved Scene before it closes.");
                 if (duringReopen != null)
                 {
-                    CheckPendingReceipt(field, duringReopen, path, registry, states[0], pending);
+                    CheckPendingReceipt(field, duringReopen, path, registry, states[0], states[1], pending);
                     return;
                 }
                 if (changedAfterClose)

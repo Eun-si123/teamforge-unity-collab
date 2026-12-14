@@ -1931,6 +1931,96 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("name")]
+        [TestCase("active")]
+        [TestCase("settings")]
+        [TestCase("correction")]
+        [TestCase("localPose")]
+        public void LiveTailReparentKeepsOnlyIndependentEditsOnMover(string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var connection = typeof(TeamForgeConnectionService);
+                var fields = new[]
+                {
+                    Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyReparentRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                    Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    for (var i = 0; i < fields.Length - 1; i++) fields[i].SetValue(null, i < 2);
+                    fields[fields.Length - 1].SetValue(null, 0L);
+                    var target = scenario.FirstRoot.transform.GetChild(0).gameObject;
+                    var sceneId = scenario.FirstSceneId;
+                    var id = scenario.FirstChildId;
+                    Assert.That(scenario.Registry.TryGet(sceneId, id, out var row), Is.True);
+                    row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    row.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(row);
+                    if (edit == "name") target.name = "Local name";
+                    else if (edit == "active") target.SetActive(false);
+                    else
+                    {
+                        target.tag = "EditorOnly";
+                        target.layer = 2;
+                        GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    }
+                    if (edit == "localPose") target.transform.localPosition = Vector3.left;
+                    row.ParentObjectId = string.Empty;
+                    row.SiblingIndex = target.scene.rootCount;
+                    row.Transform.LocalPosition = new Vector3(4, 7, 9);
+                    if (edit == "correction") row.Layer = 4;
+                    scenario.ReceiveTeammateChange("reparent_object", id, row);
+
+                    Assert.That(target.transform.parent, Is.Null);
+                    Assert.That(target.transform.GetSiblingIndex(), Is.EqualTo(row.SiblingIndex));
+                    Assert.That(target.transform.localPosition, Is.EqualTo(row.Transform.LocalPosition));
+                    Assert.That(scenario.Registry.TryGet(sceneId, id, out var shared), Is.True);
+                    Assert.That(shared.HierarchyRevision, Is.EqualTo(row.HierarchyRevision));
+                    Assert.That(shared.Name, Is.EqualTo(row.Name));
+                    Assert.That(shared.ActiveState, Is.EqualTo(row.ActiveState));
+                    Assert.That(shared.Layer, Is.EqualTo(row.Layer));
+                    Assert.That(target.name, Is.EqualTo(edit == "name" ? "Local name" : row.Name));
+                    Assert.That(target.activeSelf, Is.EqualTo(edit != "active"));
+                    Assert.That(target.tag, Is.EqualTo(edit == "settings" ? "EditorOnly" : row.Tag));
+                    Assert.That(target.layer, Is.EqualTo(edit == "settings" ? 2 : row.Layer));
+                    Assert.That((int)GameObjectUtility.GetStaticEditorFlags(target),
+                        Is.EqualTo(edit == "settings" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
+
+                    scenario.Update();
+                    if (edit == "correction" || edit == "localPose")
+                    {
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.objectId, Is.EqualTo(id));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    Assert.That(sent.kind, Is.EqualTo(edit == "name" ? "rename_object" :
+                        edit == "active" ? "set_active_state" : "set_object_settings"));
+                    if (edit == "name") Assert.That(sent.name, Is.EqualTo(target.name));
+                    else if (edit == "active") Assert.That(sent.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                    else
+                    {
+                        Assert.That(sent.tag, Is.EqualTo(target.tag));
+                        Assert.That(sent.layer, Is.EqualTo(target.layer));
+                        Assert.That(sent.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                    }
+                }
+                finally
+                {
+                    for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
+                }
+            }
+        }
+
         [TestCase(false, "settings")]
         [TestCase(true, "active")]
         [TestCase(true, "name")]

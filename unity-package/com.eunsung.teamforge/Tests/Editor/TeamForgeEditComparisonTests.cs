@@ -25,6 +25,108 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void BuiltInMeshReferencesDistinguishCapsuleAndCylinderOnTheSameCollider()
+        {
+            var target = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            var cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            try
+            {
+                var filter = target.GetComponent<MeshFilter>();
+                var original = filter.sharedMesh;
+                var alternate = cylinder.GetComponent<MeshFilter>().sharedMesh;
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                local.Collider = TeamForgeEditComparisonWindow.ColliderFingerprint(target);
+                TeamForgeEditComparisonWindow.CaptureVisual(target, local);
+                Assert.That(filter.sharedMesh, Is.EqualTo(original), "Comparison must not instantiate the mesh.");
+                filter.sharedMesh = alternate;
+                peer.Collider = TeamForgeEditComparisonWindow.ColliderFingerprint(target);
+                TeamForgeEditComparisonWindow.CaptureVisual(target, peer);
+                Assert.That(filter.sharedMesh, Is.EqualTo(alternate));
+                Assert.That(local.Collider, Is.EqualTo(peer.Collider).And.Not.EqualTo("-"));
+                Assert.That(local.UnverifiedMesh || peer.UnverifiedMesh, Is.False);
+                Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(peer), out var decoded), Is.True);
+                Assert.That(TeamForgeEditComparison.Compare(local, decoded, _ => true),
+                    Does.StartWith("DIFFERENT").And.Contain("built-in shape"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(cylinder);
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void SameNamedCustomMeshIsNotIdentifiedAndKeptReportsPreserveTheGap()
+        {
+            var target = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var filter = target.GetComponent<MeshFilter>();
+            var copy = Object.Instantiate(filter.sharedMesh);
+            try
+            {
+                copy.name = filter.sharedMesh.name;
+                var known = Receipt("guest");
+                TeamForgeEditComparisonWindow.CaptureVisual(target, known);
+                Assert.That(known.UnverifiedMesh, Is.False);
+                filter.sharedMesh = copy;
+                TeamForgeEditComparison.Receipt Pair(string actor)
+                {
+                    var first = Receipt(actor);
+                    TeamForgeEditComparisonWindow.CaptureVisual(target, first);
+                    var second = Receipt(actor);
+                    second.Context = TeamForgeEditComparison.Fingerprint("second object");
+                    Assert.That(TeamForgeEditComparison.TryCombine(new[] { first, second }, out var pair), Is.True);
+                    return pair;
+                }
+                var custom = Receipt("host");
+                TeamForgeEditComparisonWindow.CaptureVisual(target, custom);
+                Assert.That(TeamForgeEditComparison.Compare(custom, known, _ => true),
+                    Does.StartWith("DIFFERENT").And.Contain("coverage"));
+                var local = Pair("host");
+                var peer = Pair("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(peer), out var decoded), Is.True);
+                Assert.That(TeamForgeEditComparison.Compare(local, decoded, _ => true),
+                    Does.StartWith("MATCH").And.Contain("Mesh identity not covered"));
+                var batch = new TeamForgeEditComparisonBatch();
+                Assert.That(batch.TryRecord(batch.Next, "case", local, decoded, _ => true, 0, out _, TestCandidateKey), Is.True);
+                var kept = new TeamForgeEditComparisonReport();
+                Assert.That(kept.TryKeep(batch), Is.True);
+                var restored = new TeamForgeEditComparisonReport();
+                Assert.That(restored.TryRestore(kept.Export(), kept.CandidateKey), Is.True);
+                Assert.That(restored.Summary(), Does.Contain("Visual scope:").And.Contain("mesh identity not covered"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void VisualOnlyChangeCannotProveASharedEditButIsRecheckedAfterReopen()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("host");
+            var peer = Receipt("guest");
+            bool Record(long reopen = 0)
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                return batch.TryRecord(batch.Next, "case", local, peer, _ => true, reopen, out _, TestCandidateKey);
+            }
+            Assert.That(Record(), Is.True);
+            local.Revision = peer.Revision = local.Revision + 1;
+            local.Visual = peer.Visual = TeamForgeEditComparison.Fingerprint("local mesh assignment");
+            Assert.That(Record(), Is.False, "A different object's revision cannot prove mesh sharing.");
+            Assert.That(batch.Summary(), Does.Contain("After edit: NOT RUN"));
+            local.Hierarchy = peer.Hierarchy = TeamForgeEditComparison.Fingerprint("new shared name");
+            Assert.That(Record(), Is.True);
+            local.Visual = peer.Visual = TeamForgeEditComparison.Fingerprint("different reference after reopen");
+            Assert.That(Record(1), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local save/reopen: STATE CHANGED"));
+        }
+
+        [Test]
         public void LiveSelectionDisplayExpiresWhenPeerLeavesWithoutARevisionChange()
         {
             var observed = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 18, "user-B", "editor-B");
@@ -38,6 +140,60 @@ namespace EunSung.TeamForge
             Assert.That(observed.IsCurrent(false, "editor-A", "epoch", 18, Current), Is.False);
             var copied = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 18, null, null);
             Assert.That(copied.IsCurrent(true, "editor-A", "epoch", 18, (_, __) => false), Is.True);
+        }
+
+        [Test]
+        public void LiveCatalogCoverageTracksOnlyTheObservedScenesAtTheSameRevision()
+        {
+            var scenes = new[] { "scene-A", "scene-B" };
+            var match = new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, "peer", "other", scenes, "scene-B");
+            Assert.That(match.HasSameCatalog("scene-B"), Is.True, "An apply report ACK must not expire a live result.");
+            Assert.That(match.HasSameCatalog(null), Is.False, "Refresh suspended coverage.");
+            Assert.That(match.HasSameCatalog("scene-A"), Is.False, "A different selected Scene gained coverage.");
+            Assert.That(match.HasSameCatalog("scene-C"), Is.False, "The selected Scene lost coverage.");
+
+            var copy = new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, null, null, scenes, "scene-C");
+            Assert.That(copy.HasSameCatalog(null), Is.True, "Only an unrelated Scene lost coverage.");
+            Assert.That(copy.HasSameCatalog("scene-D"), Is.True);
+            Assert.That(copy.HasSameCatalog("scene-B"), Is.False, "The selected Scene became ready.");
+            Assert.That(new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, null, null)
+                .HasSameCatalog("scene-A"), Is.True);
+        }
+
+        [Test]
+        public void ColliderStatusListenerExpiresOnlyLiveResultsAndDetachesWhenClosed()
+        {
+            var changed = typeof(TeamForgeColliderSyncService).GetField("Changed",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(changed, Is.Not.Null);
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            System.Delegate[] Listeners() => System.Array.FindAll(
+                ((System.Action)changed.GetValue(null))?.GetInvocationList() ?? System.Array.Empty<System.Delegate>(),
+                callback => ReferenceEquals(callback.Target, window));
+            try
+            {
+                window.CreateGUI();
+                var listeners = Listeners();
+                Assert.That(listeners, Has.Length.EqualTo(1));
+                // Call just this window's real subscription. Never replace the live service
+                // context, dispatch other subscribers or touch the system clipboard.
+                var notify = (System.Action)listeners[0];
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var selected = System.Guid.NewGuid().ToString("N");
+                stamp.SetValue(window, new TeamForgeEditComparison.DisplayStamp(
+                    "local", "epoch", 4, "peer", "other", new[] { selected }, selected));
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                notify();
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+                result.text = "Recorded checkpoint";
+                notify();
+                Assert.That(result.text, Is.EqualTo("Recorded checkpoint"));
+            }
+            finally { Object.DestroyImmediate(window); }
+            Assert.That(Listeners(), Is.Empty);
         }
 
         [Test]
@@ -131,6 +287,115 @@ namespace EunSung.TeamForge
                 Undo.RevertAllDownToGroup(group);
                 UnityEngine.Object.DestroyImmediate(selected);
                 UnityEngine.Object.DestroyImmediate(other);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NativeColliderAddAndRemoveExpireOnlyTheSelectedLiveResult()
+        {
+            if (!Application.isBatchMode || TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("The component event fixture uses an isolated Editor batch.");
+            var selection = Selection.objects;
+            var first = new GameObject("first");
+            var second = new GameObject("second");
+            var unrelated = new GameObject("unrelated");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            GameObject observed = null;
+            ChangeGameObjectStructureEventArgs? observedChange = null;
+            var sawUnrelated = false;
+            void Watch(ref ObjectChangeEventStream stream)
+            {
+                for (var i = 0; i < stream.length; i++)
+                {
+                    if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectStructure) continue;
+                    stream.GetChangeGameObjectStructureEvent(i, out var change);
+#if UNITY_6000_6_OR_NEWER
+                    var owner = Resources.EntityIdToObject(change.entityId);
+#else
+                    var owner = EditorUtility.InstanceIDToObject(change.instanceId);
+#endif
+                    if (owner == observed) observedChange = change;
+                    if (owner == unrelated) sawUnrelated = true;
+                }
+            }
+
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            ObjectChangeEvents.changesPublished += Watch;
+            try
+            {
+                Selection.objects = new UnityEngine.Object[] { first, second };
+                window.CreateGUI();
+                yield return null;
+                yield return null;
+                Assert.That(Selection.activeGameObject == first || Selection.activeGameObject == second, Is.True);
+                observed = Selection.activeGameObject == first ? second : first;
+                Assert.That(Selection.Contains(observed), Is.True);
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                var receipt = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 2, "user-B", "editor-B");
+                stamp.SetValue(window, receipt);
+                result.text = "MATCH — selected live observation only";
+                var before = TeamForgeEditComparisonWindow.ColliderFingerprint(observed);
+                sawUnrelated = false;
+                Undo.AddComponent<BoxCollider>(unrelated);
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (!sawUnrelated && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(sawUnrelated, Is.True);
+                Assert.That(result.text, Does.StartWith("MATCH"));
+
+                observedChange = null;
+                var added = Undo.AddComponent<BoxCollider>(observed);
+                deadline = EditorApplication.timeSinceStartup + 5;
+                while (!observedChange.HasValue && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(observedChange.HasValue, Is.True);
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(observed), Is.Not.EqualTo(before));
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                stamp.SetValue(window, receipt);
+                result.text = "COPIED";
+                observedChange = null;
+                Undo.DestroyObjectImmediate(added);
+                deadline = EditorApplication.timeSinceStartup + 5;
+                while (!observedChange.HasValue && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(observedChange.HasValue, Is.True);
+                Assert.That(Selection.Contains(observed), Is.True);
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(observed), Is.EqualTo(before));
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                // Native Undo can publish a property change in the same frame.
+                // Replay only the actual structure event, without another edit.
+                var removal = observedChange.Value;
+                var builder = new ObjectChangeEventStream.Builder(Unity.Collections.Allocator.Temp);
+                try
+                {
+                    builder.PushChangeGameObjectStructureEvent(ref removal);
+                    var isolated = builder.ToStream(Unity.Collections.Allocator.Temp);
+                    try
+                    {
+                        stamp.SetValue(window, receipt);
+                        result.text = "MATCH";
+                        window.OnLocalSelectionEdited(ref isolated);
+                        Assert.That(stamp.GetValue(window), Is.Null);
+                        Assert.That(result.text, Does.StartWith("NOT RUN"));
+                    }
+                    finally { isolated.Dispose(); }
+                }
+                finally { builder.Dispose(); }
+            }
+            finally
+            {
+                ObjectChangeEvents.changesPublished -= Watch;
+                UnityEngine.Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Undo.RevertAllDownToGroup(group);
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+                UnityEngine.Object.DestroyImmediate(unrelated);
             }
         }
 

@@ -201,6 +201,11 @@ public static class RecoveryUx
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
                 break;
+            case "guest_handoff_write_failed":
+                title = "TeamForge kept the verified project but did not open it";
+                message = "Check that the Launcher state folder is writable and has enough free space. Retry with the same invite to reuse the verified project.";
+                actions.Add(RecoveryActionKind.Retry);
+                break;
             case "guest_activation_failed":
                 title = "TeamForge could not prepare the project on this PC";
                 message = "Check that the TeamForge Projects folder is writable and the drive has enough free space. Then retry. Copy diagnostics if the problem persists." +

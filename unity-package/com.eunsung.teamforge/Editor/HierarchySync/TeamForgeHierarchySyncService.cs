@@ -139,6 +139,29 @@ namespace EunSung.TeamForge
                    target.transform.GetSiblingIndex() != authoritative.SiblingIndex;
         }
 
+        // Keep only the first outstanding Transform request across a selection
+        // change. Sending still waits for the normal reconciliation gate.
+        internal static bool CanRetainLockDuringRename(
+            string sceneId, string objectId, GameObject target, TeamForgeTransformState confirmed)
+        {
+            if (!_wasConnected || !Authority.HierarchySyncAvailable || !SnapshotReady || IsAwaitingReopenTransform(sceneId) ||
+                (IsOperationPendingFor(sceneId, objectId) &&
+                    (_pendingOperation.Kind != "rename_object" || _renamePending?.Reviewed == true)) ||
+                !Authoritative.TryGet(sceneId, objectId, out var shared) ||
+                confirmed == null || !confirmed.ApproximatelyEquals(shared.Transform) ||
+                !TryRenameTarget(shared, out var exact) || exact != target || target.name == shared.Name ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) ||
+                confirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)) ||
+                (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
+                    !TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(objectId, target)) ||
+                (!string.IsNullOrEmpty(shared.ActiveState) && shared.ActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
+                shared.ObjectSettingsDiffer(target)) return false;
+
+            var parent = ResolveParent(shared);
+            return (string.IsNullOrEmpty(shared.ParentObjectId) || parent != null) &&
+                   target.transform.parent == parent && target.transform.GetSiblingIndex() == shared.SiblingIndex;
+        }
+
         private static void OnConnectionChanged()
         {
             var connected = Authority.IsConnected && Authority.HierarchySyncAvailable;
@@ -161,6 +184,7 @@ namespace EunSung.TeamForge
                 _hierarchyOnlyCreationNoticeIssued = false;
                 _componentOnlyCreationWarningIssued = false;
                 if (canReadHierarchy) Authoritative.Clear();
+                PlayEdits.Clear();
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
                 ReopenedSceneIds.Clear();
@@ -303,7 +327,7 @@ namespace EunSung.TeamForge
             {
                 return;
             }
-            if (!ReconcileReopenedScenes()) return;
+            if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
             if (_activeStateCheckScheduled)
             {
                 _activeStateCheckScheduled = false;
@@ -448,6 +472,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            PlayEdits.Clear();
             Authoritative.ReplaceAll(states, snapshot.tombstones);
             ConfirmSharedRenames(states);
             ConfirmSharedReparents(states);
@@ -576,7 +601,22 @@ namespace EunSung.TeamForge
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
             // Keep recording remote authority while the Scene is closed or
             // the deferred reopen still owns this native write.
-            var deferWrite = !ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message);
+            var playEdit = !ownPending && DeferPlayEdit(message, changed);
+            // A different kind of commit can carry the same values in a
+            // complete row. Do not replay that row onto the private copy.
+            if (!playEdit && PlayEdits.Count > 0 &&
+                (changed.Exists(row => PlayEdits.ContainsKey(Key(row.SceneId, row.ObjectId))) ||
+                 Array.Exists(message.deletedObjectIds, id => PlayEdits.ContainsKey(Key(message.sceneId, id)))))
+            {
+                PauseHierarchyRecovery("A later change conflicted with an edit waiting for Edit Mode.");
+                return;
+            }
+            if (!ownPending && !playEdit && WouldLoseReopenedEdit(message, changed))
+            {
+                PauseHierarchyRecovery("A shared deletion could discard edits in the reopened Scene. Your local Scene was kept for review.");
+                return;
+            }
+            var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -628,7 +668,7 @@ namespace EunSung.TeamForge
             {
                 Authoritative.Upsert(state);
                 AuthoritativeSceneIds.Add(state.SceneId);
-                if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
+                if (!playEdit && TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                 {
                     LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
                     if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
@@ -1789,7 +1829,9 @@ namespace EunSung.TeamForge
 
         private static void ResumeSeedScanInEditMode(PlayModeStateChange state)
         {
-            if (state != PlayModeStateChange.EnteredEditMode || !_retrySeedScanInEditMode) return;
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            RestorePlayEdits();
+            if (!_retrySeedScanInEditMode) return;
             _retrySeedScanInEditMode = false;
             TrySeedMissingCleanScenes();
         }
@@ -2296,11 +2338,12 @@ namespace EunSung.TeamForge
                         var liveObjectEdit = state.ObjectId == message.objectId &&
                             (liveRename || message.kind == "set_active_state" || message.kind == "set_object_settings")
                             ? message.kind : null;
-                        var isolatedBefore = changed.Count == 1 && liveObjectEdit != null
+                        var isolatedBefore = changed.Count == 1 &&
+                            (liveObjectEdit != null || (applyTransform && message.kind == "reparent_object"))
                             ? IsolatedObjectEditBaseline(message, state) : null;
                         // Only a fresh flag-only receipt may carry an unchanged name over an
                         // unsent local rename. Negotiated name recovery retains its review path.
-                        var allowUnsentRename = isolatedBefore != null && isolatedBefore.Name == state.Name &&
+                        var allowUnsentRename = liveObjectEdit != null && isolatedBefore != null && isolatedBefore.Name == state.Name &&
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
                             !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
@@ -2405,8 +2448,8 @@ namespace EunSung.TeamForge
                 row.TracksObjectSettings && prior.Tag == row.Tag && prior.Layer == row.Layer && prior.StaticFlags == row.StaticFlags;
         }
 
-        // A live rename or Inspector edit carries a full row. Only an exact
-        // single-group change may leave unrelated flags for the next scan.
+        // A live name, Inspector or placement edit carries a full row. Only
+        // an exact single-group change may leave unrelated fields for the next scan.
         private static TeamForgeHierarchyState IsolatedObjectEditBaseline(HierarchyAppliedMessage message, TeamForgeHierarchyState state)
         {
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
@@ -2417,12 +2460,20 @@ namespace EunSung.TeamForge
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                 !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) ||
                 prior.CreatedRevision != state.CreatedRevision || prior.HierarchyRevision >= state.HierarchyRevision ||
-                prior.Transform == null || !prior.Transform.ApproximatelyEquals(state.Transform) ||
+                prior.Transform == null || state.Transform == null ||
                 !prior.TracksObjectSettings || !state.TracksObjectSettings ||
                 string.IsNullOrEmpty(prior.ActiveState) || string.IsNullOrEmpty(state.ActiveState)) return null;
 
             var sameSettings = prior.Tag == state.Tag && prior.Layer == state.Layer && prior.StaticFlags == state.StaticFlags;
             var sameActive = prior.ActiveState == state.ActiveState;
+            if (message.kind == "reparent_object")
+                return sameActive && sameSettings && prior.Name == state.Name && prior.PrimitiveTemplate == state.PrimitiveTemplate &&
+                    prior.ParentObjectId != state.ParentObjectId && message.baseRevision == message.serverRevision - 1 &&
+                    Authority.SessionRevision == message.baseRevision && _wasConnected && SnapshotReady &&
+                    !EditorApplication.isPlayingOrWillChangePlaymode && AuthoritativeSceneIds.Contains(state.SceneId) &&
+                    !ReopenedSceneIds.Contains(state.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId)
+                    ? prior : null;
+            if (!prior.Transform.ApproximatelyEquals(state.Transform)) return null;
             if (message.kind == "rename_object")
                 return message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision <= message.serverRevision &&
                     prior.Name != state.Name && prior.ParentObjectId == state.ParentObjectId &&
@@ -2432,6 +2483,23 @@ namespace EunSung.TeamForge
             if (message.kind == "set_active_state" && !sameActive && sameSettings) return prior;
             if (message.kind == "set_object_settings" && sameActive && !sameSettings) return prior;
             return null;
+        }
+
+        // A one-row reparent can only remove the last sibling and append it.
+        // Compare the native pose against its old parent, not the peer's new pose.
+        private static bool OnlyMovedTail(TeamForgeHierarchyState prior, TeamForgeHierarchyState row,
+            GameObject target, TeamForgeTransformState captured)
+        {
+            if (captured == null || !captured.ApproximatelyEquals(prior.Transform) ||
+                ParentLockedByOther(row.SceneId, prior.ParentObjectId) || ParentLockedByOther(row.SceneId, row.ParentObjectId) ||
+                !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var known) || known != target ||
+                !TryRenameTarget(prior, out var exact) || exact != target ||
+                !TryFindPlacementParent(row.SceneId, prior.ParentObjectId, out _, out var source) ||
+                !TryFindPlacementParent(row.SceneId, row.ParentObjectId, out _, out var destination) ||
+                source == destination || target.transform.parent != source ||
+                target.transform.GetSiblingIndex() != prior.SiblingIndex) return false;
+            return prior.SiblingIndex == (source == null ? target.scene.rootCount : source.childCount) - 1 &&
+                row.SiblingIndex == (destination == null ? target.scene.rootCount : destination.childCount);
         }
 
         // The Coordinator sorts by parent and index. If an exact ordinary
@@ -2601,12 +2669,14 @@ namespace EunSung.TeamForge
             var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
-            if (siblingShift != 0 && exists && !applyTransform && !parentChanged && !siblingChanged &&
-                (nameChanged || activeChanged || settingsChanged) && capturedTransform != null &&
-                capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift))
+            if (exists && (nameChanged || activeChanged || settingsChanged) &&
+                ((siblingShift != 0 && !applyTransform && !parentChanged && !siblingChanged && capturedTransform != null &&
+                  capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift)) ||
+                 (applyTransform && parentChanged && isolatedBefore != null &&
+                  OnlyMovedTail(isolatedBefore, state, target, capturedTransform))))
             {
-                // Unity already shifted this exact sibling. Its unsent values belong
-                // to the next native scan; negotiated name recovery keeps its own path.
+                // Keep independent edits on a shifted sibling or the moved object
+                // for the next scan. Negotiated name recovery keeps its own path.
                 if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                     TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name)) nameChanged = false;
                 activeChanged = settingsChanged = false;
@@ -2687,9 +2757,13 @@ namespace EunSung.TeamForge
             {
                 target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
             }
+            var reopening = exists && (activeChanged || settingsChanged) && ReopenedSceneIds.Contains(state.SceneId) &&
+                ClosedInspectorFlags.TryGetValue(state.SceneId, out var saved) && saved.Rows.ContainsKey(state.ObjectId) ? saved : null;
             if (activeChanged)
             {
+                var applying = reopening != null && target.activeSelf != desiredActive;
                 target.SetActive(desiredActive);
+                if (applying) reopening.Applied(state.ObjectId, nameof(state.ActiveState));
             }
             if (PrefabUtility.IsPartOfPrefabInstance(target) &&
                 (parentChanged || siblingChanged || transformChanged))
@@ -2698,7 +2772,8 @@ namespace EunSung.TeamForge
             }
             if (settingsChanged)
             {
-                state.ApplyObjectSettings(target);
+                if (reopening != null) reopening.ApplySettings(state, target);
+                else state.ApplyObjectSettings(target);
             }
             if ((activeChanged || settingsChanged) && PrefabUtility.IsPartOfPrefabInstance(target))
             {

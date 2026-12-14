@@ -42,7 +42,7 @@ namespace EunSung.TeamForge
         {
             public string Context, LocalConnection, RemoteConnection, Hierarchy, Pose, Visual, Collider;
             public string LastDifference;
-            public bool PartialCollider;
+            public bool PartialCollider, UnverifiedMesh;
             public long Revision;
         }
 
@@ -108,7 +108,7 @@ namespace EunSung.TeamForge
             if (checkpoint == Checkpoint.AfterEdit && (local.Revision == previous.Revision ||
                 (outcome == Outcome.Match && !HasObservedChange(local, previous))))
             {
-                message = "No changed value on this selection was observed at a newer revision.";
+                message = "No changed Hierarchy, Transform or fully covered Collider value was observed at a newer revision.";
                 return false;
             }
             if (checkpoint == Checkpoint.SavedAndReopened && cleanSceneReopenEvidence <= _rejectedReopenEvidence)
@@ -165,6 +165,7 @@ namespace EunSung.TeamForge
             row.Hierarchy = local.Hierarchy;
             row.Pose = local.Pose;
             row.Visual = local.Visual;
+            row.UnverifiedMesh = local.UnverifiedMesh;
             row.Collider = local.Collider;
             row.PartialCollider = local.PartialCollider;
             _count++;
@@ -174,13 +175,16 @@ namespace EunSung.TeamForge
 
         private static bool SameObservation(Receipt a, Row b) =>
             a.Hierarchy == b.Hierarchy && a.Pose == b.Pose && a.Visual == b.Visual && a.Collider == b.Collider && a.PartialCollider == b.PartialCollider;
+        // A visual change alone can be local to both Editors while an unrelated
+        // edit advances the revision. Still require visual continuity on return.
         private static bool HasObservedChange(Receipt a, Row b) =>
-            a.Hierarchy != b.Hierarchy || a.Pose != b.Pose || a.Visual != b.Visual ||
+            a.Hierarchy != b.Hierarchy || a.Pose != b.Pose ||
             (a.Collider != "-" && b.Collider != "-" && !a.PartialCollider && !b.PartialCollider && a.Collider != b.Collider);
 
         internal string Summary()
         {
             var text = new StringBuilder("Selected edit comparison — observations only\n");
+            text.Append("Visual scope: renderer/mesh presence, renderer enabled and recognized built-in mesh references, not geometry.\n");
             for (var i = 0; i < Labels.Length; i++)
             {
                 var row = _rows[i];
@@ -190,6 +194,7 @@ namespace EunSung.TeamForge
                     text.Append("MATCH OBSERVED");
                     if (row.Collider == "-") text.Append(" (Collider configuration not covered)");
                     else if (row.PartialCollider) text.Append(" (some Collider configurations not covered)");
+                    if (row.UnverifiedMesh) text.Append(" (mesh identity not covered for some objects)");
                     if (row.LastDifference != null) text.Append(" (last discrepancy before retry: ").Append(row.LastDifference).Append(')');
                 }
                 else text.Append(row?.LastDifference ?? "NOT RUN");

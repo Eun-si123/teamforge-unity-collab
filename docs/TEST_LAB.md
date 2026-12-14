@@ -448,8 +448,16 @@ unsupported configurations unverified. For the four-step batch, keep the same
 full Collider coverage to qualify as an observed change in the batch.
 
 The comparison distinguishes Hierarchy, Transform (rounded to five decimal places),
-renderer/mesh presence, and basic Box/Sphere/Capsule Collider values. For multiple
-Colliders on one object, it pairs values by shared component ID, not Inspector
+renderer/mesh presence, built-in Cube/Sphere/Capsule/Cylinder mesh references,
+and basic Box/Sphere/Capsule Collider values. In particular, Capsule and Cylinder
+can have identical Collider values but different built-in meshes. Other meshes
+are marked as uncovered; this is not a comparison of geometry, vertex overrides
+or materials. Use the same Test Lab version on both Editors: older presence-only
+codes are not comparable. Kept summaries without the **Visual scope** line predate
+this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
+but a changed visual observation after reopening or reconnecting is flagged.
+
+For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
 order. This requires a ready shared Collider catalog in the active Scene and an
 exact match for every Collider on that object. Extra, missing or unresolved
 components leave the group uncovered. The code contains

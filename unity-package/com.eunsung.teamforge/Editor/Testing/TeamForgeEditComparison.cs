@@ -26,15 +26,26 @@ namespace EunSung.TeamForge
             private readonly long _revision;
             private readonly string _peerUserId;
             private readonly string _peerConnection;
+            private readonly string[] _selectedScenes;
+            private readonly string _catalogScene;
 
-            internal DisplayStamp(string connection, string epoch, long revision, string peerUserId, string peerConnection)
+            internal DisplayStamp(string connection, string epoch, long revision, string peerUserId, string peerConnection,
+                string[] selectedScenes = null, string readyCatalogScene = null)
             {
                 _connection = connection;
                 _epoch = epoch;
                 _revision = revision;
                 _peerUserId = peerUserId;
                 _peerConnection = peerConnection;
+                _selectedScenes = selectedScenes;
+                _catalogScene = ForSelection(readyCatalogScene);
             }
+
+            // Only one Scene has a live Collider catalog, even for a multi-Scene selection.
+            private string ForSelection(string scene) => !string.IsNullOrEmpty(scene) && _selectedScenes != null &&
+                Array.IndexOf(_selectedScenes, scene) >= 0 ? scene : null;
+
+            internal bool HasSameCatalog(string readyCatalogScene) => _catalogScene == ForSelection(readyCatalogScene);
 
             internal bool IsCurrent(bool ready, string connection, string epoch, long revision, Func<string, string, bool> isCurrentPeer) =>
                 ready && connection == _connection && epoch == _epoch && revision == _revision &&
@@ -47,6 +58,8 @@ namespace EunSung.TeamForge
             internal long Revision;
             internal int SelectionSize = 1;
             internal bool PartialCollider;
+            // Local-only coverage. The visual digest binds coverage per selected object.
+            internal bool UnverifiedMesh;
         }
 
         internal static string Fingerprint(params string[] values)
@@ -79,6 +92,7 @@ namespace EunSung.TeamForge
                 Revision = first.Revision,
                 SelectionSize = ordered.Length,
                 PartialCollider = ordered.Any(item => item.Collider == "-"),
+                UnverifiedMesh = ordered.Any(item => item.UnverifiedMesh),
                 Hierarchy = Fingerprint(ordered.Select(item => item.Hierarchy).ToArray()),
                 Pose = Fingerprint(ordered.Select(item => item.Pose).ToArray()),
                 Visual = Fingerprint(ordered.Select(item => item.Visual).ToArray()),
@@ -137,13 +151,13 @@ namespace EunSung.TeamForge
             if (other.Connection == local.Connection || !isRemoteMember(other.Connection))
                 return "NOT COMPARABLE — use a code from a different Editor currently in this session.";
             if (other.Context != local.Context || other.SelectionSize != local.SelectionSize)
-                return "NOT COMPARABLE — check the candidate label, Unity/package version, session, Scene and selected object(s).";
+                return "NOT COMPARABLE — check the candidate label, Unity/package and Test Lab versions, session, Scene and selected object(s).";
             if (other.Revision != local.Revision)
                 return "NOT COMPARABLE — shared revision changed. Wait for the edit to settle and copy a fresh code.";
             var differences = new StringBuilder();
             if (local.Hierarchy != other.Hierarchy) differences.Append(" Hierarchy;");
             if (local.Pose != other.Pose) differences.Append(" Transform;");
-            if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence;");
+            if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence, built-in shape or coverage;");
             var colliderObserved = local.Collider != "-" && other.Collider != "-";
             if (local.PartialCollider != other.PartialCollider) differences.Append(" Collider coverage;");
             else if (colliderObserved && local.Collider != other.Collider) differences.Append(
@@ -152,6 +166,7 @@ namespace EunSung.TeamForge
             var scope = local.SelectionSize == 1 ? string.Empty : " (" + local.SelectionSize.ToString(CultureInfo.InvariantCulture) + " objects)";
             var coverage = !colliderObserved ? " Collider configuration not covered." :
                 local.PartialCollider || other.PartialCollider ? " Some Collider configurations are not covered." : string.Empty;
+            if (local.UnverifiedMesh || other.UnverifiedMesh) coverage += " Mesh identity not covered for some objects.";
             outcome = differences.Length == 0 ? Outcome.Match : Outcome.Different;
             return (outcome == Outcome.Match ? "MATCH — selected live observation only" + scope + "." : "DIFFERENT —" + differences + scope) + coverage;
         }

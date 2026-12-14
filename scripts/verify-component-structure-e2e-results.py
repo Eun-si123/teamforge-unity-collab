@@ -68,6 +68,38 @@ def verify_durable_reparent(evidence, editor, peer, source_sha, restart, renamed
     return moved
 
 
+def verify_dirty_reopen(evidence, source_sha, restart, reparented):
+    prior = read_object(evidence / "durable-inflight-insertion-result.json")
+    restored, closed, result, observed, verified = (
+        read_object(evidence / f"durable-dirty-reopen-{stage}.json")
+        for stage in ("restored", "closed", "result", "observed", "verified")
+    )
+    identity = {
+        "sourceSha": source_sha,
+        "authorityEpoch": restart["newEpoch"],
+        "durableSessionId": restart["durableSessionId"],
+        "objectId": prior.get("objectId"),
+    }
+    event_fields = ("serverRevision", "operationId", "name")
+    if (not isinstance(identity["objectId"], str) or
+            not re.fullmatch(r"tf:[0-9a-f]{32}", identity["objectId"]) or
+            any(row.get(key) != expected for row in (prior, restored, closed, result, observed, verified)
+                for key, expected in identity.items()) or
+            any(type(row.get("serverRevision")) is not int or
+                not isinstance(row.get("operationId"), str) or not 1 <= len(row["operationId"]) <= 128 or
+                not isinstance(row.get("name"), str) or not row["name"].strip()
+                for row in (prior, restored, closed, result, observed, verified)) or
+            any(row[key] != prior[key] for row in (restored, closed) for key in event_fields) or
+            any(row[key] != result[key] for row in (observed, verified) for key in event_fields) or
+            prior["serverRevision"] <= reparented["serverRevision"] or
+            result["serverRevision"] != prior["serverRevision"] + 1 or
+            result["operationId"] != "ci-m3-rename-closed-child" or
+            result["operationId"] == prior["operationId"] or result["name"] == prior["name"] or
+            type(verified.get("editorHierarchyCommands")) is not int or verified["editorHierarchyCommands"] != 0):
+        raise ValueError("Dirty reopen Editor and peer evidence is missing or inconsistent")
+    print("PASS: dirty reopen replay matched the current source, prior review and fresh peer rename without a local resend")
+
+
 def verify_durable_sibling(evidence, editor, peer, source_sha, restart, renamed, reparented):
     before = read_object(evidence / "durable-sibling-ready.json")
     after = read_object(evidence / "durable-sibling-result.json")
@@ -216,6 +248,7 @@ def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str,
                 print("PASS: durable Hierarchy archive survived restart and submitted one reviewed rename under a fresh lease")
                 if require_durable_reparent:
                     reparented = verify_durable_reparent(evidence, editor, peer, source_sha, restart, renamed)
+                    verify_dirty_reopen(evidence, source_sha, restart, reparented)
                     if require_durable_sibling:
                         verify_durable_sibling(evidence, editor, peer, source_sha, restart, renamed, reparented)
     print("PASS: production Collider add/edit/save-reopen/remove, conditional Undo/Redo "

@@ -331,6 +331,144 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("before-send")]
+        [TestCase("awaiting-rename")]
+        [TestCase("drop-before-grant")]
+        [TestCase("undo-before-selection")]
+        [TestCase("undo")]
+        public void AddingToSelectionDuringRenameDoesNotConfirmTheFirstDrag(string action)
+        {
+            using (var scenario = new ReadinessScenario(includeOther: true))
+            {
+                scenario.KnownSource();
+                scenario.ColliderField("_ready", true);
+                scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+                if (action == "drop-before-grant") scenario.PrepareScopedRecovery();
+                scenario.ConnectionField("<HierarchyRenameRecoveryAvailable>k__BackingField", false);
+                scenario.ConnectionField("<HierarchyReparentRecoveryAvailable>k__BackingField", false);
+                scenario.ConnectionField("<HierarchySiblingRecoveryAvailable>k__BackingField", false);
+                scenario.ConnectionField("<HierarchySyncAvailable>k__BackingField", true);
+                typeof(TeamForgeAuthorityView).GetMethod("ObserveConnection", PrivateStatic).Invoke(null, null);
+                scenario.HierarchyField("_wasConnected", true);
+                scenario.HierarchyField("_receivedSnapshot", true);
+                scenario.HierarchyField("_recoveryBlocked", false);
+                var messages = scenario.Transport.Messages;
+                var box = scenario.Box.gameObject;
+                var shared = new TeamForgeHierarchyState
+                {
+                    SceneId = scenario.SceneId, ObjectId = TeamForgeTransformSyncService.SelectedObjectId,
+                    Name = box.name, SiblingIndex = box.transform.GetSiblingIndex(),
+                    Transform = TeamForgeTransformState.Capture(box.transform),
+                    CreatedRevision = 1, HierarchyRevision = 1,
+                };
+                var registry = scenario.ReadHierarchy<TeamForgeHierarchyRegistry>("Authoritative");
+                Assert.That(registry.Contains(shared.SceneId, shared.ObjectId), Is.False);
+                Assert.That(registry.IsTombstoned(shared.SceneId, shared.ObjectId), Is.False);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                Selection.selectionChanged -= dispatch;
+                try
+                {
+                    registry.Upsert(shared);
+                    Assert.That(scenario.SendLock(), Is.True);
+                    Assert.That(messages, Has.Count.EqualTo(1));
+                    var first = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                    Assert.That(first.type, Is.EqualTo("lock_request"));
+                    Assert.That(first.objectId, Is.EqualTo(shared.ObjectId));
+                    messages.Clear();
+                    var undo = action == "undo" || action == "undo-before-selection";
+                    if (undo) Undo.RecordObject(box.transform, "Pending first drag");
+                    box.transform.localPosition = new Vector3(11, 12, 13);
+                    Undo.FlushUndoRecordObjects();
+                    box.name = "Renamed before first grant";
+                    var rename = new HierarchyOperationMessage
+                    {
+                        type = "hierarchy_operation", protocolVersion = TeamForgeProtocol.Version,
+                        requestId = "first-drag-rename-request", operationId = "first-drag-rename-operation",
+                        kind = "rename_object", sceneId = shared.SceneId, objectId = shared.ObjectId,
+                        userId = TeamForgeConnectionService.Settings.UserId, name = box.name, baseRevision = 1,
+                    };
+                    void SendRename()
+                    {
+                        scenario.SendHierarchy(rename);
+                        Assert.That(messages, Has.Count.EqualTo(1));
+                        Assert.That(TeamForgeProtocol.Deserialize<HierarchyOperationMessage>(messages[0]).operationId,
+                            Is.EqualTo(rename.operationId));
+                        messages.Clear();
+                    }
+                    if (action == "awaiting-rename") SendRename();
+                    if (action == "undo-before-selection") Undo.PerformUndo();
+                    Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    dispatch();
+                    Assert.That(messages, Has.Count.EqualTo(1));
+                    var second = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                    Assert.That(second.type, Is.EqualTo("lock_request"));
+                    Assert.That(second.objectId, Is.EqualTo(otherId));
+                    messages.Clear();
+                    if (action == "drop-before-grant")
+                    {
+                        var epoch = TeamForgeConnectionService.AuthorityEpoch;
+                        Assert.That(TeamForgeTransformSyncService.RecoveryRows(), Is.Empty);
+                        var rows = scenario.DropAndReadPoseCheckpoint();
+                        Assert.That(rows, Has.Count.EqualTo(1));
+                        Assert.That(rows[0].objectId, Is.EqualTo(shared.ObjectId));
+                        Assert.That(rows[0].authorityEpoch, Is.EqualTo(epoch));
+                        Assert.That(rows[0].desired.LocalPosition.x, Is.EqualTo(11f));
+                        Assert.That(rows[0].needsReview, Is.True);
+                        Assert.That(messages, Is.Empty);
+                        return;
+                    }
+                    if (action == "undo") Undo.PerformUndo();
+                    scenario.GrantSelectedLock(first.requestId, first.objectId);
+                    scenario.GrantSelectedLock(second.requestId, second.objectId);
+                    scenario.UpdateTransform();
+                    Assert.That(messages, Is.Empty, "The rename still blocks Transform sends.");
+                    if (action != "awaiting-rename") SendRename();
+
+                    var changed = shared.Clone();
+                    changed.Name = rename.name;
+                    changed.HierarchyRevision = 2;
+                    var reply = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", protocolVersion = TeamForgeProtocol.Version,
+                        requestId = rename.requestId, operationId = rename.operationId,
+                        kind = rename.kind, sceneId = shared.SceneId, objectId = shared.ObjectId,
+                        userId = rename.userId, baseRevision = 1, serverRevision = 2,
+                        changedObjects = new[] { changed.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                    };
+                    typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", PrivateStatic)
+                        .Invoke(null, new object[] { reply });
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    Assert.That(registry.TryGet(shared.SceneId, shared.ObjectId, out var accepted), Is.True);
+                    Assert.That(accepted.Name, Is.EqualTo(rename.name));
+                    scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
+                    scenario.UpdateTransform();
+                    var sent = new Dictionary<string, float>();
+                    foreach (var json in messages)
+                    {
+                        var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(json);
+                        Assert.That(move.type, Is.EqualTo("transform_update"));
+                        sent.Add(move.objectId, move.localPosition.x);
+                    }
+                    Assert.That(sent[otherId], Is.EqualTo(21f));
+                    Assert.That(box.transform.localPosition.x, Is.EqualTo(undo ? 0f : 11f));
+                    if (undo) Assert.That(sent.ContainsKey(shared.ObjectId), Is.False);
+                    else Assert.That(sent[shared.ObjectId], Is.EqualTo(11f));
+                }
+                finally
+                {
+                    registry.Remove(shared.SceneId, shared.ObjectId, false);
+                    try { using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group); }
+                    finally { Selection.selectionChanged += dispatch; }
+                }
+            }
+        }
+
         [TestCase("extend")]
         [TestCase("swap")]
         [TestCase("shrink")]
@@ -739,6 +877,74 @@ namespace EunSung.TeamForge.Tests
             Assert.That(required.componentPropertySceneId, Is.EqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         }
 
+        [TestCase("property-only", true)]
+        [TestCase("extended-collider", true)]
+        [TestCase("primitive", true)]
+        [TestCase("required-structure", true)]
+        [TestCase("primitive-without-structure", false)]
+        [TestCase("primitive-not-offered", false)]
+        [TestCase("mismatched-required-scenes", false)]
+        public void CoordinatorCapabilityAcknowledgementsReachTheActualEditorNegotiation(string scenarioName, bool accepted)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Capability fixtures require an idle Editor.");
+            using (var scenario = new ReadinessScenario())
+            {
+                // These positive combinations are the production Coordinator hello_ack
+                // from component-config.test.mjs (operator opt-in and primitive path).
+                // The server Collider capacity suite also checks the negotiated extended flag.
+                // Normalize request identity and optional Scene metadata for this fixture.
+                var extended = scenarioName == "extended-collider";
+                var propertyOnly = scenarioName == "property-only" || extended;
+                var ack = new HelloAckMessage
+                {
+                    type = "hello_ack", protocolVersion = TeamForgeProtocol.Version,
+                    connectionId = "fixture-capability-connection", serverVersion = "0.5.1",
+                    presenceEnabled = true, transformSyncEnabled = true, hierarchySyncEnabled = true,
+                    projectTransferEnabled = true, componentPropertySyncEnabled = true,
+                    componentStructureSyncEnabled = !propertyOnly, primitiveTemplateSyncEnabled = !propertyOnly,
+                    extendedColliderEnabled = extended, maxInboundMessageBytes = 1048576,
+                };
+                if (scenarioName == "primitive-without-structure") ack.componentStructureSyncEnabled = false;
+                if (scenarioName == "required-structure" || scenarioName == "mismatched-required-scenes")
+                {
+                    ack.componentPropertySceneId = scenario.SceneId;
+                    ack.componentStructureSceneId = scenarioName == "required-structure" ? scenario.SceneId :
+                        (scenario.SceneId[0] == 'a' ? "b" : "a") + scenario.SceneId.Substring(1);
+                }
+
+                var priorFrameCount = scenario.Transport.Messages.Count;
+                scenario.AcknowledgeFixture(ack, scenarioName != "primitive-not-offered");
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(accepted
+                    ? TeamForgeConnectionState.Connected : TeamForgeConnectionState.Faulted));
+                Assert.That(TeamForgeConnectionService.ComponentPropertySyncAvailable, Is.EqualTo(accepted));
+                Assert.That(TeamForgeConnectionService.ExtendedColliderAvailable, Is.EqualTo(accepted && extended));
+                Assert.That(TeamForgeConnectionService.ComponentStructureSyncAvailable, Is.EqualTo(accepted && !propertyOnly));
+                Assert.That(TeamForgeConnectionService.PrimitiveTemplateSyncAvailable, Is.EqualTo(accepted && !propertyOnly));
+                Assert.That(TeamForgeConnectionService.RequiredComponentSceneId ?? string.Empty,
+                    Is.EqualTo(scenarioName == "required-structure" ? scenario.SceneId : string.Empty));
+                Assert.That(TeamForgeConnectionService.RequiredComponentStructureSceneId ?? string.Empty,
+                    Is.EqualTo(scenarioName == "required-structure" ? scenario.SceneId : string.Empty));
+                if (!accepted)
+                {
+                    Assert.That(TeamForgeConnectionService.LastError, Does.Contain("Invalid or uncorrelated Hello acknowledgement"));
+                    Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(priorFrameCount));
+                    return;
+                }
+
+                var pingCount = 0;
+                for (var frame = priorFrameCount; frame < scenario.Transport.Messages.Count; frame += 1)
+                {
+                    var envelope = JsonUtility.FromJson<ProtocolEnvelope>(scenario.Transport.Messages[frame]);
+                    if (envelope?.type != "ping") continue;
+                    pingCount += 1;
+                    Assert.That(envelope.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(envelope.protocolVersion, Is.EqualTo(TeamForgeProtocol.Version));
+                }
+                Assert.That(pingCount, Is.EqualTo(1), "A valid acknowledgement allows the Editor to issue its first Ping.");
+            }
+        }
+
         [Test]
         public void HelloRequirementIsPinnedBeforeConnectedObserversCanRequestEditAuthority()
         {
@@ -880,7 +1086,7 @@ namespace EunSung.TeamForge.Tests
 
             // Disposable saved Scene, scoped recovery file and a recording
             // transport. No user's Project descriptor or settings file is written.
-            internal TransformUpdateMessage SubmitReviewedTransform(Vector3 desired)
+            internal void PrepareScopedRecovery()
             {
                 var service = typeof(TeamForgeProjectService);
                 Snapshot(service, false);
@@ -911,6 +1117,33 @@ namespace EunSung.TeamForge.Tests
                 var objectId = TeamForgeTransformSyncService.SelectedObjectId;
                 Invoke(typeof(TeamForgeTransformSyncService), "ObserveRecoveryHierarchy",
                     new TeamForgeHierarchyState { SceneId = SceneId, ObjectId = objectId });
+                TransformField("_lastRecoveryScope", null);
+                TransformField("_lastRecoveryEpoch", null);
+            }
+
+            internal IReadOnlyList<TeamForgeTransformRecoveryRow> DropAndReadPoseCheckpoint()
+            {
+                // Transport loss clears the durable metadata before observers
+                // are notified; it does not send the manual Disconnecting event.
+                ConnectionField("<ConnectionId>k__BackingField", string.Empty);
+                ConnectionField("<State>k__BackingField", TeamForgeConnectionState.Disconnected);
+                ConnectionField("<TransformSyncAvailable>k__BackingField", false);
+                ConnectionField("<HierarchySyncAvailable>k__BackingField", false);
+                ConnectionField("<ProjectTransferAvailable>k__BackingField", false);
+                ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+                ConnectionField("<AuthorityEpoch>k__BackingField", string.Empty);
+                ConnectionField("<DurableSessionId>k__BackingField", string.Empty);
+                Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
+                Invoke(typeof(TeamForgeTransformSyncService), "OnConnectionChanged");
+                var checkpoint = new TeamForgeTransformRecoveryStore(Path.Combine(recoveryDirectory, "pose.json"));
+                Assert.That(checkpoint.Load(out var error), Is.True, error);
+                return checkpoint.Rows();
+            }
+
+            internal TransformUpdateMessage SubmitReviewedTransform(Vector3 desired)
+            {
+                PrepareScopedRecovery();
+                var objectId = TeamForgeTransformSyncService.SelectedObjectId;
                 Box.transform.localPosition = desired;
                 Invoke(typeof(TeamForgeTransformSyncService), "PreserveCurrentRecoveryIntent", true);
                 var rows = TeamForgeTransformSyncService.RecoveryRows();
@@ -1000,6 +1233,21 @@ namespace EunSung.TeamForge.Tests
                 var epoch = (int)Field(typeof(TeamForgeConnectionService), "_connectionEpoch").GetValue(null);
                 Invoke(typeof(TeamForgeConnectionService), "HandleHelloAck", epoch, Transport, JsonUtility.ToJson(acknowledgement));
             }
+            internal void AcknowledgeFixture(HelloAckMessage acknowledgement, bool primitiveOffered)
+            {
+                const string requestId = "readiness-capability-current";
+                acknowledgement.requestId = requestId;
+                acknowledgement.userId = TeamForgeConnectionService.Settings.UserId.Trim();
+                ConnectionField("_helloRequestId", requestId);
+                ConnectionField("_componentPropertyOffered", true);
+                ConnectionField("_componentStructureOffered", true);
+                ConnectionField("_primitiveTemplateOffered", primitiveOffered);
+                ConnectionField("_componentPreviewOffered", false);
+                ConnectionField("<State>k__BackingField", TeamForgeConnectionState.Handshaking);
+                var epoch = (int)Field(typeof(TeamForgeConnectionService), "_connectionEpoch").GetValue(null);
+                Invoke(typeof(TeamForgeConnectionService), "HandleHelloAck", epoch, Transport, JsonUtility.ToJson(acknowledgement));
+            }
+
             internal void HierarchyField(string name, object value) => Field(typeof(TeamForgeHierarchySyncService), name).SetValue(null, value);
             internal T ReadHierarchy<T>(string name) => (T)Field(typeof(TeamForgeHierarchySyncService), name).GetValue(null);
             internal void ColliderReadinessChanged() => Invoke(typeof(TeamForgeHierarchySyncService), "OnColliderSceneChanged");
