@@ -245,16 +245,27 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(box, out var boxId), Is.True);
                 Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
 
-                // The fixture starts with a navigation selection. Select normally
-                // while admission is pending, before even a lock request can leave.
-                TeamForgeSharedEditorStateScope.SetSingleSelection(null);
-                if (action == "shrink") Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
-                else TeamForgeSharedEditorStateScope.SetSingleSelection(box);
-                Assert.That(scenario.ReadTransform<bool>("_awaitingColliderScene"), Is.True);
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(scenario.SceneId), Is.False);
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
                 Undo.IncrementCurrentGroup();
                 var group = Undo.GetCurrentGroup();
+                // Batch Editors can defer or coalesce Selection changes. Drive
+                // each transition once through the real production handler.
+                Selection.selectionChanged -= dispatch;
                 try
                 {
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                    dispatch();
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(0));
+                    if (action == "shrink") Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    else TeamForgeSharedEditorStateScope.SetSingleSelection(box);
+                    dispatch();
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(action == "shrink" ? 2 : 1));
+                    Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(Selection.activeGameObject));
+                    Assert.That(TeamForgeTransformSyncService.SelectedObjectId,
+                        Is.EqualTo(Selection.activeGameObject == scenario.Other ? otherId : boxId));
+                    Assert.That(scenario.ReadTransform<bool>("_awaitingColliderScene"), Is.True);
                     if (action == "undo" || action == "redo") Undo.RecordObject(box.transform, "Pre-admission drag");
                     box.transform.localPosition = new Vector3(11, 12, 13);
                     Undo.FlushUndoRecordObjects();
@@ -269,6 +280,7 @@ namespace EunSung.TeamForge.Tests
                     if (action == "remove") TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
                     else if (action == "shrink") TeamForgeSharedEditorStateScope.SetSingleSelection(box);
                     else Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    dispatch();
                     Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(Selection.activeGameObject));
                     if (action == "undo" || action == "redo")
                     {
@@ -313,7 +325,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
-                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                    try { using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group); }
+                    finally { Selection.selectionChanged += dispatch; }
                 }
             }
         }
