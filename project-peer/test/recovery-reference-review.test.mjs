@@ -93,3 +93,50 @@ test("corrupt reconstructed data and cancellation cannot produce a successful re
   data.files[0].fileHash="0".repeat(64);
   await assert.rejects(reviewRecoveryReferences(data),{code:"file_verification_failed"});
 });
+
+test("build Scene GUID review follows moved assets and does not treat arbitrary GUIDs as build rows",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset";
+  const row=(name,on,id)=>"  - enabled: "+on+"\n    path: Assets/"+name+".unity\n    guid: "+guid(id)+"\n";
+  const text="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_Scenes:\n"+
+    row("Moved",1,"A")+row("Disabled",0,"b")+row("Unknown",1,"c")+"  m_configObjects:\n"+row("Other",1,"b");
+  const old=[["Assets/Deleted.unity.meta",guid("b")]];
+  const r=await reviewRecoveryReferences(fixture({
+    [settings]:"\uFEFF"+text.replaceAll("\n","\r\n"),
+    "Assets/Other.asset":text, "Assets/Renamed.unity":unityText(),
+  },[["Assets/Renamed.unity.meta",guid("a")]],old));
+  assert.equal(r.counts.buildSceneGuidPresent,1);
+  assert.equal(r.potentialIssues,0);
+  assert.equal(r.unverified,1);
+  assert.equal(r.unverifiedSamples[0].guid,guid("c"));
+  for(const notSettings of [text.replace("1045","114"),text.replace("EditorBuildSettings:","Other:"),text.replace("m_Scenes:","other:")]){
+    const other=await reviewRecoveryReferences(fixture({[settings]:notSettings},[],old));
+    assert.equal(other.unverified,0);
+    assert.equal(other.potentialIssues,0);
+  }
+  const malformed=await reviewRecoveryReferences(fixture({[settings]:text.replace(guid("A"),"oops")},[],old));
+  assert.equal(malformed.coverage.partial,1);
+});
+
+test("reference review scopes importer remaps to canonical FBX material rows and follows moved target GUIDs",async()=>{
+  const target=guid("a"),gone=guid("b"),decoy=guid("c"),model=guid("d");
+  const head="fileFormatVersion: 2\nguid: "+model+"\nModelImporter:\n  serializedVersion: 23\n";
+  const row=(type,g)=>["  - first:","      type: "+type,"      assembly: UnityEngine.CoreModule",
+    "      name: A material","    second: "+pptr("2100000",g),""].join("\n");
+  const body="  externalObjects:\n"+row("UnityEngine:Material",target)+row("UnityEngine:Material",gone)+
+    row("UnityEngine:Texture2D",decoy)+"  materials:\n    custom: "+pptr("2100000",decoy)+"\n";
+  const material="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Paint\n";
+  const data=fixture({
+    "Assets/Model.FBX.meta":"\uFEFF"+(head+body).replaceAll("\n","\r\n"),
+    "Assets/Poison.fbx.meta":head+body+"  externalObjects: {}\n",
+    "Assets/Other.asset.meta":head+body,
+    "Assets/Big.fbx.meta":head+"# "+ "x".repeat(256*1024),
+    "Assets/Moved Paint.mat":material,
+  },[["Assets/Moved Paint.mat.meta",target]],[["Assets/Paint.mat.meta",target],["Assets/Gone.mat.meta",gone],["Assets/Decoy.mat.meta",decoy]]);
+  const r=await reviewRecoveryReferences(data);
+  assert.deepEqual(r.coverage,{scanned:2,partial:0,outside_format:0,unsupported_text:1,file_budget:1,index_budget:0,metadata_excluded:1});
+  assert.equal(r.counts.externalAnchorPresent,1);
+  assert.equal(r.potentialIssues,1);
+  assert.deepEqual(r.issueSamples.map(x=>[x.source,x.kind,x.status,x.priorPaths]),[
+    ["Assets/Model.FBX.meta","modelMaterialRemap","knownGuidNotIndexed",["Assets/Gone.mat"]]]);
+  assert.equal(r.requiresUnityReview,true);
+});

@@ -112,7 +112,8 @@ export function createRecoveryReviewGuide(report, plan, signal) {
     "  "+quote(row.dependentPath??row.unit)+" ["+row.reason+"; depth "+row.dependencyDepth+"]");
   if(report.prefabDependencyReview.omittedSamples) add("  Additional dependency samples omitted in JSON: "+report.prefabDependencyReview.omittedSamples);
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
-    "  "+quote(row.source)+":"+row.line+" ["+row.status+"; fileID "+row.fileId+"]");
+    "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.kind==="enabledBuildScene"?"enabled build scene":
+      row.kind==="modelMaterialRemap"?"FBX material remap":"fileID "+row.fileId)+"]");
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
   add();
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));

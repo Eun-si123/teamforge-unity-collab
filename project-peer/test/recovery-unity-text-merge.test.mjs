@@ -370,3 +370,23 @@ test("a combined output that exceeds the line budget remains an unresolved merge
   assert.equal(merge(base,base,host).state,"merged");
   assert.equal(merge(base,local,host).state,"merge_budget");
 });
+
+test("reparenting cannot silently combine with another side moving a destination ancestor", () => {
+  const make = (attached, rigX="0", label="Socket", prop=true) => sceneGraphText([
+    objectText("10","11","Rig",{position:rigX,children:["21"]}),
+    objectText("20","21",label,{parent:"11",position:"2",children:attached ? ["31"] : []}),
+    ...(prop ? [objectText("30","31","Prop",{parent:attached ? "21" : "0",position:attached ? "3" : "5"})] : []),
+  ],attached || !prop ? ["11"] : ["11","31"]);
+  for (const hasProp of [true, false]) {
+    const base = make(false,"0","Socket",hasProp), attached = make(true);
+    const moved = make(false,"20","Socket",hasProp);
+    const renamed = make(false,"0","Socket renamed",hasProp);
+    for (const pair of [[attached,moved],[moved,attached]]) {
+      const result = merge(base,...pair);
+      assert.equal(result.state,"structural_conflict", result.bytes?.toString());
+      assert.equal(result.bytes,undefined);
+    }
+    assert.equal(merge(base,attached,renamed).bytes.toString(), make(true,"0","Socket renamed"));
+    assert.equal(merge(base,make(true,"20"),moved).bytes.toString(),make(true,"20"));
+  }
+});

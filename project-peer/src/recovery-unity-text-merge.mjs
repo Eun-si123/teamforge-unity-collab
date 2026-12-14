@@ -131,7 +131,10 @@ function mergeDocument(base, local, host) {
   // Unknown component schemas can couple even separate scalar fields.
   // Preserve a one-sided whole-document change; do not compose two
   // different edits without a known schema.
-  if (!isGameObject(base) && !isTransform(base) && local.text !== base.text && host.text !== base.text)
+  // RectTransform anchors, offsets and sizes form one layout. Two independent
+  // document edits must not silently produce a layout neither side created.
+  if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
+      local.text !== base.text && host.text !== base.text)
     return null;
   const merged = [base.lines[0]];
   for (const key of keys) {
@@ -529,7 +532,30 @@ function mergeStructural(base, local, host) {
   }
   if (![...b.values()].some(node => isSceneRoots(node.doc)) &&
       [...mergedParents.values()].filter(parent => parent === "0").length !== 1) return null;
-  return graph(result) ? result : null;
+  const merged = graph(result);
+  if (!merged) return null;
+  // A new or reparented child's local pose is relative to its entire
+  // destination chain. Do not combine it with a different ancestor pose
+  // from the other side. Child lists do not define a parent's pose.
+  // The graph is acyclic; check each ancestor at most once per side.
+  for (const side of [l,h]) {
+    const checked = new Set(["0"]);
+    for (const [id,parent] of mergedParents) {
+      const node = side.get(id);
+      if (!node || reference(node.values,"m_Father") !== parent ||
+          (b.has(id) && reference(b.get(id).values,"m_Father") === parent)) continue;
+      let ancestor = parent;
+      while (!checked.has(ancestor)) {
+        const saved = side.get(ancestor), combined = merged.get(ancestor);
+        if (!saved || !combined || saved.values.size !== combined.values.size) return null;
+        for (const [key,value] of saved.values)
+          if (key !== "m_Children" && combined.values.get(key) !== value) return null;
+        checked.add(ancestor);
+        ancestor = mergedParents.get(ancestor);
+      }
+    }
+  }
+  return result;
 }
 
 // The direct source must be an ordinary, validated, non-instance graph.
