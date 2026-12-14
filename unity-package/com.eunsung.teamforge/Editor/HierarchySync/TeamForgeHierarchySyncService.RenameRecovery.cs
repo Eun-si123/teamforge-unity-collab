@@ -161,13 +161,13 @@ namespace EunSung.TeamForge
         private static bool PreserveLocalRenames(TeamForgeTransformRecoveryScope scope, bool review, Scene scene, out string error)
         {
             error = string.Empty;
-            if (!_renameScopeEnabled) return true;
+            if (!_renameScopeEnabled || EditorApplication.isPlaying) return true;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 foreach (var shared in Authoritative.SceneSnapshot(sceneId))
                 {
                     if (!TryRenameTarget(shared, out var target) || (scene.IsValid() && target.scene != scene) ||
-                        target.name == shared.Name) continue;
+                        target.name == shared.Name || IsPlayRenameBaseline(scope, shared, target)) continue;
                     if (!ArchiveRename(scope, shared, target, review, null, out _, out error)) return false;
                 }
             }
@@ -259,7 +259,10 @@ namespace EunSung.TeamForge
             _renamePending = null;
             if (RenameRecovery.TryGet(rename.Key, out var row))
             {
-                if (TryRenameScope(out var scope) && row.scope.Key == scope.Key &&
+                // An ordinary rename was already archived at send. Its
+                // private runtime clone is not a newer personal edit.
+                if ((!EditorApplication.isPlaying || rename.Reviewed) &&
+                    TryRenameScope(out var scope) && row.scope.Key == scope.Key &&
                     Authoritative.TryGet(row.sceneId, row.objectId, out var shared) &&
                     TryRenameTarget(shared, out var target) && target.name != rename.NameAtSend && target.name != shared.Name)
                 {
@@ -291,6 +294,9 @@ namespace EunSung.TeamForge
                 error = "The rename acknowledgement does not match the pending operation.";
                 return false;
             }
+            // Validate the receipt above even in Play, but don't treat
+            // a runtime-only name as a follow-up to the submitted edit.
+            if (!pending.Reviewed && EditorApplication.isPlaying) return true;
             if (!TryRenameTarget(changed[0], out var target)) return true;
             if (target.name != pending.NameAtSend && target.name != pending.DesiredName)
             {
