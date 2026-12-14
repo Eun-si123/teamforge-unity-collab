@@ -984,14 +984,15 @@ namespace EunSung.TeamForge.Tests
         {
             Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parent, out var parentId), Is.True);
             var accepted = new List<HierarchyAppliedMessage>();
-            Action<string, string> captureCreate = (type, json) =>
+            Action<string, string> capturePlacement = (type, json) =>
             {
                 if (type != "hierarchy_applied") return;
                 var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
-                if (applied.kind == "create_object" && applied.componentTopologyChanged && !applied.replayed)
+                if (!applied.replayed && (applied.kind == "reparent_object" ||
+                    (applied.kind == "create_object" && applied.componentTopologyChanged)))
                     accepted.Add(applied);
             };
-            TeamForgeConnectionService.HierarchyMessageReceived += captureCreate;
+            TeamForgeConnectionService.HierarchyMessageReceived += capturePlacement;
             var parentLayer = parent.layer;
             try
             {
@@ -1033,11 +1034,34 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(nativeChild.transform.localPosition, Is.EqualTo(localPose));
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
 
-                // A copy of a shared Cube whose Components were not edited (what
-                // Edit > Duplicate gives) is shared as its own Cube.
+                var incoming = new GameObject("Incoming shared root");
+                if (incoming.scene != scene) SceneManager.MoveGameObjectToScene(incoming, scene);
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == beforeSibling + 3 &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, 20, "The incoming root is already shared");
+                Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(incoming, out var incomingId), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(existingChild, out var existingId), Is.True);
+
+                if (_durableReparentEnabled)
+                {
+                    Assert.That(EditorSceneManager.SaveScene(scene, scene.path), Is.True);
+                    yield return Wait(() => TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(incomingId, incoming) &&
+                        !TeamForgeHierarchySyncService.HasPendingOperation, 15,
+                        "Save the incoming logical identity before the durable move");
+                }
+
+                // In one scan, move a shared root in and duplicate the Cube
+                // immediately after it, ahead of the existing plain child.
+                var incomingSlot = existingChild.transform.GetSiblingIndex();
+                var incomingPose = new Vector3(-3f, 2f, 1f);
+                incoming.transform.SetParent(parent.transform, false);
+                incoming.transform.SetSiblingIndex(incomingSlot);
+                incoming.transform.localPosition = incomingPose;
                 var copyIds = CatalogIds();
                 var copy = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
                 copy.name = nativeChild.name + " (1)";
+                copy.transform.SetSiblingIndex(incomingSlot + 1);
+                var copyBox = copy.GetComponent<BoxCollider>();
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => CatalogReady(3), 20, "A copy of a shared Cube receives its own signed M3 admission");
                 var copyRow = NewlyCreatedPrimitive(copyIds, BoxType);
@@ -1046,6 +1070,24 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(copyRow.objectId, Is.Not.EqualTo(nativeRow.objectId));
                 Assert.That(copy.transform.parent, Is.SameAs(parent.transform));
                 Assert.That(copy.layer, Is.EqualTo(4));
+                AssertPrimitive(copy, copyRow, "Cube");
+                Assert.That(Resolve<BoxCollider>(copyRow), Is.SameAs(copyBox));
+                var moved = accepted.Single(message => message.kind == "reparent_object" && message.objectId == incomingId);
+                var created = accepted.Single(message => message.kind == "create_object" && message.objectId == copyRow.objectId);
+                Assert.That(moved.serverRevision, Is.LessThan(created.serverRevision));
+                var placement = moved.changedObjects.Single(row => row.objectId == incomingId);
+                Assert.That(placement.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(placement.siblingIndex, Is.EqualTo(incomingSlot));
+                Assert.That(new Vector3(placement.localPosition.x, placement.localPosition.y, placement.localPosition.z),
+                    Is.EqualTo(incomingPose));
+                var inserted = created.changedObjects.Single(row => row.objectId == copyRow.objectId);
+                Assert.That(inserted.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(inserted.siblingIndex, Is.EqualTo(incomingSlot + 1));
+                Assert.That(created.changedObjects.Single(row => row.objectId == existingId).siblingIndex, Is.EqualTo(incomingSlot + 2));
+                Assert.That(incoming.transform.localPosition, Is.EqualTo(incomingPose));
+                Assert.That(parent.transform.GetChild(incomingSlot), Is.SameAs(incoming.transform));
+                Assert.That(parent.transform.GetChild(incomingSlot + 1), Is.SameAs(copy.transform));
+                Assert.That(parent.transform.GetChild(incomingSlot + 2), Is.SameAs(existingChild.transform));
                 yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
@@ -1130,11 +1172,12 @@ namespace EunSung.TeamForge.Tests
                     .changedObjects.Single(record => record.objectId == menuRow.objectId);
                 Assert.That(menuRecord.parentObjectId, Is.EqualTo(parentId));
                 yield return DeleteSharedPrimitive(menuSphere, menuRow, 1, "Parented TeamForge Sphere");
-                Assert.That(parent.transform.childCount, Is.EqualTo(childIndex));
+                Assert.That(parent.transform.childCount, Is.EqualTo(childIndex + 1));
+                Assert.That(incoming.transform.parent, Is.SameAs(parent.transform));
             }
             finally
             {
-                TeamForgeConnectionService.HierarchyMessageReceived -= captureCreate;
+                TeamForgeConnectionService.HierarchyMessageReceived -= capturePlacement;
                 if (parent != null) parent.layer = parentLayer;
                 Selection.activeObject = null;
             }

@@ -968,12 +968,14 @@ namespace EunSung.TeamForge
                 // the move is acknowledged. Prefer the move only if the surviving
                 // siblings on both sides are still in their original relative order.
                 // Otherwise the insertion can turn one recoverable reorder into two.
-                var moveBeforeOriginCreate = departing != null && !multipleMoves &&
+                var deferDestinationCreate = false;
+                var moveBeforeSiblingCreate = departing != null && !multipleMoves &&
                     (string.IsNullOrEmpty(movingPlacement.ParentObjectId) ||
                      previousById.ContainsKey(movingPlacement.ParentObjectId));
-                if (moveBeforeOriginCreate)
+                if (moveBeforeSiblingCreate)
                 {
                     var originCreate = false;
+                    var destinationCreate = false;
                     var lastOrigin = -1;
                     var lastDestination = -1;
                     // Capture already sorts by parent and native sibling index.
@@ -989,18 +991,28 @@ namespace EunSung.TeamForge
                                 originCreate = true;
                                 continue;
                             }
-                            moveBeforeOriginCreate = false;
+                            // A later insertion already counts the incoming sibling.
+                            // A native primitive receipt also requires that sibling
+                            // to be present in the shared group before admission.
+                            if (!destinationCreate && row.SiblingIndex > movingPlacement.SiblingIndex)
+                            {
+                                destinationCreate = true;
+                                continue;
+                            }
+                            moveBeforeSiblingCreate = false;
                             break;
                         }
                         if (prior.SiblingIndex <= (origin ? lastOrigin : lastDestination))
                         {
-                            moveBeforeOriginCreate = false;
+                            moveBeforeSiblingCreate = false;
                             break;
                         }
                         if (origin) lastOrigin = prior.SiblingIndex;
                         else lastDestination = prior.SiblingIndex;
                     }
-                    moveBeforeOriginCreate &= originCreate;
+                    // Keep mixed insertions and multi-move batches on the existing path.
+                    moveBeforeSiblingCreate &= (originCreate != destinationCreate);
+                    deferDestinationCreate = moveBeforeSiblingCreate && destinationCreate;
                 }
 
                 // Create parents before children so every destination parent already exists authoritatively.
@@ -1024,6 +1036,11 @@ namespace EunSung.TeamForge
                     }
                     if (ParentLockedByOther(state.SceneId, state.ParentObjectId))
                     {
+                        // Defer only the dependent insertion. The durable mover checks
+                        // both parent locks below and archives the placement for review.
+                        if (deferDestinationCreate && state.ParentObjectId == movingPlacement.ParentObjectId &&
+                            TeamForgeConnectionService.HierarchyReparentRecoveryAvailable &&
+                            TryRenameTarget(departing, out _)) continue;
                         RevertUnsafeLocalChange(
                             "Create was reverted because the destination parent is locked by another editor.",
                             state.SceneId,
@@ -1032,7 +1049,8 @@ namespace EunSung.TeamForge
                     }
                     // These local indices do not yet describe the shared sibling list.
                     if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
-                    if (moveBeforeOriginCreate && state.ParentObjectId == departing.ParentObjectId) continue;
+                    if (moveBeforeSiblingCreate && (state.ParentObjectId == departing.ParentObjectId ||
+                        state.ParentObjectId == movingPlacement.ParentObjectId)) continue;
                     // Generic Hierarchy wire carries only Transform/name/parent. Sending a
                     // new native Cube/Prefab-like component tree through it would create an
                     // invisible/incomplete object on peers while appearing successful here.
@@ -1093,8 +1111,15 @@ namespace EunSung.TeamForge
                         }
                         if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget))
                         {
-                            SendDurableLocalReparent(currentState, previousState, recoveryTarget);
-                            return; // A preserved move must not look like unrelated sibling reorder operations.
+                            if (SendDurableLocalReparent(currentState, previousState, recoveryTarget, deferDestinationCreate)) return;
+                            if (!deferDestinationCreate || _recoveryBlocked || _pendingOperation != null ||
+                                !_wasConnected || !_receivedSnapshot) return;
+                            // An unsent/review-only move leaves *both* sibling lists
+                            // provisional. Let independent edits through, not their
+                            // incidental shifts or the insertion waiting on the move.
+                            (incompleteSiblingGroups ??= new HashSet<string>()).Add(previousState.ParentObjectId);
+                            incompleteSiblingGroups.Add(currentState.ParentObjectId);
+                            continue;
                         }
                         if (RejectUnsafeParentEdit(currentObjects, currentState,
                             "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))

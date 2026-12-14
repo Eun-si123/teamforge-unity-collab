@@ -1106,6 +1106,132 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("after")]
+        [TestCase("before")]
+        [TestCase("reordered")]
+        [TestCase("two-inserts")]
+        public void OnlyOneLaterDestinationInsertWaitsForTheIncomingSibling(string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    recovery.SetValue(null, false);
+                    var parent = scenario.SecondRoot;
+                    GameObject Add(string name, bool child)
+                    {
+                        var target = new GameObject(name);
+                        if (target.scene != parent.scene) SceneManager.MoveGameObjectToScene(target, parent.scene);
+                        if (child) target.transform.SetParent(parent.transform, false);
+                        return target;
+                    }
+                    var mover = Add("A", false);
+                    var d = Add("D", true);
+                    var e = Add("E", true);
+                    scenario.SaveSecondGroup(mover, d, e);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(mover, out var moverId), Is.True);
+                    mover.transform.SetParent(parent.transform, false);
+                    mover.transform.SetSiblingIndex(0);
+                    var x = Add("X", true);
+                    x.transform.SetSiblingIndex(edit == "before" ? 0 : 1);
+                    if (edit == "reordered") e.transform.SetSiblingIndex(2);
+                    if (edit == "two-inserts") Add("Y", true);
+
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var first = scenario.SentOperations[0];
+                    if (edit != "after")
+                    {
+                        Assert.That(first.kind, Is.EqualTo("create_object"));
+                        Assert.That(first.name, Is.EqualTo(x.name));
+                        return;
+                    }
+
+                    Assert.That(first.kind, Is.EqualTo("reparent_object"));
+                    Assert.That(first.objectId, Is.EqualTo(moverId));
+                    Assert.That(first.parentObjectId, Is.EqualTo(scenario.SecondRootId));
+                    Assert.That(first.siblingIndex, Is.Zero);
+                    Assert.That(TeamForgeHierarchySyncService.IsReconciliationPendingFor(
+                        scenario.SecondSceneId, moverId, mover), Is.True, "Do not send a pose against the former parent.");
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
+        [TestCase("source")]
+        [TestCase("destination")]
+        [TestCase("mover")]
+        [TestCase("idle")]
+        public void HeldDestinationDoesNotPublishShiftsOrHideAnIndependentSetting(string held)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var recovery = Field(typeof(TeamForgeConnectionService), "<HierarchyReparentRecoveryAvailable>k__BackingField");
+                var previous = recovery.GetValue(null);
+                try
+                {
+                    // Saved targets take the durable branch, but there is no
+                    // signed Project pin in this disconnected-registry fixture.
+                    Field(typeof(TeamForgeConnectionService), "<ProjectTransferAvailable>k__BackingField").SetValue(null, false);
+                    recovery.SetValue(null, true);
+                    GameObject Add(string name, GameObject parent = null)
+                    {
+                        var item = new GameObject(name);
+                        var scene = scenario.SecondRoot.scene;
+                        if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
+                        if (parent != null) item.transform.SetParent(parent.transform, false);
+                        return item;
+                    }
+
+                    var source = Add("Source");
+                    var destination = Add("Destination");
+                    var a = Add("A", source);
+                    var oldSibling = Add("B", source);
+                    var newSibling = Add("D", destination);
+                    scenario.SaveSecondGroup(source, destination, a, oldSibling, newSibling);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(a, out var id), Is.True);
+                    if (held != "idle")
+                    {
+                        var locked = held == "source" ? source : held == "destination" ? destination : a;
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(locked, out var lockId), Is.True);
+                        Assert.That(TeamForgeTransformSyncService.Locks.Upsert(new TeamForgeLockRecord
+                        {
+                            sceneId = scenario.SecondSceneId, objectId = lockId, ownerUserId = "other-user",
+                            ownerConnectionId = "other-connection", ownerDisplayName = "Other", ownerColor = "#3366FF",
+                            expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                        }, out var error), Is.True, error);
+                        scenario.TrackSecondRootObjectSettings();
+                        scenario.SecondRoot.layer = 2;
+                    }
+                    a.transform.SetParent(destination.transform, false);
+                    a.transform.SetSiblingIndex(0);
+                    a.transform.localPosition = Vector3.left;
+                    var x = Add("X", destination);
+                    x.transform.SetSiblingIndex(1);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    scenario.Update();
+                    Assert.That(a.transform.parent, Is.SameAs(destination.transform));
+                    Assert.That(a.transform.localPosition, Is.EqualTo(Vector3.left));
+                    Assert.That(destination.transform.GetChild(1), Is.SameAs(x.transform));
+                    Assert.That(TeamForgeHierarchySyncService.IsReconciliationPendingFor(scenario.SecondSceneId, id, a), Is.True);
+                    if (held == "idle")
+                    {
+                        Assert.That(scenario.SentOperations, Is.Empty, "Neither provisional sibling group can send a reorder.");
+                        return;
+                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("set_object_settings"));
+                    Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(scenario.SecondRootId));
+                }
+                finally { recovery.SetValue(null, previous); }
+            }
+        }
+
         [TestCase("origin")]
         [TestCase("destination")]
         [TestCase("none")]
