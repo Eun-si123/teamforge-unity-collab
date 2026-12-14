@@ -2161,13 +2161,13 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    var siblingShift = LiveSiblingShift(message, changed);
                     var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
                         deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
                     if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
                             out _, out error)) return false;
 
-                    var liveInsertion = IsLiveInsertion(message, changed);
                     foreach (var state in GetRemotePlacementApplyOrder(message, changed))
                     {
                         var applyTransform =
@@ -2188,7 +2188,7 @@ namespace EunSung.TeamForge
                             !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore, allowUnsentRename, liveInsertion))
+                                liveObjectEdit, isolatedBefore, allowUnsentRename, siblingShift))
                         {
                             return false;
                         }
@@ -2205,21 +2205,55 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // Inserting a sibling sends the whole shifted suffix, including names and
-        // Inspector values the teammate never edited. Recognize only a fresh new
-        // identity, not our native create, an old receipt or another placement.
-        private static bool IsLiveInsertion(
-            HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        // Both creating and deleting a sibling can send unchanged names and
+        // Inspector values for the entire shifted suffix. Prove the placement
+        // while the original native sibling group still exists.
+        private static int LiveSiblingShift(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
-            if (message.kind != "create_object" || changed.Count < 2 || message.replayed ||
-                message.deletedObjectIds.Length != 0 || _pendingOperation != null || !SnapshotReady ||
+            if ((message.kind != "create_object" && message.kind != "delete_object") ||
+                changed.Count == 0 || message.replayed || _pendingOperation != null || !SnapshotReady ||
                 !_wasConnected || EditorApplication.isPlayingOrWillChangePlaymode ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
                 !TeamForgeColliderSyncService.IsSceneEditReady(message.sceneId) ||
                 message.serverRevision <= _appliedHierarchyRevision || message.baseRevision != message.serverRevision - 1 ||
                 Authority.SessionRevision != message.baseRevision || !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable) return false;
+                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable) return 0;
 
+            if (message.kind == "delete_object") return IsLiveLeafRemoval(message, changed) ? -1 : 0;
+            return IsLiveInsertion(message, changed) ? 1 : 0;
+        }
+
+        private static bool IsLiveLeafRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.componentTopologyChanged || message.deletedObjectIds.Length != 1 ||
+                message.deletedObjectIds[0] != message.objectId) return false;
+            var key = Key(message.sceneId, message.objectId);
+            if (!Authoritative.TryPeekByKey(key, out var removed) || !string.IsNullOrEmpty(removed.PrimitiveTemplate) ||
+                !TryRenameTarget(removed, out var target) || !LocalObjectByKey.TryGetValue(key, out var known) ||
+                known != target || target.transform.childCount != 0 ||
+                ParentLockedByOther(message.sceneId, removed.ParentObjectId) ||
+                !TryFindPlacementParent(message.sceneId, removed.ParentObjectId, out _, out var parent) ||
+                target.transform.parent != parent || target.transform.GetSiblingIndex() != removed.SiblingIndex) return false;
+            var count = parent == null ? target.scene.rootCount : parent.childCount;
+            if (count - removed.SiblingIndex - 1 != changed.Count) return false;
+            for (var i = 0; i < changed.Count; i++)
+            {
+                var row = changed[i];
+                var priorIndex = removed.SiblingIndex + i + 1;
+                var rowKey = Key(row.SceneId, row.ObjectId);
+                if (row.SceneId != message.sceneId || row.ParentObjectId != removed.ParentObjectId ||
+                    row.SiblingIndex != priorIndex - 1 || row.HierarchyRevision != message.serverRevision ||
+                    !Authoritative.TryPeekByKey(rowKey, out var prior) || prior.ParentObjectId != row.ParentObjectId ||
+                    prior.SiblingIndex != priorIndex || prior.CreatedRevision != row.CreatedRevision ||
+                    !LocalObjectByKey.TryGetValue(rowKey, out var current) || current == null || current.scene != target.scene ||
+                    current.transform.parent != parent || current.transform.GetSiblingIndex() != priorIndex) return false;
+            }
+            return true;
+        }
+
+        private static bool IsLiveInsertion(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (changed.Count < 2 || message.deletedObjectIds.Length != 0) return false;
             var created = changed[0];
             if (created.SceneId != message.sceneId || created.ObjectId != message.objectId ||
                 created.CreatedRevision != message.serverRevision || created.HierarchyRevision != message.serverRevision ||
@@ -2241,13 +2275,13 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool OnlyShiftedByInsertion(TeamForgeHierarchyState row, GameObject target)
+        private static bool OnlyShiftedSibling(TeamForgeHierarchyState row, GameObject target, int siblingShift)
         {
             if (ParentLockedByOther(row.SceneId, row.ObjectId) || IsUnsafePrefabContext(target)) return false;
             var key = Key(row.SceneId, row.ObjectId);
             return LocalObjectByKey.TryGetValue(key, out var known) && known == target &&
                 Authoritative.TryPeekByKey(key, out var prior) && prior.CreatedRevision == row.CreatedRevision &&
-                prior.HierarchyRevision < row.HierarchyRevision && prior.SiblingIndex == row.SiblingIndex - 1 &&
+                prior.HierarchyRevision < row.HierarchyRevision && prior.SiblingIndex == row.SiblingIndex - siblingShift &&
                 prior.ParentObjectId == row.ParentObjectId && prior.PrimitiveTemplate == row.PrimitiveTemplate &&
                 prior.Transform != null && prior.Transform.ApproximatelyEquals(row.Transform) &&
                 prior.Name == row.Name && !string.IsNullOrEmpty(row.ActiveState) && prior.ActiveState == row.ActiveState &&
@@ -2362,7 +2396,7 @@ namespace EunSung.TeamForge
             string liveObjectEdit = null,
             TeamForgeHierarchyState isolatedBefore = null,
             bool allowUnsentRename = false,
-            bool liveInsertion = false)
+            int siblingShift = 0)
         {
             target = null;
             error = string.Empty;
@@ -2450,9 +2484,9 @@ namespace EunSung.TeamForge
             var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
-            if (liveInsertion && exists && !applyTransform && !parentChanged && !siblingChanged &&
+            if (siblingShift != 0 && exists && !applyTransform && !parentChanged && !siblingChanged &&
                 (nameChanged || activeChanged || settingsChanged) && capturedTransform != null &&
-                capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedByInsertion(state, target))
+                capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift))
             {
                 // Unity already shifted this exact sibling. Its unsent values belong
                 // to the next native scan; negotiated name recovery keeps its own path.

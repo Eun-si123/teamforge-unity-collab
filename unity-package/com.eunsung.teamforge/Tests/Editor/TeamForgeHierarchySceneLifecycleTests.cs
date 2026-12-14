@@ -1723,6 +1723,17 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, "correction")]
         [TestCase(true, "locked")]
         public void LiveInsertionKeepsOnlyIndependentEditsOnShiftedSiblings(bool children, string edit)
+            => CheckLiveSiblingShift(children, edit, false);
+
+        [TestCase(false, "settings")]
+        [TestCase(true, "active")]
+        [TestCase(true, "name")]
+        [TestCase(false, "correction")]
+        [TestCase(true, "locked")]
+        public void LiveLeafRemovalKeepsOnlyIndependentEditsOnShiftedSiblings(bool children, string edit)
+            => CheckLiveSiblingShift(children, edit, true);
+
+        private static void CheckLiveSiblingShift(bool children, string edit, bool removal)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1736,7 +1747,7 @@ namespace EunSung.TeamForge.Tests
                 var notice = Field(service, "_hierarchyOnlyCreationNoticeIssued");
                 var saved = new[] { active.GetValue(null), settings.GetValue(null), rename.GetValue(null),
                     sibling.GetValue(null), revision.GetValue(null), notice.GetValue(null) };
-                var inserted = "tf:" + Guid.NewGuid().ToString("N");
+                var changedId = "tf:" + Guid.NewGuid().ToString("N");
                 try
                 {
                     active.SetValue(null, true);
@@ -1749,23 +1760,30 @@ namespace EunSung.TeamForge.Tests
                     var parent = children ? scenario.SecondRoot.transform : null;
                     var scene = scenario.SecondRoot.scene;
                     var sceneId = scenario.SecondSceneId;
+                    var removed = removal ? new GameObject("Peer removes") : null;
                     var pair = new[] { new GameObject("B"), new GameObject("C") };
-                    foreach (var item in pair)
+                    var group = removal ? new[] { removed, pair[0], pair[1] } : pair;
+                    foreach (var item in group)
                     {
                         if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
                         if (children) item.transform.SetParent(parent, false);
                     }
-                    scenario.SaveSecondGroup(pair);
+                    scenario.SaveSecondGroup(group);
+                    if (removal) Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out changedId), Is.True);
                     var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
                     var first = children ? 0 : 1;
-                    var added = new TeamForgeHierarchyState
+                    var offset = removal ? 0 : 1;
+                    var rows = new TeamForgeHierarchyObjectRecord[pair.Length + offset];
+                    if (!removal)
                     {
-                        SceneId = sceneId, ObjectId = inserted, Name = "Peer insertion",
-                        ParentObjectId = children ? scenario.SecondRootId : string.Empty,
-                        SiblingIndex = first, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
-                        CreatedRevision = next, HierarchyRevision = next,
-                    };
-                    var rows = new[] { added.ToRecord(), null, null };
+                        rows[0] = new TeamForgeHierarchyState
+                        {
+                            SceneId = sceneId, ObjectId = changedId, Name = "Peer insertion",
+                            ParentObjectId = children ? scenario.SecondRootId : string.Empty,
+                            SiblingIndex = first, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                            CreatedRevision = next, HierarchyRevision = next,
+                        }.ToRecord();
+                    }
                     for (var i = 0; i < pair.Length; i++)
                     {
                         var item = pair[i];
@@ -1775,9 +1793,9 @@ namespace EunSung.TeamForge.Tests
                         before.CaptureObjectSettings(item);
                         scenario.Registry.Upsert(before);
                         var row = before.ToRecord();
-                        row.siblingIndex++;
+                        row.siblingIndex += removal ? -1 : 1;
                         row.hierarchyRevision = next;
-                        rows[i + 1] = row;
+                        rows[i + offset] = row;
                         if (edit == "name") item.name += " local";
                         else if (edit == "active") item.SetActive(false);
                         else
@@ -1792,30 +1810,39 @@ namespace EunSung.TeamForge.Tests
                     if (edit == "locked")
                         Assert.That(locks.Upsert(new TeamForgeLockRecord
                         {
-                            sceneId = sceneId, objectId = rows[1].objectId, ownerUserId = "peer",
+                            sceneId = sceneId, objectId = rows[offset].objectId, ownerUserId = "peer",
                             ownerConnectionId = "peer-connection", ownerDisplayName = "Peer", ownerColor = "#3366FF",
                             expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
                         }, out var error), Is.True, error);
-                    if (edit == "correction") rows[1].layer = 4;
+                    if (edit == "correction") rows[offset].layer = 4;
                     var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.NonPublic | BindingFlags.Static);
                     void Apply(HierarchyAppliedMessage receipt) => receive.Invoke(null, new object[] { receipt });
                     Apply(new HierarchyAppliedMessage
                     {
-                        type = "hierarchy_applied", kind = "create_object", operationId = Guid.NewGuid().ToString("N"),
-                        userId = "peer", sceneId = sceneId, objectId = inserted, baseRevision = next - 1, serverRevision = next,
-                        changedObjects = rows, deletedObjectIds = Array.Empty<string>(),
+                        type = "hierarchy_applied", kind = removal ? "delete_object" : "create_object",
+                        operationId = Guid.NewGuid().ToString("N"),
+                        userId = "peer", sceneId = sceneId, objectId = changedId, baseRevision = next - 1, serverRevision = next,
+                        changedObjects = rows, deletedObjectIds = removal ? new[] { changedId } : Array.Empty<string>(),
                     });
-                    if (edit == "locked") Assert.That(locks.Remove(sceneId, rows[1].objectId), Is.True);
-                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(inserted, out var addedObject), Is.True);
-                    Assert.That(addedObject.transform.GetSiblingIndex(), Is.EqualTo(first));
-                    Assert.That(addedObject.transform.parent, Is.EqualTo(parent));
+                    if (edit == "locked") Assert.That(locks.Remove(sceneId, rows[offset].objectId), Is.True);
+                    if (removal)
+                    {
+                        Assert.That(removed == null, Is.True);
+                        Assert.That(scenario.Registry.IsTombstoned(sceneId, changedId), Is.True);
+                    }
+                    else
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(changedId, out var addedObject), Is.True);
+                        Assert.That(addedObject.transform.GetSiblingIndex(), Is.EqualTo(first));
+                        Assert.That(addedObject.transform.parent, Is.EqualTo(parent));
+                    }
                     Assert.That(scenario.SecondRoot.transform.GetSiblingIndex(), Is.Zero);
                     var skip = edit == "locked" || edit == "correction" ? 1 : 0;
                     for (var i = 0; i < pair.Length; i++)
                     {
                         var item = pair[i];
-                        var row = rows[i + 1];
-                        Assert.That(item.transform.GetSiblingIndex(), Is.EqualTo(first + 1 + i));
+                        var row = rows[i + offset];
+                        Assert.That(item.transform.GetSiblingIndex(), Is.EqualTo(first + offset + i));
                         Assert.That(item.transform.parent, Is.EqualTo(parent));
                         Assert.That(item.name, Is.EqualTo(edit == "name" ? row.name + " local" : row.name));
                         Assert.That(item.activeSelf, Is.EqualTo(edit != "active"));
@@ -1858,7 +1885,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
-                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(inserted);
+                    if (!removal) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(changedId);
                     active.SetValue(null, saved[0]);
                     settings.SetValue(null, saved[1]);
                     rename.SetValue(null, saved[2]);
