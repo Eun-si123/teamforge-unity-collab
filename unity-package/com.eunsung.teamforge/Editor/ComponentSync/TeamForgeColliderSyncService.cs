@@ -116,6 +116,7 @@ namespace EunSung.TeamForge
             internal TeamForgeColliderProperty Before;
             internal TeamForgeColliderProperty Desired;
             internal TeamForgeColliderProperty LiveAtSend;
+            internal TeamForgeColliderProperty HeldNativeUndo;
             // Never change the outgoing operation or its original before-image.
             internal (TeamForgeColliderProperty Display, TeamForgeColliderProperty Intent, TeamForgeColliderProperty Held) AfterPeer;
             internal string Compensates;
@@ -698,7 +699,15 @@ namespace EunSung.TeamForge
                     // An unrelated native Undo must not roll back an in-flight
                     // Collider just because it differs from the last server value.
                     var display = _pending.AfterPeer.Display ?? _pending.LiveAtSend;
-                    if (display == null || !actual.SameValue(display)) Keep(actual);
+                    if (display == null || !actual.SameValue(display))
+                    {
+                        Keep(actual);
+                        // The Inspector can return to its submitted value before
+                        // the reply. Remember only this pending edit's own draft.
+                        if (_pending.HistoryDirection == 0 && _pending.AfterPeer.Display == null &&
+                            display != null && display.SameTarget(_pending.Desired) && display.SameValue(_pending.Desired))
+                            _pending.HeldNativeUndo = actual;
+                    }
                     continue;
                 }
                 if (actual.SameValue(before)) continue;
@@ -1124,7 +1133,8 @@ namespace EunSung.TeamForge
                 var intent = ObservePendingIntent(local);
                 var matches = intent.SameValue(row);
                 if (!matches) Keep(intent);
-                else if (Recovery.TryGetValue(row.Key, out var held) && held == displaced.AfterPeer.Held)
+                else if (Recovery.TryGetValue(row.Key, out var held) &&
+                    (held == displaced.AfterPeer.Held || held == displaced.HeldNativeUndo))
                     Recovery.Remove(row.Key);
                 displaced.AfterPeer = (row, intent, matches ? null : intent);
             }
@@ -1141,7 +1151,9 @@ namespace EunSung.TeamForge
                     before.SameTarget(ownPending.Before) && before.SameValue(ownPending.Before) &&
                     before.Revision == ownPending.Before.Revision)
                 {
-                    if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
+                    if (Recovery.TryGetValue(row.Key, out var recovered) &&
+                        (recovered.SameValue(row) || (recovered == ownPending.HeldNativeUndo && local.SameValue(row))))
+                        Recovery.Remove(row.Key);
                     if (!Recovery.ContainsKey(row.Key)) RecordPropertyReceipt(ownPending, row);
                 }
             }
