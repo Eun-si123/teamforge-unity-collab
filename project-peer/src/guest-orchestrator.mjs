@@ -12,6 +12,7 @@ import {
   prepareGuestDestination,
 } from "./guest-destination.mjs";
 import { inspectGuestStateRoot, prepareGuestStateRoot } from "./guest-state.mjs";
+import { DOWNLOAD_STATES } from "./constants.mjs";
 import {
   compareGuestTrustPin,
   readGuestTrustPin,
@@ -882,6 +883,16 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         } : undefined,
         onProgress: (progress) => {
           if (transferSignal.aborted) return;
+          // Swarm can report a different Seed/chunk without advancing a
+          // visible counter. Only skip an adjacent identical display frame;
+          // intervening status, review, pause, diagnostics or file-progress
+          // events must preserve the next update even at the old counters.
+          const last = this.currentRunHistory.at(-1);
+          if (progress.state === DOWNLOAD_STATES.Downloading && last?.event === "progress" &&
+              last.state === progress.state && last.operationId === active.operationId &&
+              last.completedBytes === progress.completedBytes && last.remainingBytes === progress.remainingBytes &&
+              last.totalBytes === progress.totalBytes && last.completedChunks === progress.completedChunks &&
+              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks) return;
           this.#event(active, {
             event: "progress",
             state: progress.state,
