@@ -88,3 +88,109 @@ test("missing coverage refreshes each partial Seed only once across simultaneous
     });
   }
 });
+
+test("a failed advertiser can hand off to a different same-count partial HTTP Seed", async (t) => {
+  for (const scenario of ["replacement", "unchanged", "wrong bytes", "no other Seed"]) {
+    await t.test(scenario, async () => {
+      const root = await temporaryRoot();
+      const servers = [];
+      try {
+        const fixture = await publicationFixture(root);
+        const [missing, ...cached] = uniqueManifestChunks(fixture.manifest);
+        const store = new ChunkStore(path.join(root, "guest"));
+        for (const { hash, size } of cached) await store.put(await fixture.store.read(hash, size), hash);
+        const inventories = [0, 0];
+        const requests = [[], []];
+        const seeds = [];
+        for (const index of scenario === "no other Seed" ? [0] : [0, 1]) {
+          const transferToken = createTransferToken();
+          const server = new DirectTransferServer({
+            projectUuid: fixture.projectUuid, sessionId: "editors",
+            manifest: fixture.manifest, descriptor: fixture.descriptor, transferToken,
+            store: {
+              async inventory() {
+                inventories[index]++;
+                const replaced = requests[0].length > 0 && scenario !== "unchanged";
+                return [index === 0 || replaced ? missing.hash : cached[0].hash];
+              },
+              async read(hash, size) {
+                requests[index].push(hash);
+                if (index === 0) throw new Error("source no longer has the advertised chunk");
+                if (scenario === "wrong bytes") return Buffer.alloc(size, 0xff);
+                return fixture.store.read(hash, size);
+              },
+            },
+          });
+          servers.push(server);
+          const { endpoint } = await server.start();
+          seeds.push({ id: "same-label", endpoint, transferToken });
+        }
+        const downloader = new SwarmDownloader({
+          store, retryRounds: 0, minimumPeerIntervalMilliseconds: 0,
+        });
+        const download = downloader.download({ manifest: fixture.manifest, seeds, sessionId: "editors" });
+        if (scenario === "replacement") {
+          const result = await download;
+          assert.equal(result.transferredChunks, 1);
+          assert.equal(result.resumedChunks, cached.length);
+          assert.equal(result.failures[0].httpStatus, 404);
+          assert.deepEqual(result.peers.map(peer => peer.verifiedBytes), [0, missing.size]);
+        } else {
+          await assert.rejects(download, { code: "direct_transfer_unavailable" });
+        }
+        assert.equal(await store.has(missing.hash, missing.size, true), scenario === "replacement");
+        assert.deepEqual(inventories, [1, seeds.length === 2 ? 2 : 0], "never poll an exhausted source");
+        assert.deepEqual(requests, [[missing.hash],
+          scenario === "replacement" || scenario === "wrong bytes" ? [missing.hash] : []]);
+      } finally {
+        try { await Promise.all(servers.map(server => server.stop())); } finally { await cleanup(root); }
+      }
+    });
+  }
+});
+
+test("parallel failures share inventory reads, not each other's exhausted sources", { timeout: 5_000 }, async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    const store = new ChunkStore(path.join(root, "guest"));
+    for (const { hash, size } of chunks.slice(2)) await store.put(await fixture.store.read(hash, size), hash);
+    const bothStarted = Promise.withResolvers();
+    const inventories = [0, 0];
+    const requests = [[], []];
+    const seeds = [0, 1].map(index => ({
+      id: String(index),
+      client: {
+        descriptor: async () => fixture.descriptor,
+        manifest: async () => fixture.manifest,
+        async inventory() {
+          const source = ++inventories[index] === 1 ? index : 1 - index;
+          return {
+            projectUuid: fixture.projectUuid,
+            manifestHash: fixture.manifest.manifestHash,
+            chunks: [chunks[source].hash],
+          };
+        },
+        async chunk(hash, size) {
+          requests[index].push(hash);
+          if (requests[index].length === 1) {
+            if (requests[1 - index].length) bothStarted.resolve();
+            await bothStarted.promise;
+            throw new Error("the two sources exchanged chunks");
+          }
+          return fixture.store.read(hash, size);
+        },
+      },
+    }));
+    const downloader = new SwarmDownloader({
+      store, maxConcurrency: 2, retryRounds: 0, minimumPeerIntervalMilliseconds: 0,
+    });
+    const result = await downloader.download({ manifest: fixture.manifest, seeds, sessionId: "editors" });
+    assert.equal(result.transferredChunks, 2);
+    assert.deepEqual(inventories, [2, 2]);
+    assert.deepEqual(requests, [[chunks[0].hash, chunks[1].hash], [chunks[1].hash, chunks[0].hash]]);
+  } finally {
+    await cleanup(root);
+  }
+});
