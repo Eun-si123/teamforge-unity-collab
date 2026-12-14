@@ -22,6 +22,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("save-after-open", "scene_baseline_mismatch")]
         [TestCase("dirty-after-open", "scene_unsaved_changes")]
         [TestCase("wrong-active", "scene_not_open")]
+        [TestCase("activated-during-save", "")]
         [TestCase("clean", "")]
         public void JoinRechecksTheSavedSceneAcrossSaveAndOpen(string change, string expectedCode)
         {
@@ -72,6 +73,14 @@ namespace EunSung.TeamForge.Tests
 
                 var opens = 0;
                 var savedAfterOpen = false;
+                var activatedDuringSave = false;
+                bool ConfirmSave()
+                {
+                    if (saveBeforeOpen) return EditorSceneManager.SaveScene(target);
+                    if (change == "activated-during-save")
+                        activatedDuringSave = EditorSceneManager.OpenScene(path, OpenSceneMode.Single).IsValid();
+                    return true;
+                }
                 void Open()
                 {
                     opens++;
@@ -84,11 +93,11 @@ namespace EunSung.TeamForge.Tests
                 }
 
                 var accepted = TeamForgeBaselineFingerprint.TryOpenExpectedScene(
-                    () => !saveBeforeOpen || EditorSceneManager.SaveScene(target), () => true,
+                    ConfirmSave, () => true,
                     Open, out error, out var code, expected);
                 Assert.That(code, Is.EqualTo(expectedCode), error);
-                Assert.That(accepted, Is.EqualTo(change == "clean"));
-                Assert.That(opens, Is.EqualTo(saveBeforeOpen ? 0 : 1));
+                Assert.That(accepted, Is.EqualTo(change == "clean" || change == "activated-during-save"));
+                Assert.That(opens, Is.EqualTo(saveBeforeOpen || change == "activated-during-save" ? 0 : 1));
                 if (saveBeforeOpen)
                 {
                     Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(other));
@@ -97,7 +106,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 if (change == "save-after-open") Assert.That(savedAfterOpen, Is.True);
                 if (change == "dirty-after-open") Assert.That(SceneManager.GetActiveScene().isDirty, Is.True);
-                if (change == "clean")
+                if (change == "activated-during-save") Assert.That(activatedDuringSave, Is.True);
+                if (change == "clean" || change == "activated-during-save")
                     Assert.That(TeamForgeBaselineFingerprint.TryValidateLocalScene(expected, false, out error), Is.True, error);
             }
             finally
