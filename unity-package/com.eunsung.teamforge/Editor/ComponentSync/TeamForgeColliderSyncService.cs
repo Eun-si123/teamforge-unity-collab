@@ -24,6 +24,23 @@ namespace EunSung.TeamForge
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
         private static readonly Dictionary<string, TeamForgeColliderProperty> Recovery =
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
+        // Local observation only, never permission to send or apply. A
+        // transport change alone doesn't make reopened disk values a new
+        // edit. Keep only held keys for the lifetime of these exact rows.
+        private sealed class ReopenedInbox
+        {
+            internal Scene Scene;
+            internal readonly Dictionary<string, (EntityId Target, TeamForgeColliderProperty Before, TeamForgeColliderProperty Opened)> Rows =
+                new Dictionary<string, (EntityId, TeamForgeColliderProperty, TeamForgeColliderProperty)>(StringComparer.Ordinal);
+            private readonly TeamForgeComponentSource source = _source;
+            private readonly string project = _stateProjectId, session = _stateSessionId;
+
+            internal bool Current() => Scene.IsValid() && Scene.isLoaded && Scene.path == _scenePath &&
+                AssetDatabase.AssetPathToGUID(Scene.path) == _sceneId && project == _stateProjectId && session == _stateSessionId &&
+                (source == _source || (SourceMatches(source) && source.sceneFileSha256 == _source.sceneFileSha256 &&
+                    source.sceneMetaSha256 == _source.sceneMetaSha256));
+        }
+        private static ReopenedInbox _reopenedInbox;
         private static readonly List<string> RowOrder = new List<string>();
         private static readonly List<OwnOperation> Undoable = new List<OwnOperation>();
         private static readonly List<OwnOperation> Redoable = new List<OwnOperation>();
@@ -154,6 +171,7 @@ namespace EunSung.TeamForge
                 _pin.ConnectionId == _joinedConnection && _joinedConnection == TeamForgeConnectionService.ConnectionId &&
                 AssetDatabase.AssetPathToGUID(scene.path) == _sceneId ? _pin : null;
             PreserveBeforeDisconnect();
+            _reopenedInbox = null;
             if (pin == null || Recovery.Count != 0 || StructureRecovery.Count != 0) return;
             _closedPin = pin;
             _reopenedScene = default;
@@ -163,8 +181,19 @@ namespace EunSung.TeamForge
         private static void OnColliderSceneOpened(Scene scene, OpenSceneMode mode)
         {
             _admissionEpoch++;
-            if (_closedPin != null && scene.path == _scenePath && scene.isLoaded &&
-                !EditorSceneManager.IsPreviewScene(scene)) _reopenedScene = scene;
+            if (scene.path != _scenePath || !scene.isLoaded || EditorSceneManager.IsPreviewScene(scene)) return;
+            if (_closedPin != null) _reopenedScene = scene;
+            _reopenedInbox = null;
+            if (Recovery.Count == 0 || _source == null || _ready || _pin != null || Pending || scene.isDirty ||
+                EditorApplication.isPlayingOrWillChangePlaymode || AssetDatabase.AssetPathToGUID(scene.path) != _sceneId) return;
+            var inbox = new ReopenedInbox { Scene = scene };
+            foreach (var key in Recovery.Keys)
+                if (Authoritative.TryGetValue(key, out var row) &&
+                    TeamForgeColliderProperty.TryRead(row, out var local, out _) &&
+                    TeamForgeColliderComponentBindings.TryResolve(row.SceneId, row.ObjectId, row.ComponentId,
+                        row.TypeName, out var target, out _) && target.gameObject.scene == scene)
+                    inbox.Rows[key] = (target.GetEntityId(), row, local);
+            if (!scene.isDirty && inbox.Rows.Count != 0 && inbox.Current()) _reopenedInbox = inbox;
         }
 
         private static bool CanRefreshClosedScene()
@@ -440,7 +469,7 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlaying) return;
             foreach (var pair in Authoritative)
                 if (TeamForgeColliderProperty.TryRead(pair.Value, out var actual, out _) &&
-                    !actual.SameValue(pair.Value)) Keep(actual);
+                    !actual.SameValue(pair.Value)) KeepObservedChange(actual);
         }
         private static TeamForgeColliderProperty PendingRecoveryValue()
         {
@@ -457,9 +486,26 @@ namespace EunSung.TeamForge
         {
             Keep(PendingRecoveryValue());
         }
+        private static void KeepObservedChange(TeamForgeColliderProperty local)
+        {
+            // A second close, disconnect or join snapshot is not a new edit.
+            // A different observed value or an explicit pending intent still wins.
+            if (!_ready && _reopenedInbox != null && _reopenedInbox.Rows.TryGetValue(local.Key, out var held))
+            {
+                if (!_reopenedInbox.Current()) _reopenedInbox = null;
+                else if (Recovery.ContainsKey(local.Key) && held.Opened.SameValue(local) &&
+                    Authoritative.TryGetValue(local.Key, out var before) && before == held.Before &&
+                    TeamForgeColliderComponentBindings.TryResolve(local.SceneId, local.ObjectId, local.ComponentId,
+                        local.TypeName, out var target, out _) && target.gameObject.scene == _reopenedInbox.Scene &&
+                    target.GetEntityId() == held.Target) return;
+            }
+            Keep(local);
+        }
+
         private static void Keep(TeamForgeColliderProperty local)
         {
             if (local == null || !local.IsValid || Recovery.Count >= MaximumRecovery && !Recovery.ContainsKey(local.Key)) return;
+            _reopenedInbox?.Rows.Remove(local.Key);
             Recovery[local.Key] = local;
         }
 
@@ -792,6 +838,7 @@ namespace EunSung.TeamForge
             if ((Recovery.Count > 0 || StructureRecovery.Count > 0) && !discardRecovery)
             { error = "Local Collider work remains in the recovery inbox. Export or explicitly discard it first."; return false; }
             _closedPin = null;
+            _reopenedInbox = null;
             Recovery.Clear(); Authoritative.Clear(); RowOrder.Clear(); Undoable.Clear(); Redoable.Clear(); ReceivedOperations.Clear();
             ClearStructureState(); TeamForgeColliderComponentBindings.ClearContext();
             _pending = null; _ready = false; _sceneId = string.Empty; _scenePath = string.Empty;
@@ -802,6 +849,7 @@ namespace EunSung.TeamForge
 
         internal static void DiscardRecovery()
         {
+            _reopenedInbox = null;
             Recovery.Clear(); StructureRecovery.Clear(); Save(); SetStatus("Recovery inbox cleared explicitly. Shared server state retained.");
         }
         internal static bool ExportRecovery(string path, out string error)
@@ -964,7 +1012,7 @@ namespace EunSung.TeamForge
                 if (!TeamForgeColliderProperty.TryRead(Authoritative[row.Key], out var local, out _))
                 { PauseRequests("Collider snapshot refused: a saved target no longer resolves. No fields changed."); return; }
                 localRows.Add(local);
-                if (!local.SameValue(Authoritative[row.Key]) && !local.SameValue(row)) Keep(local);
+                if (!local.SameValue(Authoritative[row.Key]) && !local.SameValue(row)) KeepObservedChange(local);
             }
             var conflicts = 0;
             var changed = new List<int>();
@@ -992,6 +1040,7 @@ namespace EunSung.TeamForge
             _source = message.source;
             if (conflicts == 0)
             {
+                _reopenedInbox = null;
                 RowOrder.Clear();
                 foreach (var row in rows) RowOrder.Add(row.Key);
             }
