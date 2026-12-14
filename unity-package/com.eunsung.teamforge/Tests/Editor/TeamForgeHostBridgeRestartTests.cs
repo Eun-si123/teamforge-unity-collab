@@ -114,11 +114,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(first.HasExited, Is.False);
                 Assert.That(File.Exists(firstEof), Is.False);
 
-                Assert.ThrowsAsync<TimeoutException>(async () => await RequestFixtureAsync("inspect", 80));
+                await ExpectAsync<TimeoutException>(() => RequestFixtureAsync("inspect", 80));
                 Assert.That(ownsChildren.GetValue(null), Is.False, "An inspect reply timeout does not establish child ownership.");
                 Assert.That(TeamForgeHostFlow.MustConfirmTimedOutStart, Is.False);
-                var commitTimeout = Assert.ThrowsAsync<TeamForgeRuntimeException>(
-                    async () => await RequestFixtureAsync("commitHost", 80));
+                var commitTimeout = await ExpectAsync<TeamForgeRuntimeException>(() => RequestFixtureAsync("commitHost", 80));
                 Assert.That(commitTimeout.Code, Is.EqualTo("host_commit_reply_timeout"));
                 var recovery = TeamForgeRecoveryUx.FromStableCode(commitTimeout.Code);
                 Assert.That(recovery.Message, Does.Contain("Use Stop").And.Contain("does not confirm a Coordinator"));
@@ -150,7 +149,7 @@ namespace EunSung.TeamForge.Tests
                     "Same-settings retry preserves the original unconfirmed-start guidance and still offers Stop.");
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 settings.AuthenticationToken = changedFixtureValue;
-                var refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
+                var refusal = await ExpectAsync<InvalidOperationException>(EnsureBridgeAsync);
                 Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 Assert.That(first.HasExited, Is.False);
@@ -169,7 +168,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
                     "Home must not offer a retry through an unusable pipe.");
                 setupFailed.SetValue(null, false);
-                refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
+                refusal = await ExpectAsync<InvalidOperationException>(EnsureBridgeAsync);
                 Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 Assert.That(File.Exists(firstEof), Is.False);
@@ -443,6 +442,17 @@ namespace EunSung.TeamForge.Tests
                 CloseCount++;
                 base.Close();
             }
+        }
+
+        // Let the Editor's main-thread synchronization context advance while
+        // the request timeout or bridge continuation is pending.
+        private static async Task<T> ExpectAsync<T>(Func<Task> action) where T : Exception
+        {
+            Exception failure = null;
+            try { await action(); }
+            catch (Exception exception) { failure = exception; }
+            Assert.That(failure, Is.TypeOf<T>());
+            return (T)failure;
         }
 
         private static Task RequestFixtureStopAsync() => RequestFixtureAsync("stop", 5000);
