@@ -1435,3 +1435,170 @@ test("Guest ignores delayed transfer callbacks after pause is accepted", { timeo
     await cleanup(root);
   }
 });
+test("Guest handoff write failure retains verified Active for a same-invite retry", async () => {
+  const root = await temporaryRoot();
+  let fixture;
+  try {
+    fixture = await transferFixture(root);
+    let committed;
+    const options = {
+      invite: JSON.stringify(fixture.bootstrapInvite),
+      managedRoot: path.join(root, "projects"),
+      stateRoot: path.join(root, "state"),
+    };
+    const orchestrator = new TeamForgeGuestOrchestrator({
+      coordinatorFactory: fixture.coordinatorFactory,
+      handoffWriter: async (_root, value) => {
+        committed = value;
+        throw Object.assign(new Error("Injected handoff write failure with private details"), { code: "ENOSPC" });
+      },
+    });
+    const events = [];
+    approveTrust(orchestrator, events);
+    let report;
+    await assert.rejects(orchestrator.start(options), (error) => {
+      report = guestErrorInfo(error, { diagnostics: orchestrator.diagnostics(),
+        secrets: [options.managedRoot, options.invite] });
+      assert.equal(error.code, "guest_handoff_write_failed");
+      return true;
+    });
+    const duringFailure = orchestrator.diagnostics();
+    assert.deepEqual(await readFile(path.join(committed.activeProjectPath, "Assets/Guest.txt"), "utf8"),
+      "safe guest project\n");
+    assert.equal(duringFailure.activeRevision, committed.baselineRevision);
+    assert.equal(duringFailure.activePath, committed.activeProjectPath);
+    assert.equal(duringFailure.previousVerifiedActiveAvailable, false);
+    assert.equal(duringFailure.transferState, "Failed");
+    assert.equal(events.some((event) => event.state === "Complete"), false);
+    assert.match(report.recoveryAction, /same invite/u);
+    assert.equal(JSON.stringify(report).includes(options.managedRoot), false);
+    assert.equal(JSON.stringify(report).includes("private details"), false);
+    let freshChunks = 0;
+    const readChunk = fixture.seed.store.read.bind(fixture.seed.store);
+    fixture.seed.store.read = async (...args) => {
+      freshChunks++;
+      return readChunk(...args);
+    };
+    // Retain the normal signed discovery but no file chunks are needed again.
+    await assert.rejects(orchestrator.start(options), { code: "guest_handoff_write_failed" });
+    assert.equal(orchestrator.diagnostics().previousVerifiedActiveAvailable, true);
+    assert.equal(orchestrator.diagnostics().activePath, committed.activeProjectPath);
+    const retry = new TeamForgeGuestOrchestrator({ coordinatorFactory: fixture.coordinatorFactory });
+    approveTrust(retry, []);
+    const next = await retry.start(options);
+    await access(next.handoffPath);
+    assert.equal(next.activePath, committed.activeProjectPath);
+    assert.equal(next.baselineRevision, committed.baselineRevision);
+    assert.equal(freshChunks, 0);
+  } finally {
+    await fixture?.seed.stop();
+    await cleanup(root);
+  }
+});
+
+
+test("Guest transfer failure does not report a verified Active or a handoff write error", async () => {
+  const root = await temporaryRoot();
+  let fixture;
+  try {
+    fixture = await transferFixture(root);
+    await fixture.seed.stop();
+    const orchestrator = new TeamForgeGuestOrchestrator({
+      coordinatorFactory: fixture.coordinatorFactory,
+      handoffWriter: () => assert.fail("No handoff may run without a verified transfer"),
+    });
+    approveTrust(orchestrator, []);
+    await assert.rejects(orchestrator.start({
+      invite: JSON.stringify(fixture.bootstrapInvite),
+      managedRoot: path.join(root, "projects"),
+      stateRoot: path.join(root, "state"),
+    }), { code: "direct_transfer_unavailable" });
+    assert.equal(orchestrator.diagnostics().previousVerifiedActiveAvailable, false);
+    assert.equal(orchestrator.diagnostics().activeRevision, 0);
+    assert.equal(orchestrator.diagnostics().activePath, "");
+    await assert.rejects(access(path.join(root, "projects", fixture.publication.project.projectUuid,
+      "metadata", "current.json")), { code: "ENOENT" });
+  } finally {
+    await fixture?.seed.stop();
+    await cleanup(root);
+  }
+});
+
+for (const control of ["cancel", "pause"]) {
+  test(`Guest ${control} wins over a later handoff write rejection on already Active reuse`, { timeout: 25_000 }, async () => {
+    const root = await temporaryRoot();
+    let fixture;
+    let interruptWrite, repeat, pending;
+    try {
+      fixture = await transferFixture(root);
+      const options = {
+        invite: JSON.stringify(fixture.bootstrapInvite),
+        managedRoot: path.join(root, "projects"),
+        stateRoot: path.join(root, "state"),
+      };
+      const original = new TeamForgeGuestOrchestrator({ coordinatorFactory: fixture.coordinatorFactory });
+      approveTrust(original, []);
+      const active = await original.start(options);
+      const handoffRoot = path.dirname(active.handoffPath);
+      const previousHandoff = await readFile(active.handoffPath);
+      const previousAsset = await readFile(path.join(active.activePath, "Assets/Guest.txt"));
+      const pointerPath = path.join(options.managedRoot, fixture.publication.project.projectUuid,
+        "metadata", "current.json");
+      const previousPointer = await readFile(pointerPath);
+      let enterWriter, enterPaused;
+      const writerEntered = new Promise(resolve => { enterWriter = resolve; });
+      const paused = new Promise(resolve => { enterPaused = resolve; });
+      const events = [];
+      repeat = new TeamForgeGuestOrchestrator({
+        coordinatorFactory: fixture.coordinatorFactory,
+        handoffWriter: (_root, value) => new Promise((_resolve, reject) => {
+          interruptWrite = reject;
+          enterWriter(value);
+        }),
+      });
+      approveTrust(repeat, events);
+      repeat.on("guestEvent", event => { if (event.event === "paused") enterPaused(event); });
+      pending = repeat.start(options);
+      const rejects = assert.rejects(pending, error => {
+        assert.equal(error.code, "guest_cancelled");
+        const report = guestErrorInfo(error, { diagnostics: repeat.diagnostics(),
+          secrets: [options.managedRoot, options.invite] });
+        assert.equal(JSON.stringify(report).includes("private write details"), false);
+        assert.equal(JSON.stringify(report).includes(options.managedRoot), false);
+        return true;
+      });
+      rejects.catch(() => {}); // Keep teardown from producing an unhandled rejection on fixture failure.
+      const prepared = await Promise.race([writerEntered, pending.then(() => assert.fail("Handoff writer was never reached"))]);
+      assert.equal(prepared.activeProjectPath, active.activePath);
+      assert.equal(prepared.baselineRevision, active.baselineRevision);
+      if (control === "pause") {
+        assert.deepEqual(repeat.pause(), { accepted: true, state: "Pausing" });
+      } else {
+        assert.deepEqual(repeat.cancel(), { accepted: true, state: "Cancelling" });
+      }
+      interruptWrite(Object.assign(new Error("private write details"), { code: "ENOSPC" }));
+      if (control === "pause") {
+        const notice = await Promise.race([paused, pending.then(() => assert.fail("Pause was bypassed"))]);
+        assert.equal(notice.state, "Paused");
+        assert.equal(repeat.diagnostics().transferState, "Paused");
+        assert.deepEqual(repeat.cancel(), { accepted: true, state: "Cancelling" });
+      }
+      await rejects;
+      assert.equal(repeat.diagnostics().activeRevision, active.baselineRevision);
+      assert.equal(repeat.diagnostics().activePath, active.activePath);
+      assert.equal(repeat.diagnostics().previousVerifiedActiveAvailable, true);
+      assert.equal(repeat.diagnostics().transferState, "Cancelled");
+      assert.equal(events.some(event => event.state === "Complete"), false);
+      assert.deepEqual(await readdir(handoffRoot), [path.basename(active.handoffPath)]);
+      assert.deepEqual(await readFile(active.handoffPath), previousHandoff);
+      assert.deepEqual(await readFile(pointerPath), previousPointer);
+      assert.deepEqual(await readFile(path.join(active.activePath, "Assets/Guest.txt")), previousAsset);
+    } finally {
+      repeat?.cancel();
+      interruptWrite?.(new Error("Fixture cleanup"));
+      await pending?.catch(() => {});
+      await fixture?.seed.stop();
+      await cleanup(root);
+    }
+  });
+}
