@@ -106,6 +106,12 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     };
     for (const form of [
       row => row.steps,
+      () => "PASS",
+      () => "> **PASS**",
+      () => "- [x] PASS.\n- BLOCKED",
+      () => "~~~text\nPASS\n~~~",
+      row => row.steps + "\nPASS",
+      row => row.steps + " **PASS**.",
       row => "```text\n" + row.steps + "\n" + row.evidence + "\n```",
       row => "````text title=\"worksheet\"\n" + row.steps + "\n" + row.evidence + "\n`````",
       row => "```{.text}\n" + row.steps + "\n" + row.evidence + "\n```",
@@ -133,6 +139,9 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal(inspect(paste(row => "```text\n" + row.steps + "\n관찰: 다시 열어도 값이 남았음.\n```")).filled, true);
     assert.equal(inspect(paste(row => "> ~~~\n> " + row.evidence + "\n> -3.50 → -4.25 (Host/Guest).\n> ~~~")).filled, true);
     assert.equal(inspect(paste(row => row.steps + "\nActual follow-up detail: the Guest opened the saved Scene.")).filled, true);
+    assert.equal(inspect(paste(() => "PASS. Guest reopened the Scene; X remained 3.5.")).filled, true);
+    assert.equal(inspect(paste(row => row.steps + " PASS: Guest observed X=3.5.")).filled, true);
+    assert.equal(inspect(paste(() => "PASS\n관찰: 다시 참가한 뒤에도 X가 3.5였다.")).filled, true);
     assert.equal(inspect(paste(row => "> " + row.steps + "\n> Guest opened.")).filled, true);
     assert.equal(inspect(paste(row => "- " + row.steps + "\n- Guest reopened the same Scene; observed X=3.5.")).filled, true);
     assert.equal(inspect(paste(row => "1. " + row.evidence + "\n2. 관찰: 장면을 다시 열어도 값이 그대로였다.")).filled, true);
