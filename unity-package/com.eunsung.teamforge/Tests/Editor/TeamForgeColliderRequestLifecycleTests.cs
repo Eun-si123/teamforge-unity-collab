@@ -172,6 +172,71 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("close", 55f)]
+        [TestCase("disconnect", 55f)]
+        [TestCase("disconnect-close", 55f)]
+        [TestCase("reconnect-close", 55f)]
+        [TestCase("reconnect-edit", 88f)]
+        [TestCase("other-field", 55f)]
+        [TestCase("new-edit", 88f)]
+        [TestCase("saved-edit", 88f)]
+        [TestCase("pending", 99f)]
+        [TestCase("pending-same-as-file", 7f)]
+        [TestCase("newer-than-pending", 101f)]
+        public void ReopenedDiskValueCannotReplaceRecoveryButNewIntentStillWins(string action, float expected)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                scenario.Set("_source", new TeamForgeComponentSource { scenePath = scenario.ScenePath });
+                scenario.Set("_ready", true);
+                var saved = new Vector3(7, 8, 9);
+                var draft = new Vector3(55, 8, 9);
+                scenario.Box.center = saved;
+                EditorSceneManager.MarkSceneDirty(scenario.Box.gameObject.scene);
+                Assert.That(EditorSceneManager.SaveScene(scenario.Box.gameObject.scene, scenario.ScenePath), Is.True);
+                scenario.Box.center = draft;
+                scenario.Pending(scenario.Before.WithValue(draft));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(ReadRecoveryCheckpoint(scenario)[scenario.Before.Key].Vector, Is.EqualTo(draft));
+
+                var scene = EditorSceneManager.OpenScene(scenario.ScenePath, OpenSceneMode.Single);
+                var box = scene.GetRootGameObjects()[0].GetComponent<BoxCollider>();
+                Assert.That(box.center, Is.EqualTo(saved));
+                Assert.That(scene.isDirty, Is.False);
+                if (action == "disconnect-close" || action.StartsWith("reconnect-", StringComparison.Ordinal))
+                {
+                    scenario.TransportChanged(action != "disconnect-close");
+                    Assert.That(ReadRecoveryCheckpoint(scenario)[scenario.Before.Key].Vector, Is.EqualTo(draft));
+                }
+                if (action == "new-edit" || action == "saved-edit" || action == "reconnect-edit")
+                {
+                    box.center = new Vector3(88, 8, 9);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    if (action == "saved-edit") Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                }
+                if (action == "other-field")
+                {
+                    box.isTrigger = true;
+                    EditorSceneManager.MarkSceneDirty(scene);
+                }
+                if (action == "pending" || action == "pending-same-as-file" || action == "newer-than-pending")
+                {
+                    scenario.Pending(scenario.Before.WithValue(action == "pending-same-as-file" ? saved : new Vector3(99, 8, 9)));
+                    if (action == "newer-than-pending") box.center = new Vector3(101, 8, 9);
+                }
+                if (action == "close" || action.EndsWith("-close", StringComparison.Ordinal))
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                else scenario.PreserveDisconnect();
+
+                var restored = ReadRecoveryCheckpoint(scenario);
+                Assert.That(restored[scenario.Before.Key].Vector, Is.EqualTo(new Vector3(expected, 8, 9)));
+                if (action == "other-field")
+                    Assert.That(new List<TeamForgeColliderProperty>(restored.Values).Exists(
+                        row => row.Path == "m_IsTrigger" && row.Boolean), Is.True);
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
         [Test]
         public void TerminalPropertyRefusalPreservesNewerLiveValueRatherThanImmutablePendingValue()
         {
@@ -693,6 +758,17 @@ namespace EunSung.TeamForge.Tests
             internal void Tick(double now) => Invoke("TickPendingRequest", now);
             internal void EnteringPlayMode() => Invoke("OnPlayModeStateChanged", PlayModeStateChange.ExitingEditMode);
             internal void PreserveDisconnect() => Invoke("PreserveBeforeDisconnect");
+            internal void TransportChanged(bool reconnect)
+            {
+                Set("_wasConnected", true);
+                ConnectionField("<ConnectionId>k__BackingField").SetValue(null, string.Empty);
+                ConnectionField("<State>k__BackingField").SetValue(null, TeamForgeConnectionState.Disconnected);
+                Invoke("OnConnectionChanged");
+                if (!reconnect) return;
+                ConnectionField("<ConnectionId>k__BackingField").SetValue(null, "new-transport");
+                ConnectionField("<State>k__BackingField").SetValue(null, TeamForgeConnectionState.Connected);
+                Invoke("OnConnectionChanged");
+            }
             internal void SaveCheckpoint() => Invoke("Save");
             internal string CheckpointJson => SessionState.GetString(sessionStateKey, string.Empty);
             internal object Pending(TeamForgeColliderProperty desired)
