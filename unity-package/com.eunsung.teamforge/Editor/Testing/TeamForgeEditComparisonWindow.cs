@@ -228,7 +228,10 @@ namespace EunSung.TeamForge
             _record = new Button(RecordCheckpoint);
             content.Add(_record);
             content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
-            content.Add(new Button(ResetBatch) { text = "Discard current batch" });
+            content.Add(new Button(() => DiscardCurrentBatch(() => EditorUtility.DisplayDialogComplex(
+                "Discard current Test Lab batch?",
+                "This removes the observations and differences in the current batch. Kept reports are unchanged.",
+                "Continue testing", "Cancel", "Discard current batch") == 2)) { text = "Discard current batch" });
             content.Add(new HelpBox("Keep multiple batches and copy them together. Kept summaries survive script reload and reopening this window in the same Editor session. Copy them before quitting Unity. The current unkept batch is not saved.", HelpBoxMessageType.Info));
             _keepBatch = new Button(() =>
             {
@@ -249,6 +252,14 @@ namespace EunSung.TeamForge
                 RefreshBatch();
             }) { text = "Clear kept batches" });
             RefreshBatch();
+        }
+
+        internal void DiscardCurrentBatch(Func<bool> confirmDiscard)
+        {
+            var batch = _batch;
+            if (batch.HasObservations && !confirmDiscard()) return;
+            if (!ReferenceEquals(_batch, batch)) return;
+            ResetBatch();
         }
 
         private void ResetBatch()
