@@ -1717,6 +1717,103 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(true, "local")]
+        [TestCase(false, "local")]
+        [TestCase(true, "locked")]
+        [TestCase(false, "competing")]
+        public void LiveInspectorPreservesOnlyAnIndependentUnsentRename(bool remoteActive, string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+                var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var rename = Field(typeof(TeamForgeConnectionService), "<HierarchyRenameRecoveryAvailable>k__BackingField");
+                var revision = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+                var oldActive = active.GetValue(null);
+                var oldSettings = settings.GetValue(null);
+                var oldRename = rename.GetValue(null);
+                var oldRevision = revision.GetValue(null);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    active.SetValue(null, true);
+                    settings.SetValue(null, true);
+                    rename.SetValue(null, false);
+                    revision.SetValue(null, 0L);
+                    var target = scenario.FirstRoot;
+                    var before = target.transform.localPosition;
+                    var moved = before + new Vector3(11, 13, 17);
+                    Undo.RecordObject(scenario.SecondRoot.transform, "Earlier unrelated move");
+                    scenario.SecondRoot.transform.localPosition = Vector3.right;
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                    Undo.RecordObject(target.transform, "Personal move before rename");
+                    target.transform.localPosition = moved;
+                    Undo.FlushUndoRecordObjects();
+
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                    row.Transform = TeamForgeTransformState.Capture(target.transform);
+                    row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    row.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(row);
+                    var locks = TeamForgeTransformSyncService.Locks;
+                    if (edit == "locked")
+                        Assert.That(locks.Upsert(new TeamForgeLockRecord
+                        {
+                            sceneId = row.SceneId, objectId = row.ObjectId,
+                            ownerUserId = "scene-lifecycle-teammate", ownerConnectionId = "other-connection",
+                            ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                            expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                        }, out var error), Is.True, error);
+
+                    const string local = "첫 번째 오브젝트";
+                    target.name = local; // Native rename before the next local scan.
+                    if (remoteActive) row.ActiveState = TeamForgeHierarchyState.Inactive;
+                    else row.Layer = 2;
+                    if (edit == "competing") row.Name = "Authoritative replacement";
+                    scenario.ReceiveTeammateChange(remoteActive ? "set_active_state" : "set_object_settings", row.ObjectId, row);
+                    if (edit == "locked") Assert.That(locks.Remove(row.SceneId, row.ObjectId), Is.True);
+                    Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var shared), Is.True);
+                    Assert.That(shared.Name, Is.EqualTo(row.Name), "An unsent name is not yet shared.");
+                    scenario.Update();
+                    if (edit != "local")
+                    {
+                        Assert.That(target.name, Is.EqualTo(row.Name));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("rename_object"));
+                    Assert.That(sent.name, Is.EqualTo(local));
+                    Assert.That(sent.objectId, Is.EqualTo(row.ObjectId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    void Check(Vector3 expected)
+                    {
+                        Assert.That(target.name, Is.EqualTo(local));
+                        Assert.That(target.activeSelf, Is.EqualTo(!remoteActive));
+                        Assert.That(target.layer, Is.EqualTo(remoteActive ? 0 : 2));
+                        Assert.That(target.transform.localPosition, Is.EqualTo(expected));
+                        Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
+                    }
+                    Check(moved);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Check(before);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
+                    Check(moved);
+                }
+                finally
+                {
+                    active.SetValue(null, oldActive);
+                    settings.SetValue(null, oldSettings);
+                    rename.SetValue(null, oldRename);
+                    revision.SetValue(null, oldRevision);
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
         [TestCase("active")]
         [TestCase("settings")]
         [TestCase("both")]
