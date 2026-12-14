@@ -509,9 +509,14 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests();
-            FinishTrackingSelection();
-            BeginChangedSelection(!suppressAutomaticLock, pending);
+            var heldRename = false;
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out heldRename);
+            if (heldRename) RebindDuringRename(pending);
+            else
+            {
+                FinishTrackingSelection();
+                BeginChangedSelection(!suppressAutomaticLock, pending);
+            }
             RefreshNativeHandleVisibility();
         }
 
@@ -728,7 +733,8 @@ namespace EunSung.TeamForge
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
-                (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId &&
+                (prior.RenameLease != null ||
+                    (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
                 prior.SceneId == _selectedSceneId &&
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
             {
@@ -739,7 +745,8 @@ namespace EunSung.TeamForge
                 _lastObservedState = prior.LastObserved;
                 _lastConfirmedState = prior.LastConfirmed;
                 _stateAtLockRequest = prior.StateAtLockRequest;
-                SetStatus(prior.Status);
+                if (prior.RenameLease != null) ResumeRenameLease(prior);
+                else SetStatus(prior.Status);
                 return;
             }
             _lastObservedState = TeamForgeTransformState.Capture(selected.transform);
