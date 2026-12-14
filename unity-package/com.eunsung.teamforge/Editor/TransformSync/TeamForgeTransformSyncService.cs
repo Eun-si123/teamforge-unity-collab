@@ -110,6 +110,8 @@ namespace EunSung.TeamForge
         private static bool _syncBlocked;
         private static bool _awaitingInitialTransformSnapshot;
         private static int _selectionLockSuppressionDepth;
+        private static bool _finishingRemovedTargets;
+        private static bool _deferredSelectionSuppressed;
         private static GameObject _hierarchyRecoveryObject;
         private static string _hierarchyRecoverySceneId = string.Empty;
         private static string _hierarchyRecoveryObjectId = string.Empty;
@@ -465,18 +467,45 @@ namespace EunSung.TeamForge
 
         private static void OnSelectionChanged()
         {
+            if (_finishingRemovedTargets)
+            {
+                // Redispatch runs after nested scopes have closed. Preserve
+                // their restriction against auto-locking a navigation target.
+                _deferredSelectionSuppressed = _selectionLockSuppressionDepth > 0 || TeamForgeRemoteApplyScope.IsActive;
+                return;
+            }
+            if (_selectedObject != null && TeamForgeRemoteApplyScope.IsActive) return;
+
             // One selection change locks or releases every selected object; with a
             // server that negotiated it, those messages share frames (#1143).
             using var batch = TeamForgeConnectionService.BatchRealtime();
             var suppressAutomaticLock = _selectionLockSuppressionDepth > 0;
 
-            if (_selectedObject != null &&
-                (TeamForgeRemoteApplyScope.IsActive ||
-                 (Selection.activeGameObject == _selectedObject &&
-                  Selection.gameObjects != null &&
-                  Selection.gameObjects.Length == 1 &&
-                  IsHierarchyReconciliationInProgress())))
+            if (_selectedObject != null && Selection.activeGameObject == _selectedObject &&
+                Selection.gameObjects is { Length: 1 } && IsHierarchyReconciliationInProgress())
             {
+                // Keep the active object's pending reconciliation, not the
+                // locks of objects that just left a multiple selection.
+                if (ReferenceEquals(_focus, PrimaryTarget) && !PlayModeActive &&
+                    (SecondaryTargets.Count != 0 || UntrackedSelectionNotes.Count != 0))
+                {
+                    // Sending a final move can synchronously notify listeners.
+                    // Finish once, then honor the latest actual selection.
+                    var kept = _selectedObject;
+                    _deferredSelectionSuppressed = false;
+                    _finishingRemovedTargets = true;
+                    try
+                    {
+                        FinishSecondaryTargets(sendFinalTransform: true);
+                        RaiseChanged();
+                    }
+                    finally { _finishingRemovedTargets = false; }
+                    if (Selection.activeGameObject != kept || Selection.gameObjects is not { Length: 1 })
+                    {
+                        using var navigation = _deferredSelectionSuppressed ? SuppressSelectionLock() : null;
+                        OnSelectionChanged();
+                    }
+                }
                 return;
             }
 
@@ -1543,6 +1572,7 @@ namespace EunSung.TeamForge
 
         private static void RaiseChanged()
         {
+            if (_finishingRemovedTargets && !ReferenceEquals(_focus, PrimaryTarget)) return;
             RefreshNativeHandleVisibility();
             Changed?.Invoke();
         }
