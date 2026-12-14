@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace EunSung.TeamForge
@@ -8,21 +9,46 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         // With domain reload off, the same socket can outlive the Play Scene.
-        // Hold only the first shared before-name and the newest confirmed name
-        // per saved target, never a native Play reference or a runtime edit.
-        private sealed class PlayRename
+        // Retain a single confirmed field group per saved target, never a
+        // runtime value, native reference or command to submit on return.
+        private sealed class PlayEdit
         {
-            internal string Before, Name, Path, Connection, Epoch;
-            internal long Created, Revision;
+            internal string Kind, Path, Connection, Epoch;
+            internal TeamForgeHierarchyState Before, Latest;
             internal TeamForgeTransformRecoveryScope Scope;
+
+            internal bool Matches(TeamForgeHierarchyState row) =>
+                Latest.HierarchyRevision == row.HierarchyRevision && Latest.CreatedRevision == row.CreatedRevision &&
+                Latest.StructuralEquals(row) && Latest.ActiveState == row.ActiveState && SameSettings(Latest, row);
         }
 
-        private static readonly Dictionary<string, PlayRename> PlayRenames =
-            new Dictionary<string, PlayRename>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, PlayEdit> PlayEdits =
+            new Dictionary<string, PlayEdit>(StringComparer.Ordinal);
 
-        private static bool DeferPlayRename(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        private static bool SameSettings(TeamForgeHierarchyState a, TeamForgeHierarchyState b) =>
+            a.Tag == b.Tag && a.Layer == b.Layer && a.StaticFlags == b.StaticFlags;
+
+        private static bool IsPlayEditGroup(string kind, TeamForgeHierarchyState prior, TeamForgeHierarchyState row)
         {
-            if (!EditorApplication.isPlaying || message.kind != "rename_object" || changed.Count != 1 ||
+            switch (kind)
+            {
+                case "rename_object":
+                    return prior.ActiveState == row.ActiveState && SameSettings(prior, row);
+                case "set_active_state":
+                    return TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                        !string.IsNullOrEmpty(prior.ActiveState) && !string.IsNullOrEmpty(row.ActiveState) &&
+                        prior.Name == row.Name && SameSettings(prior, row);
+                case "set_object_settings":
+                    return TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+                        prior.TracksObjectSettings && row.TracksObjectSettings &&
+                        prior.Name == row.Name && prior.ActiveState == row.ActiveState;
+                default: return false;
+            }
+        }
+
+        private static bool DeferPlayEdit(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (!EditorApplication.isPlaying || changed.Count != 1 ||
                 !_wasConnected || !SnapshotReady || string.IsNullOrEmpty(Authority.ConnectionId) ||
                 message.objectId != changed[0].ObjectId || message.sceneId != changed[0].SceneId ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
@@ -31,7 +57,7 @@ namespace EunSung.TeamForge
                 id.targetObjectId == 0 || id.targetPrefabId != 0 || id.assetGUID.ToString() != message.sceneId) return false;
 
             // This is a received commit, not permission to send. The teammate
-            // who renamed their selected object may still have the lock.
+            // who edited their selected object may still have the lock.
             var row = changed[0];
             var key = Key(row.SceneId, row.ObjectId);
             // A submitted ordinary name on another object can still be
@@ -46,25 +72,22 @@ namespace EunSung.TeamForge
                 row.HierarchyRevision != message.serverRevision || !Authoritative.TryPeekByKey(key, out var prior) ||
                 prior.CreatedRevision != row.CreatedRevision || prior.HierarchyRevision >= row.HierarchyRevision ||
                 prior.ParentObjectId != row.ParentObjectId || prior.SiblingIndex != row.SiblingIndex ||
-                prior.PrimitiveTemplate != row.PrimitiveTemplate || prior.ActiveState != row.ActiveState ||
-                prior.Tag != row.Tag || prior.Layer != row.Layer || prior.StaticFlags != row.StaticFlags ||
+                prior.PrimitiveTemplate != row.PrimitiveTemplate || !IsPlayEditGroup(message.kind, prior, row) ||
                 prior.Transform == null || !prior.Transform.ApproximatelyEquals(row.Transform)) return false;
 
-            if (!PlayRenames.TryGetValue(key, out var held))
+            if (!PlayEdits.TryGetValue(key, out var held))
             {
                 TeamForgeTransformRecoveryScope scope = null;
                 if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && !TryRenameScope(out scope)) return false;
-                held = new PlayRename {
-                    Before = prior.Name, Path = scene.path, Created = prior.CreatedRevision,
+                held = new PlayEdit {
+                    Before = prior, Kind = message.kind, Path = scene.path,
                     Connection = Authority.ConnectionId, Epoch = TeamForgeConnectionService.AuthorityEpoch, Scope = scope,
                 };
-                PlayRenames.Add(key, held);
+                PlayEdits.Add(key, held);
             }
-            else if (held.Revision != prior.HierarchyRevision || held.Name != prior.Name ||
-                     held.Created != prior.CreatedRevision) return false;
+            else if (held.Kind != message.kind || !held.Matches(prior)) return false;
 
-            held.Revision = row.HierarchyRevision;
-            held.Name = row.Name;
+            held.Latest = row;
             return true;
         }
 
@@ -72,42 +95,91 @@ namespace EunSung.TeamForge
         // snapshot. The restored before-image isn't a new personal draft.
         private static bool IsPlayRenameBaseline(TeamForgeTransformRecoveryScope scope,
             TeamForgeHierarchyState shared, GameObject target) =>
-            PlayRenames.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
-            ReferenceEquals(held.Scope, scope) && held.Created == shared.CreatedRevision &&
-            held.Name == shared.Name && held.Revision == shared.HierarchyRevision &&
-            held.Path == target.scene.path && held.Before == target.name;
+            PlayEdits.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
+            held.Kind == "rename_object" && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
+            held.Path == target.scene.path && held.Before.Name == target.name;
 
-        private static void RestorePlayRenames()
+        private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target, bool requireLatest = false)
         {
-            if (PlayRenames.Count == 0 || !_wasConnected || !SnapshotReady || EditorApplication.isPlaying) return;
-            var ready = new List<(string Key, GameObject Target, string Name)>();
-            foreach (var pair in PlayRenames)
+            target = null;
+            if (!_wasConnected || !SnapshotReady || EditorApplication.isPlaying ||
+                !PlayEdits.TryGetValue(key, out var current) || current != held ||
+                !Authoritative.TryPeekByKey(key, out var row) || !held.Matches(row) ||
+                held.Connection != Authority.ConnectionId || held.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
+                (held.Scope != null && (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable ||
+                    !TryRenameScope(out var scope) || !ReferenceEquals(held.Scope, scope))) ||
+                ReopenedSceneIds.Contains(row.SceneId) ||
+                !TryRenameTarget(row, out target) || target.scene.path != held.Path ||
+                !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
+                !IsPlayEditGroup(held.Kind, held.Before, row)) return false;
+            // A pre-Play change outside the accepted group remains local.
+            if (held.Kind == "rename_object") return target.name == row.Name || (!requireLatest && target.name == held.Before.Name);
+            if (held.Kind == "set_active_state")
             {
-                var held = pair.Value;
-                if (!Authoritative.TryPeekByKey(pair.Key, out var row) ||
-                    held.Revision != row.HierarchyRevision || held.Created != row.CreatedRevision ||
-                    held.Name != row.Name || held.Connection != Authority.ConnectionId ||
-                    held.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
-                    (held.Scope != null && (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable ||
-                        !TryRenameScope(out var scope) || !ReferenceEquals(held.Scope, scope))) ||
-                    ReopenedSceneIds.Contains(row.SceneId) ||
-                    !TryRenameTarget(row, out var target) || target.scene.path != held.Path ||
-                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
-                    (target.name != held.Before && target.name != row.Name))
+                var active = TeamForgeHierarchyState.ActiveStateOf(target);
+                return active == row.ActiveState || (!requireLatest && active == held.Before.ActiveState);
+            }
+            return row.CanApplyObjectSettings(out _) &&
+                (!row.ObjectSettingsDiffer(target) || (!requireLatest && !held.Before.ObjectSettingsDiffer(target)));
+        }
+
+        private static void RestorePlayEdits()
+        {
+            if (PlayEdits.Count == 0 || !_wasConnected || !SnapshotReady || EditorApplication.isPlaying) return;
+            const string problem = "A saved object changed while playing. Keep the local Scene and review the shared change.";
+            var ready = new List<(string Key, GameObject Target, PlayEdit Edit)>();
+            foreach (var pair in PlayEdits)
+            {
+                if (!CanRestorePlayEdit(pair.Key, pair.Value, out var target))
                 {
-                    PauseHierarchyRecovery("A saved name changed while playing. Keep the local Scene and review the shared name.");
+                    PauseHierarchyRecovery(problem);
                     return;
                 }
-                ready.Add((pair.Key, target, row.Name));
+                ready.Add((pair.Key, target, pair.Value));
             }
-            // Validate the whole set before touching any name or its Undo.
-            // Never replay a stale pose, Inspector value or sibling list.
+            // SetActive can run Editor callbacks. Recheck each remaining
+            // target before replacing a value and all accepted fields before
+            // rearming the scan, including targets changed by later callbacks.
+            var inspectorWrite = false;
             foreach (var item in ready)
             {
-                LocalObjectByKey[item.Key] = item.Target;
-                ApplyRecoveryName(item.Target, item.Name);
+                if (inspectorWrite && (!CanRestorePlayEdit(item.Key, item.Edit, out var live) || live != item.Target))
+                {
+                    PauseHierarchyRecovery(problem);
+                    return;
+                }
+                var target = item.Target;
+                LocalObjectByKey[item.Key] = target;
+                var row = item.Edit.Latest;
+                if (item.Edit.Kind == "rename_object")
+                {
+                    ApplyRecoveryName(target, row.Name);
+                    continue;
+                }
+                var activation = item.Edit.Kind == "set_active_state";
+                if (activation ? TeamForgeHierarchyState.ActiveStateOf(target) == row.ActiveState :
+                    !row.ObjectSettingsDiffer(target)) continue;
+                inspectorWrite = true;
+                using (TeamForgeRemoteApplyScope.Enter())
+                {
+                    Undo.ClearUndo(target);
+                    if (activation) target.SetActive(row.ActiveState == TeamForgeHierarchyState.Active);
+                    else row.ApplyObjectSettings(target);
+                    if (target != null && target.scene.isLoaded) EditorSceneManager.MarkSceneDirty(target.scene);
+                }
             }
-            PlayRenames.Clear();
+            if (inspectorWrite)
+            {
+                foreach (var item in ready)
+                {
+                    if (!CanRestorePlayEdit(item.Key, item.Edit, out var live, requireLatest: true) || live != item.Target)
+                    {
+                        PauseHierarchyRecovery(problem);
+                        return;
+                    }
+                }
+            }
+            PlayEdits.Clear();
             _scanScheduled = true;
         }
     }
