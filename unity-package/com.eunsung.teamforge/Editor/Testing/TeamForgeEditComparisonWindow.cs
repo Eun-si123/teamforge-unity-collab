@@ -16,6 +16,7 @@ namespace EunSung.TeamForge
         private TextField _peerCode;
         private Label _result;
         private TeamForgeEditComparison.DisplayStamp _displayStamp;
+        private (Transform Target, Scene Scene, Transform Parent, int Index)[] _displayPlacements;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
         private Button _record;
@@ -96,6 +97,7 @@ namespace EunSung.TeamForge
             TeamForgeColliderSyncService.Changed += OnColliderChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
             ObjectChangeEvents.changesPublished += OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
@@ -108,11 +110,12 @@ namespace EunSung.TeamForge
             TeamForgeColliderSyncService.Changed -= OnColliderChanged;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             ObjectChangeEvents.changesPublished -= OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
-            _displayStamp = null;
+            ClearObservation();
         }
 
         internal void OnLocalSelectionEdited(ref ObjectChangeEventStream stream)
@@ -166,9 +169,32 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
-        private void InvalidateResult()
+        private void ClearObservation()
         {
             _displayStamp = null;
+            _displayPlacements = null;
+        }
+
+        // Moving a different sibling can change the observed index without a
+        // property edit on the selection or a new server revision. Only check
+        // the placements captured by the live display (at most 16 objects).
+        internal void OnHierarchyChanged()
+        {
+            if (_displayStamp == null || _displayPlacements == null) return;
+            foreach (var entry in _displayPlacements)
+            {
+                if (entry.Target == null || entry.Target.gameObject.scene != entry.Scene ||
+                    !ReferenceEquals(entry.Target.parent, entry.Parent) || entry.Target.GetSiblingIndex() != entry.Index)
+                {
+                    InvalidateResult();
+                    return;
+                }
+            }
+        }
+
+        private void InvalidateResult()
+        {
+            ClearObservation();
             if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
         }
 
@@ -184,12 +210,14 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
-        private void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
+        internal void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
         {
             var authority = TeamForgeAuthorityView.Current;
             // Only resolve Scene IDs on explicit capture, never on a status notification.
             var scenes = TeamForgeConnectionService.ComponentStructureSyncAvailable
                 ? selected.Select(item => AssetDatabase.AssetPathToGUID(item.scene.path)).ToArray() : null;
+            _displayPlacements = selected.Select(item =>
+                (item.transform, item.scene, item.transform.parent, item.transform.GetSiblingIndex())).ToArray();
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
                 TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
                 scenes, ReadyCatalogScene);
@@ -348,7 +376,7 @@ namespace EunSung.TeamForge
 
         internal void RecordCheckpoint()
         {
-            _displayStamp = null;
+            ClearObservation();
             var selection = Selection.gameObjects;
             var target = selection.Length > 1 ? selection[0] : Selection.activeGameObject;
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
@@ -380,7 +408,7 @@ namespace EunSung.TeamForge
 
         private void CopyCode()
         {
-            _displayStamp = null;
+            ClearObservation();
             if (TryCaptureSelection(out var selected, out var receipt, out var error))
             {
                 TrackObservation(selected);
@@ -393,7 +421,7 @@ namespace EunSung.TeamForge
 
         internal void Compare()
         {
-            _displayStamp = null;
+            ClearObservation();
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var remote))
             {
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
