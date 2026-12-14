@@ -239,6 +239,100 @@ namespace EunSung.TeamForge
             }
         }
 
+        [TestCase("reorder")]
+        [TestCase("remove")]
+        [TestCase("reparent")]
+        public void IndirectPlacementChangesExpireOnlyTheLiveObservation(string action)
+        {
+            var selection = Selection.objects;
+            var parent = new GameObject("parent");
+            var destination = new GameObject("destination");
+            var first = new GameObject("first");
+            var sibling = new GameObject("sibling");
+            var second = new GameObject("second");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                sibling.transform.SetParent(parent.transform);
+                second.transform.SetParent(parent.transform);
+                first.transform.SetParent(destination.transform);
+                Selection.objects = new Object[] { first, second };
+                window.CreateGUI();
+                window.TrackObservation(new[] { first, second });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                new GameObject("after").transform.SetParent(parent.transform);
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Appending after the observed index is unrelated.");
+
+                Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(1));
+                if (action == "remove") Object.DestroyImmediate(sibling);
+                else if (action == "reorder") sibling.transform.SetAsLastSibling();
+                else
+                {
+                    second.transform.SetParent(destination.transform);
+                    Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(1), "Parent changed at the same index.");
+                }
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+                result.text = "Observation recorded.";
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Object.DestroyImmediate(parent);
+                Object.DestroyImmediate(destination);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NativeSiblingInsertionExpiresCopiedSelectionWithoutARevision()
+        {
+            if (!Application.isBatchMode || TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("The hierarchy fixture uses an isolated Editor batch.");
+            var selection = Selection.objects;
+            var parent = new GameObject("parent");
+            var selected = new GameObject("observed");
+            var sibling = new GameObject("other");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                selected.transform.SetParent(parent.transform);
+                sibling.transform.SetParent(parent.transform);
+                Selection.activeGameObject = selected;
+                window.CreateGUI();
+                yield return null;
+                yield return null;
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "COPIED";
+
+                var laterSibling = new GameObject("Unrelated appended sibling");
+                laterSibling.transform.SetParent(parent.transform);
+                yield return null;
+                yield return null;
+                Assert.That(selected.transform.GetSiblingIndex(), Is.Zero);
+                Assert.That(result.text, Is.EqualTo("COPIED"),
+                    "Unrelated hierarchy events must not invalidate the current observation.");
+                sibling.transform.SetAsFirstSibling();
+                Assert.That(selected.transform.GetSiblingIndex(), Is.EqualTo(1));
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (result.text == "COPIED" && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(Selection.activeGameObject, Is.SameAs(selected));
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Object.DestroyImmediate(parent);
+            }
+        }
+
         [UnityTest]
         public IEnumerator NativeUndoableInspectorEditInvalidatesTheLiveDisplay()
         {
