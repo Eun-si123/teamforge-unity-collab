@@ -996,8 +996,112 @@ namespace EunSung.TeamForge.Tests
             yield return ExerciseParentedPrimitives(sceneId, scene, originalOwner, fixtureRoot);
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
             Assert.That(EditorSceneManager.SaveScene(scene, scene.path), Is.True);
+            if (_durableReparentEnabled)
+                yield return ExerciseDirtyReopen(fixtureRoot, sceneId, originalOwnerId, originalOwner, appliedRenames);
             _primitiveReconnectDelete = true;
             _durableRestartVerified = _durableEnabled;
+        }
+
+        // Last stage of the disposable M3 Scene, after placement and layer
+        // restoration. No live Scene, stored row or Editor connection is seeded.
+        private IEnumerator ExerciseDirtyReopen(string root, string sceneId, string ownerId, GameObject owner,
+            List<HierarchyAppliedMessage> renames)
+        {
+            const string phase = "durable-dirty-reopen";
+            const string personal = "Private name held for review";
+            var previous = JsonUtility.FromJson<DurableHierarchyResult>(File.ReadAllText(
+                Path.Combine(root, "durable-inflight-insertion-result.json")));
+            var id = previous.objectId;
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var child), Is.True);
+            Assert.That(child.name, Is.EqualTo(previous.name));
+            Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(id, child), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(child, out var nativeId), Is.True);
+            yield return Wait(() => CatalogReady(1) && !TeamForgeHierarchySyncService.HasPendingOperation &&
+                TeamForgeHierarchySyncService.TryGetComparisonPlacement(sceneId, ownerId, owner, out _) &&
+                TeamForgeHierarchySyncService.TryGetComparisonPlacement(sceneId, id, child, out var parent) &&
+                parent == ownerId, 20, "Parent layer restored before the final dirty reopen");
+            Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
+            var scenePath = owner.scene.path;
+            Assert.That(scenePath, Is.EqualTo(_cleanup.ScenePath));
+            TeamForgeHierarchyRenameRecoveryRow Draft() => TeamForgeHierarchySyncService.RecoveryRenameRows()
+                .SingleOrDefault(row => row.sceneId == sceneId && row.objectId == id);
+            Assert.That(Draft(), Is.Null);
+            var count = renames.Count;
+            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = phase, sceneId = sceneId, objectId = id }));
+            yield return Wait(() => TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, id, out var lease) &&
+                lease.ownerUserId == "ci-m2-peer" && lease.ownerConnectionId != pin.ConnectionId,
+                15, "Peer owns the saved child before a normal local rename");
+            child.name = personal;
+            EditorSceneManager.MarkSceneDirty(child.scene);
+            yield return Wait(() => Draft()?.needsReview == true, 15, "The normal scan preserves a locked local rename");
+            var draft = Draft();
+            Assert.That(draft.desiredName, Is.EqualTo(personal));
+            Assert.That(draft.beforeName, Is.EqualTo(previous.name));
+            Assert.That(string.IsNullOrEmpty(draft.operationId), Is.True);
+            Assert.That(TeamForgeHierarchySyncService.RestoreSharedRecoveryName(draft.Key, out error), Is.True, error);
+            Assert.That(child.name, Is.EqualTo(previous.name));
+            WriteAtomic(Path.Combine(root, phase + "-restored.json"), JsonUtility.ToJson(previous));
+            yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, id, out _), 15,
+                "Release peer lease before saving");
+            Assert.That(EditorSceneManager.SaveScene(owner.scene, scenePath), Is.True);
+            Assert.That(owner.scene.isDirty, Is.False);
+            var archive = Path.Combine(Directory.GetParent(Application.dataPath).FullName,
+                "Library", "TeamForge", "HierarchyRenameRecovery-v1.json");
+            var bytes = File.ReadAllBytes(archive);
+            Assert.That(bytes.Length, Is.Positive);
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            Assert.That(child == null && owner == null, Is.True);
+            WriteAtomic(Path.Combine(root, phase + "-closed.json"), JsonUtility.ToJson(previous));
+            var resultPath = Path.Combine(root, phase + "-result.json");
+            yield return Wait(() => File.Exists(resultPath) && renames.Count > count, 20,
+                "The peer rename reaches this Editor with the Scene unloaded");
+            var result = JsonUtility.FromJson<DurableHierarchyResult>(File.ReadAllText(resultPath));
+            var remote = renames.Skip(count).Single();
+            Assert.That(result.sourceSha, Is.EqualTo(_sourceSha));
+            Assert.That(result.objectId, Is.EqualTo(id));
+            Assert.That(result.authorityEpoch, Is.EqualTo(draft.authorityEpoch));
+            Assert.That(result.durableSessionId, Is.EqualTo(draft.scope.durableSessionId));
+            Assert.That(remote.operationId, Is.EqualTo(result.operationId));
+            Assert.That(remote.serverRevision, Is.EqualTo(result.serverRevision));
+            Assert.That(remote.objectId, Is.EqualTo(id));
+            Assert.That(remote.changedObjects.Single().name, Is.EqualTo(result.name));
+            Assert.That(TeamForgeHierarchySyncService.TryRecoveryRenameShared(draft.Key, out var shared, out var revision), Is.True);
+            Assert.That(shared, Is.EqualTo(result.name).And.Not.EqualTo(previous.name));
+            Assert.That(revision, Is.EqualTo(result.serverRevision));
+
+            var reopened = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            Assert.That(TeamForgeHierarchySyncService.IsAwaitingReopenTransform(sceneId), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var current), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(current, out var currentId), Is.True);
+            Assert.That(currentId, Is.EqualTo(nativeId));
+            Assert.That(current.name, Is.EqualTo(previous.name), "The saved Scene still has the former shared name.");
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ownerId, out var original), Is.True);
+            var sphere = original.GetComponent<SphereCollider>();
+            var center = sphere.center;
+            var edited = center + new Vector3(1, 2, 3);
+            sphere.center = edited;
+            EditorSceneManager.MarkSceneDirty(reopened);
+            yield return Wait(() => !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(sceneId) ||
+                !TeamForgeHierarchySyncService.SnapshotReady, 15, "Run the deferred Hierarchy replay");
+            Assert.That(TeamForgeHierarchySyncService.TryGetComparisonPlacement(sceneId, id, current, out var parentId),
+                Is.True, TeamForgeHierarchySyncService.Status);
+            Assert.That(parentId, Is.EqualTo(ownerId));
+            Assert.That(current.name, Is.EqualTo(result.name));
+            Assert.That(sphere.center, Is.EqualTo(edited));
+            Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var after, out error), Is.True, error);
+            Assert.That(pin.Same(after), Is.True);
+            Assert.That(Draft()?.desiredName, Is.EqualTo(personal));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(archive));
+            var disk = new TeamForgeHierarchyRenameRecoveryStore(archive);
+            Assert.That(disk.Load(out error), Is.True, error);
+            Assert.That(disk.TryGet(draft.Key, out var stored), Is.True);
+            Assert.That(stored.desiredName, Is.EqualTo(personal));
+            Assert.That(stored.needsReview, Is.True);
+            sphere.center = center;
+            WriteAtomic(Path.Combine(root, phase + "-observed.json"), JsonUtility.ToJson(result));
+            yield return Wait(() => File.Exists(Path.Combine(root, phase + "-verified.json")), 20,
+                "A fresh peer verifies the single rename, unchanged Collider, and no local resend");
         }
 
         // Unity's own Hierarchy right-click > 3D Object > Cube makes the new

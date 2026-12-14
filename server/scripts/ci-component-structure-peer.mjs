@@ -878,6 +878,47 @@ try {
     // Let Unity restore the parent layer only after the wire audit is closed.
     await output(phaseName + "-observed.json", { operationId: renamed.operationId });
   }
+  if (durableReparentEnabled) {
+    const phaseName = "durable-dirty-reopen";
+    const phase = await waitJson("phase.json", value => value.phase === phaseName);
+    assert.equal(phase.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const child = rows.find(row => row.objectId === phase.objectId);
+    assert.equal(child?.parentObjectId, request.objectId);
+    assert.equal(child.name, "Renamed after refusal");
+    const lock = { userId, sceneId: request.sceneId, objectId: child.objectId };
+    placementProbe = { objectId: child.objectId, sent: [], conflicts: [] };
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    await waitJson(phaseName + "-restored.json", value => value.objectId === child.objectId);
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    await waitJson(phaseName + "-closed.json", value => value.objectId === child.objectId);
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    const name = "Peer renamed while closed";
+    const operationId = "ci-m3-rename-closed-child";
+    const committed = await peer.request(envelope("hierarchy_operation", {
+      ...lock, kind: "rename_object", name, operationId,
+      baseRevision: before.serverRevision, expectedHierarchyRevision: child.hierarchyRevision,
+    }));
+    assert.equal(committed.type, "hierarchy_applied");
+    assert.equal(committed.operationId, operationId);
+    assert.equal(committed.serverRevision, before.serverRevision + 1);
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    const result = { sourceSha, authorityEpoch: peer.authorityEpoch, durableSessionId: peer.durableSessionId,
+      objectId: child.objectId, name, operationId, serverRevision: committed.serverRevision };
+    await output(phaseName + "-result.json", result);
+    await waitJson(phaseName + "-observed.json", value => value.operationId === operationId);
+    const after = await currentSnapshot();
+    assert.equal(after.serverRevision, committed.serverRevision);
+    assert.deepEqual(after.components, before.components);
+    assert.deepEqual(after.properties, before.properties);
+    assert.deepEqual(latestHierarchy.objects, rows.map(row => row.objectId === child.objectId
+      ? { ...row, name, hierarchyRevision: committed.serverRevision } : row));
+    assert.equal(placementProbe.sent.length, 0, "Restoring and reopening a draft must not submit it.");
+    assert.equal(placementProbe.conflicts.length, 0);
+    placementProbe = undefined;
+    await output(phaseName + "-verified.json", { ...result, editorHierarchyCommands: 0 });
+  }
   const result = await waitJson("result.json", value => value.passed === true);
   assert.equal(result.sourceSha, sourceSha);
   for (const field of [

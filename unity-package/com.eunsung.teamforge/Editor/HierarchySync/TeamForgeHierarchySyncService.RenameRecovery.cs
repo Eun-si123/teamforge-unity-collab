@@ -319,6 +319,17 @@ namespace EunSung.TeamForge
         private static bool PreserveRenameBeforeApply(TeamForgeHierarchyState state, GameObject target, out string error)
         {
             error = string.Empty;
+            var receipt = _applyingReopenNames;
+            if (receipt?.RenameScope != null && receipt.Rows.TryGetValue(state.ObjectId, out var row))
+            {
+                // A stale disk name is not a new personal draft. The exact
+                // preflight must still hold when this row is about to change.
+                if (receipt.StaleNames == null || !receipt.StaleNames.TryGetValue(state, out var reopened) ||
+                    target != reopened || target.scene.path != receipt.Path || target.name != row.Baseline.Name ||
+                    !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id) || id != row.GlobalId ||
+                    !CanApplySavedRename(receipt, state, target)) return FailRenameContext(out error);
+                return true;
+            }
             if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable) return true;
             if (!TryRenameScope(out var scope)) return FailRenameContext(out error);
             if (!TryRenameTarget(state, out var exact) || exact != target) return true;
