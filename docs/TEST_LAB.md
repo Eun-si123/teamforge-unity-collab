@@ -497,7 +497,10 @@ start another** after each batch. An incomplete batch or a disagreement can also
 be kept; unrun checkpoints still say **NOT RUN**. **Copy kept batches** copies up
 to 16 numbered summaries together, without the raw comparison codes, Scene/object
 names, or machine identities. Paste the report into your private field log and
-label the scenarios there. Kept summaries survive a script reload or reopening
+label the scenarios there. New summaries show the selection size, not the number
+of edited objects. After a matching edit they also show which observed groups
+changed (Hierarchy, Transform, or fully covered Collider), not the precise
+operation or affected objects. Kept summaries survive a script reload or reopening
 the window in the same Editor session; the current unkept batch does not.
 Copy the report before quitting Unity. A combined report keeps batches with the
 same operator-entered candidate label only. If the label changes, copy and clear
