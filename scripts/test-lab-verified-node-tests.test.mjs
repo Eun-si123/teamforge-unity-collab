@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -79,3 +79,80 @@ for (const [name, source, exit, evidence] of cases) {
     if (source !== null) assert.match(output, evidence);
   });
 }
+
+test("verified Node batch refuses a nominal test file that exits before producing evidence", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "teamforge-testlab-missing-summary-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  writeFileSync(join(cwd, "actual.test.mjs"), 'import test from "node:test"; test("actual pass", () => {});');
+  writeFileSync(join(cwd, "platform.test.mjs"), 'import test from "node:test"; test.skip("explicit skip", () => {});');
+  // Default discovery may also run utility modules in a test directory.
+  mkdirSync(join(cwd, "test"));
+  writeFileSync(join(cwd, "test", "fixture-helper.mjs"), "export const fixture = 1;");
+  const invoke = () => spawnSync(process.execPath, [runner], { cwd, env, encoding: "utf8", timeout: 10_000 });
+  const positive = invoke();
+  assert.ifError(positive.error);
+  assert.equal(positive.status, 0, positive.stdout + positive.stderr);
+  for (const [filename, content] of [
+    ["exits-before-tests.test.mjs", 'import test from "node:test"; process.exit(0); test("never ran", () => {});'],
+    ["accidentally-empty_test.mjs", 'import test from "node:test"; // missing cases'],
+  ]) {
+    const path = join(cwd, "test", filename);
+    writeFileSync(path, content);
+    const rejected = invoke();
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /without a test summary/u);
+    assert.ok(rejected.stderr.includes(filename));
+    assert.doesNotMatch(rejected.stderr, /fixture-helper|platform\.test/u);
+    rmSync(path);
+  }
+});
+
+test("verified single file and named case accept real tests selected through a file symlink", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "teamforge-testlab-alias-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const original = join(cwd, "actual.test.mjs");
+  const alias = join(cwd, "alias.test.mjs");
+  writeFileSync(original, 'import test from "node:test"; test(import.meta.filename, () => {});');
+  try { symlinkSync(original, alias, "file"); }
+  catch (error) {
+    if (process.platform === "win32" && ["EPERM", "EACCES", "ENOSYS"].includes(error.code))
+      return t.skip("This Windows account cannot create a file symlink.");
+    throw error;
+  }
+  for (const args of [["--file", alias], ["--exact", original, alias]]) {
+    const result = spawnSync(process.execPath, [runner, ...args], { cwd, env, encoding: "utf8", timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /pass 1/u);
+  }
+});
+
+test("verified discovery distinguishes a test named for its source from a file wrapper", t => {
+  const root = mkdtempSync(join(tmpdir(), "teamforge-testlab-aliased-discovery-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "checkout");
+  mkdirSync(cwd);
+  const source = join(root, "outside.test.mjs");
+  const alias = join(cwd, "alias.test.mjs");
+  const preload = join(root, "aliases.cjs");
+  writeFileSync(preload, 'globalThis.test = require("node:test");');
+  writeFileSync(source, 'test(import.meta.filename, () => {});');
+  try { symlinkSync(source, alias, "file"); }
+  catch (error) {
+    if (process.platform === "win32" && ["EPERM", "EACCES", "ENOSYS"].includes(error.code))
+      return t.skip("This Windows account cannot create a file symlink.");
+    throw error;
+  }
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["--require", preload, runner],
+    { cwd, env, encoding: "utf8", timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /pass 1/u);
+});

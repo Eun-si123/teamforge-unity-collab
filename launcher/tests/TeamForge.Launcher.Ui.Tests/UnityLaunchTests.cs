@@ -84,6 +84,8 @@ internal static class UnityLaunchTests
         f.ValidateActive = (_, _, _, _) => gate.Task;
         f.Install();
         var task = f.OpenActive();
+        Require(f.Status.Text == "Checking the received project before opening Unity…" && f.Starts == 0,
+            "While Active validation is pending, show the check rather than claiming Unity started.");
         f.ChangeContext();
         gate.SetResult(f.Project);
         f.Wait(task);
@@ -118,6 +120,8 @@ internal static class UnityLaunchTests
         f.FindEditor = (_, _) => gate.Task;
         f.Install();
         var task = f.OpenActive();
+        Require(f.Status.Text == $"Checking for Unity {Version}…" && f.Starts == 0,
+            "While the exact Editor probe is pending, identify its version without claiming Unity started.");
         f.ChangeContext();
         gate.SetResult(f.Editor);
         f.Wait(task);
@@ -127,12 +131,14 @@ internal static class UnityLaunchTests
 
     public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
     {
-        foreach (var failure in new Exception[]
+        foreach (var (failure, manualFailure, manualCode) in new (Exception, Exception, string)[]
         {
-            new TimeoutException("public slow probe"),
-            new InvalidDataException("public mismatched probe"),
-            new Win32Exception(5, "public OS Editor probe start refusal"),
-            new UnauthorizedAccessException("public Editor path access refusal"),
+            (new TimeoutException("public slow probe"), new TimeoutException("public manual probe timeout"), "unity_version_probe_timeout"),
+            (new InvalidDataException("public mismatched probe"), new InvalidDataException("public manual wrong version"), "unity_version_mismatch"),
+            (new Win32Exception(5, "public OS Editor probe start refusal"), new Win32Exception(193, "public invalid executable"), "unity_executable_unavailable"),
+            (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
+            (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
+            (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);
@@ -154,18 +160,20 @@ internal static class UnityLaunchTests
             var originalHandoff = File.ReadAllBytes(f.Project.HandoffPath);
             var verificationAttempts = 0;
             f.VerifyEditor = (_, _, _) => ++verificationAttempts == 1
-                ? Task.FromException<VerifiedUnityEditor>(new TimeoutException("public manual probe timeout"))
+                ? Task.FromException<VerifiedUnityEditor>(manualFailure)
                 : Task.FromResult(f.Editor);
             f.Install();
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 1 && f.Starts == 0 && f.Refreshed is null &&
                 Get(f.Window, "_explicitlyVerifiedEditor") is null && choose.IsEnabled,
-                "A timed-out manual check must leave another attempt available without opening Unity.");
+                "An unsuccessful manual check must leave another attempt available without opening Unity.");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == $"Code: {manualCode}",
+                "The manual check must not report a version mismatch when Windows could not inspect the executable.");
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
                 Get(f.Window, "_pendingAccessCode") is string retryCode && retryCode == PublicCode &&
                 File.ReadAllBytes(f.Project.HandoffPath).SequenceEqual(originalHandoff),
-                "The manual timeout must preserve the same verified receive and untouched handoff.");
+                "The manual failure must preserve the same verified receive and untouched handoff.");
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 2 && ReferenceEquals(Get(f.Window, "_explicitlyVerifiedEditor"), f.Editor) &&
@@ -202,10 +210,13 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         var prepared = f.Prepare(f.Project).GetAwaiter().GetResult();
         var gate = f.Gate(prepared);
-        f.PrepareActive = (_, _) => gate.Task;
+        var preparing = false;
+        f.PrepareActive = (_, _) => { preparing = true; return gate.Task; };
         f.Install();
         var task = f.OpenActive();
-        WaitUntil(() => f.Refreshed is not null, pump, "Refresh did not reach path gate.");
+        WaitUntil(() => preparing, pump, "Refresh did not reach path gate.");
+        Require(f.Status.Text == "Preparing the received project for Unity…" && f.Starts == 0,
+            "A pending path preparation must not look like a started Unity process.");
         f.ChangeContext();
         gate.SetResult(prepared);
         f.Wait(task);
@@ -387,17 +398,25 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         var prepared = f.Prepare(f.Existing).GetAwaiter().GetResult();
         var gate = f.Gate(prepared);
-        f.PrepareExisting = (_, _) => changeContext ? gate.Task : Task.FromResult(prepared);
+        var preparing = false;
+        f.PrepareExisting = (_, _) =>
+        {
+            preparing = true;
+            return changeContext ? gate.Task : Task.FromResult(prepared);
+        };
         f.Install();
         var task = f.OpenExisting();
         if (changeContext)
         {
-            WaitUntil(() => f.ExistingValidated, pump, "Existing Active did not reach validation.");
+            WaitUntil(() => preparing, pump, "Existing Active did not reach path preparation.");
+            Require(f.ExistingValidated && f.Status.Text == "Preparing the existing project without joining the session…"
+                && f.Starts == 0, "The existing-project path must explain that it does not join the failed session.");
             f.ChangeContext();
             gate.SetResult(prepared);
         }
         f.Wait(task);
         Require(f.Starts == (changeContext ? 0 : 1), "Existing Active did not respect its context.");
+        if (changeContext) Require(f.Status.Text == "new public context", "Stale existing preparation overwrote current UI.");
         if (!changeContext)
         {
             Require(!f.TokenSeen && !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
@@ -477,6 +496,8 @@ internal static class UnityLaunchTests
             new InvalidDataException("public mismatched probe"),
             new Win32Exception(5, "public OS Editor probe start refusal"),
             new UnauthorizedAccessException("public Editor path access refusal"),
+            new FileNotFoundException("public Editor disappeared after discovery"),
+            new DirectoryNotFoundException("public Editor directory disappeared during verification"),
         })
         {
             using var f = new Fixture(pump);

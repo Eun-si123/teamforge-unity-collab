@@ -59,6 +59,58 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void SelectionBoundsRefreshInactiveDisabledAndRemovedRenderersBetweenDraws()
+        {
+            var scene = EditorSceneManager.NewPreviewScene();
+            GameObject root = null;
+            GameObject child = null;
+            try
+            {
+                root = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                SceneManager.MoveGameObjectToScene(root, scene);
+                child = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                SceneManager.MoveGameObjectToScene(child, scene);
+                child.transform.SetParent(root.transform, false);
+                child.transform.localPosition = Vector3.right * 10;
+                var parentBounds = root.GetComponent<Renderer>().bounds;
+                var renderer = child.GetComponent<Renderer>();
+                Bounds CheckCombined()
+                {
+                    var expected = parentBounds;
+                    expected.Encapsulate(renderer.bounds);
+                    Assert.That(expected.size.x, Is.GreaterThan(parentBounds.size.x));
+                    Assert.That(TeamForgePresenceService.CalculateBounds(root), Is.EqualTo(expected));
+                    return expected;
+                }
+
+                child.SetActive(false);
+                CheckCombined();
+                child.SetActive(true);
+                renderer.enabled = false;
+                var disabled = CheckCombined();
+
+                renderer.enabled = true;
+                child.transform.localPosition = Vector3.left * 5;
+                Assert.That(TeamForgePresenceService.CalculateBounds(child), Is.EqualTo(renderer.bounds));
+                Assert.That(CheckCombined(), Is.Not.EqualTo(disabled));
+
+                UnityEngine.Object.DestroyImmediate(child);
+                Assert.That(TeamForgePresenceService.CalculateBounds(root), Is.EqualTo(parentBounds));
+                UnityEngine.Object.DestroyImmediate(root.GetComponent<Renderer>());
+                root.transform.position = Vector3.up * 3;
+                var size = HandleUtility.GetHandleSize(root.transform.position) * 0.25f;
+                Assert.That(TeamForgePresenceService.CalculateBounds(root),
+                    Is.EqualTo(new Bounds(root.transform.position, Vector3.one * size)));
+            }
+            finally
+            {
+                if (child != null) UnityEngine.Object.DestroyImmediate(child);
+                if (root != null) UnityEngine.Object.DestroyImmediate(root);
+                EditorSceneManager.ClosePreviewScene(scene);
+            }
+        }
+
         private static PresenceRecord ValidPresence(string objectId)
         {
             return new PresenceRecord

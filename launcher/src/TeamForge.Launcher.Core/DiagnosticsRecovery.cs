@@ -133,6 +133,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "guest_saved_work_changed":
+                title = "Saved work changed during review";
+                message = "Your existing project folder was kept. Review the current saved work before receiving the update.";
+                actions.Add(RecoveryActionKind.UseLatestProject);
+                AddExistingAction(actions, state);
+                break;
             case "project_update_stale":
                 title = "Project revision changed during review";
                 message = "Review the latest changes before receiving the project.";
@@ -194,6 +200,11 @@ public static class RecoveryUx
                 title = "TeamForge Runtime stopped responding";
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
+                break;
+            case "guest_handoff_write_failed":
+                title = "TeamForge kept the verified project but did not open it";
+                message = "Check that the Launcher state folder is writable and has enough free space. Retry with the same invite to reuse the verified project.";
+                actions.Add(RecoveryActionKind.Retry);
                 break;
             case "guest_activation_failed":
                 title = "TeamForge could not prepare the project on this PC";

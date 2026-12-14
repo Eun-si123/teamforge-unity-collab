@@ -354,6 +354,20 @@ Unity Editor loaded the files or that a real Server Session/Editor
 apply succeeded. See
 [WP6 Active Scene source notes](../docs/work-state/WP6_ACTIVE_PROJECT_PEER_SOURCE_2026-11-09.md).
 
+To also diagnose a changed Prefab in a Guest copy, use the same arguments with
+`wp6-prefab-source` in place of `wp6-scene-source`. It checks a saved Scene
+(up to 1 MiB) with direct text Prefab instances under an ordinary parent or
+listed directly in modern Unity SceneRoots, their source files and metadata
+against the signed Active Manifest. The separate local result
+counts instances, distinct source files and ordinary siblings; it is not input
+for the Editor comparison field. Missing, changed or ambiguous metadata and
+unsupported shapes (including nested Prefabs) can prevent this check. Large
+projects may exceed the read budget even with a small Scene: the GUID scan
+includes metadata across Assets and Packages to reject ambiguous identities.
+Preserve local changes before reviewing the Project. This is an offline snapshot
+of a saved Guest copy, not a check of all dependencies, loaded objects, current
+Server state or live Prefab editing.
+
 ## Host contract
 
 The Unity Host bridge uses `src/host-orchestrator-cli.mjs` over bounded NDJSON.

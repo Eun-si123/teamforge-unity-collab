@@ -14,10 +14,20 @@ namespace EunSung.TeamForge
     // selection is in focus, so single-selection behavior is unchanged.
     public static partial class TeamForgeTransformSyncService
     {
-        // The default server policy grants one connection at most 8 locks
-        // (policy-profile maxLocksPerConnection). A larger selection is refused
-        // as a whole instead of sharing an arbitrary subset of the gesture.
-        internal const int MaximumTrackedSelection = 8;
+        // A larger selection is refused as a whole instead of sharing an
+        // arbitrary subset of the gesture. A server that sends many objects'
+        // messages in one frame (#1143) also tells this connection its lock
+        // limit; an older server granted at most 8 locks, and one frame per
+        // message could not carry more objects within its message rate.
+        internal const int LegacyMaximumTrackedSelection = 8;
+        // The default Session lock budget. Every tracked object is visited each
+        // Editor tick, so even a server that grants more stops here.
+        internal const int MaximumBatchedTrackedSelection = 256;
+
+        internal static int MaximumTrackedSelection =>
+            TeamForgeConnectionService.RealtimeBatchAvailable
+                ? Math.Min(MaximumBatchedTrackedSelection, TeamForgeConnectionService.MaxLocksPerConnection)
+                : LegacyMaximumTrackedSelection;
 
         private static readonly TrackedTransformTarget PrimaryTarget = new TrackedTransformTarget();
         private static readonly List<TrackedTransformTarget> SecondaryTargets = new List<TrackedTransformTarget>();
@@ -36,7 +46,19 @@ namespace EunSung.TeamForge
         private static bool _lockLimitRefused;
 
         /// <summary>Selected objects whose Transform is currently tracked, including the active one.</summary>
-        internal static int TrackedSelectionCount => TrackedTargetSnapshot().Length;
+        internal static int TrackedSelectionCount
+        {
+            get
+            {
+                StoreFocusedTarget();
+                var count = PrimaryTarget.Object != null ? 1 : 0;
+                foreach (var target in SecondaryTargets)
+                {
+                    if (target.Object != null) count++;
+                }
+                return count;
+            }
+        }
 
         internal static IReadOnlyList<GameObject> TrackedObjects
         {
@@ -49,7 +71,60 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void BeginTrackingSelection(bool requestImmediately)
+        // A drag may start before the first lock reply. Changing the rest of
+        // the selection must not end that request, archive a still-live edit
+        // or silently promote the dragged pose to the confirmed baseline.
+        private static Dictionary<GameObject, TrackedTransformTarget> TakeContinuousLockRequests()
+        {
+            if (!_wasConnected || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) || TeamForgeRemoteApplyScope.IsActive) return null;
+
+            var selection = Selection.gameObjects;
+            if (Selection.activeGameObject == null || selection == null || selection.Length == 0 ||
+                selection.Length > MaximumTrackedSelection) return null;
+            StoreFocusedTarget();
+            Dictionary<GameObject, TrackedTransformTarget> pending = null;
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
+            {
+                var prior = SelectionSlot(i);
+                if (prior.Object == null || prior.LockGranted || prior.SyncBlocked || prior.LockLimitRefused ||
+                    !string.IsNullOrEmpty(prior.AdmissionReleaseRequestId)) continue;
+                if (prior.AwaitingColliderScene)
+                {
+                    // The first selection can be waiting for admission before any request exists.
+                    // A rejected request, release or renewal must not inherit this state.
+                    if (prior.InitialAdmissionConnection != Authority.ConnectionId ||
+                        !string.IsNullOrEmpty(prior.PendingLockRequestId)) continue;
+                }
+                else if (string.IsNullOrEmpty(prior.PendingLockRequestId) ||
+                    prior.PendingConnectionId != Authority.ConnectionId) continue;
+
+                if (Array.IndexOf(selection, prior.Object) < 0 || Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
+                    HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
+                    (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId)) ||
+                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object)) continue;
+
+                var identity = ResolveTransformSelectionIdentity(prior.Object);
+                if (!identity.CanTrack || identity.SceneId != prior.SceneId || identity.ObjectId != prior.ObjectId ||
+                    identity.ParentObjectId != prior.ParentObjectId) continue;
+
+                var retained = prior.CloneTrackingState();
+                retained.PendingLockRequestId = prior.PendingLockRequestId;
+                retained.PendingConnectionId = prior.PendingConnectionId;
+                retained.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                retained.AwaitingColliderScene = prior.AwaitingColliderScene;
+                retained.Status = prior.Status;
+                (pending ??= new Dictionary<GameObject, TrackedTransformTarget>()).Add(prior.Object, retained);
+                using (FocusOn(prior)) ResetSelectionTracking();
+            }
+            return pending;
+        }
+
+        private static void BeginTrackingSelection(bool requestImmediately) =>
+            BeginChangedSelection(requestImmediately, null);
+
+        private static void BeginChangedSelection(bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending)
         {
             using (FocusOn(PrimaryTarget))
             {
@@ -58,7 +133,7 @@ namespace EunSung.TeamForge
                 FinishSecondaryTargets(false);
                 var selection = Selection.gameObjects;
                 var active = Selection.activeGameObject;
-                BeginTrackingTarget(active, requestImmediately);
+                BeginTrackingTarget(active, requestImmediately, pending);
                 if (selection == null || selection.Length <= 1 ||
                     selection.Length > MaximumTrackedSelection ||
                     EditorApplication.isPlayingOrWillChangePlaymode)
@@ -69,13 +144,14 @@ namespace EunSung.TeamForge
                 foreach (var selected in selection)
                 {
                     if (selected == null || selected == active) continue;
-                    TrackSecondarySelection(selected, requestImmediately);
+                    TrackSecondarySelection(selected, requestImmediately, pending);
                 }
                 RaiseChanged();
             }
         }
 
-        private static void TrackSecondarySelection(GameObject selected, bool requestImmediately)
+        private static void TrackSecondarySelection(GameObject selected, bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
             UntrackedSelectionNotes.RemoveAll(note => note.Key == selected);
             var target = new TrackedTransformTarget();
@@ -83,7 +159,7 @@ namespace EunSung.TeamForge
             string rejection;
             using (FocusOn(target))
             {
-                BeginTrackingTarget(selected, requestImmediately);
+                BeginTrackingTarget(selected, requestImmediately, pending);
                 rejection = _selectedObject == null ? _selectedLockStatus : null;
             }
             if (rejection != null)
@@ -221,12 +297,21 @@ namespace EunSung.TeamForge
             return targets.ToArray();
         }
 
+        // Lookups run for each message in a multi-object drag. Flush the
+        // current focus first, then scan in snapshot order without allocating
+        // a full copy per message. Check Unity liveness before returning a
+        // match. Loops that can change the selection still need the snapshot.
+        private static TrackedTransformTarget SelectionSlot(int index) =>
+            index == 0 ? PrimaryTarget : SecondaryTargets[index - 1];
+
         private static TrackedTransformTarget TargetFor(string sceneId, string objectId)
         {
             if (string.IsNullOrEmpty(sceneId) || string.IsNullOrEmpty(objectId)) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.SceneId == sceneId && target.ObjectId == objectId) return target;
+                var target = SelectionSlot(i);
+                if (target.SceneId == sceneId && target.ObjectId == objectId && target.Object != null) return target;
             }
             return null;
         }
@@ -234,9 +319,11 @@ namespace EunSung.TeamForge
         private static TrackedTransformTarget TargetFor(GameObject gameObject)
         {
             if (gameObject == null) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.Object == gameObject) return target;
+                var target = SelectionSlot(i);
+                if (target.Object != null && target.Object == gameObject) return target;
             }
             return null;
         }
@@ -244,9 +331,11 @@ namespace EunSung.TeamForge
         private static TrackedTransformTarget TargetForLockRequest(string requestId)
         {
             if (string.IsNullOrEmpty(requestId)) return null;
-            foreach (var target in TrackedTargetSnapshot())
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
             {
-                if (target.PendingLockRequestId == requestId) return target;
+                var target = SelectionSlot(i);
+                if (target.PendingLockRequestId == requestId && target.Object != null) return target;
             }
             return null;
         }
@@ -272,6 +361,7 @@ namespace EunSung.TeamForge
             target.ObjectId = _selectedObjectId;
             target.ParentObjectId = _selectedParentObjectId;
             target.PendingLockRequestId = _pendingLockRequestId;
+            target.PendingConnectionId = _pendingLockConnectionId;
             target.AdmissionReleaseRequestId = _colliderAdmissionReleaseRequestId;
             target.AdmissionReleaseSceneId = _colliderAdmissionReleaseSceneId;
             target.AdmissionReleaseObjectId = _colliderAdmissionReleaseObjectId;
@@ -298,6 +388,7 @@ namespace EunSung.TeamForge
             _selectedObjectId = target.ObjectId ?? string.Empty;
             _selectedParentObjectId = target.ParentObjectId ?? string.Empty;
             _pendingLockRequestId = target.PendingLockRequestId ?? string.Empty;
+            _pendingLockConnectionId = target.PendingConnectionId;
             _colliderAdmissionReleaseRequestId = target.AdmissionReleaseRequestId ?? string.Empty;
             _colliderAdmissionReleaseSceneId = target.AdmissionReleaseSceneId ?? string.Empty;
             _colliderAdmissionReleaseObjectId = target.AdmissionReleaseObjectId ?? string.Empty;
@@ -320,9 +411,15 @@ namespace EunSung.TeamForge
         {
             // Every tracked object shares one update budget so a multi-object
             // drag never exceeds the configured rate (and the server's
-            // per-connection message limit) that one object would use.
+            // per-connection message limit) that one object would use. A
+            // batch costs one rate unit per eight items, so with batching each
+            // object updates up to eight times as often for the same budget.
             var rate = Math.Max(1, TeamForgeConnectionService.ResolvedProfile.Connection.TransformUpdatesPerSecond);
-            return Math.Max(1, TrackedSelectionCount) / (double)rate;
+            var tracked = Math.Max(1, TrackedSelectionCount);
+            var units = TeamForgeConnectionService.RealtimeBatchAvailable
+                ? (tracked + TeamForgeRealtimeBatch.ItemsPerRateUnit - 1) / TeamForgeRealtimeBatch.ItemsPerRateUnit
+                : tracked;
+            return units / (double)rate;
         }
 
         private static string ComposeSelectionStatus()
@@ -446,6 +543,8 @@ namespace EunSung.TeamForge
             public string ObjectId = string.Empty;
             public string ParentObjectId = string.Empty;
             public string PendingLockRequestId = string.Empty;
+            public string PendingConnectionId;
+            public string InitialAdmissionConnection;
             public string AdmissionReleaseRequestId = string.Empty;
             public string AdmissionReleaseSceneId = string.Empty;
             public string AdmissionReleaseObjectId = string.Empty;

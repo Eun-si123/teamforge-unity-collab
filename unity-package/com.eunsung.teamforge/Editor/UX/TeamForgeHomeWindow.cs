@@ -18,6 +18,7 @@ namespace EunSung.TeamForge
         private Label _roleLabel;
         private Label _headline;
         private Label _detail;
+        private Label _hierarchyDelayNotice;
         private Label _projectValue;
         private Label _sessionValue;
         private Label _membersValue;
@@ -80,6 +81,7 @@ namespace EunSung.TeamForge
         private void OnEnable()
         {
             TeamForgeConnectionService.Changed += Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged += RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
@@ -90,6 +92,7 @@ namespace EunSung.TeamForge
             _lanDiagnostics?.Dispose();
             _lanDiagnostics = null;
             TeamForgeConnectionService.Changed -= Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged -= RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
@@ -150,6 +153,10 @@ namespace EunSung.TeamForge
             _detail.style.whiteSpace = WhiteSpace.Normal;
             _detail.style.marginTop = 4;
             statusCard.Add(_detail);
+            _hierarchyDelayNotice = new Label();
+            _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
+            _hierarchyDelayNotice.style.marginTop = 4;
+            statusCard.Add(_hierarchyDelayNotice);
 
             Section(
                 scroll,
@@ -748,9 +755,21 @@ namespace EunSung.TeamForge
             Refresh();
         }
 
+        private void RefreshHierarchyDelayNotice()
+        {
+            if (_hierarchyDelayNotice == null) return;
+            var show = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                       TeamForgeHierarchySyncService.IsSeedReplyDelayed;
+            _hierarchyDelayNotice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            _hierarchyDelayNotice.text = show ? T(
+                "The Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes.",
+                "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
+            RefreshHierarchyDelayNotice();
             _lanDiagnostics?.Refresh();
 
             var settings = TeamForgeConnectionService.Settings;
@@ -791,18 +810,18 @@ namespace EunSung.TeamForge
                 {
                     _headline.text = T("⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨");
                     _detail.text = T(
-                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
                 else
                 {
                     _headline.text = T("● Collaboration active", "● 협업 활성화됨");
                     _detail.text = T(
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
             }
@@ -871,7 +890,8 @@ namespace EunSung.TeamForge
             }
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
-                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
+                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready &&
+                                    !TeamForgeHostFlow.MustConfirmTimedOutStart);
             var configurationEnabled = CanEditConnectionConfiguration();
             if (_ownershipLockNotice != null)
             {
@@ -976,6 +996,8 @@ namespace EunSung.TeamForge
                         "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
+                        "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
                         "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
                     _ => string.Empty,
@@ -997,6 +1019,22 @@ namespace EunSung.TeamForge
                 var lines = new List<string>();
                 if (review != null)
                 {
+                    var assets = TeamForgeHostFlow.CheckpointAssetReviewResult;
+                    if (assets != null)
+                    {
+                        lines.Add(T($"Changed paths: {assets.metaFiles} metadata · {assets.codeFiles} script/executable · {assets.packageFiles} package · {assets.settingsFiles} project settings",
+                            $"변경 경로: 메타데이터 {assets.metaFiles} · 스크립트/실행 파일 {assets.codeFiles} · 패키지 {assets.packageFiles} · 프로젝트 설정 {assets.settingsFiles}"));
+                        if (assets.codeFiles > 0 || assets.packageFiles > 0)
+                            lines.Add(T("Review trust before receiving changes that can execute code.", "코드를 실행할 수 있는 변경은 수신 전에 신뢰 여부를 검토하세요."));
+                        if (assets.moveCount > 0)
+                        {
+                            lines.Add(T($"Possible asset moves/renames (identical asset and .meta bytes): {assets.moveCount}",
+                                $"에셋 이동/이름 변경 후보 (에셋 및 .meta 바이트 동일): {assets.moveCount}"));
+                            foreach (var move in assets.moves) lines.Add("  " + move.from + " → " + move.to);
+                            if (assets.moves.Length < assets.moveCount)
+                                lines.Add(T("Some move candidates are omitted from this preview.", "일부 이동 후보는 미리보기에서 생략됩니다."));
+                        }
+                    }
                     AddCheckpointPaths(lines, T("Added", "추가"), review.addedPreview);
                     AddCheckpointPaths(lines, T("Changed", "변경"), review.changedPreview);
                     AddCheckpointPaths(lines, T("Deleted", "삭제"), review.deletedPreview);
@@ -1454,32 +1492,21 @@ namespace EunSung.TeamForge
 
         private void ShowRecovery(string code, string technicalDetail)
         {
+            // A Host update can refresh the window while the modal is open.
+            // Copy the failure the user actually chose, not a later status.
+            var reason = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
+            var detail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
             _lastRecoveryRole = "Guest";
             _lastRecoveryOperation = "guest_join";
-            _lastRecoveryCode = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
-            _lastRecoveryDetail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
-            var presentation = TeamForgeRecoveryUx.FromStableCode(_lastRecoveryCode);
-            TeamForgeRecoveryUx.Record("guest_join", _lastRecoveryCode, _lastRecoveryDetail);
-            var sceneMismatch = string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal);
+            _lastRecoveryCode = reason;
+            _lastRecoveryDetail = detail;
+            TeamForgeRecoveryUx.Record("guest_join", reason, detail);
             var windowsEditor = Application.platform == RuntimePlatform.WindowsEditor;
-            var primaryAction = sceneMismatch
-                ? windowsEditor
-                    ? T("Switch to Guest Launcher", "Guest Launcher로 전환")
-                    : T("Open Project Tools", "프로젝트 도구 열기")
-                : presentation.PrimaryAction;
-            var action = EditorUtility.DisplayDialogComplex(
-                presentation.Title,
-                presentation.Message + "\n\nCode: " + presentation.Code,
-                primaryAction,
-                T("Close", "닫기"),
-                T("Copy diagnostics", "진단 복사"));
-            if (action == 0 && sceneMismatch)
+            var action = TeamForgeRecoveryUx.PromptGuestJoin(reason, windowsEditor, T,
+                EditorUtility.DisplayDialog, EditorUtility.DisplayDialogComplex);
+            if (action == TeamForgeRecoveryUx.GuestJoinAction.SwitchToLauncher)
             {
-                if (!windowsEditor)
-                {
-                    TeamForgeWindow.Open();
-                }
-                else if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
+                if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
                 {
                     ShowNotification(new GUIContent(T(
                         "Guest Launcher activation requested. If it does not appear, switch to it manually.",
@@ -1494,25 +1521,24 @@ namespace EunSung.TeamForge
                         T("Close", "닫기"));
                 }
             }
-            else if (action == 0 && string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal))
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.OpenProjectTools)
             {
                 TeamForgeWindow.Open();
             }
-            else if (action == 2)
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.CopyDiagnostics)
             {
-                CopyRecoveryDiagnostics();
+                CopyDiagnosticsFor("Guest", "guest_join", reason, detail);
             }
             Refresh();
         }
 
-        private void CopyRecoveryDiagnostics()
+        private void CopyRecoveryDiagnostics() =>
+            CopyDiagnosticsFor(_lastRecoveryRole, _lastRecoveryOperation, _lastRecoveryCode, _lastRecoveryDetail);
+
+        private void CopyDiagnosticsFor(string role, string operation, string code, string detail)
         {
             EditorGUIUtility.systemCopyBuffer = TeamForgeRecoveryUx.BuildCopyDiagnostics(
-                _lastRecoveryRole,
-                _lastRecoveryOperation,
-                _lastRecoveryCode,
-                _lastRecoveryDetail,
-                false);
+                role, operation, code, detail, false);
             ShowNotification(new GUIContent(T("Diagnostics copied · secrets redacted", "진단 복사됨 · 비밀정보 제거됨")));
         }
 

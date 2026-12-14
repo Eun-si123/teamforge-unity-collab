@@ -18,6 +18,7 @@ import {
   writeGuestTrustPin,
 } from "./guest-trust.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
+import { reviewGuestSavedWork } from "./guest-saved-work-review.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { assessWindowsUnityActivePath } from "./cli-policy.mjs";
 
@@ -109,6 +110,10 @@ const FRIENDLY_ERRORS = Object.freeze({
     "Receiving was cancelled.",
     "Start again to reuse completed verified data.",
   ],
+  guest_handoff_write_failed: [
+    "The verified Project was kept, but TeamForge could not prepare it to open.",
+    "Check that the Launcher state folder is writable and has free space. Retry with the same invite to reuse the verified Project.",
+  ],
   guest_handoff_cleanup_failed: [
     "TeamForge stopped before opening the received Project.",
     "Close TeamForge and ask for help before trying to open the Project.",
@@ -180,6 +185,10 @@ const FRIENDLY_ERRORS = Object.freeze({
   project_update_declined: [
     "Project update declined. Your existing Project was kept.",
     "Open the existing Project or receive again when ready to review the update.",
+  ],
+  guest_saved_work_changed: [
+    "Saved work changed. Your existing Project was kept.",
+    "Receive again to review the current saved work with the incoming revision.",
   ],
   project_update_stale: [
     "The Project revision changed during the review.",
@@ -831,6 +840,17 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       // Each retry owns its original AbortSignal; late callbacks from an aborted
       // attempt must not update a resumed receive with the same operationId.
       const transferSignal = active.controller.signal;
+      let recheckSavedWork;
+      const verifyReviewedSavedWork = async () => {
+        if (!recheckSavedWork) return;
+        assertAttemptContinuing();
+        try { await recheckSavedWork(attemptSignal); }
+        catch {
+          assertAttemptContinuing();
+          fail("guest_saved_work_changed", "Saved work changed after this update was reviewed. Review it again.");
+        }
+        assertAttemptContinuing();
+      };
       const synced = await active.engine.syncFromSnapshot({
         ...this.syncOptions,
         projectId: projectInvite.projectId,
@@ -840,6 +860,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         signal: active.controller.signal,
         requireLaunchableProject: true,
         trustApproval: ensureTrust,
+        verifyReviewedSavedWork: active.reviewProjectUpdate ? verifyReviewedSavedWork : undefined,
         reviewProjectUpdate: active.reviewProjectUpdate ? async ({ current, descriptor, manifest }) => {
           const summary = trustSummaryFromResult({ projectInvite, descriptor, manifest });
           if (!(await ensureTrust(summary, { deferPersistence: true }))) {
@@ -847,9 +868,12 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           }
           assertAttemptContinuing();
           const diff = active.engine.summarizePublicationChanges(manifest, current.manifest);
-          const approved = await this.#requestProjectUpdate(active, current, descriptor, diff);
+          const savedWork = await reviewGuestSavedWork(current, manifest, attemptSignal, check => { recheckSavedWork = check; });
+          assertAttemptContinuing();
+          const approved = await this.#requestProjectUpdate(active, current, descriptor, diff, savedWork);
           assertAttemptContinuing();
           if (approved) {
+            await verifyReviewedSavedWork();
             active.state = "receiving";
             this.#event(active, { event: "state", state: "Receiving" });
             assertAttemptContinuing();
@@ -924,18 +948,32 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       let handoff = { handoffPath: "", handoffSha256: "" };
       if (envelope && sessionJoin) {
         this.#assertContinuing(active);
-        handoff = await this.handoffWriter(active.guestStateRoot, {
-          schemaVersion: 1,
-          projectUuid: current.projectUuid,
-          baselineRevision: current.baselineRevision,
-          manifestHash: current.manifestHash,
-          descriptorHash: current.descriptorHash,
-          ownerKeyId: synced.descriptor.ownerKeyId,
-          publisherKeyId: synced.descriptor.publisherKeyId,
-          activeProjectPath: current.activePath,
-          sessionJoinCode: envelope.sessionJoinCode,
-          createdAtUnixMs: Date.now(),
-        });
+        try {
+          handoff = await this.handoffWriter(active.guestStateRoot, {
+            schemaVersion: 1,
+            projectUuid: current.projectUuid,
+            baselineRevision: current.baselineRevision,
+            manifestHash: current.manifestHash,
+            descriptorHash: current.descriptorHash,
+            ownerKeyId: synced.descriptor.ownerKeyId,
+            publisherKeyId: synced.descriptor.publisherKeyId,
+            activeProjectPath: current.activePath,
+            sessionJoinCode: envelope.sessionJoinCode,
+            createdAtUnixMs: Date.now(),
+          });
+        } catch {
+          this.#assertContinuing(active);
+          this.lastDiagnosticState = Object.freeze({
+            ...this.lastDiagnosticState,
+            operation: "guest_handoff",
+            transferState: "Failed",
+            baselineRevision: current.baselineRevision,
+            activeRevision: current.baselineRevision,
+            activePath: current.activePath,
+            unityVersion: current.unityVersion,
+          });
+          fail("guest_handoff_write_failed", "The verified Active Project could not be handed off to the Launcher.");
+        }
         try {
           this.#assertContinuing(active);
         } catch (error) {
@@ -1047,7 +1085,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     return { accepted: true, approved };
   }
 
-  #requestProjectUpdate(active, current, descriptor, diff) {
+  #requestProjectUpdate(active, current, descriptor, diff, savedWork) {
     const challengeId = randomUUID();
     const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
@@ -1083,6 +1121,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       modifiedCount: diff.changedCount,
       removedCount: diff.deletedCount,
       changes,
+      savedWork,
     });
     return promise.finally(() => {
       if (active.projectUpdatePending?.challengeId === challengeId) active.projectUpdatePending = null;

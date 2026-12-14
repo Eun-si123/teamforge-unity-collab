@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "../src/component-collider-compatibility.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,6 +7,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
+import { COLLIDER_TYPES } from "../src/component-collider-contract.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { ComponentCollaboration, componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
@@ -146,11 +148,21 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
 
 async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
   enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096,
-  maxSnapshotBytes, durable = false, subprocess = false } = {}) {
+  maxSnapshotBytes, durable = false, subprocess = false, savedCapsule = false, enableRetirement = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
-  const storedSceneBytes = empty ? emptyScene : Buffer.concat([sceneBytes, Buffer.from(extraOwner)]);
-  const seedComponents = empty ? [] : components;
-  const seedProperties = empty ? [] : properties;
+  const capsuleType = "UnityEngine.CapsuleCollider";
+  const signedScene = savedCapsule
+    ? Buffer.from(sceneBytes.toString().replace("!u!135 &21\nSphereCollider:", "!u!136 &21\nCapsuleCollider:")
+      .replace("  m_Radius: 0.5\n", "  m_Radius: 0.5\n  m_Height: 2\n  m_Direction: 1\n"))
+    : sceneBytes;
+  const storedSceneBytes = empty ? emptyScene : Buffer.concat([signedScene, Buffer.from(extraOwner)]);
+  const capsuleIdentity = {...components[1], typeName:capsuleType};
+  const seedComponents = empty ? [] : savedCapsule ? [components[0],capsuleIdentity] : components;
+  const seedProperties = empty ? [] : savedCapsule ? [
+    ...properties.map(row => row.typeName === sphereType ? {...row,typeName:capsuleType} : row),
+    {...capsuleIdentity,propertyPath:"m_Height",valueKind:"float",value:2},
+    {...capsuleIdentity,propertyPath:"m_Direction",valueKind:"int32",value:1},
+  ] : properties;
   const root = await temporaryRoot("teamforge-m3-wire-");
   const publication = await publicationFixture(root, {
     projectId, projectUuid, assetFiles: { [scenePath]: storedSceneBytes, [scenePath + ".meta"]: metaBytes },
@@ -184,6 +196,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   const serverOptions = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true,
     enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
+    enableComponentLedgerRetirement: enableRetirement,
     componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
     ...(maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes }),
@@ -226,7 +239,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery } = {}) {
+        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -235,6 +248,9 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsPresence: presence, supportsTransformSync: transform, supportsHierarchySync: hierarchy,
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
+        ...(extended ? {supportsExtendedCollider: true} : {}),
+        ...(activeState ? {supportsHierarchyActiveState: true} : {}),
+        ...(objectSettings ? {supportsHierarchyObjectSettings: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
         ...(renameRecovery !== undefined ? { supportsHierarchyRenameRecovery: renameRecovery } : {}),
         ...(reparentRecovery !== undefined ? { supportsHierarchyReparentRecovery: reparentRecovery } : {}),
@@ -315,7 +331,7 @@ function assertSnapshot(value, { type = "component_snapshot", count } = {}) {
   assert.ok(Array.isArray(value.components));
   assert.ok(Array.isArray(value.tombstones));
   if (count !== undefined) assert.equal(value.components.length, count);
-  assert.equal(value.properties.length, value.components.length * 3);
+  assert.equal(value.properties.length, value.components.reduce((sum, row) => sum + COLLIDER_TYPES[row.typeName].length, 0));
   const activeIds = new Set(value.components.map(row => row.componentId));
   assert.equal(activeIds.size, value.components.length);
   for (const row of value.properties) assert.ok(activeIds.has(row.componentId));
@@ -453,6 +469,37 @@ test("M3 real WebSocket creates Cube and Sphere, moves/renames/edits exact Colli
   assert.equal(after.serverRevision,recovered.serverRevision);assert.deepEqual(after.components,recovered.components);
 });
 
+test("M3 creates Capsule and Cylinder with the capsule Unity fits, and keeps its height and axis in range (#1143)",async t=>{
+  const {f,a,initial}=await setup(t);
+  const b=await f.connect("editor-b");await f.join(b);
+  const capsule=await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Capsule"});
+  assert.equal(capsule.collider.typeName,"UnityEngine.CapsuleCollider");
+  const values=(snapshot,componentId)=>Object.fromEntries(snapshot.properties.filter(row=>row.componentId===componentId)
+    .map(row=>[row.propertyPath,[row.valueKind,row.value]]));
+  // Unity fits the same capsule to its built-in Capsule and Cylinder meshes.
+  const fitted={m_IsTrigger:["boolean",false],m_Center:["vector3",{x:0,y:0,z:0}],m_Radius:["float",0.5],
+    m_Height:["float",2],m_Direction:["int32",1]};
+  assert.deepEqual(values(capsule.topology,capsule.collider.componentId),fitted);
+  assert.deepEqual((await topologyAfter(b,capsule.applied)).components,capsule.topology.components);
+  const cylinder=await create(f,a,capsule.topology,{primitiveTemplate:"cylinder-v1",name:"Cylinder"});
+  assert.equal(cylinder.collider.typeName,"UnityEngine.CapsuleCollider");
+  assert.deepEqual(values(cylinder.topology,cylinder.collider.componentId),fitted);
+  let current=cylinder.topology;
+  await f.lock(a,capsule.message.objectId);
+  current=await f.snapshot(a,current);
+  for (const [path,value] of [["m_Height",3.5],["m_Direction",2]]) {
+    const edited=await a.request(f.set(current,capsule.collider.componentId,path,value));
+    assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+    current=await f.snapshot(a,current);
+  }
+  for (const [path,value] of [["m_Direction",3],["m_Direction",-1],["m_Direction",1.5],["m_Height",-1]])
+    assertRefused(await a.request(f.set(current,capsule.collider.componentId,path,value)));
+  const after=await f.snapshot(a,current);
+  assert.deepEqual(values(after,capsule.collider.componentId).m_Height,["float",3.5]);
+  assert.deepEqual(values(after,capsule.collider.componentId).m_Direction,["int32",2]);
+  assert.deepEqual(values(after,cylinder.collider.componentId),fitted,"Editing one capsule leaves the other untouched.");
+});
+
 test("M3 matching replay preserves one logical Collider and rejects changed template or retired owner ID reuse",async t=>{
   const {f,a,initial}=await setup(t);
   const cube=await create(f,a,initial);
@@ -490,7 +537,7 @@ test("M3 primitive create and delete reject missing source admission, invalid to
   const {f,a,initial}=await setup(t);
   const unjoined=await f.connect("unjoined-editor");
   assertRefused(await unjoined.request(hierarchy(unjoined,initial)),/component|join|primitive/);
-  const variants=[{primitiveTemplate:"capsule-v1"},{primitiveTemplate:7},{primitiveTemplate:{type:"cube-v1"}},
+  const variants=[{primitiveTemplate:"torus-v1"},{primitiveTemplate:7},{primitiveTemplate:{type:"cube-v1"}},
     {componentEpoch:""},{componentEpoch:"33333333-3333-4333-8333-333333333333"}];
   for(const variant of variants) {
     assertRefused(await a.request(hierarchy(a,initial,"create_object",variant)),/invalid|primitive|epoch/);
@@ -785,6 +832,136 @@ test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage,
   const after = await f.snapshot(b, recovered);
   assert.equal(after.components[0].componentId, cube.collider.componentId);
   assert.deepEqual(after.properties.find(row => row.componentId === cube.collider.componentId && row.propertyPath === "m_Center")?.value, { x: 4, y: 5, z: 6 });
+});
+
+test("legacy Hierarchy Editor can collaborate on Cube but defers extended primitives until it leaves", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const old = await f.connect("legacy-editor", { extended: false });
+  assert.equal(Object.hasOwn(old.ack, "extendedColliderEnabled"), false);
+  await f.join(old, 0);
+  const cube = await create(f, a, initial);
+  assert.deepEqual((await topologyAfter(old, cube.applied)).components, cube.topology.components);
+  for (const primitiveTemplate of ["capsule-v1", "cylinder-v1"]) {
+    const intent = hierarchy(a, cube.topology, "create_object", {primitiveTemplate, name:primitiveTemplate});
+    assertRefused(await a.request(intent), /extended_collider_editor_required/);
+    assert.equal((await f.snapshot(a, cube.topology)).serverRevision, cube.topology.serverRevision);
+    assert.equal(old.frames.some(frame => frame.operationId === intent.operationId), false);
+  }
+  const presenceDeparture = a.next(frame => frame.type === "user_left" && frame.userId === old.userId);
+  await old.close();
+  await presenceDeparture;
+  const made = await create(f, a, cube.topology, {primitiveTemplate:"cylinder-v1", name:"Cylinder"});
+  const late = await f.connect("legacy-late", { extended: false, expected: "error" });
+  assert.equal(late.ack.code, "extended_collider_editor_required");
+  assert.deepEqual(late.frames.map(frame => frame.type), ["error"]);
+  const newEditor = await f.connect("compatible-late");
+  const observed = await f.join(newEditor, made.topology.serverRevision, {components:[],properties:[]});
+  assert.deepEqual(observed.components, made.topology.components);
+});
+
+test("an explicitly retired non-durable Collider ledger leaves native templates guarded", async t => {
+  const f = await fixture(t, { empty:true, enableRetirement:true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a,0);
+  const native = await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Native Capsule"});
+  const current = await f.snapshot(a,native.topology);
+  const retired = await a.request(envelope("component_ledger_retire", {
+    sceneId, epoch:current.epoch, serverRevision:current.serverRevision, snapshotHash:current.snapshotHash, confirm:"retire_ledger",
+  }));
+  assert.equal(retired.type,"component_ledger_retired",JSON.stringify(retired));
+  const old = await f.connect("legacy-after-retirement",{extended:false,expected:"error"});
+  assert.equal(old.ack.code,"extended_collider_editor_required");
+  const newer = await f.connect("typed-after-retirement");
+  const hierarchy = await newer.next(frame=>frame.type==="hierarchy_snapshot");
+  assert.equal(hierarchy.objects.find(row=>row.objectId===native.message.objectId)?.primitiveTemplate,"capsule-v1");
+});
+
+test("a signed Capsule baseline waits for every Hierarchy Editor to negotiate the type", async t => {
+  const f = await fixture(t, { savedCapsule:true, durable:true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const old = await f.connect("legacy-before-signed-seed", {extended:false});
+  const denied = await f.join(a,0);
+  assertRefused(denied, /extended_collider_editor_required/);
+  assert.equal(old.frames.some(frame => frame.type === "component_scene_required"), false);
+  const departed = a.next(frame => frame.type === "user_left" && frame.userId === old.userId);
+  await old.close();
+  await departed;
+  const seeded = await f.join(a,0);
+  assertSnapshot(seeded,{count:2});
+  assert.equal(seeded.components.find(row => row.componentId === gid(21)).typeName, "UnityEngine.CapsuleCollider");
+  assert.equal(seeded.properties.find(row => row.componentId === gid(21) && row.propertyPath === "m_Direction").value,1);
+});
+
+test("Capsule and Cylinder both keep the typed capability requirement after deletion and restart", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const cube = await create(f, a, initial);
+  assert.equal(requiresExtendedColliderRows(cube.topology), false);
+  assert.equal(primitiveRequiresExtendedCollider("cube-v1"), false);
+  assert.equal(primitiveRequiresExtendedCollider("sphere-v1"), false);
+  let snapshot = cube.topology;
+  const deleted = [];
+  for (const primitiveTemplate of ["capsule-v1", "cylinder-v1"]) {
+    assert.equal(primitiveRequiresExtendedCollider(primitiveTemplate), true, primitiveTemplate);
+    const created = await create(f, a, snapshot, { primitiveTemplate, name: primitiveTemplate });
+    assert.equal(requiresExtendedColliderRows({ components: created.topology.components }), true, primitiveTemplate);
+    await f.lock(a, created.message.objectId);
+    snapshot = await f.snapshot(a, created.topology);
+    const removed = await a.request(deletion(a, snapshot, created.message.objectId));
+    assert.equal(removed.type, "hierarchy_applied");
+    deleted.push(created.collider.componentId);
+    snapshot = await f.snapshot(a, created.topology);
+    assert.equal(requiresExtendedColliderRows({ components: snapshot.components, properties: snapshot.properties }), false);
+    assert.equal(requiresExtendedColliderRows({ tombstones: snapshot.tombstones }), true, primitiveTemplate);
+  }
+  await f.stop();
+  const persisted = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const stored = persisted.load({ projectId, sessionId: "m3-wire-session", projectUuid });
+    assert.equal(requiresExtendedColliderRows(stored.checkpoint.components.collider), true);
+  } finally {
+    persisted.close();
+  }
+  await f.restart();
+  const old = await f.connect("legacy-editor", { extended: false, expected: "error" });
+  assert.equal(old.ack.code, "extended_collider_editor_required");
+  const b = await f.connect("editor-a");
+  assert.equal(b.ack.extendedColliderEnabled, true);
+  const recovered = await f.join(b, snapshot.serverRevision, { components: [], properties: [] });
+  assert.equal(requiresExtendedColliderRows(recovered), true);
+  assert.deepEqual(recovered.tombstones.map(row => row.componentId).sort(), deleted.sort());
+});
+
+test("M4 restores a Scene holding Box and Capsule Colliders, with each type's own property rows (#1143)", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const a = await f.connect();
+  assert.equal(await f.bootstrap(a), 0);
+  const initial = await f.join(a, 0);
+  const cube = await create(f, a, initial);
+  const capsule = await create(f, a, cube.topology, { primitiveTemplate: "capsule-v1", name: "Capsule" });
+  await f.lock(a, capsule.message.objectId);
+  let current = await f.snapshot(a, capsule.topology);
+  const tilted = await a.request(f.set(current, capsule.collider.componentId, "m_Direction", 0));
+  assert.equal(tilted.type, "component_property_applied", JSON.stringify(tilted));
+  current = await f.snapshot(a, current);
+  assert.equal(current.properties.length, 3 + 5);
+
+  await f.restart();
+  const b = await f.connect("editor-a");
+  assert.equal(b.ack.durableSessionId, a.ack.durableSessionId);
+  const recovered = await f.join(b, current.serverRevision, { components: [], properties: [] });
+  assertSnapshot(recovered, { count: 2 });
+  assert.deepEqual(recovered.components, current.components);
+  assert.deepEqual(recovered.properties, current.properties);
+  assert.deepEqual(recovered.properties.find(row => row.componentId === capsule.collider.componentId &&
+    row.propertyPath === "m_Direction")?.value, 0);
 });
 
 test("first durable Scene seed preserves confirmed Transform and live lock identities across restart (#671)", async t => {
@@ -1849,3 +2026,159 @@ for (const cached of [false, true]) {
     }
   });
 }
+
+test("signed native session negotiates object settings and typed Collider independently", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const a = await f.connect("dual-creator", {objectSettings:true});
+  assert.equal(a.ack.extendedColliderEnabled,true);
+  assert.equal(a.ack.hierarchyObjectSettingsEnabled,true);
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const typed = await create(f,a,initial,{primitiveTemplate:"capsule-v1",name:"Dual Capsule"});
+  const settings = hierarchy(a,typed.topology,"create_object",{primitiveTemplate:undefined,componentEpoch:undefined,name:"Visible Layer",tag:"Player",layer:8,staticFlags:4});
+  const changed = await a.request(settings);
+  assert.equal(changed.type,"hierarchy_applied",JSON.stringify(changed));
+  const notTyped = await f.connect("settings-only",{extended:false,objectSettings:true,expected:"error"});
+  const notSettings = await f.connect("typed-only",{objectSettings:false,expected:"error"});
+  assert.equal(notTyped.ack.code,"extended_collider_editor_required");
+  assert.equal(notSettings.ack.code,"hierarchy_object_settings_upgrade_required");
+  assert.deepEqual(notTyped.frames.map(x=>x.type),["error"]);
+  assert.deepEqual(notSettings.frames.map(x=>x.type),["error"]);
+  const b = await f.connect("dual-reader",{objectSettings:true});
+  const state = await b.next(x=>x.type==="hierarchy_snapshot");
+  const marked = state.objects.find(x=>x.objectId===settings.objectId);
+  assert.deepEqual([marked.tag,marked.layer,marked.staticFlags],["Player",8,4]);
+  assert.equal(state.objects.find(x=>x.objectId===typed.message.objectId).primitiveTemplate,"capsule-v1");
+  const snapshot = await f.join(b,changed.serverRevision,{components:[],properties:[]});
+  assert.equal(snapshot.type,"component_snapshot",JSON.stringify(snapshot));
+  assert.equal(snapshot.components[0].typeName,"UnityEngine.CapsuleCollider");
+  // Restart from the true on-disk checkpoint rather than reusing live
+  // member capability state. Both independently incompatible peers must
+  // receive only their negotiation error before any authoritative snapshot.
+  await f.restart();
+  const oldAfter = await f.connect("settings-only-after-restart",{extended:false,objectSettings:true,expected:"error"});
+  const noSettingsAfter = await f.connect("typed-only-after-restart",{objectSettings:false,expected:"error"});
+  assert.equal(oldAfter.ack.code,"extended_collider_editor_required");
+  assert.equal(noSettingsAfter.ack.code,"hierarchy_object_settings_upgrade_required");
+  assert.deepEqual(oldAfter.frames.map(x=>x.type),["error"]);
+  assert.deepEqual(noSettingsAfter.frames.map(x=>x.type),["error"]);
+  const modernAfter = await f.connect("modern-after-restart",{objectSettings:true});
+  assert.equal(modernAfter.ack.durableSessionId,a.ack.durableSessionId);
+  assert.notEqual(modernAfter.ack.authorityEpoch,a.ack.authorityEpoch);
+  const hierarchyAfter = await modernAfter.next(frame=>frame.type==="hierarchy_snapshot");
+  assert.equal(hierarchyAfter.objects.find(x=>x.objectId===typed.message.objectId)?.primitiveTemplate,"capsule-v1");
+  const restoredSettings = hierarchyAfter.objects.find(x=>x.objectId===settings.objectId);
+  assert.deepEqual([restoredSettings.tag,restoredSettings.layer,restoredSettings.staticFlags],["Player",8,4]);
+  const restored = await f.join(modernAfter,changed.serverRevision,{components:[],properties:[]});
+  assert.deepEqual(restored.components,snapshot.components);
+  assert.deepEqual(restored.properties,snapshot.properties);
+});
+
+
+test("M3 inactive native copies keep their own Collider, parent and checkbox through restart (#1143)", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const modern = {activeState:true, objectSettings:true};
+  const a = await f.connect("inactive-creator", modern);
+  assert.equal(a.ack.hierarchyActiveStateEnabled,true);
+  await f.bootstrap(a);
+  let snapshot = await f.join(a, 0);
+  const old = await f.connect("legacy-active", {objectSettings:true});
+  await f.join(old, 0);
+  const fields = { activeState:"inactive", parentObjectId:gid(10), tag:"Untagged", layer:0, staticFlags:0 };
+  const blocked = hierarchy(a, snapshot, "create_object", fields);
+  assertRefused(await a.request(blocked), /hierarchy_active_state_peer_unsupported/);
+  assert.equal((await f.snapshot(a,snapshot)).serverRevision, snapshot.serverRevision);
+  assert.equal(old.frames.some(x=>x.operationId===blocked.operationId),false);
+  const departure = a.next(x=>x.type==="user_left" && x.userId===old.userId);
+  await old.close();
+  await departure;
+  const b = await f.connect("inactive-peer", modern);
+  await f.join(b, 0);
+  const made = [];
+  for (const primitiveTemplate of ["cube-v1","sphere-v1","capsule-v1","cylinder-v1"]) {
+    const copy = await create(f,a,snapshot,{...fields,primitiveTemplate,name:"Duplicate",siblingIndex:made.length});
+    const receipt = await b.next(x=>x.type==="hierarchy_applied" && x.operationId===copy.message.operationId);
+    const record = receipt.changedObjects.find(x=>x.objectId===copy.message.objectId);
+    assert.deepEqual([record.activeState,record.primitiveTemplate,record.parentObjectId,record.siblingIndex],
+      ["inactive",primitiveTemplate,gid(10),made.length]);
+    assert.deepEqual((await topologyAfter(b,receipt)).components,copy.topology.components);
+    assertRefused(await a.request({...copy.message,requestId:"wrong-state-"+made.length,activeState:"active"}), /operation|reus|fingerprint/);
+    snapshot = copy.topology;
+    made.push(copy);
+  }
+  await f.restart();
+  const legacy = await f.connect("legacy-after", {objectSettings:true,expected:"error"});
+  assert.equal(legacy.ack.code,"hierarchy_active_state_upgrade_required");
+  assert.deepEqual(legacy.frames.map(x=>x.type),["error"]);
+  const late = await f.connect("inactive-late",modern);
+  const state = await late.next(x=>x.type==="hierarchy_snapshot");
+  const after = await f.join(late,snapshot.serverRevision,{components:[],properties:[]});
+  assert.equal(after.components.length,4);
+  for (const {message,collider} of made) {
+    const record = state.objects.find(x=>x.objectId===message.objectId);
+    assert.deepEqual([record.activeState,record.primitiveTemplate,record.parentObjectId,record.siblingIndex],
+      ["inactive",message.primitiveTemplate,gid(10),message.siblingIndex]);
+    assert.deepEqual(after.components.find(x=>x.objectId===message.objectId),collider);
+  }
+});
+
+test("configured native primitive duplicate keeps GameObject settings and Collider through restart (#1143)", async t => {
+  const f = await fixture(t, {empty:true, durable:true});
+  const modern = {activeState:true, objectSettings:true};
+  const a = await f.connect("configured-creator", modern);
+  await f.bootstrap(a);
+  const initial = await f.join(a, 0);
+  const legacy = await f.connect("no-settings", {activeState:true});
+  await f.join(legacy, 0);
+  const fields = {activeState:"inactive", tag:"Player", layer:2, staticFlags:4,
+    parentObjectId:gid(10), siblingIndex:0, primitiveTemplate:"cylinder-v1"};
+  const blocked = hierarchy(a, initial, "create_object", fields);
+  assertRefused(await a.request(blocked), /hierarchy_object_settings_peer_unsupported/);
+  assert.equal((await f.snapshot(a, initial)).serverRevision, initial.serverRevision);
+  assert.equal(legacy.frames.some(x=>x.operationId===blocked.operationId), false);
+  const departure = a.next(x=>x.type==="user_left" && x.userId===legacy.userId);
+  await legacy.close();
+  await departure;
+  const b = await f.connect("configured-peer", modern);
+  await f.join(b, 0);
+  const copy = await create(f, a, initial, fields);
+  const applied = await b.next(x=>x.type==="hierarchy_applied" && x.operationId===copy.message.operationId);
+  const assertConfigured = rows => {
+    const row = rows.find(x=>x.objectId===copy.message.objectId);
+    for (const [key, value] of Object.entries(fields)) assert.equal(row[key], value, key);
+  };
+  assertConfigured(applied.changedObjects);
+  assert.deepEqual((await topologyAfter(b,applied)).components, [copy.collider]);
+  for (const change of [{tag:"Untagged"},{layer:0},{staticFlags:0}]) {
+    assertRefused(await a.request({...copy.message, requestId:"drift-"+Object.keys(change)[0], ...change}),
+      /operation|reus|fingerprint/);
+  }
+  await f.restart();
+  const old = await f.connect("no-settings-after", {activeState:true,expected:"error"});
+  assert.equal(old.ack.code,"hierarchy_object_settings_upgrade_required");
+  const late = await f.connect("configured-late",modern);
+  assertConfigured((await late.next(x=>x.type==="hierarchy_snapshot")).objects);
+  const after = await f.join(late,copy.topology.serverRevision,{components:[],properties:[]});
+  assert.deepEqual(after.components,[copy.collider]);
+});
+
+test("native insertion shifts an existing sibling without changing its agreed built-in settings", async t => {
+  const f=await fixture(t,{empty:true,durable:true});
+  const modern={activeState:true,objectSettings:true};
+  const a=await f.connect("sibling-creator",modern);
+  await f.bootstrap(a);
+  const initial=await f.join(a,0);
+  const existing=await create(f,a,initial,{parentObjectId:gid(10),siblingIndex:0,tag:"Player",layer:2,staticFlags:4,activeState:"inactive"});
+  const first=existing.applied.changedObjects.find(row=>row.objectId===existing.message.objectId);
+  const b=await f.connect("sibling-peer",modern);
+  await f.join(b,existing.topology.serverRevision);
+  const next=await create(f,a,existing.topology,{parentObjectId:gid(10),siblingIndex:0,name:"Ahead"});
+  const peerReceipt=await b.next(frame=>frame.type==="hierarchy_applied" && frame.operationId===next.message.operationId);
+  for (const frame of [next.applied,peerReceipt]) {
+    assert.equal(frame.changedObjects.length,2);
+    const shifted=frame.changedObjects.find(row=>row.objectId===existing.message.objectId);
+    assert.deepEqual(shifted,{...first,siblingIndex:1,hierarchyRevision:next.topology.serverRevision});
+  }
+  assert.equal(next.topology.components.length,2);
+  assert.deepEqual(next.topology.components.find(row=>row.objectId===existing.message.objectId),existing.collider);
+});

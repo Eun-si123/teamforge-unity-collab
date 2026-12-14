@@ -183,35 +183,41 @@ namespace EunSung.TeamForge
                     id.targetObjectId == 0 || owner.targetObjectId == 0 ||
                     !string.Equals(id.assetGUID.ToString(), inventory.SceneId, StringComparison.Ordinal) ||
                     !string.Equals(owner.assetGUID.ToString(), inventory.SceneId, StringComparison.Ordinal) ||
-                    item.Properties == null || item.Properties.Count != 3)
+                    item.Properties == null ||
+                    item.Properties.Count != TeamForgeColliderContract.PropertyCount(item.TypeName))
                 {
                     error = "WP6 Collider witness requires exact saved Scene GlobalObjectIds.";
                     return false;
                 }
-                var box = string.Equals(item.TypeName, "UnityEngine.BoxCollider", StringComparison.Ordinal);
-                if (!box && item.TypeName != "UnityEngine.SphereCollider")
+                if (!TeamForgeColliderContract.IsTypeName(item.TypeName))
                 {
                     error = "WP6 witness supports only exact built-in Collider types.";
                     return false;
                 }
+                // The probe captures the contract's properties in contract order.
+                var specs = TeamForgeColliderContract.Properties(item.TypeName);
+                for (var index = 0; index < specs.Count; index++)
+                {
+                    if (item.Properties[index].Path != specs[index].Path || item.Properties[index].Kind != specs[index].Kind)
+                    {
+                        error = "WP6 serialized properties do not match the strict allowlist.";
+                        return false;
+                    }
+                }
+                var box = item.TypeName == TeamForgeColliderContract.Box;
+                var capsule = item.TypeName == TeamForgeColliderContract.Capsule;
                 var trigger = item.Properties[0];
                 var center = item.Properties[1];
                 var extent = item.Properties[2];
-                if (trigger.Path != "m_IsTrigger" || trigger.Kind != "boolean" ||
-                    center.Path != "m_Center" || center.Kind != "vector3" ||
-                    (box ? extent.Path != "m_Size" || extent.Kind != "vector3" :
-                           extent.Path != "m_Radius" || extent.Kind != "float"))
-                {
-                    error = "WP6 serialized properties do not match the strict allowlist.";
-                    return false;
-                }
                 colliders.Add(new TeamForgeWp6YamlColliderWitness.Collider(
-                    id.targetObjectId, owner.targetObjectId, box, trigger.Boolean,
+                    id.targetObjectId, owner.targetObjectId, item.TypeName, trigger.Boolean,
                     center.Vector.x, center.Vector.y, center.Vector.z,
                     box ? extent.Vector.x : 0f,
                     box ? extent.Vector.y : 0f,
                     box ? extent.Vector.z : 0f,
-                    box ? 0f : extent.Number));
+                    box ? 0f : extent.Number,
+                    capsule ? item.Properties[3].Number : 0f,
+                    capsule ? (int)item.Properties[4].Number : 0));
             }
             error = string.Empty;
             return true;

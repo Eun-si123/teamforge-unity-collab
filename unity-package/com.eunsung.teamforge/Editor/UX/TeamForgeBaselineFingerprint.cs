@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using UnityEditor;
@@ -95,6 +96,28 @@ namespace EunSung.TeamForge
                 return true;
             }
 
+            if (!TryCheckJoinScene(expected, out var ready, out error, out failureCode))
+                return false;
+            if (ready) return true;
+            if (!allowOpenExpectedScene)
+            {
+                error = $"Open {NormalizeAssetPath(expected.scenePath)} before joining this session.";
+                failureCode = "scene_not_open";
+                return false;
+            }
+
+            return TryOpenExpectedScene(
+                EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo,
+                canOpenScene,
+                () => EditorSceneManager.OpenScene(NormalizeAssetPath(expected.scenePath), OpenSceneMode.Single),
+                out error, out failureCode, expected);
+        }
+
+        private static bool TryCheckJoinScene(TeamForgeSceneBaseline expected, out bool ready,
+            out string error, out string failureCode)
+        {
+            ready = false;
+            failureCode = string.Empty;
             var expectedPath = NormalizeAssetPath(expected.scenePath);
             var guidPath = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
             if (string.IsNullOrWhiteSpace(guidPath) ||
@@ -131,31 +154,17 @@ namespace EunSung.TeamForge
             }
 
             var active = SceneManager.GetActiveScene();
-            var activePath = active.IsValid() ? NormalizeAssetPath(active.path) : string.Empty;
-            if (string.Equals(activePath, expectedPath, StringComparison.Ordinal))
+            ready = active.IsValid() && active.isLoaded &&
+                string.Equals(NormalizeAssetPath(active.path), expectedPath, StringComparison.Ordinal);
+            if (ready && active.isDirty)
             {
-                if (active.isDirty)
-                {
-                    error = "The active Scene has unsaved local changes. Save or discard them before joining.";
-                    failureCode = "scene_unsaved_changes";
-                    return false;
-                }
-                error = string.Empty;
-                return true;
-            }
-
-            if (!allowOpenExpectedScene)
-            {
-                error = $"Open {expectedPath} before joining this session.";
-                failureCode = "scene_not_open";
+                ready = false;
+                error = "The active Scene has unsaved local changes. Save or discard them before joining.";
+                failureCode = "scene_unsaved_changes";
                 return false;
             }
-
-            return TryOpenExpectedScene(
-                EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo,
-                canOpenScene,
-                () => EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single),
-                out error, out failureCode);
+            error = string.Empty;
+            return true;
         }
 
         internal static bool TryOpenExpectedScene(
@@ -163,8 +172,10 @@ namespace EunSung.TeamForge
             Func<bool> canOpenScene,
             Action openScene,
             out string error,
-            out string failureCode)
+            out string failureCode,
+            TeamForgeSceneBaseline expected = null)
         {
+            var promptedScenes = expected == null ? null : CaptureDirtyLoadedScenes();
             if (!confirmSceneSave())
             {
                 error = "Join cancelled while handling unsaved Scene changes.";
@@ -179,12 +190,24 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            // Saving modified Scenes can also save the requested Scene when
+            // it was loaded additively. Do not replace the open set on drift.
+            if (expected != null)
+            {
+                if (!TryCheckJoinScene(expected, out var alreadyActive, out error, out failureCode))
+                    return false;
+                if (alreadyActive) return true;
+                if (HasDirtyLoadedScenes(promptedScenes))
+                {
+                    error = "Join cancelled because another Scene has new unsaved changes. Save or discard them before joining.";
+                    failureCode = "scene_open_cancelled";
+                    return false;
+                }
+            }
+
             try
             {
                 openScene();
-                error = string.Empty;
-                failureCode = string.Empty;
-                return true;
             }
             catch (Exception exception)
             {
@@ -192,6 +215,23 @@ namespace EunSung.TeamForge
                 failureCode = "scene_open_failed";
                 return false;
             }
+
+            // sceneOpened callbacks can save, edit or switch Scenes before
+            // OpenScene returns. Only the matching clean active Scene may join.
+            if (expected != null)
+            {
+                if (!TryCheckJoinScene(expected, out var ready, out error, out failureCode))
+                    return false;
+                if (!ready)
+                {
+                    error = "Unity did not activate the expected Scene. Open it before joining.";
+                    failureCode = "scene_not_open";
+                    return false;
+                }
+            }
+            error = string.Empty;
+            failureCode = string.Empty;
+            return true;
         }
 
 
@@ -305,12 +345,27 @@ namespace EunSung.TeamForge
         }
 
 
-        private static bool HasDirtyLoadedScenes()
+        internal static HashSet<Scene> CaptureDirtyLoadedScenes()
         {
+            HashSet<Scene> dirty = null;
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (scene.IsValid() && scene.isLoaded && scene.isDirty)
+                    (dirty ??= new HashSet<Scene>()).Add(scene);
+            }
+            return dirty;
+        }
+
+        // Don't Save covers the originally dirty Scenes, not a different
+        // Scene newly dirtied by a callback. Single would also discard it.
+        internal static bool HasDirtyLoadedScenes(HashSet<Scene> except = null)
+        {
+            for (var index = 0; index < SceneManager.sceneCount; index += 1)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.IsValid() && scene.isLoaded && scene.isDirty &&
+                    (except == null || !except.Contains(scene)))
                 {
                     return true;
                 }

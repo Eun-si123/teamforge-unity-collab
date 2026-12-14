@@ -190,6 +190,35 @@ test("a pinned existing Project works alongside damaged metadata without permitt
   await assert.rejects(engine.findProject("good", { projectUuid: A }), { code: "invalid_project_metadata" });
 });
 
+test("oversized Project metadata only blocks identities that are not already pinned (#678)", async (t) => {
+  const root = await setup(t);
+  const engine = new ProjectPeerEngine({ managedRoot: root });
+  const good = await engine.ensureProject({ projectId: "good", projectUuid: A });
+  const other = await engine.ensureProject({ projectId: "other", projectUuid: B });
+  const record = path.join(engine.metadataRoot(B), "project.json");
+  const bytes = JSON.stringify({ ...other, notes: "x".repeat(65_537) });
+  await writeFile(record, bytes);
+
+  assert.equal((await engine.status({ projectId: "good", projectUuid: A })).initialized, true);
+  assert.deepEqual(await engine.ensureProject({ projectId: "good", projectUuid: A }), good);
+  assert.deepEqual(await engine.findProject("good", { projectUuid: A }), good);
+  const tooLarge = { code: "invalid_project_metadata", details: { projectUuid: B } };
+  await assert.rejects(engine.findProject("good"), tooLarge);
+  await assert.rejects(engine.ensureProject({ projectId: "new" }), tooLarge);
+  await assert.rejects(engine.ensureProject({ projectId: "new", projectUuid: "33333333-3333-4333-8333-333333333333" }), tooLarge);
+  await assert.rejects(engine.findProject("other", { projectUuid: A }), tooLarge);
+  await assert.rejects(engine.ensureProject({ projectId: "other", projectUuid: B }), tooLarge);
+  assert.equal(await readFile(record, "utf8"), bytes, "Neither inspection nor refusal rewrites the damaged entry.");
+});
+
+test("a nonregular sibling metadata entry is still refused for a pinned Project", async (t) => {
+  const root = await setup(t);
+  const engine = new ProjectPeerEngine({ managedRoot: root });
+  await engine.ensureProject({ projectId: "good", projectUuid: A });
+  await mkdir(path.join(engine.metadataRoot(B), "project.json"), { recursive: true });
+  await assert.rejects(engine.findProject("good", { projectUuid: A }), { code: "metadata_hash_collision" });
+});
+
 test("unknown lock ownership remains fail-closed without modifying the record", { timeout: 40000 }, async (t) => {
   const root = await setup(t);
   const lockPath = path.join(root, "project-identity.lock");

@@ -344,6 +344,20 @@ namespace EunSung.TeamForge
             return result;
         }
 
+        // SceneSnapshot already orders a single Scene by parent, then sibling.
+        // Keep every member (including gaps or duplicate indices) for recovery validation.
+        internal IEnumerable<List<TeamForgeHierarchyState>> SceneSiblingGroups(string sceneId)
+        {
+            var states = SceneSnapshot(sceneId);
+            for (var start = 0; start < states.Count;)
+            {
+                var end = start + 1;
+                while (end < states.Count && states[end].ParentObjectId == states[start].ParentObjectId) end++;
+                yield return states.GetRange(start, end - start);
+                start = end;
+            }
+        }
+
         public List<TeamForgeHierarchyState> Snapshot()
         {
             var result = new List<TeamForgeHierarchyState>();

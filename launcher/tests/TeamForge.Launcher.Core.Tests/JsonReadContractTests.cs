@@ -76,6 +76,21 @@ internal static class JsonReadContractTests
         return Task.CompletedTask;
     }
 
+    public static Task Sha256IdentityContractAsync()
+    {
+        const string valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Require(PathSafety.MatchesSha256Syntax(valid), "Lowercase hex digest is accepted.");
+        Require(PathSafety.RequireSha256(valid, "test field") == valid, "The validator returns the exact original digest.");
+        foreach (var rejected in new[] { string.Empty, valid[..^1], valid + "0", valid.ToUpperInvariant(),
+            " " + valid, valid + " ", valid[..^1] + "g", valid[..^1] + "ａ", valid[..32] + "\n" + valid[33..] })
+        {
+            Require(!PathSafety.MatchesSha256Syntax(rejected), "Invalid digest fails the shared check.");
+            Require(ThrowsInvalidData(() => PathSafety.RequireSha256(rejected, "test field")),
+                "The throwing boundary retains InvalidDataException.");
+        }
+        return Task.CompletedTask;
+    }
+
     private static string? Read(MethodInfo reader, string json)
     {
         using var document = JsonDocument.Parse(json);

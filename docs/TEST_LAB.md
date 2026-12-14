@@ -79,6 +79,8 @@ npm run testlab -- run launcher --keep-logs
 
 A step-log write failure stops the batch without marking the step passed. If the summary can still be written, it records the log error without claiming a complete log.
 
+The verified Node runner rejects a discovered test file that exits successfully without producing its own test summary, even when other files ran and passed. Shared helper modules are not tests; explicitly skipped cases still report their separate status.
+
 Validate the Test Lab configuration itself:
 
 ```powershell
@@ -101,6 +103,18 @@ npm run testlab -- doctor unity --editor "/opt/Unity/Hub/Editor/6000.3.21f1/Edit
 This is **environment preflight**, not test evidence. `READY` (exit 0) describes the checked prerequisites only. `BLOCKED` or `INCOMPLETE` exits 2; invalid commands/configuration exit 1. Unity folder names remain unverified version hints, and Unity license/compilation/EditMode tests remain **NOT RUN** even when an executable is discovered. External/manual and physical field lanes stay incomplete. Field preflight finds local Git/SSH but leaves `TEAMFORGE_FIELD_*` configuration (including `TEAMFORGE_FIELD_UNITY_EDITOR`), trusted remote access and physical topology to the owning field runner. Discovery never launches Editors, creates Projects, starts servers or retries tests. It neither installs missing tools nor validates field credentials, dependency integrity, exact Release artifacts or physical PCs. Other discovered Unity versions do not expand the supported version range.
 
 `--json` returns a structured report with `testsExecuted: false`, individual prerequisite statuses and the remaining external lanes. Doctor writes no test-result artifacts. Reports include local executable paths; review them before sharing.
+
+## Configured render-pipeline primitive check
+
+Run this EditMode check in batch mode on a **disposable copy** of a Project that already uses the render pipeline you want to check. Use the exact TeamForge package revision under review and opt it into UPM tests (`"testables": ["com.eunsung.teamforge"]`, retaining any existing entries). Do not change the pipeline, pipeline asset, or a user's working Scene to make this check pass.
+
+```text
+<Unity> -batchmode -runTests -testPlatform EditMode -projectPath <disposable-copy> -teamforgeConfiguredPipelineVerification -testFilter EunSung.TeamForge.Tests.TeamForgeConfiguredPrimitivePipelineTests -testResults <pipeline-results.xml>
+```
+
+Run stock Built-in, configured URP, and configured HDRP as separate Projects with separate result files. Record the Editor version, package revision, and active pipeline. In each NUnit XML, require **Runnable / Passed** for the row naming that actual pipeline. The other pipeline rows intentionally skip. An exit code of zero, a skipped row, or the default Built-in CI Project is not evidence for URP or HDRP.
+
+The test compares Cube, Sphere, Capsule and Cylinder made through the Editor factory used by Unity's menu with TeamForge's reconstruction in the disposable Project's active Scene. The test destroys its objects and does not save or replace the Scene; the factory can still dirty it or affect Undo. It compares their default mesh, material and rendering-layer mask, and checks that reconstruction adds no Collider, leaving creation to the separate catalog. This does not click the menu, verify rendered pixels, synchronize a Scene over a connection, or replace the coordinated two-PC field check.
 
 ## In-Unity two-PC Test Lab (no SSH / Node developer setup)
 
@@ -306,6 +320,23 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 
 **Before touching either PC:** record the exact candidate tag/commit, ZIP filename and SHA-256, Unity Editor version, Launcher/Runtime identity, Windows versions and test network topology in a *private/local* field log. Use disposable backed-up Projects and a clean Launcher extraction. Keep real access codes, invitation contents, private machine paths, addresses and unredacted diagnostics out of public issues. Verify the packaged Unity source/Launcher are from that **same candidate**; a mixed-source experiment needs a separate evidence label. Run the ordinary `source`, `core`, `launcher`, `unity` and exact `release` gates where supported **before** the physical batch, not as replacements for it.
 
+From a checkout that records the intended **published** candidate, generate the
+private worksheet with `npm run --silent testlab -- field-sheet "path to candidate.zip"`.
+The local SHA-256 must match that checkout's `builds/published-candidate.json`.
+All steps start at **NOT RUN**. The command does not extract or run the package,
+check the newest remote release, or replace the field observations below.
+Redirect its output to a local Markdown file if you want to keep a copy.
+The worksheet reviewer accepts UTF-8 and BOM-marked UTF-16, including output redirected by Windows PowerShell.
+After the batch, run `npm run --silent testlab -- field-review "private worksheet.md"`
+to check the candidate identity, flag incomplete setup and observations, and see
+the reported outcome of each step without printing private notes. Keep the generated
+headings, prompts and footer intact. Edit the `Status:` and observation fields in place;
+put notes in the corresponding observation field. Exit 0 means all
+rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
+means invalid input. This is a completeness check, not proof that any test ran or passed.
+
+<!-- testlab:field-worksheet:start -->
+
 | Order | Hands-on scenario | Required observation / failure proof |
 | --- | --- | --- |
 | 0. Clean Windows Launcher boot | On a supported Windows x64 VM or PC with no separately installed Node.js/npm/.NET runtime or SDK, launch the official extracted Guest Launcher as a standard user from a writable path with spaces and Unicode. Close it, move the entire extracted folder, and launch again | Record whether the normal GUI actually opens both times without installing prerequisites or elevating for setup. A CLI runtime self-test is not this result, and GUI launch alone does not prove Guest bootstrap or Unity |
@@ -316,9 +347,43 @@ This is a **preparation/order guide**, not current release readiness or a claim 
 | 5. Realtime collaboration | Two Editors present, selection/camera, Transform and locks under contention, same-Scene supported Hierarchy actions, late join, reconnect and foreign-lock notification | Compare observed authority/revision, ownership, saved Scene state and recovery; do not assume Component/Inspector/Prefab sync exists |
 | 6. Negative boundary & cleanup | Malformed address, mismatched project/invite, absent Seed after apparent Ready, Guest unreachable due to routing/profile, second stop/start and final firewall cleanup | Capture sanitized stable failure codes and whether retries truly recover without bypassing identity/trust/hash checks |
 
+<!-- testlab:field-worksheet:end -->
+
 **Keep Editor options and Host options separate.** For the immutable r11 candidate, before connecting either disposable Editor, enable Collider properties → shared add/remove → shared Cube/Sphere in that order. Those toggles do not configure the Coordinator started by the Host Editor. Use the [r11 Coordinator options](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m1-collider-collaboration-explicit-source-operation) in the process environment used to launch the Host Editor only, with the absolute approved managed Project store. For the M4 restart subtest, [configure the local SQLite path and managed root](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m4-coordinator-restart-recovery), then restart the owned Coordinator against the same database. Verify the same signed Session restores confirmed edits under a new authority epoch, not old locks. Do not set machine-wide defaults or share the database between Coordinators. These r11 requirements do not define defaults for later source or packages.
 
 **Primitive evidence is candidate-specific.** Use the [exact candidate's documented M3 scope](STATUS.md) to choose the creation command. The r11 ZIP includes the opt-in TeamForge shared Cube/Sphere command; ordinary Unity-menu Cube/Sphere auto-sharing arrived after r11 in [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601). Run and record these paths separately rather than substituting one for the other. On the receiving Editor, inspect the actual MeshFilter, MeshRenderer and matching Box/SphereCollider, not just the object name or Transform. Unsupported Prefab or custom Component behavior is a separate boundary. A Test Lab connection smoke PASS does not validate any primitive creation path.
+
+### Reuse the same lab session for open acceptance checks
+
+These are observations to attach to existing worksheet rows, **not additional
+rows or completed evidence**. Follow each flow only if the exact candidate
+contains it. Use test-only credentials, disposable Scenes and harmless files.
+
+- **Row 3 / Guest join ([#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302)):**
+  On the disconnected Guest, preserve a different test-only saved manual code.
+  Cancel the one-join prompt first and confirm no join. Then explicitly choose
+  **Use for this join**, confirm that the intended session connects and the saved
+  manual code was not replaced. Once connected, run checks without another join.
+  Record those observations separately from the actual edits and transfers.
+- **Row 4 / Launcher retry ([#225](https://github.com/Eun-si123/teamforge-unity-collab/issues/225)):**
+  With the same verified invite and the session-only retry option enabled, check
+  a cancellation or temporary connection failure, then retry without entering
+  the test code again. Change the invite identity, opt out or close the window
+  and check that a stale code is not reused. Do not include test secrets in
+  evidence, local worksheets or exported diagnostics.
+- **Row 5 / native handles ([#79](https://github.com/Eun-si123/teamforge-unity-collab/issues/79)):**
+  While one Editor holds the shared object's lock, try ordinary move gestures
+  and rapid reselection on the other. Check the view-only/owner cue, whether
+  navigation and selection still work, and whether the actual shared value stays
+  unchanged. After release, verify the other Editor can move the object. Record
+  native handles separately from any already-installed custom tool, Play/reload
+  or Undo checks; leave untried combinations **NOT RUN**.
+- **Row 6 / diagnostics save ([#711](https://github.com/Eun-si123/teamforge-unity-collab/issues/711)):**
+  In the actual Windows Launcher dialog, choose an existing disposable archive
+  and confirm its bytes stay unchanged without misleading overwrite guidance.
+  Retry with a new name. Record permission refusal and a collision after dialog
+  selection separately if safely exercised; do not edit permissions or create
+  that race on a working Project. Keep any exported archive private.
 
 For **each row and each retry**, mark `PASS`, `FAIL`, `BLOCKED`, or `NOT RUN`; attach exact candidate identity, steps, expected/actual result, timestamps and sanitized diagnostics/screenshots. A blocked earlier stage leaves dependent later stages **NOT RUN**, not PASS. If a fix requires rebuilding, assign the next distinct artifact identity and rerun the affected end-to-end steps, preserving prior failed evidence. Do not test future WP6 Component synchronization, no-code trusted LAN or one-paste scoped invites as existing features before their own explicit release gates are implemented.
 
@@ -365,3 +430,83 @@ In the current source, open **Window > TeamForge > Collaboration > Health > Chec
 - **Copy Report** includes only bounded observations, ports, codes and timestamp from the current snapshot. The LAN report omits addresses, adapter/SSID names, authentication data and raw PowerShell output.
 
 Developer checks include `TeamForgeHostLanDiagnosticsTests`, the Home view/report tests and `node --test project-peer/test/host-lan-diagnostics.test.mjs`. The latter executes actual generated scripts under mocked Windows cmdlets in the Windows CI lane; default non-Windows runs skip it. Mocked scripts, isolated C# tests and Unity automation remain separate from real Windows policy and the [physical field matrix](#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate). This source feature does not change the immutable r9 package or current release readiness.
+
+### Compare selected edits between Editors
+
+In **Window → TeamForge → Test Lab**, choose **Compare edits between Editors**.
+Use the same candidate label on both Editors and keep both connected. Perform the
+ordinary edit, select the same shared object on both, and wait for synchronization.
+Choose **Copy selected observation** on one Editor, share that code privately, then
+paste it into the other Editor and choose **Compare with current selection**.
+Use a new code after a revision or connection change, including after reconnecting.
+To check several objects in one copy, select the same set of up to 16 shared objects
+on both Editors; selection order does not matter. The result names the differing
+property group, not which item differed. If a group differs, compare objects
+individually to narrow it down. A partial Collider result explicitly leaves those
+unsupported configurations unverified. For the four-step batch, keep the same
+1–16 shared objects in one saved Scene so its save and reopen can be observed. A Collider-only edit needs
+full Collider coverage to qualify as an observed change in the batch.
+
+The comparison distinguishes Hierarchy, Transform (rounded to five decimal places),
+renderer/mesh presence, built-in Cube/Sphere/Capsule/Cylinder mesh references,
+and basic Box/Sphere/Capsule Collider values. In particular, Capsule and Cylinder
+can have identical Collider values but different built-in meshes. Other meshes
+are marked as uncovered; this is not a comparison of geometry, vertex overrides
+or materials. Use the same Test Lab version on both Editors: older presence-only
+codes are not comparable. Kept summaries without the **Visual scope** line predate
+this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
+but a changed visual observation after reopening or reconnecting is flagged.
+
+For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
+order. This requires a ready shared Collider catalog in the active Scene and an
+exact match for every Collider on that object. Extra, missing or unresolved
+components leave the group uncovered. The code contains
+digests, not raw object names, session IDs, join information or access codes. It does
+not send network requests, modify the Project, or write files. Codes are unsigned
+observations, not authenticated reports. The candidate label is supplied by the person
+running the check, not a measurement of the ZIP. A **MATCH** only compares the two live
+observations: it does not assert that an edit occurred, that it was saved to disk,
+that the Editors are on different machines, or that a material, Prefab or Launcher
+workflow passed. Keep the manual field gates separate.
+
+To collect the same selection as a batch, keep the Compare Edits window open and
+use **Record** with a newly copied code from the other Editor after each action.
+The worksheet rejects reuse within the batch, but does not prove when a peer
+created its code:
+
+1. Record the baseline before changing anything.
+2. Perform the edit normally. Record the matching changed value after it settles.
+3. Save and reopen the Scene in the recording Editor, then record the match again.
+4. Reconnect only the recording Editor to the same live session and compare with
+   the same peer. Use **Copy batch summary** to copy the four outcomes together.
+
+A comparable mismatch stays in the batch, even after a matching retry. If both
+Editors agree after reopen or reconnect but no longer show the recorded edit, the
+step reports **STATE CHANGED**. If a comparable check finds a different local value
+after saving and reopening, restore the intended value, then save and reopen
+again before recording a match. If **Record** observes a different local value
+after reconnecting, reconnect that Editor again after restoring the edit.
+**Compare with current selection** can still check live equality immediately.
+A peer-only mismatch can be retried with a fresh code on the same connection.
+Test Lab cannot detect a correction made before the first comparable observation.
+Missing or invalid observations are not mismatches.
+After 128 recorded attempts, keep or copy the summary before starting another batch.
+
+For one report across several selections or workflows, choose **Keep batch and
+start another** after each batch. An incomplete batch or a disagreement can also
+be kept; unrun checkpoints still say **NOT RUN**. **Copy kept batches** copies up
+to 16 numbered summaries together, without the raw comparison codes, Scene/object
+names, or machine identities. Paste the report into your private field log and
+label the scenarios there. Kept summaries survive a script reload or reopening
+the window in the same Editor session; the current unkept batch does not.
+Copy the report before quitting Unity. A combined report keeps batches with the
+same operator-entered candidate label only. If the label changes, copy and clear
+the old report before keeping the new batch; the current batch is not discarded.
+Reports kept by older versions remain copyable but cannot accept more batches.
+Neither the label nor its fingerprint appears in the copied report, and the
+label does not verify a package or archive.
+
+This does not save, reopen or reconnect for you. It observes the recording
+Editor's save and subsequent clean Scene-open events, plus the live value. It does not
+read the saved bytes or prove persistence without the server. It also does not
+prove Host restart recovery or that the Editors are on two physical machines.

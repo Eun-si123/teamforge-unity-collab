@@ -146,25 +146,12 @@ public static class RuntimeLayoutVerifier
             || !string.Equals(windowsPlatform.Os, "win32", StringComparison.Ordinal)
             || !string.Equals(windowsPlatform.Architecture, "x64", StringComparison.Ordinal)
             || !string.Equals(windowsPlatform.Executable, WindowsNodeRelativePath, StringComparison.Ordinal)
-            || !PathSafetySha256IsCanonical(windowsPlatform.Sha256))
+            || !PathSafety.MatchesSha256Syntax(windowsPlatform.Sha256))
         {
             throw new InvalidDataException("The runtime does not contain the pinned Windows x64 Node executable.");
         }
 
         return windowsPlatform.Sha256;
-    }
-
-    private static bool PathSafetySha256IsCanonical(string value)
-    {
-        try
-        {
-            PathSafety.RequireSha256(value, "Windows Node hash");
-            return true;
-        }
-        catch (InvalidDataException)
-        {
-            return false;
-        }
     }
 
     private static async Task VerifyManifestFilesAsync(string runtimeRoot, RuntimeManifest manifest, CancellationToken cancellationToken)

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using NUnit.Framework;
 using UnityEditor;
@@ -28,6 +29,7 @@ namespace EunSung.TeamForge.Tests
             internal string DescriptorPath;
             internal byte[] OriginalDescriptor;
             internal string ScenePath;
+            internal string AdditiveScenePath;
         }
 
         [UnityTest]
@@ -95,6 +97,8 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.ImportAsset(scenePath, ImportAssetOptions.ForceSynchronousImport);
                 Assert.That(TeamForgeWp6SceneInventory.TryCapture(scene, out var inventory, out error), Is.True, error);
                 Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(box, out var boxId, out error), Is.True, error);
+
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var sphereId, out error), Is.True, error);
 
                 Directory.CreateDirectory(fixtureRoot);
                 var request = new FixtureRequest
@@ -187,6 +191,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(box.isTrigger, Is.True);
                 Assert.That(box.contactOffset, Is.EqualTo(0.02f));
 
+                var radiusStart = messages.Count;
+                var previous = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[radiusStart - 1]);
+                WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = "watch_radius", serverRevision = previous.serverRevision }));
+                yield return Wait(() => File.Exists(Path.Combine(fixtureRoot, "radius-ready.json")), 30,
+                    "Node peer observing Sphere edits");
+                yield return VerifyPersonalColliderHistory(sphere, sphereId, previous, messages);
+                Assert.That(box.isTrigger, Is.True);
+                Assert.That(box.contactOffset, Is.EqualTo(0.02f));
+
                 Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
                 Selection.activeObject = null;
                 WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
@@ -195,6 +209,13 @@ namespace EunSung.TeamForge.Tests
                     File.Exists(Path.Combine(fixtureRoot, "peer-result.json")), 30, "Node peer Collider commit and real Unity remote apply");
                 var peerResult = JsonUtility.FromJson<PeerResult>(File.ReadAllText(Path.Combine(fixtureRoot, "peer-result.json")));
                 Assert.That(peerResult.remoteCommitted, Is.True);
+                Assert.That(peerResult.radiusHistory, Has.Length.EqualTo(6));
+                for (var step = 0; step < peerResult.radiusHistory.Length; step++)
+                {
+                    var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[radiusStart + step]);
+                    Assert.That(peerResult.radiusHistory[step].operationId, Is.EqualTo(ack.operationId));
+                    Assert.That(peerResult.radiusHistory[step].serverRevision, Is.EqualTo(ack.serverRevision));
+                }
                 Assert.That(peerResult.releaseRequestId, Is.Not.Null.And.Not.Empty);
                 Assert.That(peerResult.releasedOwnerConnectionId, Is.Not.Null.And.Not.Empty);
                 // The sidecar can observe the server acknowledgement before this
@@ -286,6 +307,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Undo.ClearUndo(box);
 
+                yield return VerifySameSocketReopen(fixtureRoot, scenePath, boxId, messages, releases);
+                scene = SceneManager.GetActiveScene();
+                owner = scene.GetRootGameObjects()[0];
+                box = owner.GetComponent<BoxCollider>();
+
                 // The fixture relay holds only this Editor's next commit ACK.
                 // A newer Inspector value must survive disconnect even though
                 // the older in-flight value has already committed on the server.
@@ -330,6 +356,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
                     Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 }
+                yield return VerifyAdditiveSceneReturn(box, boxId, messages);
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                 { passed = true, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
@@ -347,6 +374,152 @@ namespace EunSung.TeamForge.Tests
                     { passed = false, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
                         diagnostics = _diagnostics + " | " + TeamForgeColliderSyncService.Status }));
             }
+        }
+
+        // No reconnect or manual Join Scene. The peer changes a Box while
+        // closed; a fresh native Sphere edit must then reach the same peer.
+        private IEnumerator VerifySameSocketReopen(string fixtureRoot, string scenePath,
+            TeamForgeWp6ComponentIdentity.Record boxId, List<string> messages, List<LockReleasedMessage> releases)
+        {
+            var connection = TeamForgeConnectionService.ConnectionId;
+            var scene = SceneManager.GetActiveScene();
+            Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+            Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
+            Selection.activeObject = null;
+            yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(boxId.SceneId, boxId.ObjectId, out _),
+                15, "Release the confirmed lease before closing the Scene");
+            Assert.That(scene.isDirty, Is.False);
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+            Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(boxId.SceneId), Is.False);
+
+            var count = messages.Count;
+            var phase = Path.Combine(fixtureRoot, "phase.json");
+            WriteAtomic(phase, JsonUtility.ToJson(new FixturePhase { phase = "scene_closed" }));
+            var closedFile = Path.Combine(fixtureRoot, "closed-edit.json");
+            yield return Wait(() => File.Exists(closedFile) && messages.Count > count, 30, "Box edit while closed");
+            var edit = JsonUtility.FromJson<ClosedEdit>(File.ReadAllText(closedFile));
+            var broadcast = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+            Assert.That(broadcast.operationId, Is.EqualTo(edit.operationId));
+            Assert.That(broadcast.serverRevision, Is.EqualTo(edit.serverRevision));
+            Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+            yield return Wait(() => releases.Exists(row => row.requestId == edit.releaseRequestId &&
+                row.sceneId == boxId.SceneId && row.objectId == boxId.ObjectId) &&
+                !TeamForgeAuthorityView.Current.Locks.TryGet(boxId.SceneId, boxId.ObjectId, out _),
+                15, "Peer released the closed Scene target");
+
+            var snapshots = new List<TeamForgeComponentMessage>();
+            void Capture(string type, string json)
+            {
+                if (type == "component_snapshot") snapshots.Add(JsonUtility.FromJson<TeamForgeComponentMessage>(json));
+            }
+            TeamForgeConnectionService.ComponentMessageReceived += Capture;
+            try
+            {
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                var roots = scene.GetRootGameObjects();
+                Assert.That(roots, Has.Length.EqualTo(1));
+                var box = roots[0].GetComponent<BoxCollider>();
+                Assert.That(box.isTrigger, Is.True, "The real saved file predates the peer's edit.");
+                yield return Wait(() => TeamForgeColliderSyncService.IsSceneEditReady(boxId.SceneId) &&
+                    TeamForgeColliderSyncService.Ready && snapshots.Count > 0, 30, "Automatic same-connection refresh");
+                Assert.That(snapshots, Has.Count.EqualTo(1));
+                Assert.That(snapshots[0].serverRevision, Is.EqualTo(edit.serverRevision));
+                Assert.That(snapshots[0].snapshotHash, Is.EqualTo(edit.snapshotHash));
+                Assert.That(box.isTrigger, Is.False);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                Selection.activeGameObject = roots[0];
+                yield return Wait(OwnsSelectedLock, 15, "Lease for the reopened Scene");
+                var sphere = roots[0].GetComponent<SphereCollider>();
+                Assert.That(sphere.radius, Is.EqualTo(2.5f));
+                sphere.radius = 2.75f;
+                EditorSceneManager.MarkSceneDirty(scene);
+                yield return Wait(() => messages.Count > count + 1 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Ordinary Sphere Inspector edit after same-connection refresh");
+                var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count + 1]);
+                WriteAtomic(phase, JsonUtility.ToJson(new FixturePhase { phase = "reopened_edit" }));
+                var resultPath = Path.Combine(fixtureRoot, "reopened-edit.json");
+                yield return Wait(() => File.Exists(resultPath), 20, "Peer verifies refreshed Editor revision and Sphere edit");
+                var received = JsonUtility.FromJson<RadiusReceipt>(File.ReadAllText(resultPath));
+                Assert.That(received.operationId, Is.EqualTo(ack.operationId));
+                Assert.That(received.serverRevision, Is.EqualTo(ack.serverRevision));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                Assert.That(snapshots, Has.Count.EqualTo(1));
+            }
+            finally { TeamForgeConnectionService.ComponentMessageReceived -= Capture; }
+        }
+
+        private IEnumerator VerifyAdditiveSceneReturn(BoxCollider box, TeamForgeWp6ComponentIdentity.Record target,
+            List<string> messages)
+        {
+            var shared = box.gameObject.scene;
+            var connection = TeamForgeConnectionService.ConnectionId;
+            Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
+            if (OwnsSelectedLock()) Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
+            Selection.activeObject = null;
+            yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(target.SceneId, target.ObjectId, out _),
+                15, "Release the prior Scene lease before switching focus");
+            if (shared.isDirty) Assert.That(EditorSceneManager.SaveScene(shared, _cleanup.ScenePath), Is.True);
+            Assert.That(shared.isDirty, Is.False);
+            var count = messages.Count;
+            var snapshots = new List<TeamForgeComponentMessage>();
+            void Capture(string type, string json)
+            {
+                if (type == "component_snapshot") snapshots.Add(JsonUtility.FromJson<TeamForgeComponentMessage>(json));
+            }
+            TeamForgeConnectionService.ComponentMessageReceived += Capture;
+            try
+            {
+                _cleanup.AdditiveScenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
+                var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(EditorSceneManager.SaveScene(other, _cleanup.AdditiveScenePath), Is.True);
+                if (SceneManager.GetActiveScene() != other) Assert.That(SceneManager.SetActiveScene(other), Is.True);
+                yield return Wait(() => !TeamForgeColliderSyncService.Ready, 10, "Suspend the inactive shared Scene");
+                Assert.That(shared.isLoaded, Is.True);
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.False);
+                Assert.That(snapshots, Is.Empty);
+
+                Assert.That(SceneManager.SetActiveScene(shared), Is.True);
+                yield return Wait(() => snapshots.Count > 0 && TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId),
+                    20, "Return to the loaded Scene without manual admission");
+                Assert.That(snapshots[0].sceneId, Is.EqualTo(target.SceneId));
+                Assert.That(messages, Has.Count.EqualTo(count));
+                Assert.That(box.isTrigger, Is.False);
+                Selection.activeGameObject = box.gameObject;
+                yield return Wait(OwnsSelectedLock, 15, "Reacquire the shared object after focus returns");
+                using (var inspector = new SerializedObject(box))
+                {
+                    inspector.Update();
+                    inspector.FindProperty("m_IsTrigger").boolValue = true;
+                    Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                }
+                yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending, 15,
+                    "Box Inspector edit accepted after focus returns");
+                Assert.That(messages, Has.Count.EqualTo(count + 1));
+                var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+                Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
+                Assert.That(ack.operationId, Is.Not.Null.And.Not.Empty);
+                Assert.That(ack.replayed, Is.False);
+                Assert.That(ack.userId, Is.EqualTo(TeamForgeConnectionService.Settings.UserId));
+                Assert.That(ack.epoch, Is.EqualTo(snapshots[0].epoch));
+                Assert.That(ack.serverRevision, Is.GreaterThan(snapshots[0].serverRevision));
+                Assert.That(TeamForgeColliderProperty.TryParseRow(messages[count], out var row, out var error), Is.True, error);
+                Assert.That(row.SceneId, Is.EqualTo(target.SceneId));
+                Assert.That(row.ObjectId, Is.EqualTo(target.ObjectId));
+                Assert.That(row.ComponentId, Is.EqualTo(target.ComponentId));
+                Assert.That(row.Revision, Is.EqualTo(ack.serverRevision));
+                Assert.That(row.TypeName, Is.EqualTo(target.TypeName));
+                Assert.That(row.Path, Is.EqualTo("m_IsTrigger"));
+                Assert.That(row.Boolean && box.isTrigger, Is.True);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                Assert.That(snapshots, Has.Count.EqualTo(1));
+                Assert.That(other.isLoaded && shared == SceneManager.GetActiveScene(), Is.True);
+                _diagnostics += " | additive focus return: one snapshot; Box trigger accepted on same connection";
+            }
+            finally { TeamForgeConnectionService.ComponentMessageReceived -= Capture; }
         }
 
         private IEnumerator VerifyAutomaticReconnect(string fixtureRoot)
@@ -419,6 +592,7 @@ namespace EunSung.TeamForge.Tests
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 if (!string.IsNullOrEmpty(cleanup.ScenePath)) AssetDatabase.DeleteAsset(cleanup.ScenePath);
+                if (!string.IsNullOrEmpty(cleanup.AdditiveScenePath)) AssetDatabase.DeleteAsset(cleanup.AdditiveScenePath);
                 if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                     AssetDatabase.DeleteAsset(Folder);
                 Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
@@ -434,6 +608,90 @@ namespace EunSung.TeamForge.Tests
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnecting &&
                 TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 TeamForgeConnectionService.Disconnect();
+        }
+
+        private IEnumerator VerifyPersonalColliderHistory(SphereCollider sphere, TeamForgeWp6ComponentIdentity.Record target,
+            TeamForgeComponentMessage previous, List<string> messages)
+        {
+            // After one Undo, Undo and Redo would both restore 2.5. Check
+            // the exact inverse ID, not just the value or a plain set.
+            var values = new[] { 3.5f, 2.5f, 3.5f, 2.5f, 3.5f, 2.5f };
+            var inverse = new[] { -1, -1, 1, 0, 3, 2 };
+            var receipts = new List<string>();
+            var directions = new List<bool>();
+            void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
+            Undo.undoRedoEvent += Observe;
+            try
+            {
+                for (var step = 0; step < values.Length; step++)
+                {
+                    var count = messages.Count;
+                    Assert.That(OwnsSelectedLock(), Is.True);
+                    if (step < 2)
+                    {
+                        Undo.IncrementCurrentGroup();
+                        using (var inspector = new SerializedObject(sphere))
+                        {
+                            inspector.Update();
+                            inspector.FindProperty("m_Radius").floatValue = values[step];
+                            Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.IncrementCurrentGroup();
+                        if (step == 1)
+                        {
+                            // Send now, but do not yield to the main-thread WebSocket
+                            // pump until both native gestures have run. Step 2 must
+                            // still compensate this exact receipt once it arrives.
+                            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                            var service = typeof(TeamForgeColliderSyncService);
+                            service.GetField("_nextObservation", flags).SetValue(null, 0d);
+                            service.GetMethod("Update", flags).Invoke(null, null);
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Undo.PerformUndo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[0]));
+                            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                            Undo.PerformRedo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[1]));
+                            Assert.That(directions, Is.EqualTo(new[] { false, true }));
+                            directions.Clear();
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Assert.That(messages.Count, Is.EqualTo(count));
+                        }
+                    }
+                    else if (step < 4) Undo.PerformUndo();
+                    else Undo.PerformRedo();
+
+                    yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
+                        15, "Native personal radius receipt " + step);
+                    Assert.That(messages.Count, Is.EqualTo(count + 1));
+                    Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                    Assert.That(sphere.radius, Is.EqualTo(values[step]));
+                    Assert.That(directions.Count, Is.EqualTo(Math.Max(0, step - 1)));
+                    if (step >= 2) Assert.That(directions[step - 2], Is.EqualTo(step >= 4));
+                    var receipt = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+                    Assert.That(receipt.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(receipt.operationId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(receipt.userId, Is.EqualTo(TeamForgeConnectionService.Settings.UserId));
+                    Assert.That(receipt.replayed, Is.False);
+                    Assert.That(receipt.epoch, Is.EqualTo(previous.epoch));
+                    Assert.That(receipt.serverRevision, Is.GreaterThan(previous.serverRevision));
+                    Assert.That(receipts, Does.Not.Contain(receipt.operationId));
+                    Assert.That(receipt.compensatesOperationId, Is.EqualTo(inverse[step] < 0 ? string.Empty : receipts[inverse[step]]));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(messages[count], out var row, out var error), Is.True, error);
+                    Assert.That(row.SceneId, Is.EqualTo(target.SceneId));
+                    Assert.That(row.ObjectId, Is.EqualTo(target.ObjectId));
+                    Assert.That(row.ComponentId, Is.EqualTo(target.ComponentId));
+                    Assert.That(row.TypeName, Is.EqualTo(target.TypeName));
+                    Assert.That(row.Revision, Is.EqualTo(receipt.serverRevision));
+                    Assert.That(row.Path, Is.EqualTo("m_Radius"));
+                    Assert.That(row.Number, Is.EqualTo(values[step]));
+                    receipts.Add(receipt.operationId);
+                    previous = receipt;
+                }
+            }
+            finally { Undo.undoRedoEvent -= Observe; }
         }
 
         private IEnumerator Wait(Func<bool> predicate, double timeout, string step)
@@ -465,11 +723,18 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class FixtureReady
         { public string serverAddress; public string projectId; public string sessionId; public TeamForgeProjectDescriptor descriptor; }
         [Serializable] private sealed class FixturePhase
-        { public string phase; public string sceneId; public string objectId; public string componentId; }
+        { public string phase; public long serverRevision; public string sceneId; public string objectId; public string componentId; }
         [Serializable] private sealed class RelayReceipt
         { public bool closed; public bool released; public int blockedAttempts; }
+        [Serializable] private sealed class RadiusReceipt
+        { public string operationId; public long serverRevision; }
+        [Serializable] private sealed class ClosedEdit
+        { public string operationId; public long serverRevision; public string snapshotHash; public string releaseRequestId; }
         [Serializable] private sealed class PeerResult
-        { public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId; }
+        {
+            public bool remoteCommitted; public string releaseRequestId; public string releasedOwnerConnectionId;
+            public RadiusReceipt[] radiusHistory;
+        }
         [Serializable] private sealed class FixtureResult
         {
             public bool passed; public string unityVersion; public int editorCount; public int nodePeerCount;

@@ -138,7 +138,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(owner.transform, out missing, out reason),
                     Is.False);
-                Assert.That(reason, Does.Contain("Only BoxCollider and SphereCollider"));
+                Assert.That(reason, Does.Contain("Only Box, Sphere and Capsule Colliders"));
                 Assert.That(missing, Is.Null);
                 Assert.That(TeamForgeWp6InspectorProbe.TryCapture(box, out var valid, out reason),
                     Is.True, reason);

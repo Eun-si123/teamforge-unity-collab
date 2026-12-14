@@ -4,6 +4,8 @@ namespace TeamForge.Launcher.Core;
 
 public sealed record ProjectUpdateDisplayChange(string Label, string Path);
 
+public sealed record GuestSavedWorkReview(long LocalOnly, long SameAsHost, long DifferentOnBoth);
+
 public sealed record ProjectUpdateReviewPresentation(
     string ChallengeId,
     long CurrentRevision,
@@ -17,6 +19,9 @@ public sealed record ProjectUpdateReviewPresentation(
     private const int MaximumPathCharacters = 512;
     private const int MaximumPreviewCharacters = 240;
     private const string InvalidMessage = "The runtime returned an invalid project update review.";
+
+    // Null means unavailable or an older runtime, never zero changes.
+    public GuestSavedWorkReview? SavedWork { get; init; }
 
     public long TotalChanges => AddedCount + ModifiedCount + RemovedCount;
 
@@ -55,8 +60,28 @@ public sealed record ProjectUpdateReviewPresentation(
             displayed.Add(new ProjectUpdateDisplayChange(entry.Label, DisplayPath(ReadString(change, "path"), secrets)));
         }
 
+        GuestSavedWorkReview? savedWork = null;
+        if (message.TryGetProperty("savedWork", out var work))
+        {
+            if (work.ValueKind != JsonValueKind.Object) throw new InvalidDataException(InvalidMessage);
+            var state = ReadString(work, "state");
+            if (state == "compared")
+            {
+                if (work.EnumerateObject().Count() != 4)
+                    throw new InvalidDataException(InvalidMessage);
+                var localOnly = ReadInteger(work, "localOnly");
+                var sameAsHost = ReadInteger(work, "sameAsHost");
+                var differentOnBoth = ReadInteger(work, "differentOnBoth");
+                if (sameAsHost + differentOnBoth > added + modified + removed)
+                    throw new InvalidDataException(InvalidMessage);
+                savedWork = new GuestSavedWorkReview(localOnly, sameAsHost, differentOnBoth);
+            }
+            else if (state != "unavailable" || work.EnumerateObject().Count() != 1)
+                throw new InvalidDataException(InvalidMessage);
+        }
+
         return new ProjectUpdateReviewPresentation(challenge, currentRevision, proposedRevision,
-            added, modified, removed, displayed.AsReadOnly());
+            added, modified, removed, displayed.AsReadOnly()) { SavedWork = savedWork };
     }
 
     private static long ReadInteger(JsonElement message, string propertyName)

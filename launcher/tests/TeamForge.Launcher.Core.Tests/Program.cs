@@ -95,6 +95,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
     ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
+    ("Launcher SHA-256 identity callers share the same syntax check", JsonReadContractTests.Sha256IdentityContractAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
@@ -332,6 +333,27 @@ static Task TestProjectUpdateReviewAsync()
     True(review.Changes[2].Path.EndsWith('…'));
     Equal("Path hidden", review.Changes[3].Path);
     Equal("Path hidden", review.Changes[4].Path);
+    True(review.SavedWork is null);
+    var withSavedWork = new Dictionary<string, object?>(data)
+    {
+        ["savedWork"] = new { state = "compared", localOnly = 4, sameAsHost = 1, differentOnBoth = 2 },
+    };
+    Equal(new GuestSavedWorkReview(4, 1, 2),
+        ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    withSavedWork["savedWork"] = new { state = "unavailable" };
+    True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
+    foreach (var invalidSavedWork in new object[]
+    {
+        new { state = "compared", localOnly = -1, sameAsHost = 0, differentOnBoth = 0 },
+        new { state = "compared", localOnly = 0, sameAsHost = 5, differentOnBoth = 1 },
+        new { state = "compared", localOnly = 1, sameAsHost = 0 },
+        new { state = "unavailable", localOnly = 0 },
+        new { state = "unknown" },
+    })
+    {
+        withSavedWork["savedWork"] = invalidSavedWork;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)));
+    }
 
     foreach (var (key, value) in new (string, object)[]
     {
@@ -345,7 +367,7 @@ static Task TestProjectUpdateReviewAsync()
     }
 
     var previous = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = @"C:\TF\active" };
-    foreach (var code in new[] { "project_update_declined", "project_update_stale" })
+    foreach (var code in new[] { "project_update_declined", "project_update_stale", "guest_saved_work_changed" })
     {
         var recovery = RecoveryUx.Resolve(code, previous);
         True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
@@ -1089,6 +1111,16 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActiveRevision = 2,
+        ActivePath = @"C:\TF\project\active\2-abcdefabcdef",
+    });
+    True(failedHandoff.Title.Contains("did not open", StringComparison.Ordinal));
+    True(failedHandoff.Message.Contains("same invite", StringComparison.Ordinal));
+    True(failedHandoff.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
 
     var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
     Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);

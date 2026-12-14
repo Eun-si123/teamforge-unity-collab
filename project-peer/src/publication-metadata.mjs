@@ -21,12 +21,15 @@ function assertPublicationMetadataBytes(bytes, kind = "metadata file") {
   }
 }
 
-export function assertPublicationMetadataFits({ manifest, descriptor }) {
+export function assertPublicationManifestFits(manifest) {
   // Guest Active validation reads the saved representation. The same JSON
   // without indentation is smaller and fits the default HTTP response.
-  for (const [kind, value] of [["Manifest", manifest], ["Descriptor", descriptor]]) {
-    assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(value)), kind);
-  }
+  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(manifest)), "Manifest");
+}
+
+export function assertPublicationMetadataFits({ manifest, descriptor }) {
+  assertPublicationManifestFits(manifest);
+  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(descriptor)), "Descriptor");
 }
 
 function sameContentsIdentity(before, after) {
@@ -39,8 +42,12 @@ function sameContentsIdentity(before, after) {
 
 export async function readPublicationMetadata(destination, maximumBytes = 65_536) {
   const before = await lstat(destination, { bigint: true });
-  if (!before.isFile() || before.size > BigInt(maximumBytes)) {
+  if (!before.isFile()) {
     fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.");
+  }
+  if (before.size > BigInt(maximumBytes)) {
+    fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.",
+      { oversizedRegularFile: true });
   }
   const handle = await open(destination, READ_FLAGS);
   let bytes;

@@ -78,6 +78,8 @@ namespace EunSung.TeamForge
         public bool supportsHierarchyObjectSettings = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
+        // Send many objects' lock and Transform messages in one frame (#1143).
+        public bool supportsRealtimeBatch = true;
         public string userName;
         public string projectId;
         public string sessionId;
@@ -102,6 +104,7 @@ namespace EunSung.TeamForge
     public sealed class ComponentPropertyHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = false;
         public bool supportsComponentRecoveryPreview;
     }
@@ -111,6 +114,7 @@ namespace EunSung.TeamForge
     public sealed class PrimitiveTemplateHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = true;
         public bool supportsPrimitiveTemplateSync = true;
         public bool supportsComponentRecoveryPreview;
@@ -139,6 +143,7 @@ namespace EunSung.TeamForge
         public string componentPropertySceneId;
         public bool componentStructureSyncEnabled;
         public bool primitiveTemplateSyncEnabled;
+        public bool extendedColliderEnabled;
         public string componentStructureSceneId;
         public bool projectTransferEnabled;
         public string userId;
@@ -149,6 +154,11 @@ namespace EunSung.TeamForge
         // messagePartsEnabled: the largest Hierarchy message sent in parts.
         public bool messagePartsEnabled;
         public long maxAssembledMessageBytes;
+        // Missing on older servers. The two limits are sent only with
+        // realtimeBatchEnabled, which needs Transform Sync.
+        public bool realtimeBatchEnabled;
+        public int maxRealtimeBatchItems;
+        public int maxLocksPerConnection;
     }
 
     // One slice of a larger message's exact JSON text (#1143).

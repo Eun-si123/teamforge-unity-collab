@@ -24,6 +24,7 @@ const deadline = Date.now() + 15 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 const relaySockets = new Set();
+let reopenTraffic;
 const relayFault = createOwnedRelayFault();
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `ci-component-${++sequence}`, ...fields });
 
@@ -108,6 +109,11 @@ async function startOwnedRelay(upstreamUrl) {
     const queued = [];
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (reopenTraffic) {
+        const message = JSON.parse(data.toString("utf8"));
+        if (["component_snapshot_request", "component_scene_join", "component_property_set",
+          "component_structure_set", "hierarchy_seed"].includes(message.type)) reopenTraffic.push(message.type);
+      }
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
       else queued.push(data.toString("utf8"));
     });
@@ -187,19 +193,56 @@ try {
     "teamForgePackageVersion", "realtimeProtocolVersion", "transferProtocolVersion", "manifestSchemaVersion"])
     localDescriptor[field] = descriptor[field];
   await output("ready.json", { serverAddress: "http://127.0.0.1:5082", projectId, sessionId, descriptor: localDescriptor });
+  const joinScene = baseRevision => peer.request(envelope("component_scene_join", {
+    sceneId: request.sceneId, scenePath: request.scenePath,
+    sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
+    baseRevision, components: request.components, properties: request.properties,
+  }));
+  // Join before the native gestures. Queue the broadcasts without imposing
+  // a per-gesture timeout on the Unity Editor or trusting its own ACKs.
+  const watch = await waitJson("phase.json", value => value.phase === "watch_radius");
+  const sphere = request.components.find(row => row.typeName === "UnityEngine.SphereCollider");
+  assert(sphere && sphere.objectId === request.objectId);
+  const radius = view => view.properties.find(row => row.componentId === sphere.componentId &&
+    row.objectId === sphere.objectId && row.typeName === sphere.typeName && row.propertyPath === "m_Radius");
+  const start = await joinScene(watch.serverRevision);
+  assert.equal(start.type, "component_snapshot");
+  assert.equal(radius(start).value, 2.5);
+  assert.equal(radius(start).serverRevision, start.serverRevision);
+  await output("radius-ready.json", { ready: true });
+
   const phase = await waitJson("phase.json", value => value.phase === "remote");
   assert.equal(phase.sceneId, request.sceneId);
   assert(request.components.some(row => row.objectId === phase.objectId && row.componentId === phase.componentId && row.typeName === "UnityEngine.BoxCollider"));
+  const radiusHistory = [];
+  for (const inverse of [-1, -1, 1, 0, 3, 2]) {
+    const event = await peer.next(value => value.type === "component_property_applied");
+    assert.equal(event.requestId, "");
+    assert.equal(event.userId, "ci-m1-unity");
+    assert(typeof event.operationId === "string" && event.operationId.length > 0);
+    assert(!radiusHistory.some(row => row.operationId === event.operationId));
+    assert.equal(event.replayed, false);
+    assert.equal(event.sceneId, request.sceneId);
+    assert.equal(event.epoch, start.epoch);
+    assert.equal(event.objectId, sphere.objectId);
+    assert.equal(event.componentId, sphere.componentId);
+    assert.equal(event.typeName, sphere.typeName);
+    assert.equal(event.propertyPath, "m_Radius");
+    assert.equal(event.valueKind, "float");
+    assert.equal(event.value, radiusHistory.length % 2 ? 2.5 : 3.5);
+    assert.equal(event.compensatesOperationId, inverse === -1 ? "" : radiusHistory[inverse].operationId);
+    assert(event.serverRevision > (radiusHistory.at(-1)?.serverRevision ?? start.serverRevision));
+    radiusHistory.push({ operationId: event.operationId, serverRevision: event.serverRevision });
+  }
   // A fresh Hello obtains the common revision after Unity's local commits.
   peer.socket.terminate();
   peer = await connectPeer(url);
   const hierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
-  const snapshot = await peer.request(envelope("component_scene_join", {
-    sceneId: request.sceneId, scenePath: request.scenePath,
-    sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
-    baseRevision: hierarchy.serverRevision, components: request.components, properties: request.properties,
-  }));
+  const snapshot = await joinScene(hierarchy.serverRevision);
   assert.equal(snapshot.type, "component_snapshot");
+  assert.equal(snapshot.epoch, start.epoch);
+  assert.equal(radius(snapshot).value, 2.5);
+  assert.equal(radius(snapshot).serverRevision, radiusHistory.at(-1).serverRevision);
   const target = snapshot.properties.find(row => row.componentId === phase.componentId && row.propertyPath === "m_Center");
   assert(target);
   const lock = await peer.request(envelope("lock_request", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
@@ -218,10 +261,52 @@ try {
   assert.equal(released.objectId, phase.objectId);
   assert.equal(released.previousOwnerUserId, userId);
   assert.equal(released.previousOwnerConnectionId, lock.lockState.ownerConnectionId);
+  reopenTraffic = [];
   await output("peer-result.json", {
-    remoteCommitted: true, serverRevision: committed.serverRevision,
+    remoteCommitted: true, serverRevision: committed.serverRevision, radiusHistory,
     releaseRequestId: released.requestId, releasedOwnerConnectionId: released.previousOwnerConnectionId,
   });
+  await waitJson("phase.json", value => value.phase === "scene_closed");
+  assert.deepEqual(reopenTraffic, []);
+  const recover = () => peer.request(envelope("component_snapshot_request", { sceneId: request.sceneId, epoch: snapshot.epoch }));
+  const trigger = view => view.properties.find(row => row.componentId === phase.componentId &&
+    row.objectId === phase.objectId && row.typeName === "UnityEngine.BoxCollider" && row.propertyPath === "m_IsTrigger");
+  const saved = await recover();
+  assert.equal(trigger(saved).value, true);
+  const lease = await peer.request(envelope("lock_request", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
+  assert.equal(lease.type, "lock_granted");
+  const closed = await peer.request(envelope("component_property_set", {
+    operationId: "ci-m1-peer-trigger", sceneId: request.sceneId, objectId: phase.objectId,
+    componentId: phase.componentId, typeName: "UnityEngine.BoxCollider", propertyPath: "m_IsTrigger", valueKind: "boolean",
+    value: false, epoch: snapshot.epoch, baseRevision: saved.serverRevision,
+    expectedRevision: trigger(saved).serverRevision, expectedValue: true, compensatesOperationId: "",
+  }));
+  assert.equal(closed.type, "component_property_applied");
+  assert.equal(closed.value, false);
+  const unlocked = await peer.request(envelope("lock_release", { userId, sceneId: request.sceneId, objectId: phase.objectId }));
+  assert.equal(unlocked.type, "lock_released");
+  await output("closed-edit.json", { operationId: closed.operationId, serverRevision: closed.serverRevision,
+    snapshotHash: closed.snapshotHash, releaseRequestId: unlocked.requestId });
+  await waitJson("phase.json", value => value.phase === "reopened_edit");
+  assert.deepEqual(reopenTraffic, ["component_snapshot_request", "component_property_set"]);
+  const observedRequests = reopenTraffic;
+  reopenTraffic = null;
+  const next = await peer.next(value => value.type === "component_property_applied" && value.serverRevision > closed.serverRevision);
+  assert.equal(next.requestId, "");
+  assert.equal(next.userId, "ci-m1-unity");
+  assert.equal(next.sceneId, request.sceneId);
+  assert.equal(next.epoch, snapshot.epoch);
+  assert.equal(next.objectId, sphere.objectId);
+  assert.equal(next.componentId, sphere.componentId);
+  assert.equal(next.propertyPath, "m_Radius");
+  assert.equal(next.value, 2.75);
+  assert.equal(next.baseRevision, closed.serverRevision);
+  const current = await recover();
+  assert.equal(trigger(current).value, false);
+  assert.equal(radius(current).value, next.value);
+  assert.equal(radius(current).serverRevision, next.serverRevision);
+  await output("reopened-edit.json", { operationId: next.operationId, serverRevision: next.serverRevision,
+    observedRequests, baseRevision: next.baseRevision, trigger: trigger(current).value, radius: radius(current).value });
   await waitJson("phase.json", value => value.phase === "hold_next_ack");
   holdNextAck = true;
   await output("fault-ready.json", { ready: true, fault: "origin-commit-ack-loss" });

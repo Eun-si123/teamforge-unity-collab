@@ -188,13 +188,22 @@ jobs:
         run: python3 -m unittest discover -s scripts -p test_unity_clone_probe.py
 
       - name: Record pre-Unity file descriptor limits (diagnostic only)
-        if: matrix.editor == '6000.3.21f1'
         shell: bash
         run: |
-          # Issue #556: capture the runner baseline without changing resource limits.
+          # Issue #556: measure this runner shell, not the enumerating process
+          # or the future Editor container. Keep an unavailable reading explicit.
           echo "soft_nofile=$(ulimit -Sn) hard_nofile=$(ulimit -Hn)"
           echo "sysconf_open_max=$(getconf OPEN_MAX || true)"
-          echo "process_fd_count=$(find /proc/self/fd -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+          if ! python3 - "$$" <<'PYTHON'
+          import os
+          import sys
+
+          fds = [int(name) for name in os.listdir(f"/proc/{sys.argv[1]}/fd") if name.isdecimal()]
+          print(f"runner_shell_fd_count={len(fds)} runner_shell_max_fd={max(fds, default=-1)}")
+          PYTHON
+          then
+            echo "runner_shell_fd_count=unavailable runner_shell_max_fd=unavailable"
+          fi
           echo "system_file_nr=$(cat /proc/sys/fs/file-nr 2>/dev/null || true)"
           echo "runner_pid=$$"
 
@@ -212,7 +221,7 @@ jobs:
           artifactsPath: ${{ steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: TeamForge Unity Realtime Authority E2E${{ matrix.nameSuffix }}
-          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
+          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
           useHostNetwork: true
 
       - name: Verify actual WP6 EditMode NUnit execution evidence
@@ -221,9 +230,14 @@ jobs:
           UNITY_RESULTS_ROOT: ${{ steps.tests.outputs.artifactsPath || steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
         run: |
           set -euo pipefail
+          args=(--require-method EunSung.TeamForge.Tests.TeamForgeHostBridgeRestartTests.HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration)
+          args+=(--require-method EunSung.TeamForge.Tests.TeamForgeConnectionPlayModeTests.PrivatePlayKeepsRuntimeNameAndRestoresLatestPeerRenameBeforeNextLocalEdit)
+          if [ '${{ matrix.editor }}' = '6000.3.28f1' ]; then
+            args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable)
+            args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation)
+          fi
           python3 scripts/verify-wp6-editmode-results.py \
-            --results "$UNITY_RESULTS_ROOT/editmode-results.xml" \
-            --require-method EunSung.TeamForge.Tests.TeamForgeHostBridgeRestartTests.HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration
+            --results "$UNITY_RESULTS_ROOT/editmode-results.xml" "${args[@]}"
 
       - name: Require actual production Collider Editor and peer evidence
         shell: bash

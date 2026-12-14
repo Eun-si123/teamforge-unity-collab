@@ -182,6 +182,69 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void IdenticalValueFromOwnLastEditKeepsPersonalUndoWithoutDirtyingScene()
+        {
+            EnsureTemporaryFolder();
+            var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var previousActiveScene = SceneManager.GetActiveScene();
+            var workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            SceneManager.SetActiveScene(workingScene);
+            var guard = new GameObject("Own Undo Guard");
+            var target = new GameObject("Own Edit Target");
+            var sentinel = new GameObject("Own Undo Sentinel");
+
+            try
+            {
+                RecordPositionUndo(guard, new Vector3(1, 0, 0), "Own Guard");
+                RecordPositionUndo(target, new Vector3(5, 0, 0), "Own Confirmed Move");
+                Assert.That(EditorSceneManager.SaveScene(workingScene, scenePath), Is.True);
+                Assert.That(workingScene.isDirty, Is.False);
+
+                // A reconnect snapshot repeats the user's own confirmed move:
+                // their Ctrl+Z still undoes that move (#650).
+                var authoritative = TeamForgeTransformState.Capture(target.transform);
+                Assert.That(TeamForgeTransformState.ApplyRemote(target, authoritative, true), Is.True);
+                Assert.That(workingScene.isDirty, Is.False);
+
+                RecordPositionUndo(sentinel, new Vector3(3, 0, 0), "Own Sentinel");
+                Undo.PerformUndo();
+                Assert.That(sentinel.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Undo.PerformUndo();
+                Assert.That(target.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Assert.That(guard.transform.localPosition, Is.EqualTo(new Vector3(1, 0, 0)));
+
+                // A changed value always clears the target's history, whoever wrote it.
+                RecordPositionUndo(target, new Vector3(7, 0, 0), "Own Later Move");
+                var changed = authoritative.Clone();
+                changed.LocalPosition = new Vector3(9, 0, 0);
+                Assert.That(TeamForgeTransformState.ApplyRemote(target, changed, true), Is.True);
+                Undo.PerformUndo();
+                Assert.That(target.transform.localPosition, Is.EqualTo(changed.LocalPosition));
+            }
+            finally
+            {
+                Undo.ClearUndo(guard.transform);
+                Undo.ClearUndo(target.transform);
+                Undo.ClearUndo(sentinel.transform);
+                UnityEngine.Object.DestroyImmediate(guard);
+                UnityEngine.Object.DestroyImmediate(target);
+                UnityEngine.Object.DestroyImmediate(sentinel);
+                if (previousActiveScene.IsValid() && previousActiveScene.isLoaded)
+                {
+                    SceneManager.SetActiveScene(previousActiveScene);
+                }
+                if (workingScene.IsValid() && workingScene.isLoaded)
+                {
+                    workingScene = EditorSceneManager.NewScene(
+                        NewSceneSetup.EmptyScene,
+                        NewSceneMode.Single);
+                }
+                AssetDatabase.DeleteAsset(scenePath);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [Test]
         public void CleanSceneBaselineExcludesObjectsCreatedAfterCapture()
         {
             EnsureTemporaryFolder();

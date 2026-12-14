@@ -13,11 +13,11 @@ namespace EunSung.TeamForge
     {
         internal const int MaximumSerializedBytes = 16 * 1024 * 1024;
         internal const int MaximumDocuments = 65536;
-        internal const int MaximumColliders = 512;
+        internal const int MaximumColliders = TeamForgeColliderContract.MaximumColliders;
 
         private static readonly Regex Header = new Regex(
             // Unity 6 SceneRoots is class ID 1660057539 (10 digits).
-            // Collider IDs are 65/135; other bounded class IDs are
+            // Collider IDs are 65/135/136; other bounded class IDs are
             // preserved for global fileID collision detection.
             @"^--- !u!([0-9]{1,10}) &(-?[1-9][0-9]{0,19})$",
             RegexOptions.CultureInvariant);
@@ -36,10 +36,19 @@ namespace EunSung.TeamForge
             internal Collider(ulong componentFileId, ulong ownerFileId, bool box,
                 bool trigger, float centerX, float centerY, float centerZ,
                 float sizeX, float sizeY, float sizeZ, float radius)
+                : this(componentFileId, ownerFileId,
+                    box ? TeamForgeColliderContract.Box : TeamForgeColliderContract.Sphere,
+                    trigger, centerX, centerY, centerZ, sizeX, sizeY, sizeZ, radius, 0f, 0)
+            {
+            }
+
+            internal Collider(ulong componentFileId, ulong ownerFileId, string typeName,
+                bool trigger, float centerX, float centerY, float centerZ,
+                float sizeX, float sizeY, float sizeZ, float radius, float height, int direction)
             {
                 ComponentFileId = componentFileId;
                 OwnerFileId = ownerFileId;
-                IsBox = box;
+                TypeName = typeName;
                 IsTrigger = trigger;
                 CenterX = centerX;
                 CenterY = centerY;
@@ -48,11 +57,14 @@ namespace EunSung.TeamForge
                 SizeY = sizeY;
                 SizeZ = sizeZ;
                 Radius = radius;
+                Height = height;
+                Direction = direction;
             }
 
             internal ulong ComponentFileId { get; }
             internal ulong OwnerFileId { get; }
-            internal bool IsBox { get; }
+            internal string TypeName { get; }
+            internal bool IsBox => TypeName == TeamForgeColliderContract.Box;
             internal bool IsTrigger { get; }
             internal float CenterX { get; }
             internal float CenterY { get; }
@@ -61,6 +73,8 @@ namespace EunSung.TeamForge
             internal float SizeY { get; }
             internal float SizeZ { get; }
             internal float Radius { get; }
+            internal float Height { get; }
+            internal int Direction { get; }
         }
 
         private sealed class Document
@@ -101,6 +115,109 @@ namespace EunSung.TeamForge
 
             var owners = new Dictionary<ulong, Document>();
             var serialized = new Dictionary<ulong, Document>();
+            if (!TryCollectDocuments(yaml, owners, serialized, false, out error)) return false;
+
+            // The entire allowlisted Scene inventory must match the file.
+            // A partial "verified" view with a missing Collider is forbidden.
+            if (serialized.Count != expected.Count)
+            {
+                error = "WP6 loaded Collider set differs from the serialized Scene set.";
+                return false;
+            }
+            // A Collider must occur only under its declared GameObject.
+            // Checking that the correct owner lists it is insufficient when
+            // another GameObject also lists the same Collider fileID.
+            foreach (var owner in owners.Values)
+            {
+                foreach (var reference in owner.ComponentRefs)
+                {
+                    if (serialized.TryGetValue(reference, out var collider) &&
+                        (!TryRef(collider, "m_GameObject", out var declaredOwner) ||
+                         declaredOwner != owner.FileId))
+                    {
+                        error = "WP6 Unity GameObject lists a Collider owned by another object.";
+                        return false;
+                    }
+                }
+            }
+            foreach (var entry in serialized)
+            {
+                if (!expected.TryGetValue(entry.Key, out var observed) ||
+                    !SameCollider(entry.Value, observed) ||
+                    !owners.TryGetValue(observed.OwnerFileId, out var owner) ||
+                    !owner.ComponentList || !owner.ComponentRefs.Contains(entry.Key))
+                {
+                    error = "WP6 Unity serialized Collider identity, owner or property value differs.";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A reopened Inspector needs proof for an exact saved GameObject,
+        // not Collider admission. Never relax the existing Collider witness.
+        internal static bool TryReadInspectorFlags(string yaml,
+            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows) =>
+            TryReadInspectorRows(yaml, out rows, out _);
+
+        internal static bool TryReadInspectorRows(string yaml,
+            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows,
+            out Dictionary<ulong, string> names)
+        {
+            rows = null;
+            names = null;
+            if (yaml == null || yaml.Length > MaximumSerializedBytes) return false;
+            var owners = new Dictionary<ulong, Document>();
+            if (!TryCollectDocuments(yaml, owners, new Dictionary<ulong, Document>(), true, out _)) return false;
+            var result = new Dictionary<ulong, (bool, string, int, int)>();
+            var plainNames = new Dictionary<ulong, string>();
+            foreach (var doc in owners.Values)
+            {
+                if (!doc.Fields.ContainsKey("serializedVersion") || !doc.ComponentList || doc.ComponentRefs.Count == 0 ||
+                    !doc.Fields.TryGetValue("m_IsActive", out var active) || (active != "0" && active != "1") ||
+                    !doc.Fields.TryGetValue("m_TagString", out var tag) || !PlainTag.IsMatch(tag) ||
+                    !CanonicalNumber(doc, "m_Layer", out var layer) || layer > 31 ||
+                    !CanonicalNumber(doc, "m_StaticEditorFlags", out var flags)) return false;
+                result.Add(doc.FileId, (active == "1", tag, layer, flags));
+                // Evidence for names is optional. Never infer a value from
+                // a quoted/escaped scalar or change existing flag admission.
+                if (doc.Fields.TryGetValue("m_Name", out var name) && PlainName.IsMatch(name))
+                    plainNames.Add(doc.FileId, name);
+            }
+            rows = result;
+            names = plainNames;
+            return true;
+        }
+
+        // Only the canonical, ordinary Unity class-1 form. Quoted keys, YAML
+        // aliases and unknown indentation cannot be treated as absent fields.
+        private static readonly Regex PlainName = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_ ().-]{0,127}(?<! )\z", RegexOptions.CultureInvariant);
+        private static readonly Regex PlainTag = new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,127}$", RegexOptions.CultureInvariant);
+
+        private static bool PlainOwnerField(Document doc, string line)
+        {
+            if (line == "  serializedVersion: 6") return doc.Fields.TryAdd("serializedVersion", "6");
+            if (line == "  m_Component:" || (doc.ComponentList && ComponentReference.IsMatch(line)))
+                return true;
+            var split = line.IndexOf(':');
+            if (split < 3 || split > 40 || split + 1 >= line.Length || line[split + 1] != ' ') return false;
+            return line.Substring(0, split) is "  m_ObjectHideFlags" or "  m_CorrespondingSourceObject"
+                or "  m_PrefabInstance" or "  m_PrefabAsset" or "  m_Layer" or "  m_Name" or "  m_TagString"
+                or "  m_Icon" or "  m_NavMeshLayer" or "  m_StaticEditorFlags" or "  m_IsActive";
+        }
+
+        private static bool CanonicalNumber(Document doc, string name, out int value)
+        {
+            value = 0;
+            return doc.Fields.TryGetValue(name, out var text) &&
+                int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+                text == value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryCollectDocuments(string yaml, Dictionary<ulong, Document> owners,
+            Dictionary<ulong, Document> serialized, bool strictInspector, out string error)
+        {
+            error = string.Empty;
             var globalIds = new HashSet<ulong>();
             using (var input = new StringReader(yaml))
             {
@@ -130,7 +247,8 @@ namespace EunSung.TeamForge
                         }
                         if (++documentCount > MaximumDocuments ||
                             !TryHeader(line, globalIds, out current) ||
-                            current.ClassId == 1001)
+                            current.ClassId == 1001 || (strictInspector && (line.StartsWith("--- !u!0", StringComparison.Ordinal) ||
+                                (current.ClassId == 1 && owners.Count >= 8192))))
                         {
                             error = "WP6 Unity Scene YAML document identity or Prefab is unsupported.";
                             return false;
@@ -146,13 +264,18 @@ namespace EunSung.TeamForge
                         }
                         continue;
                     }
-                    if (current.ClassId != 1 && current.ClassId != 65 &&
-                        current.ClassId != 135)
+                    if (current.ClassId != 1 &&
+                        TeamForgeColliderContract.TypeNameForClassId(current.ClassId) == null)
                         continue;
                     if (current.Root == null)
                     {
                         current.Root = line;
                         continue;
+                    }
+                    if (strictInspector && current.ClassId == 1 && !PlainOwnerField(current, line))
+                    {
+                        error = "Cannot prove an unambiguous saved Inspector value.";
+                        return false;
                     }
                     if (line.StartsWith("  m_Component:", StringComparison.Ordinal))
                     {
@@ -208,40 +331,6 @@ namespace EunSung.TeamForge
                 }
             }
 
-            // The entire allowlisted Scene inventory must match the file.
-            // A partial "verified" view with a missing Collider is forbidden.
-            if (serialized.Count != expected.Count)
-            {
-                error = "WP6 loaded Collider set differs from the serialized Scene set.";
-                return false;
-            }
-            // A Collider must occur only under its declared GameObject.
-            // Checking that the correct owner lists it is insufficient when
-            // another GameObject also lists the same Collider fileID.
-            foreach (var owner in owners.Values)
-            {
-                foreach (var reference in owner.ComponentRefs)
-                {
-                    if (serialized.TryGetValue(reference, out var collider) &&
-                        (!TryRef(collider, "m_GameObject", out var declaredOwner) ||
-                         declaredOwner != owner.FileId))
-                    {
-                        error = "WP6 Unity GameObject lists a Collider owned by another object.";
-                        return false;
-                    }
-                }
-            }
-            foreach (var entry in serialized)
-            {
-                if (!expected.TryGetValue(entry.Key, out var observed) ||
-                    !SameCollider(entry.Value, observed) ||
-                    !owners.TryGetValue(observed.OwnerFileId, out var owner) ||
-                    !owner.ComponentList || !owner.ComponentRefs.Contains(entry.Key))
-                {
-                    error = "WP6 Unity serialized Collider identity, owner or property value differs.";
-                    return false;
-                }
-            }
             return true;
         }
 
@@ -286,9 +375,10 @@ namespace EunSung.TeamForge
                     return false;
                 owners.Add(doc.FileId, doc);
             }
-            else if (doc.ClassId == 65 || doc.ClassId == 135)
+            else if (TeamForgeColliderContract.TypeNameForClassId(doc.ClassId) != null)
             {
-                if (doc.Root != (doc.ClassId == 65 ? "BoxCollider:" : "SphereCollider:") ||
+                if (doc.Root != TeamForgeColliderContract.YamlRoot(
+                        TeamForgeColliderContract.TypeNameForClassId(doc.ClassId)) ||
                     !NoPrefabReferences(doc) || colliders.Count >= MaximumColliders ||
                     colliders.ContainsKey(doc.FileId))
                     return false;
@@ -313,7 +403,7 @@ namespace EunSung.TeamForge
         private static bool SameCollider(Document doc, Collider value)
         {
             if (doc.FileId != value.ComponentFileId ||
-                (doc.ClassId == 65) != value.IsBox ||
+                TeamForgeColliderContract.TypeNameForClassId(doc.ClassId) != value.TypeName ||
                 !TryRef(doc, "m_GameObject", out var ownerId) ||
                 ownerId != value.OwnerFileId ||
                 !doc.Fields.TryGetValue("m_IsTrigger", out var trigger) ||
@@ -322,13 +412,22 @@ namespace EunSung.TeamForge
                 !TryVector(doc, "m_Center", out var cx, out var cy, out var cz) ||
                 cx != value.CenterX || cy != value.CenterY || cz != value.CenterZ)
                 return false;
-            if (value.IsBox)
+            if (value.TypeName == TeamForgeColliderContract.Box)
             {
                 return TryVector(doc, "m_Size", out var sx, out var sy, out var sz) &&
                     sx == value.SizeX && sy == value.SizeY && sz == value.SizeZ;
             }
-            return doc.Fields.TryGetValue("m_Radius", out var radiusText) &&
-                TryNumber(radiusText, out var radius) && radius == value.Radius;
+            if (!doc.Fields.TryGetValue("m_Radius", out var radiusText) ||
+                !TryNumber(radiusText, out var radius) || radius != value.Radius)
+                return false;
+            if (value.TypeName == TeamForgeColliderContract.Sphere) return true;
+            // Capsule: height and the 0/1/2 axis are the remaining saved values.
+            return value.TypeName == TeamForgeColliderContract.Capsule &&
+                doc.Fields.TryGetValue("m_Height", out var heightText) &&
+                TryNumber(heightText, out var height) && height == value.Height &&
+                doc.Fields.TryGetValue("m_Direction", out var directionText) &&
+                (directionText == "0" || directionText == "1" || directionText == "2") &&
+                directionText[0] - '0' == value.Direction;
         }
 
         private static bool TryRef(Document doc, string name, out ulong value)

@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
+import { COLLIDER_TYPES } from "../src/component-collider-contract.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { componentSnapshotHash } from "../src/component-collaboration.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
@@ -220,7 +221,7 @@ function assertSnapshot(value, { type = "component_snapshot", count } = {}) {
   assert.ok(Array.isArray(value.components));
   assert.ok(Array.isArray(value.tombstones));
   if (count !== undefined) assert.equal(value.components.length, count);
-  assert.equal(value.properties.length, value.components.length * 3);
+  assert.equal(value.properties.length, value.components.reduce((sum, row) => sum + COLLIDER_TYPES[row.typeName].length, 0));
   const activeIds = new Set(value.components.map(row => row.componentId));
   assert.equal(activeIds.size, value.components.length);
   for (const row of value.properties) assert.ok(activeIds.has(row.componentId));
@@ -318,6 +319,30 @@ test("M2 real WebSocket adds duplicate Collider types, edits exact logical targe
   const afterReplay = await f.snapshot(back, restored);
   assert.equal(afterReplay.serverRevision, removed.serverRevision);
   assert.deepEqual(afterReplay.components, restored.components);
+});
+
+test("M2 restoring the same Collider ID cannot revive its old personal property cursor", async t => {
+  const { f, a, initial } = await setup(t);
+  await f.lock(a);
+  const add = f.structure(initial, { typeName: sphereType });
+  const created = await a.request(add);
+  const snapshot = () => f.snapshot(a, created);
+  const radius = (view, value, compensatesOperationId = "") =>
+    a.request(f.set(view, add.componentId, "m_Radius", value, { compensatesOperationId }));
+  const one = await radius(created, 1);
+  const two = await radius(await snapshot(), 2);
+  assert.equal((await radius(await snapshot(), 1, two.operationId)).type, "component_property_applied");
+  const deletion = remove(f, await snapshot(), add.componentId);
+  const removed = await a.request(deletion);
+  assertSnapshot(removed, { type: "component_structure_applied", count: 2 });
+  const restored = await a.request(f.structure(removed, {
+    componentId: add.componentId, typeName: sphereType,
+    expectedComponentRevision: removed.serverRevision, compensatesOperationId: deletion.operationId,
+  }));
+  assertSnapshot(restored, { type: "component_structure_applied", count: 3 });
+  assert.equal(restored.properties.find(row => row.componentId === add.componentId && row.propertyPath === "m_Radius").value, 1);
+  assertRejected(await radius(restored, 0.5, one.operationId), /compensation_conflict/);
+  assert.equal((await snapshot()).snapshotHash, restored.snapshotHash);
 });
 
 test("M2 replay is idempotent, operation IDs conflict, tombstones block ordinary reuse, and own structural compensation restores exact values", async t => {
