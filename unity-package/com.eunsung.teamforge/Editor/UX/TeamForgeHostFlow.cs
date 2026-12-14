@@ -129,6 +129,7 @@ namespace EunSung.TeamForge
         private const int MaximumHostBridgeFrameBytes = 1_048_576;
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
+        private const string HostCommitReplyTimeout = "host_commit_reply_timeout";
         private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
         // Editor shutdown asks once for a cooperative Stop, then releases the
         // owned handles only when that child is proven exited. The bound keeps
@@ -255,9 +256,13 @@ namespace EunSung.TeamForge
         // releases it.
         internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;
 
+        internal static bool MustConfirmTimedOutStart =>
+            State == TeamForgeHostFlowState.NeedsAction && _errorCode == HostCommitReplyTimeout &&
+            _bridgeMayOwnChildren && _bridge is Process waitingBridge && !waitingBridge.HasExited;
+
         public static async void StartCollaboration()
         {
-            if (_workflowRunning || State == TeamForgeHostFlowState.Ready)
+            if (_workflowRunning || State == TeamForgeHostFlowState.Ready || MustConfirmTimedOutStart)
             {
                 return;
             }
@@ -525,6 +530,13 @@ namespace EunSung.TeamForge
                 if (exception.Code == HostProtocolError || exception.Code == HostStopUnconfirmed)
                 {
                     PresentHostTransportFailure(exception);
+                    return;
+                }
+                if (exception.Code == HostCommitReplyTimeout)
+                {
+                    var recovery = TeamForgeRecoveryUx.FromStableCode(exception.Code);
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        $"{recovery.Title}\n{recovery.Message}", exception.Code, exception.Message);
                     return;
                 }
                 var message = $"{exception.Message} [{exception.Code}]";
@@ -1519,6 +1531,9 @@ namespace EunSung.TeamForge
             if (completed == timeout)
             {
                 Pending.TryRemove(requestId, out _);
+                if (operation == "commitHost")
+                    throw new TeamForgeRuntimeException(HostCommitReplyTimeout,
+                        "The Editor stopped waiting for the Host start reply; the original runtime may still own the Coordinator or Seed.");
                 throw new TimeoutException($"Host operation '{operation}' timed out.");
             }
             var response = JsonUtility.FromJson<Response>(await completion.Task);

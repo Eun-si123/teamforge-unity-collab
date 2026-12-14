@@ -890,7 +890,8 @@ namespace EunSung.TeamForge
             }
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
-                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
+                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready &&
+                                    !TeamForgeHostFlow.MustConfirmTimedOutStart);
             var configurationEnabled = CanEditConnectionConfiguration();
             if (_ownershipLockNotice != null)
             {
