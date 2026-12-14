@@ -331,6 +331,168 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("before-admission")]
+        [TestCase("waiting-for-lock")]
+        [TestCase("granted")]
+        [TestCase("granted-with-move")]
+        [TestCase("notify-same")]
+        [TestCase("notify-replace")]
+        [TestCase("wire-navigate")]
+        [TestCase("notify-remote")]
+        public void ShrinkingSelectionDuringRenameEndsOnlyTheRemovedTargets(string timing)
+        {
+            var navigate = timing == "wire-navigate";
+            var remote = timing == "notify-remote";
+            var replace = timing == "notify-replace" || navigate || remote;
+            var reenter = timing == "notify-same" || replace;
+            var finalMove = timing == "granted-with-move" || reenter;
+            using var scenario = new ReadinessScenario(includeOther: true, includeThird: replace);
+            scenario.KnownSource();
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+            scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+            scenario.ConnectionField("<HierarchySyncAvailable>k__BackingField", true);
+            typeof(TeamForgeAuthorityView).GetMethod("ObserveConnection", PrivateStatic).Invoke(null, null);
+            scenario.HierarchyField("_wasConnected", true);
+            scenario.HierarchyField("_receivedSnapshot", true);
+            scenario.HierarchyField("_recoveryBlocked", false);
+            void Admit()
+            {
+                scenario.ColliderField("_ready", true);
+                scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+            }
+            var deferred = timing == "before-admission";
+            var pending = timing == "waiting-for-lock";
+            if (!deferred) Admit();
+            var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+            var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+            var registry = scenario.ReadHierarchy<TeamForgeHierarchyRegistry>("Authoritative");
+            var messages = scenario.Transport.Messages;
+            var shared = new TeamForgeHierarchyState();
+            Selection.selectionChanged -= dispatch;
+            try
+            {
+                var box = scenario.Box.gameObject;
+                Selection.objects = new UnityEngine.Object[] { box, scenario.Other };
+                dispatch();
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(2));
+                var kept = Selection.activeGameObject;
+                var removed = kept == box ? scenario.Other : box;
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(kept, out var keptId), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out var removedId), Is.True);
+                var requests = new Dictionary<string, string>();
+                foreach (var json in messages)
+                {
+                    var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(json);
+                    Assert.That(request.type, Is.EqualTo("lock_request"));
+                    requests.Add(request.objectId, request.requestId);
+                }
+                Assert.That(requests.Count, Is.EqualTo(deferred ? 0 : 2));
+                messages.Clear();
+                if (!pending)
+                    foreach (var request in requests) scenario.GrantSelectedLock(request.Value, request.Key);
+
+                shared.SceneId = scenario.SceneId;
+                shared.ObjectId = keptId;
+                shared.Name = kept.name;
+                shared.SiblingIndex = kept.transform.GetSiblingIndex();
+                shared.Transform = TeamForgeTransformState.Capture(kept.transform);
+                registry.Upsert(shared);
+                kept.name += " renamed";
+                kept.transform.localPosition = new Vector3(11, 12, 13);
+                if (finalMove) removed.transform.localPosition = new Vector3(21, 22, 23);
+                Assert.That(TeamForgeHierarchySyncService.IsReconciliationPendingFor(scenario.SceneId, keptId, kept), Is.True);
+                TeamForgeSharedEditorStateScope.SetSingleSelection(kept);
+                using (TeamForgeRemoteApplyScope.Enter()) dispatch();
+                Assert.That(messages, Is.Empty, "A selection callback during remote apply must stay passive.");
+                // Re-enter through the public notification, not a mock
+                // focus switch. A navigation must not auto-lock a new target.
+                var callbacks = 0;
+                void OnChanged()
+                {
+                    TeamForgeTransformSyncService.Changed -= OnChanged;
+                    TeamForgeConnectionService.Changed -= OnChanged;
+                    callbacks++;
+                    using var apply = remote ? TeamForgeRemoteApplyScope.Enter() : null;
+                    using var suppress = navigate ? TeamForgeTransformSyncService.SuppressSelectionLock() : null;
+                    if (replace) TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Third);
+                    dispatch();
+                }
+                if (navigate) TeamForgeConnectionService.Changed += OnChanged;
+                else if (reenter) TeamForgeTransformSyncService.Changed += OnChanged;
+                try { dispatch(); }
+                finally
+                {
+                    TeamForgeTransformSyncService.Changed -= OnChanged;
+                    TeamForgeConnectionService.Changed -= OnChanged;
+                }
+                Assert.That(callbacks, Is.EqualTo(reenter ? 1 : 0));
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(1));
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(replace ? scenario.Third : kept));
+                if (pending)
+                {
+                    Assert.That(messages, Is.Empty);
+                    scenario.GrantSelectedLock(requests[removedId], removedId);
+                    scenario.GrantSelectedLock(requests[keptId], keptId);
+                }
+                if (finalMove)
+                {
+                    var last = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                    Assert.That(last.type, Is.EqualTo("transform_update"));
+                    Assert.That(last.objectId, Is.EqualTo(removedId));
+                    Assert.That(last.localPosition.x, Is.EqualTo(21f));
+                    messages.RemoveAt(0);
+                }
+                void CheckRelease(string objectId)
+                {
+                    Assert.That(messages, Is.Not.Empty);
+                    var release = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[0]);
+                    Assert.That(release.type, Is.EqualTo("lock_release"));
+                    Assert.That(release.objectId, Is.EqualTo(objectId));
+                    messages.RemoveAt(0);
+                }
+                if (!deferred) CheckRelease(removedId);
+                if (replace)
+                {
+                    CheckRelease(keptId);
+                    Assert.That(messages, Has.Count.EqualTo(navigate || remote ? 0 : 1));
+                    if (navigate || remote) return;
+                    var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                    Assert.That(request.type, Is.EqualTo("lock_request"));
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Third, out var thirdId), Is.True);
+                    Assert.That(request.objectId, Is.EqualTo(thirdId));
+                    return;
+                }
+                Assert.That(messages, Is.Empty);
+
+                removed.transform.localPosition = new Vector3(31, 32, 33);
+                if (deferred) Admit();
+                scenario.UpdateTransform();
+                Assert.That(messages, Is.Empty, "No reacquisition of the removed target, no movement during rename.");
+                kept.name = shared.Name; // The rename was cancelled locally.
+                if (deferred)
+                {
+                    scenario.UpdateTransform();
+                    Assert.That(messages, Has.Count.EqualTo(1));
+                    var first = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                    Assert.That(first.type, Is.EqualTo("lock_request"));
+                    Assert.That(first.objectId, Is.EqualTo(keptId));
+                    messages.Clear();
+                    scenario.GrantSelectedLock(first.requestId, keptId);
+                }
+                scenario.UpdateTransform();
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                Assert.That(move.type, Is.EqualTo("transform_update"));
+                Assert.That(move.objectId, Is.EqualTo(keptId));
+                Assert.That(move.localPosition.x, Is.EqualTo(11f));
+            }
+            finally
+            {
+                Selection.selectionChanged += dispatch;
+                if (!string.IsNullOrEmpty(shared.ObjectId)) registry.Remove(shared.SceneId, shared.ObjectId, false);
+            }
+        }
+
         [TestCase("before-send")]
         [TestCase("awaiting-rename")]
         [TestCase("drop-before-grant")]
@@ -1067,7 +1229,7 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private bool disposed;
 
-            internal ReadinessScenario(bool includeOther = false)
+            internal ReadinessScenario(bool includeOther = false, bool includeThird = false)
             {
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                     if (SceneManager.GetSceneAt(index).isDirty)
@@ -1097,6 +1259,7 @@ namespace EunSung.TeamForge.Tests
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     Box = new GameObject("Collider readiness target").AddComponent<BoxCollider>();
                     if (includeOther) Other = new GameObject("Selection companion");
+                    if (includeThird) Third = new GameObject("Changed selection");
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     SceneId = AssetDatabase.AssetPathToGUID(scenePath);
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Box.gameObject, out var objectId), Is.True);
@@ -1105,6 +1268,11 @@ namespace EunSung.TeamForge.Tests
                     {
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Other, out var otherId), Is.True);
                         TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, otherId, string.Empty);
+                    }
+                    if (includeThird)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Third, out var thirdId), Is.True);
+                        TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, thirdId, string.Empty);
                     }
                     using (TeamForgeTransformSyncService.SuppressSelectionLock())
                         TeamForgeSharedEditorStateScope.SetSingleSelection(Box.gameObject);
@@ -1126,6 +1294,7 @@ namespace EunSung.TeamForge.Tests
 
             internal BoxCollider Box { get; }
             internal GameObject Other { get; }
+            internal GameObject Third { get; }
             internal string SceneId { get; }
             internal RecordingTransport Transport { get; } = new RecordingTransport();
             private FieldInfo baselineField;
