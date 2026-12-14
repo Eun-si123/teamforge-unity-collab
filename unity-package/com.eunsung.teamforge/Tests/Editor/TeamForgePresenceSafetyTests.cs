@@ -66,17 +66,33 @@ namespace EunSung.TeamForge.Tests
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("Preserve an existing session.");
 
+            var previousScene = SceneManager.GetActiveScene();
+            var hasUntitled = false;
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var open = SceneManager.GetSceneAt(i);
+                if (open.isDirty) Assert.Ignore("Preserve open Scenes with unsaved edits.");
+                if (open.isLoaded && string.IsNullOrEmpty(open.path)) hasUntitled = true;
+            }
+            var replaceEmptyUntitled = hasUntitled && SceneManager.sceneCount == 1 &&
+                previousScene.IsValid() && previousScene.isLoaded && previousScene.rootCount == 0;
+            if (hasUntitled && !replaceEmptyUntitled)
+                Assert.Ignore("Save or close untitled Scenes with user content before running this fixture.");
+
             EnsureTemporaryFolder();
             var sourcePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
             var destinationPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
             var userId = "presence-" + Guid.NewGuid().ToString("N");
-            var previousScene = SceneManager.GetActiveScene();
             var previousSelection = Selection.objects;
             Scene source = default;
             Scene destination = default;
             try
             {
-                source = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                // Unity refuses additive creation with an untitled Scene loaded.
+                // Replace only a single clean, empty untitled Scene; save the
+                // source before adding the destination.
+                source = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
+                    replaceEmptyUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
                 Assert.That(SceneManager.SetActiveScene(source), Is.True);
                 var target = new GameObject("Shared selection");
                 Assert.That(EditorSceneManager.SaveScene(source, sourcePath), Is.True);
@@ -127,9 +143,14 @@ namespace EunSung.TeamForge.Tests
             {
                 TeamForgePresenceService.Registry.Remove(userId);
                 Selection.objects = previousSelection;
-                if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
-                if (source.IsValid() && source.isLoaded) EditorSceneManager.CloseScene(source, true);
-                if (destination.IsValid() && destination.isLoaded) EditorSceneManager.CloseScene(destination, true);
+                if (replaceEmptyUntitled && source.IsValid() && source.isLoaded)
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                else
+                {
+                    if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
+                    if (destination.IsValid() && destination.isLoaded) EditorSceneManager.CloseScene(destination, true);
+                    if (source.IsValid() && source.isLoaded) EditorSceneManager.CloseScene(source, true);
+                }
                 AssetDatabase.DeleteAsset(sourcePath);
                 AssetDatabase.DeleteAsset(destinationPath);
                 if (AssetDatabase.IsValidFolder(TemporaryFolder) &&
