@@ -739,6 +739,74 @@ namespace EunSung.TeamForge.Tests
             Assert.That(required.componentPropertySceneId, Is.EqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         }
 
+        [TestCase("property-only", true)]
+        [TestCase("extended-collider", true)]
+        [TestCase("primitive", true)]
+        [TestCase("required-structure", true)]
+        [TestCase("primitive-without-structure", false)]
+        [TestCase("primitive-not-offered", false)]
+        [TestCase("mismatched-required-scenes", false)]
+        public void CoordinatorCapabilityAcknowledgementsReachTheActualEditorNegotiation(string scenarioName, bool accepted)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Capability fixtures require an idle Editor.");
+            using (var scenario = new ReadinessScenario())
+            {
+                // These positive combinations are the production Coordinator hello_ack
+                // from component-config.test.mjs (operator opt-in and primitive path).
+                // The server Collider capacity suite also checks the negotiated extended flag.
+                // Normalize request identity and optional Scene metadata for this fixture.
+                var extended = scenarioName == "extended-collider";
+                var propertyOnly = scenarioName == "property-only" || extended;
+                var ack = new HelloAckMessage
+                {
+                    type = "hello_ack", protocolVersion = TeamForgeProtocol.Version,
+                    connectionId = "fixture-capability-connection", serverVersion = "0.5.1",
+                    presenceEnabled = true, transformSyncEnabled = true, hierarchySyncEnabled = true,
+                    projectTransferEnabled = true, componentPropertySyncEnabled = true,
+                    componentStructureSyncEnabled = !propertyOnly, primitiveTemplateSyncEnabled = !propertyOnly,
+                    extendedColliderEnabled = extended, maxInboundMessageBytes = 1048576,
+                };
+                if (scenarioName == "primitive-without-structure") ack.componentStructureSyncEnabled = false;
+                if (scenarioName == "required-structure" || scenarioName == "mismatched-required-scenes")
+                {
+                    ack.componentPropertySceneId = scenario.SceneId;
+                    ack.componentStructureSceneId = scenarioName == "required-structure" ? scenario.SceneId :
+                        (scenario.SceneId[0] == 'a' ? "b" : "a") + scenario.SceneId.Substring(1);
+                }
+
+                var priorFrameCount = scenario.Transport.Messages.Count;
+                scenario.AcknowledgeFixture(ack, scenarioName != "primitive-not-offered");
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(accepted
+                    ? TeamForgeConnectionState.Connected : TeamForgeConnectionState.Faulted));
+                Assert.That(TeamForgeConnectionService.ComponentPropertySyncAvailable, Is.EqualTo(accepted));
+                Assert.That(TeamForgeConnectionService.ExtendedColliderAvailable, Is.EqualTo(accepted && extended));
+                Assert.That(TeamForgeConnectionService.ComponentStructureSyncAvailable, Is.EqualTo(accepted && !propertyOnly));
+                Assert.That(TeamForgeConnectionService.PrimitiveTemplateSyncAvailable, Is.EqualTo(accepted && !propertyOnly));
+                Assert.That(TeamForgeConnectionService.RequiredComponentSceneId ?? string.Empty,
+                    Is.EqualTo(scenarioName == "required-structure" ? scenario.SceneId : string.Empty));
+                Assert.That(TeamForgeConnectionService.RequiredComponentStructureSceneId ?? string.Empty,
+                    Is.EqualTo(scenarioName == "required-structure" ? scenario.SceneId : string.Empty));
+                if (!accepted)
+                {
+                    Assert.That(TeamForgeConnectionService.LastError, Does.Contain("Invalid or uncorrelated Hello acknowledgement"));
+                    Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(priorFrameCount));
+                    return;
+                }
+
+                var pingCount = 0;
+                for (var frame = priorFrameCount; frame < scenario.Transport.Messages.Count; frame += 1)
+                {
+                    var envelope = JsonUtility.FromJson<ProtocolEnvelope>(scenario.Transport.Messages[frame]);
+                    if (envelope?.type != "ping") continue;
+                    pingCount += 1;
+                    Assert.That(envelope.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(envelope.protocolVersion, Is.EqualTo(TeamForgeProtocol.Version));
+                }
+                Assert.That(pingCount, Is.EqualTo(1), "A valid acknowledgement allows the Editor to issue its first Ping.");
+            }
+        }
+
         [Test]
         public void HelloRequirementIsPinnedBeforeConnectedObserversCanRequestEditAuthority()
         {
@@ -1000,6 +1068,21 @@ namespace EunSung.TeamForge.Tests
                 var epoch = (int)Field(typeof(TeamForgeConnectionService), "_connectionEpoch").GetValue(null);
                 Invoke(typeof(TeamForgeConnectionService), "HandleHelloAck", epoch, Transport, JsonUtility.ToJson(acknowledgement));
             }
+            internal void AcknowledgeFixture(HelloAckMessage acknowledgement, bool primitiveOffered)
+            {
+                const string requestId = "readiness-capability-current";
+                acknowledgement.requestId = requestId;
+                acknowledgement.userId = TeamForgeConnectionService.Settings.UserId.Trim();
+                ConnectionField("_helloRequestId", requestId);
+                ConnectionField("_componentPropertyOffered", true);
+                ConnectionField("_componentStructureOffered", true);
+                ConnectionField("_primitiveTemplateOffered", primitiveOffered);
+                ConnectionField("_componentPreviewOffered", false);
+                ConnectionField("<State>k__BackingField", TeamForgeConnectionState.Handshaking);
+                var epoch = (int)Field(typeof(TeamForgeConnectionService), "_connectionEpoch").GetValue(null);
+                Invoke(typeof(TeamForgeConnectionService), "HandleHelloAck", epoch, Transport, JsonUtility.ToJson(acknowledgement));
+            }
+
             internal void HierarchyField(string name, object value) => Field(typeof(TeamForgeHierarchySyncService), name).SetValue(null, value);
             internal T ReadHierarchy<T>(string name) => (T)Field(typeof(TeamForgeHierarchySyncService), name).GetValue(null);
             internal void ColliderReadinessChanged() => Invoke(typeof(TeamForgeHierarchySyncService), "OnColliderSceneChanged");
