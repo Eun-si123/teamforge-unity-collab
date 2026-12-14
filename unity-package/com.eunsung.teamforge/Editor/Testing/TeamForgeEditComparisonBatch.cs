@@ -62,6 +62,7 @@ namespace EunSung.TeamForge
         private string _case;
         private int _count;
         private long _rejectedReopenEvidence;
+        private HashSet<string> _rejectedReconnects;
 
         internal bool TryRecord(Checkpoint checkpoint, string caseFingerprint, Receipt local, Receipt peer,
             Func<string, bool> isCurrentPeer, long cleanSceneReopenEvidence, out string message, string candidateKey)
@@ -74,7 +75,8 @@ namespace EunSung.TeamForge
                 message = "Use the same candidate and selection, and capture the next step in order, or reset the batch.";
                 return false;
             }
-            if (local == null || peer == null || local.SelectionSize < 1 || local.SelectionSize > MaxSelection || peer.SelectionSize != local.SelectionSize || isCurrentPeer == null)
+            if (local == null || peer == null || !UsableConnection(local.Connection) || !UsableConnection(peer.Connection) ||
+                local.SelectionSize < 1 || local.SelectionSize > MaxSelection || peer.SelectionSize != local.SelectionSize || isCurrentPeer == null)
             {
                 message = "Both current Editor observations are required.";
                 return false;
@@ -121,6 +123,12 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (checkpoint == Checkpoint.Reconnected && _rejectedReconnects?.Contains(local.Connection) == true)
+            {
+                message = "This connection already showed a different local value. Reconnect again to record the edit, or compare the current selection.";
+                return false;
+            }
+
             if (_consumed.Count >= 128)
             {
                 message = "This batch contains 128 observations. Copy the summary and reset the batch.";
@@ -134,19 +142,21 @@ namespace EunSung.TeamForge
             row.LocalConnection = local.Connection;
             row.RemoteConnection = peer.Connection;
             row.Revision = local.Revision;
-            if (checkpoint == Checkpoint.SavedAndReopened && !SameObservation(local, previous))
+            // A correction after observing a different local value cannot
+            // demonstrate that the edit survived that same reopen or reconnect.
+            var localChanged = (checkpoint == Checkpoint.SavedAndReopened || checkpoint == Checkpoint.Reconnected) &&
+                !SameObservation(local, previous);
+            if (localChanged)
             {
-                // This reopen was observed with a different local value. A later
-                // correction cannot demonstrate that the value survived that reopen.
-                _rejectedReopenEvidence = cleanSceneReopenEvidence;
+                if (checkpoint == Checkpoint.SavedAndReopened) _rejectedReopenEvidence = cleanSceneReopenEvidence;
+                else (_rejectedReconnects ??= new HashSet<string>(StringComparer.Ordinal)).Add(local.Connection);
             }
             if (outcome == Outcome.Different)
             {
                 row.LastDifference = message;
                 return false;
             }
-            if ((checkpoint == Checkpoint.SavedAndReopened || checkpoint == Checkpoint.Reconnected) &&
-                !SameObservation(local, previous))
+            if (localChanged)
             {
                 message = "STATE CHANGED — both Editors agree, but not on the recorded edit.";
                 row.LastDifference = message;
