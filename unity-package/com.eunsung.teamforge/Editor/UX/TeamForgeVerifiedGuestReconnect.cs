@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEditor;
@@ -73,6 +74,11 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static bool CanReconnect() =>
+            !TeamForgeConnectionService.ConnectionDesired &&
+            (TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected ||
+             TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted);
+
         internal static bool TryApplyJoinCode(
             string code,
             bool allowOpenExpectedScene,
@@ -83,9 +89,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (TeamForgeConnectionService.ConnectionDesired ||
-                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected &&
-                TeamForgeConnectionService.State != TeamForgeConnectionState.Faulted)
+            if (!CanReconnect())
             {
                 error = "Disconnect TeamForge before applying a join code.";
                 return false;
@@ -111,16 +115,18 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var settings = TeamForgeConnectionService.Settings;
-            settings.ServerAddress = payload.serverAddress;
-            settings.RealtimePath = payload.realtimePath;
-            settings.ProjectId = payload.projectId;
-            settings.SessionId = payload.sessionId;
-            settings.SaveSettings();
-            TeamForgeInviteCache.Store(payload.sessionId, payload.projectUuid, payload.sceneBaseline, payload.createdUtc);
-            TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
-            error = string.Empty;
-            return true;
+            // Opening the Scene can dispatch callbacks which start another connection.
+            return TeamForgeJoinCode.TryCommitJoinSettings(CanReconnect, () =>
+            {
+                var settings = TeamForgeConnectionService.Settings;
+                settings.ServerAddress = payload.serverAddress;
+                settings.RealtimePath = payload.realtimePath;
+                settings.ProjectId = payload.projectId;
+                settings.SessionId = payload.sessionId;
+                settings.SaveSettings();
+                TeamForgeInviteCache.Store(payload.sessionId, payload.projectUuid, payload.sceneBaseline, payload.createdUtc);
+                TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
+            }, out error, out _);
         }
 
         internal static void Store(TeamForgeGuestHandoffData handoff)
@@ -172,6 +178,14 @@ namespace EunSung.TeamForge
         private static bool TryValidateSavedReconnectScene(
             TeamForgeSceneBaseline expected,
             bool allowOpenExpectedScene,
+            out string error) =>
+            TryPrepareSavedReconnectScene(expected, allowOpenExpectedScene,
+                EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo, out error);
+
+        internal static bool TryPrepareSavedReconnectScene(
+            TeamForgeSceneBaseline expected,
+            bool allowOpenExpectedScene,
+            Func<bool> confirmSceneSave,
             out string error)
         {
             if (expected == null ||
@@ -183,6 +197,60 @@ namespace EunSung.TeamForge
                 return true;
             }
 
+            if (!TryCheckSavedScene(expected, out var ready, out error)) return false;
+            if (ready) return true;
+
+            var expectedPath = NormalizeAssetPath(expected.scenePath);
+            if (!allowOpenExpectedScene)
+            {
+                error = $"Open {expectedPath} before reconnecting this verified Guest.";
+                return false;
+            }
+
+            var promptedScenes = DirtyLoadedScenes();
+            if (promptedScenes != null)
+            {
+                if (!confirmSceneSave() || !CanReconnect())
+                {
+                    error = "Reconnect cancelled while handling unsaved Scene changes.";
+                    return false;
+                }
+                // The dialog may have activated the target or changed its identity.
+                if (!TryCheckSavedScene(expected, out ready, out error)) return false;
+                if (ready) return true;
+
+                // Don't Save covers the originally dirty Scenes, not a different
+                // Scene newly dirtied by a callback. Single would also discard it.
+                var remaining = DirtyLoadedScenes();
+                if (remaining != null && !remaining.IsSubsetOf(promptedScenes))
+                {
+                    error = "Another Scene has new unsaved changes. Save or discard them before reconnecting.";
+                    return false;
+                }
+            }
+
+            try
+            {
+                EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single);
+            }
+            catch (Exception exception)
+            {
+                error = $"TeamForge could not open the verified collaboration Scene ({exception.GetType().Name}).";
+                return false;
+            }
+
+            // A sceneOpened callback may edit, switch or move the Scene before OpenScene returns.
+            if (!TryCheckSavedScene(expected, out ready, out error)) return false;
+            if (ready) return true;
+            error = $"Unity did not activate {expectedPath}. Open it before reconnecting this verified Guest.";
+            return false;
+        }
+
+        // A verified Guest may have saved collaborative edits. Recheck identity and readiness,
+        // not the original first-join file hash.
+        private static bool TryCheckSavedScene(TeamForgeSceneBaseline expected, out bool ready, out string error)
+        {
+            ready = false;
             var expectedPath = NormalizeAssetPath(expected.scenePath);
             var guidPath = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
             if (string.IsNullOrWhiteSpace(guidPath) ||
@@ -207,53 +275,33 @@ namespace EunSung.TeamForge
             var activePath = active.IsValid() ? NormalizeAssetPath(active.path) : string.Empty;
             if (string.Equals(activePath, expectedPath, StringComparison.Ordinal))
             {
+                if (!active.isLoaded)
+                {
+                    error = "Wait for the collaboration Scene to finish loading before reconnecting.";
+                    return false;
+                }
                 if (active.isDirty)
                 {
                     error = "The active Scene has unsaved local changes. Save or discard them before reconnecting.";
                     return false;
                 }
 
-                error = string.Empty;
-                return true;
+                ready = true;
             }
-
-            if (!allowOpenExpectedScene)
-            {
-                error = $"Open {expectedPath} before reconnecting this verified Guest.";
-                return false;
-            }
-
-            if (HasDirtyLoadedScenes() && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            {
-                error = "Reconnect cancelled while handling unsaved Scene changes.";
-                return false;
-            }
-
-            try
-            {
-                EditorSceneManager.OpenScene(expectedPath, OpenSceneMode.Single);
-                error = string.Empty;
-                return true;
-            }
-            catch (Exception exception)
-            {
-                error = $"TeamForge could not open the verified collaboration Scene ({exception.GetType().Name}).";
-                return false;
-            }
+            error = string.Empty;
+            return true;
         }
 
-        private static bool HasDirtyLoadedScenes()
+        private static HashSet<Scene> DirtyLoadedScenes()
         {
+            HashSet<Scene> dirty = null;
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (scene.IsValid() && scene.isLoaded && scene.isDirty)
-                {
-                    return true;
-                }
+                    (dirty ??= new HashSet<Scene>()).Add(scene);
             }
-
-            return false;
+            return dirty;
         }
 
         private static string NormalizeAssetPath(string path)
