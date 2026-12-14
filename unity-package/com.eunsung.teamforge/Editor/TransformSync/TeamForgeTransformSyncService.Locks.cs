@@ -10,6 +10,32 @@ namespace EunSung.TeamForge
     // do to the tracked target.
     public static partial class TeamForgeTransformSyncService
     {
+        // A selection change can arrive after a lock-limit refusal but
+        // before Update reverts the unsupported drag. Do not checkpoint it
+        // or adopt it as a confirmed pose on immediate re-selection.
+        private static void RestoreRefusedFirstDragBeforeReset()
+        {
+            if (!_lockLimitRefused || _selectedObject == null || _selectedLockGranted ||
+                _syncBlocked || _awaitingColliderScene || !_wasConnected || PlayModeActive ||
+                TeamForgeRemoteApplyScope.IsActive || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(_pendingLockConnectionId) || _pendingLockConnectionId != Authority.ConnectionId ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) || _lastConfirmedState == null ||
+                !_lastConfirmedState.ApproximatelyEquals(_lastObservedState) ||
+                !_lastConfirmedState.ApproximatelyEquals(_stateAtLockRequest) ||
+                Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _) ||
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                !TeamForgeColliderSyncService.IsSceneEditReady(_selectedSceneId) ||
+                IsHierarchyReconciliationInProgress()) return;
+
+            var target = ResolveTransformSelectionIdentity(_selectedObject);
+            if (!target.CanTrack || target.SceneId != _selectedSceneId || target.ObjectId != _selectedObjectId ||
+                target.ParentObjectId != _selectedParentObjectId) return;
+            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            if (current != null && !_lastConfirmedState.ApproximatelyEquals(current) &&
+                TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState))
+                TeamForgeDiagnostics.Warning("Local Transform edit was restored before selection changed because the lock limit was reached.");
+        }
+
         private static bool SendLockRequest(bool renewal)
         {
             if (_selectedObject == null ||

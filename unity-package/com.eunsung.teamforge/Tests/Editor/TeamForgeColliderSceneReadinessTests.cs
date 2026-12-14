@@ -135,6 +135,99 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("connection_lock_limit", false)]
+        [TestCase("session_lock_limit", false)]
+        [TestCase("connection_lock_limit", true)]
+        [TestCase("session_lock_limit", true)]
+        public void LeavingSelectionBeforeUpdateCannotConfirmALimitRefusedDrag(string code, bool durable)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable lock fixture requires an idle Editor.");
+            using (var scenario = new ReadinessScenario(includeOther: true, includeThird: true))
+            {
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+                if (durable) scenario.PrepareScopedRecovery();
+                var box = scenario.Box.gameObject;
+                var boxId = TeamForgeTransformSyncService.SelectedObjectId;
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                var messages = scenario.Transport.Messages;
+                Selection.selectionChanged -= dispatch;
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                    dispatch();
+                    Assert.That(messages, Has.Count.EqualTo(2));
+                    var requests = new Dictionary<string, string>();
+                    foreach (var json in messages)
+                    {
+                        var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(json);
+                        Assert.That(request.type, Is.EqualTo("lock_request"));
+                        requests.Add(request.objectId, request.requestId);
+                    }
+                    messages.Clear();
+                    scenario.GrantSelectedLock(requests[otherId], otherId);
+                    scenario.RejectTransformRequest(new ProtocolErrorMessage
+                    {
+                        type = "error", protocolVersion = TeamForgeProtocol.Version,
+                        requestId = requests[boxId], code = code, message = "Lock budget reached.",
+                    });
+                    Undo.RecordObject(scenario.Third.transform, "Independent drag");
+                    scenario.Third.transform.localPosition = new Vector3(41, 0, 0);
+                    Undo.FlushUndoRecordObjects();
+                    box.transform.localPosition = new Vector3(11, 12, 13);
+                    scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
+                    // No Update: the next callback drops both targets at once.
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                    dispatch();
+                    Assert.That(box.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    Assert.That(messages, Has.Count.EqualTo(2));
+                    var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                    Assert.That(move.type, Is.EqualTo("transform_update"));
+                    Assert.That(move.objectId, Is.EqualTo(otherId));
+                    Assert.That(move.localPosition.x, Is.EqualTo(21f));
+                    var release = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[1]);
+                    Assert.That(release.type, Is.EqualTo("lock_release"));
+                    Assert.That(release.objectId, Is.EqualTo(otherId));
+                    messages.Clear();
+                    if (durable)
+                    {
+                        var rows = TeamForgeTransformSyncService.RecoveryRows();
+                        Assert.That(rows, Has.Count.EqualTo(1));
+                        Assert.That(rows[0].objectId, Is.EqualTo(otherId));
+                    }
+                    Undo.PerformUndo();
+                    Assert.That(scenario.Third.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(box);
+                    dispatch();
+                    Assert.That(messages, Has.Count.EqualTo(1));
+                    var retry = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                    Assert.That(retry.objectId, Is.EqualTo(boxId));
+                    Assert.That(retry.requestId, Is.Not.EqualTo(requests[boxId]));
+                    messages.Clear();
+                    scenario.GrantSelectedLock(retry.requestId, boxId);
+                    scenario.UpdateTransform();
+                    Assert.That(messages, Is.Empty);
+                    box.transform.localPosition = new Vector3(31, 32, 33);
+                    scenario.UpdateTransform();
+                    Assert.That(messages, Has.Count.EqualTo(1));
+                    var fresh = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                    Assert.That(fresh.type, Is.EqualTo("transform_update"));
+                    Assert.That(fresh.objectId, Is.EqualTo(boxId));
+                    Assert.That(fresh.localPosition.x, Is.EqualTo(31f));
+                }
+                finally
+                {
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                    Selection.selectionChanged += dispatch;
+                }
+            }
+        }
+
         [TestCase("switch")]
         [TestCase("clear")]
         [TestCase("newer")]
