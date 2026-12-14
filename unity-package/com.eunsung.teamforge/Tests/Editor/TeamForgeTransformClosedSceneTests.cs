@@ -42,6 +42,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Tag")]
         [TestCase("Layer")]
         [TestCase("Static")]
+        [TestCase("Name")]
         public void UnrelatedDirtyObjectDoesNotBlockTeammateInspectorReplay(string field) =>
             CheckReopenedInspectorSource(field, false);
 
@@ -49,7 +50,18 @@ namespace EunSung.TeamForge.Tests
         public void ReopenedLayerEditedBackToStaleLiveValueIsNotOverwritten() =>
             CheckReopenedInspectorSource("Layer", true);
 
-        private static void CheckReopenedInspectorSource(string field, bool externalEdit)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ReopenedRenameKeepsItsUndoBeforeAnySharedWrite(bool peerRenamed, bool staleAtClose) =>
+            CheckReopenedInspectorSource("Name", staleAtClose, true, peerRenamed);
+
+        [Test]
+        public void ReopenedRenameNeedsTheSameBytesEvenWhenTheVisibleNameMatches() =>
+            CheckReopenedInspectorSource("Name", false, changedAfterClose: true);
+
+        private static void CheckReopenedInspectorSource(string field, bool externalEdit,
+            bool localRename = false, bool peerRenamed = true, bool changedAfterClose = false)
         {
             using var shared = new TeamForgeSharedEditorStateScope();
             var hierarchy = typeof(TeamForgeHierarchySyncService);
@@ -60,6 +72,8 @@ namespace EunSung.TeamForge.Tests
             var pending = (System.Collections.Generic.HashSet<string>)hierarchy.GetField("ReopenedSceneIds", StaticNonPublic).GetValue(null);
             var active = typeof(TeamForgeConnectionService).GetField("<HierarchyActiveStateAvailable>k__BackingField", StaticNonPublic);
             var oldActive = active.GetValue(null);
+            var rename = typeof(TeamForgeConnectionService).GetField("<HierarchyRenameRecoveryAvailable>k__BackingField", StaticNonPublic);
+            var oldRename = rename.GetValue(null);
             var connected = hierarchy.GetField("_wasConnected", StaticNonPublic);
             var path = $"Assets/TeamForgeReopenFlags-{Guid.NewGuid():N}.unity";
             string sceneId = null;
@@ -91,37 +105,75 @@ namespace EunSung.TeamForge.Tests
                 hierarchy.GetField("_receivedSnapshot", StaticNonPublic).SetValue(null, true);
                 hierarchy.GetField("_recoveryBlocked", StaticNonPublic).SetValue(null, false);
                 active.SetValue(null, true);
+                rename.SetValue(null, false);
                 typeof(TeamForgeConnectionService).GetField("<HierarchyObjectSettingsAvailable>k__BackingField", StaticNonPublic)
                     .SetValue(null, true);
                 if (externalEdit)
                 {
                     // Change just A in this disposable file: Unity still has
-                    // Layer 0 in memory but the saved value is now Layer 4.
+                    // Layer 0 / name A in memory, but disk has Layer 4 or name X.
                     var file = TeamForgeBaselineFingerprint.ResolveProjectScenePath(path);
                     var text = System.IO.File.ReadAllText(file);
                     Assert.That(GlobalObjectId.TryParse(states[0].ObjectId, out var saved), Is.True);
                     var marker = "--- !u!1 &" + unchecked((long)saved.targetObjectId).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     var start = text.IndexOf(marker, StringComparison.Ordinal);
                     Assert.That(start, Is.GreaterThanOrEqualTo(0));
-                    var layer = text.IndexOf("  m_Layer: 0", start, StringComparison.Ordinal);
-                    Assert.That(layer, Is.InRange(start, text.IndexOf("--- !u!", start + 1, StringComparison.Ordinal) - 1));
-                    var index = layer + "  m_Layer: ".Length;
-                    System.IO.File.WriteAllText(file, text.Substring(0, index) + "4" + text.Substring(index + 1));
+                    var line = localRename ? "  m_Name: A" : "  m_Layer: 0";
+                    var found = text.IndexOf(line, start, StringComparison.Ordinal);
+                    Assert.That(found, Is.InRange(start, text.IndexOf("--- !u!", start + 1, StringComparison.Ordinal) - 1));
+                    var index = found + line.Length - 1;
+                    System.IO.File.WriteAllText(file, text.Substring(0, index) + (localRename ? "X" : "4") + text.Substring(index + 1));
+                    Assert.That(roots[0].name, Is.EqualTo("A"));
                     Assert.That(roots[0].layer, Is.Zero);
                     Assert.That(scene.isDirty, Is.False);
                 }
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Assert.That(receipts.Contains(sceneId), Is.True, "Capture a clean, saved Scene before it closes.");
+                if (changedAfterClose)
+                    System.IO.File.AppendAllText(TeamForgeBaselineFingerprint.ResolveProjectScenePath(path), "\n");
                 var change = states[0];
-                if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Inactive;
+                if (field == "Name") change.Name = peerRenamed ? "Peer" : "A";
+                else if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Inactive;
                 else if (field == "Tag") change.Tag = "EditorOnly";
                 else if (field == "Layer") change.Layer = externalEdit ? 2 : 4;
                 else change.StaticFlags = (int)StaticEditorFlags.OccluderStatic;
                 registry.Upsert(change);
+                if (localRename)
+                {
+                    states[1].Layer = 4;
+                    registry.Upsert(states[1]);
+                }
                 var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                 Assert.That(pending.Contains(sceneId), Is.True);
-                var a = reopened.GetRootGameObjects().Single(item => item.name == "A");
+                var original = localRename && externalEdit ? "X" : "A";
+                var a = reopened.GetRootGameObjects().Single(item => item.name == original);
                 var b = reopened.GetRootGameObjects().Single(item => item.name == "B").GetComponent<BoxCollider>();
+                if (localRename)
+                {
+                    Undo.IncrementCurrentGroup();
+                    var group = Undo.GetCurrentGroup();
+                    try
+                    {
+                        Undo.RegisterCompleteObjectUndo(a, "Immediate local rename");
+                        var desired = externalEdit ? "A" : "내 이름";
+                        a.name = desired;
+                        EditorSceneManager.MarkSceneDirty(reopened);
+                        var replay = new object[] { reopened, sceneId, null };
+                        Assert.That(hierarchy.GetMethod("ReconcileReopenedScene", StaticNonPublic)
+                            .Invoke(null, replay), Is.False);
+                        Assert.That(replay[2] as string, Does.Contain("unsaved"));
+                        Assert.That(receipts.Contains(sceneId), Is.False);
+                        Assert.That(a.name, Is.EqualTo(desired));
+                        Assert.That(b.gameObject.layer, Is.Zero, "Preflight precedes even unrelated writes.");
+                        Undo.PerformUndo();
+                        Assert.That(a.name, Is.EqualTo(original));
+                    }
+                    finally
+                    {
+                        using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                    }
+                    return;
+                }
                 if (externalEdit)
                 {
                     Assert.That(a.layer, Is.EqualTo(4));
@@ -131,14 +183,17 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.MarkSceneDirty(reopened);
                 var args = new object[] { reopened, sceneId, null };
                 Assert.That(hierarchy.GetMethod("ReconcileReopenedScene", StaticNonPublic)
-                    .Invoke(null, args), Is.EqualTo(!externalEdit), args[2] as string);
+                    .Invoke(null, args), Is.EqualTo(!externalEdit && !changedAfterClose), args[2] as string);
                 Assert.That(receipts.Contains(sceneId), Is.False);
-                if (externalEdit)
+                if (externalEdit || changedAfterClose)
                 {
                     Assert.That(args[2] as string, Does.Contain("unsaved"));
+                    Assert.That(a.name, Is.EqualTo("A"));
+                    if (changedAfterClose) Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
                     Assert.That(a.layer, Is.Zero);
                     return;
                 }
+                Assert.That(a.name, Is.EqualTo(change.Name));
                 Assert.That(change.ObjectSettingsDiffer(a), Is.False);
                 Assert.That(TeamForgeHierarchyState.ActiveStateOf(a), Is.EqualTo(change.ActiveState));
                 Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
@@ -147,6 +202,7 @@ namespace EunSung.TeamForge.Tests
             {
                 connected.SetValue(null, false);
                 active.SetValue(null, oldActive);
+                rename.SetValue(null, oldRename);
                 if (sceneId != null)
                 {
                     known.Remove(sceneId);

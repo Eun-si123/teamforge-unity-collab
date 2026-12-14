@@ -157,13 +157,20 @@ namespace EunSung.TeamForge
         // A reopened Inspector needs proof for an exact saved GameObject,
         // not Collider admission. Never relax the existing Collider witness.
         internal static bool TryReadInspectorFlags(string yaml,
-            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows)
+            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows) =>
+            TryReadInspectorRows(yaml, out rows, out _);
+
+        internal static bool TryReadInspectorRows(string yaml,
+            out Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> rows,
+            out Dictionary<ulong, string> names)
         {
             rows = null;
+            names = null;
             if (yaml == null || yaml.Length > MaximumSerializedBytes) return false;
             var owners = new Dictionary<ulong, Document>();
             if (!TryCollectDocuments(yaml, owners, new Dictionary<ulong, Document>(), true, out _)) return false;
             var result = new Dictionary<ulong, (bool, string, int, int)>();
+            var plainNames = new Dictionary<ulong, string>();
             foreach (var doc in owners.Values)
             {
                 if (!doc.Fields.ContainsKey("serializedVersion") || !doc.ComponentList || doc.ComponentRefs.Count == 0 ||
@@ -172,13 +179,19 @@ namespace EunSung.TeamForge
                     !CanonicalNumber(doc, "m_Layer", out var layer) || layer > 31 ||
                     !CanonicalNumber(doc, "m_StaticEditorFlags", out var flags)) return false;
                 result.Add(doc.FileId, (active == "1", tag, layer, flags));
+                // Evidence for names is optional. Never infer a value from
+                // a quoted/escaped scalar or change existing flag admission.
+                if (doc.Fields.TryGetValue("m_Name", out var name) && PlainName.IsMatch(name))
+                    plainNames.Add(doc.FileId, name);
             }
             rows = result;
+            names = plainNames;
             return true;
         }
 
         // Only the canonical, ordinary Unity class-1 form. Quoted keys, YAML
         // aliases and unknown indentation cannot be treated as absent fields.
+        private static readonly Regex PlainName = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_ ().-]{0,127}(?<! )\z", RegexOptions.CultureInvariant);
         private static readonly Regex PlainTag = new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,127}$", RegexOptions.CultureInvariant);
 
         private static bool PlainOwnerField(Document doc, string line)
