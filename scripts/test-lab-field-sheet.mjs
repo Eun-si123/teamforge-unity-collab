@@ -96,6 +96,7 @@ export async function createFieldWorksheet(repoRoot, archive) {
 }
 
 const normalizePrompt = text => text.trim().replace(/\s+/gu, " ");
+const bareOutcome = /^(?:\*{1,3}|_{1,3}|`)?(?:NOT RUN|PASS|FAIL|BLOCKED)[.!]?(?:\*{1,3}|_{1,3}|`)?[.!]?$/iu;
 
 function hasObservation(lines, guidePrompts) {
   // Pasting the worksheet's own directions is not a field observation,
@@ -120,11 +121,14 @@ function hasObservation(lines, guidePrompts) {
       fence = marker;
       return false;
     });
-  return plainLines.join("\n").split(/\n[ \t]*\n/u).some(block => {
+  // The outcome is already recorded in Status. A bare restatement is not
+  // an observation, but an outcome on a line with concrete details may be.
+  const observations = plainLines.filter(line => !bareOutcome.test(line.trim()));
+  return observations.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
       const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
-      if (!copied) return true;
+      if (!copied) return !bareOutcome.test(remaining);
       remaining = remaining.slice(copied.length).trimStart();
     }
     return false;

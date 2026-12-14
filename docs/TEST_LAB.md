@@ -331,7 +331,8 @@ After the batch, run `npm run --silent testlab -- field-review "private workshee
 to check the candidate identity, flag incomplete setup and observations, and see
 the reported outcome of each step without printing private notes. Keep the generated
 headings, prompts and footer intact. Edit the `Status:` and observation fields in place;
-put notes in the corresponding observation field. Exit 0 means all
+put what you observed in the corresponding field; repeating only the outcome
+(e.g. `PASS`) does not fill it in. Exit 0 means all
 rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
 means invalid input. This is a completeness check, not proof that any test ran or passed.
 
