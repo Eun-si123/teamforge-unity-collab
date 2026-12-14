@@ -88,11 +88,20 @@ namespace EunSung.TeamForge
             {
                 var prior = SelectionSlot(i);
                 if (prior.Object == null || prior.LockGranted || prior.SyncBlocked || prior.LockLimitRefused ||
-                    prior.AwaitingColliderScene || !string.IsNullOrEmpty(prior.AdmissionReleaseRequestId) ||
-                    string.IsNullOrEmpty(prior.PendingLockRequestId) || prior.PendingConnectionId != Authority.ConnectionId ||
-                    Array.IndexOf(selection, prior.Object) < 0 || Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
+                    !string.IsNullOrEmpty(prior.AdmissionReleaseRequestId)) continue;
+                if (prior.AwaitingColliderScene)
+                {
+                    // The first selection can be waiting for admission before any request exists.
+                    // A rejected request, release or renewal must not inherit this state.
+                    if (prior.InitialAdmissionConnection != Authority.ConnectionId ||
+                        !string.IsNullOrEmpty(prior.PendingLockRequestId)) continue;
+                }
+                else if (string.IsNullOrEmpty(prior.PendingLockRequestId) ||
+                    prior.PendingConnectionId != Authority.ConnectionId) continue;
+
+                if (Array.IndexOf(selection, prior.Object) < 0 || Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
                     HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
-                    !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId) ||
+                    (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId)) ||
                     TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object)) continue;
 
                 var identity = ResolveTransformSelectionIdentity(prior.Object);
@@ -102,6 +111,8 @@ namespace EunSung.TeamForge
                 var retained = prior.CloneTrackingState();
                 retained.PendingLockRequestId = prior.PendingLockRequestId;
                 retained.PendingConnectionId = prior.PendingConnectionId;
+                retained.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                retained.AwaitingColliderScene = prior.AwaitingColliderScene;
                 retained.Status = prior.Status;
                 (pending ??= new Dictionary<GameObject, TrackedTransformTarget>()).Add(prior.Object, retained);
                 using (FocusOn(prior)) ResetSelectionTracking();
@@ -533,6 +544,7 @@ namespace EunSung.TeamForge
             public string ParentObjectId = string.Empty;
             public string PendingLockRequestId = string.Empty;
             public string PendingConnectionId;
+            public string InitialAdmissionConnection;
             public string AdmissionReleaseRequestId = string.Empty;
             public string AdmissionReleaseSceneId = string.Empty;
             public string AdmissionReleaseObjectId = string.Empty;

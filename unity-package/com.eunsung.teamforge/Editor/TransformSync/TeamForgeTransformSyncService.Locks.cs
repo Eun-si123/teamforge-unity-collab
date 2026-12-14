@@ -63,6 +63,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            _focus.InitialAdmissionConnection = null;
             _pendingLockConnectionId = acquisitionConnectionId;
             _pendingLockRequestId = requestId;
             SetStatus(renewal ? "Renewing lock…" : "Requesting lock…");
@@ -165,6 +166,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            _focus.InitialAdmissionConnection = null;
             _selectedLockGranted = true;
             _pendingLockRequestId = string.Empty;
             _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
@@ -211,6 +213,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            _focus.InitialAdmissionConnection = null;
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
@@ -315,6 +318,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            _focus.InitialAdmissionConnection = null;
             _selectedLockGranted =
                 lockState.ownerConnectionId == Authority.ConnectionId;
             if (_selectedLockGranted)
