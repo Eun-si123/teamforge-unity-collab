@@ -95,6 +95,22 @@ export async function createFieldWorksheet(repoRoot, archive) {
   return renderFieldWorksheet({ archive, candidate: JSON.parse(candidate), guide });
 }
 
+const normalizePrompt = text => text.trim().replace(/\s+/gu, " ");
+
+function hasObservation(lines, guidePrompts) {
+  // Pasting or quoting the worksheet's own directions is not a field
+  // observation. Other free-form text is not semantically verified here.
+  return lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")).join("\n").split(/\n[ \t]*\n/u).some(block => {
+    let remaining = normalizePrompt(block);
+    while (remaining) {
+      const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
+      if (!copied) return true;
+      remaining = remaining.slice(copied.length).trimStart();
+    }
+    return false;
+  });
+}
+
 export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   validateCandidate(candidate);
   const lines = sheet.split(/\r?\n/u);
@@ -112,6 +128,8 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   const missingSetup = metadataPrefixes.filter((prefix, index) =>
     !lines[identity.length + index]?.startsWith(prefix) || !lines[identity.length + index].slice(prefix.length).trim()).length;
   const rows = fieldWorksheetRows(guide);
+  const guidePrompts = rows.flatMap(({ steps, evidence }) => [steps, evidence, `Required evidence: ${evidence}`])
+    .map(normalizePrompt).filter(Boolean).sort((left, right) => right.length - left.length);
   const headings = lines.flatMap((line, index) => /^## \d+\./u.test(line) ? [index] : []);
   if (headings.length !== rows.length) throw new Error("Worksheet is missing a scenario or has extra scenarios.");
   const footer = lines.findLastIndex(line => line.trim().length > 0);
@@ -133,8 +151,7 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
         /^Status: (?:NOT RUN|PASS|FAIL|BLOCKED)$/u.test(line.trim()))) {
       throw new Error("Duplicate worksheet evidence fields in scenario " + index + ".");
     }
-    const observation = observationLines.join("\n").trim();
-    return { title, status, missingObservation: status !== "NOT RUN" && !observation };
+    return { title, status, missingObservation: status !== "NOT RUN" && !hasObservation(observationLines, guidePrompts) };
   });
   return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
 }
