@@ -26,15 +26,26 @@ namespace EunSung.TeamForge
             private readonly long _revision;
             private readonly string _peerUserId;
             private readonly string _peerConnection;
+            private readonly string[] _selectedScenes;
+            private readonly string _catalogScene;
 
-            internal DisplayStamp(string connection, string epoch, long revision, string peerUserId, string peerConnection)
+            internal DisplayStamp(string connection, string epoch, long revision, string peerUserId, string peerConnection,
+                string[] selectedScenes = null, string readyCatalogScene = null)
             {
                 _connection = connection;
                 _epoch = epoch;
                 _revision = revision;
                 _peerUserId = peerUserId;
                 _peerConnection = peerConnection;
+                _selectedScenes = selectedScenes;
+                _catalogScene = ForSelection(readyCatalogScene);
             }
+
+            // Only one Scene has a live Collider catalog, even for a multi-Scene selection.
+            private string ForSelection(string scene) => !string.IsNullOrEmpty(scene) && _selectedScenes != null &&
+                Array.IndexOf(_selectedScenes, scene) >= 0 ? scene : null;
+
+            internal bool HasSameCatalog(string readyCatalogScene) => _catalogScene == ForSelection(readyCatalogScene);
 
             internal bool IsCurrent(bool ready, string connection, string epoch, long revision, Func<string, string, bool> isCurrentPeer) =>
                 ready && connection == _connection && epoch == _epoch && revision == _revision &&

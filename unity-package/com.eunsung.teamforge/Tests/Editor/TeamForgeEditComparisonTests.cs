@@ -143,6 +143,60 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void LiveCatalogCoverageTracksOnlyTheObservedScenesAtTheSameRevision()
+        {
+            var scenes = new[] { "scene-A", "scene-B" };
+            var match = new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, "peer", "other", scenes, "scene-B");
+            Assert.That(match.HasSameCatalog("scene-B"), Is.True, "An apply report ACK must not expire a live result.");
+            Assert.That(match.HasSameCatalog(null), Is.False, "Refresh suspended coverage.");
+            Assert.That(match.HasSameCatalog("scene-A"), Is.False, "A different selected Scene gained coverage.");
+            Assert.That(match.HasSameCatalog("scene-C"), Is.False, "The selected Scene lost coverage.");
+
+            var copy = new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, null, null, scenes, "scene-C");
+            Assert.That(copy.HasSameCatalog(null), Is.True, "Only an unrelated Scene lost coverage.");
+            Assert.That(copy.HasSameCatalog("scene-D"), Is.True);
+            Assert.That(copy.HasSameCatalog("scene-B"), Is.False, "The selected Scene became ready.");
+            Assert.That(new TeamForgeEditComparison.DisplayStamp("local", "epoch", 4, null, null)
+                .HasSameCatalog("scene-A"), Is.True);
+        }
+
+        [Test]
+        public void ColliderStatusListenerExpiresOnlyLiveResultsAndDetachesWhenClosed()
+        {
+            var changed = typeof(TeamForgeColliderSyncService).GetField("Changed",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(changed, Is.Not.Null);
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            System.Delegate[] Listeners() => System.Array.FindAll(
+                ((System.Action)changed.GetValue(null))?.GetInvocationList() ?? System.Array.Empty<System.Delegate>(),
+                callback => ReferenceEquals(callback.Target, window));
+            try
+            {
+                window.CreateGUI();
+                var listeners = Listeners();
+                Assert.That(listeners, Has.Length.EqualTo(1));
+                // Call just this window's real subscription. Never replace the live service
+                // context, dispatch other subscribers or touch the system clipboard.
+                var notify = (System.Action)listeners[0];
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var selected = System.Guid.NewGuid().ToString("N");
+                stamp.SetValue(window, new TeamForgeEditComparison.DisplayStamp(
+                    "local", "epoch", 4, "peer", "other", new[] { selected }, selected));
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                notify();
+                Assert.That(stamp.GetValue(window), Is.Null);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+                result.text = "Recorded checkpoint";
+                notify();
+                Assert.That(result.text, Is.EqualTo("Recorded checkpoint"));
+            }
+            finally { Object.DestroyImmediate(window); }
+            Assert.That(Listeners(), Is.Empty);
+        }
+
+        [Test]
         public void InspectorChangesExpireOnlyTheCurrentSelectionObservation()
         {
             var selection = Selection.objects;
