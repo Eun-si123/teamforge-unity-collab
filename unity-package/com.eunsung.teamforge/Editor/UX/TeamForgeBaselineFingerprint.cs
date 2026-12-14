@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using UnityEditor;
@@ -174,6 +175,7 @@ namespace EunSung.TeamForge
             out string failureCode,
             TeamForgeSceneBaseline expected = null)
         {
+            var promptedScenes = expected == null ? null : CaptureDirtyLoadedScenes();
             if (!confirmSceneSave())
             {
                 error = "Join cancelled while handling unsaved Scene changes.";
@@ -195,6 +197,12 @@ namespace EunSung.TeamForge
                 if (!TryCheckJoinScene(expected, out var alreadyActive, out error, out failureCode))
                     return false;
                 if (alreadyActive) return true;
+                if (HasDirtyLoadedScenes(promptedScenes))
+                {
+                    error = "Join cancelled because another Scene has new unsaved changes. Save or discard them before joining.";
+                    failureCode = "scene_open_cancelled";
+                    return false;
+                }
             }
 
             try
@@ -337,12 +345,27 @@ namespace EunSung.TeamForge
         }
 
 
-        private static bool HasDirtyLoadedScenes()
+        internal static HashSet<Scene> CaptureDirtyLoadedScenes()
         {
+            HashSet<Scene> dirty = null;
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (scene.IsValid() && scene.isLoaded && scene.isDirty)
+                    (dirty ??= new HashSet<Scene>()).Add(scene);
+            }
+            return dirty;
+        }
+
+        // Don't Save covers the originally dirty Scenes, not a different
+        // Scene newly dirtied by a callback. Single would also discard it.
+        internal static bool HasDirtyLoadedScenes(HashSet<Scene> except = null)
+        {
+            for (var index = 0; index < SceneManager.sceneCount; index += 1)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.IsValid() && scene.isLoaded && scene.isDirty &&
+                    (except == null || !except.Contains(scene)))
                 {
                     return true;
                 }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEditor;
@@ -207,7 +206,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var promptedScenes = DirtyLoadedScenes();
+            var promptedScenes = TeamForgeBaselineFingerprint.CaptureDirtyLoadedScenes();
             if (promptedScenes != null)
             {
                 if (!confirmSceneSave() || !CanReconnect())
@@ -219,10 +218,7 @@ namespace EunSung.TeamForge
                 if (!TryCheckSavedScene(expected, out ready, out error)) return false;
                 if (ready) return true;
 
-                // Don't Save covers the originally dirty Scenes, not a different
-                // Scene newly dirtied by a callback. Single would also discard it.
-                var remaining = DirtyLoadedScenes();
-                if (remaining != null && !remaining.IsSubsetOf(promptedScenes))
+                if (TeamForgeBaselineFingerprint.HasDirtyLoadedScenes(promptedScenes))
                 {
                     error = "Another Scene has new unsaved changes. Save or discard them before reconnecting.";
                     return false;
@@ -290,18 +286,6 @@ namespace EunSung.TeamForge
             }
             error = string.Empty;
             return true;
-        }
-
-        private static HashSet<Scene> DirtyLoadedScenes()
-        {
-            HashSet<Scene> dirty = null;
-            for (var index = 0; index < SceneManager.sceneCount; index += 1)
-            {
-                var scene = SceneManager.GetSceneAt(index);
-                if (scene.IsValid() && scene.isLoaded && scene.isDirty)
-                    (dirty ??= new HashSet<Scene>()).Add(scene);
-            }
-            return dirty;
         }
 
         private static string NormalizeAssetPath(string path)

@@ -178,7 +178,15 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene)
+        public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
+            CheckScenesCoveredBySaveDecision(true, newDirtyScene);
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InitialJoinOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
+            CheckScenesCoveredBySaveDecision(false, newDirtyScene);
+
+        private static void CheckScenesCoveredBySaveDecision(bool verifiedReconnect, bool newDirtyScene)
         {
             RequireDisposableReconnectProject();
             var prefix = "Assets/__TeamForgeGuestPrompt_" + Guid.NewGuid().ToString("N");
@@ -199,7 +207,9 @@ namespace EunSung.TeamForge.Tests
                 {
                     scenePath = path,
                     sceneGuid = AssetDatabase.AssetPathToGUID(path),
-                    sha256 = new string('f', 64),
+                    sha256 = verifiedReconnect ? new string('f', 64) :
+                        TeamForgeBaselineFingerprint.HashBytes(
+                            File.ReadAllBytes(TeamForgeBaselineFingerprint.ResolveProjectScenePath(path))),
                 };
                 Assert.That(expected.sceneGuid, Is.Not.Empty);
                 var first = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -218,8 +228,20 @@ namespace EunSung.TeamForge.Tests
                     return true; // Simulate Don't Save for the first Scene; no modal in batch mode.
                 }
                 EditorSceneManager.sceneOpened += OnOpen;
-                var accepted = TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(
-                    expected, true, ConfirmDiscard, out var error);
+                bool accepted;
+                string error;
+                if (verifiedReconnect)
+                {
+                    accepted = TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(
+                        expected, true, ConfirmDiscard, out error);
+                }
+                else
+                {
+                    accepted = TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                        ConfirmDiscard, () => true,
+                        () => EditorSceneManager.OpenScene(path, OpenSceneMode.Single), out error, out var code, expected);
+                    Assert.That(code, Is.EqualTo(newDirtyScene ? "scene_open_cancelled" : string.Empty), error);
+                }
                 Assert.That(prompts, Is.EqualTo(1));
                 Assert.That(opens, Is.EqualTo(newDirtyScene ? 0 : 1));
                 Assert.That(accepted, Is.EqualTo(!newDirtyScene), error);
