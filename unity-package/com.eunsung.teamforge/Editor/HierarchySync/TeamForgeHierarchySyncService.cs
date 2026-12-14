@@ -588,6 +588,11 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery("A later change conflicted with an edit waiting for Edit Mode.");
                 return;
             }
+            if (!ownPending && !playEdit && WouldLoseReopenedName(message, changed))
+            {
+                PauseHierarchyRecovery("A shared deletion could overwrite a name in the reopened Scene. Your local Scene was kept for review.");
+                return;
+            }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
