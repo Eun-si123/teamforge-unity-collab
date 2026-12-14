@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -36,6 +37,9 @@ namespace EunSung.TeamForge.Tests
             var originalToken = settings.AuthenticationToken;
             var ownsChildren = Host.GetField("_bridgeMayOwnChildren", HostMembers);
             var originalOwnership = ownsChildren.GetValue(null);
+            var statusFields = Array.ConvertAll(new[] { "_detail", "_errorCode", "_diagnosticDetail",
+                "_failureGeneration", "_lanDiagnosticGeneration" }, name => Host.GetField(name, HostMembers));
+            var originalStatus = Array.ConvertAll(statusFields, field => field.GetValue(null));
             var retiring = Host.GetField("_bridgeRetiring", HostMembers);
             var initialRetiring = retiring.GetValue(null);
             var setupFailed = Host.GetField("_bridgePipeSetupFailed", HostMembers);
@@ -63,10 +67,16 @@ namespace EunSung.TeamForge.Tests
                     "import { writeFileSync } from 'node:fs';\n" +
                     "import { createInterface } from 'node:readline';\n" +
                     "const lines = createInterface({ input: process.stdin, terminal: false });\n" +
-                    "let stopAttempts = 0;\n" +
+                    "let stopAttempts = 0; let lateCommit = null;\n" +
                     "lines.on('line', line => {\n" +
                     "  const { requestId, operation } = JSON.parse(line);\n" +
+                    "  if (operation === 'commitHost') { lateCommit = requestId; return; }\n" +
+                    "  if (operation === 'inspect') return;\n" +
                     "  if (operation !== 'stop') throw new Error('Unexpected fixture operation');\n" +
+                    "  if (lateCommit !== null) {\n" +
+                    "    process.stdout.write(JSON.stringify({ requestId: lateCommit, operation: 'commitHost', state: 'host_ready' }) + '\\n');\n" +
+                    "    lateCommit = null;\n" +
+                    "  }\n" +
                     "  const state = ++stopAttempts === 1 ? 'needs_action' : 'idle';\n" +
                     "  process.stdout.write(JSON.stringify({ requestId, operation, state }) + '\\n');\n" +
                     "});\n" +
@@ -104,7 +114,41 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(first.HasExited, Is.False);
                 Assert.That(File.Exists(firstEof), Is.False);
 
-                ownsChildren.SetValue(null, true);
+                Assert.ThrowsAsync<TimeoutException>(async () => await RequestFixtureAsync("inspect", 80));
+                Assert.That(ownsChildren.GetValue(null), Is.False, "An inspect reply timeout does not establish child ownership.");
+                Assert.That(TeamForgeHostFlow.MustConfirmTimedOutStart, Is.False);
+                var commitTimeout = Assert.ThrowsAsync<TeamForgeRuntimeException>(
+                    async () => await RequestFixtureAsync("commitHost", 80));
+                Assert.That(commitTimeout.Code, Is.EqualTo("host_commit_reply_timeout"));
+                var recovery = TeamForgeRecoveryUx.FromStableCode(commitTimeout.Code);
+                Assert.That(recovery.Message, Does.Contain("Use Stop").And.Contain("does not confirm a Coordinator"));
+                Assert.That(ownsChildren.GetValue(null), Is.True, "A missing commit reply cannot clear child ownership.");
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
+                Host.GetMethod("SetState", HostMembers).Invoke(null, new object[] {
+                    TeamForgeHostFlowState.NeedsAction, recovery.Message, commitTimeout.Code, commitTimeout.Message,
+                });
+                Assert.That(TeamForgeHostFlow.MustConfirmTimedOutStart, Is.True,
+                    "Both Home and Test Lab must direct the user to the original Host instead of a new start.");
+                var testLab = ScriptableObject.CreateInstance<TeamForgeTestLabWindow>();
+                try
+                {
+                    const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                    var status = new Label();
+                    typeof(TeamForgeTestLabWindow).GetField("_twoPcStatus", instance).SetValue(testLab, status);
+                    typeof(TeamForgeTestLabWindow).GetMethod("StartTwoPcHost", instance).Invoke(testLab, null);
+                    Assert.That(status.text, Is.EqualTo(recovery.Message),
+                        "Test Lab must not announce a publish review that will not start.");
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(testLab);
+                }
+                TeamForgeHostFlow.StartCollaboration();
+                Assert.That(TeamForgeHostFlow.State, Is.EqualTo(TeamForgeHostFlowState.NeedsAction));
+                Assert.That(TeamForgeHostFlow.ErrorCode, Is.EqualTo(commitTimeout.Code));
+                Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True,
+                    "Same-settings retry preserves the original unconfirmed-start guidance and still offers Stop.");
+                Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 settings.AuthenticationToken = changedFixtureValue;
                 var refusal = Assert.ThrowsAsync<InvalidOperationException>(async () => await EnsureBridgeAsync());
                 Assert.That(refusal.Message, Does.Contain("Confirm Stop"));
@@ -115,7 +159,8 @@ namespace EunSung.TeamForge.Tests
                 // Drive the real acknowledged Stop path without the user-facing
                 // StopCollaboration side effects (disconnect or firewall cleanup).
                 await RequestFixtureStopAsync();
-                Assert.That(ownsChildren.GetValue(null), Is.True, "A non-idle Stop reply must retain ownership.");
+                Assert.That(ownsChildren.GetValue(null), Is.True,
+                    "The late Commit reply and a non-idle Stop cannot prove the runtime stopped.");
                 // Set the state that the UI shows after an unsuccessful Stop.
                 setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.NeedsAction });
                 Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True,
@@ -131,6 +176,8 @@ namespace EunSung.TeamForge.Tests
 
                 await RequestFixtureStopAsync();
                 Assert.That(ownsChildren.GetValue(null), Is.False, "The original bridge confirmed Idle.");
+                Assert.That(TeamForgeHostFlow.MustConfirmTimedOutStart, Is.False,
+                    "Confirmed Idle removes the gate even before stale UI text is cleared.");
                 Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.False,
                     "After Stop is acknowledged, no owned children remain for a retry.");
                 await EnsureBridgeAsync();
@@ -197,6 +244,8 @@ namespace EunSung.TeamForge.Tests
                 finally
                 {
                     setHostState.Invoke(null, new object[] { TeamForgeHostFlowState.Idle });
+                    for (var index = 0; index < statusFields.Length; index++)
+                        statusFields[index].SetValue(null, originalStatus[index]);
                     settings.AuthenticationToken = originalToken;
                     Environment.SetEnvironmentVariable(WorkspaceVariable, oldWorkspace);
                     Environment.SetEnvironmentVariable(NodeVariable, originalNode);
@@ -396,12 +445,14 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static Task RequestFixtureStopAsync()
+        private static Task RequestFixtureStopAsync() => RequestFixtureAsync("stop", 5000);
+
+        private static Task RequestFixtureAsync(string operation, int milliseconds)
         {
             var argumentsType = Host.GetNestedType("Arguments", BindingFlags.NonPublic);
             Assert.That(argumentsType, Is.Not.Null, "The fixture must send the real Host request type.");
             return (Task)Host.GetMethod("SendAsync", HostMembers).Invoke(null,
-                new[] { "stop", Activator.CreateInstance(argumentsType, nonPublic: true), (object)5000 });
+                new[] { operation, Activator.CreateInstance(argumentsType, nonPublic: true), (object)milliseconds });
         }
 
         private static Task EnsureBridgeAsync() =>

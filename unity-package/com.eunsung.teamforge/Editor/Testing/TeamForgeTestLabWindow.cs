@@ -204,6 +204,11 @@ namespace EunSung.TeamForge
                 _twoPcStatus.text = "Host preparation is already running. Follow the Publish review dialogs.";
                 return;
             }
+            if (TeamForgeHostFlow.MustConfirmTimedOutStart)
+            {
+                _twoPcStatus.text = TeamForgeHostFlow.Detail;
+                return;
+            }
             _twoPcStatus.text = "Opening the existing secure Host setup. Approve Publish review to start.";
             TeamForgeHostFlow.StartCollaboration();
         }

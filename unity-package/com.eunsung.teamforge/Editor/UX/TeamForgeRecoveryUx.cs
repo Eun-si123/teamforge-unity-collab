@@ -106,6 +106,13 @@ namespace EunSung.TeamForge
                         "Host Project transfer is no longer available",
                         "TeamForge can no longer prove the exact Direct Seed is advertised. Restart Host collaboration before asking Guests to retry.",
                         "Restart Host");
+                case "host_commit_reply_timeout":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The Editor did not receive a Host start result",
+                        "Host start may still be running. Use Stop Collaboration (협업 중지) in TeamForge to confirm the original runtime is idle before starting again. " +
+                        "If Stop is unavailable, copy diagnostics before closing this Editor. This does not confirm a Coordinator or network failure.",
+                        "Copy Diagnostics");
                 case "host_runtime_protocol_error":
                 case "host_stop_unconfirmed":
                     return new TeamForgeRecoveryPresentation(
