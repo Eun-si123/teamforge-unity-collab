@@ -275,6 +275,12 @@ test("Guest cancellation at Publisher approval preserves cache and stops the par
       ...fixture, sessionId: "editors", transferToken: createTransferToken(), port: 0,
     });
     const bound = await source.start();
+    const requests = [];
+    source.httpServer.on("request", ({ url }) => {
+      for (const operation of ["descriptor", "manifests", "inventory", "chunks"]) {
+        if (url.includes(`/${operation}`)) requests.push(operation);
+      }
+    });
     const engine = new ProjectPeerEngine({ managedRoot: path.join(root, "guest") });
     const snapshot = {
       baseline: descriptorCoordinatorFields(fixture.descriptor),
@@ -292,10 +298,19 @@ test("Guest cancellation at Publisher approval preserves cache and stops the par
     const beforeRetry = await engine.status({ projectId: fixture.projectId });
     assert.equal(beforeRetry.active, false);
     assert.equal(beforeRetry.activePath, "");
+    assert.ok(requests.includes("inventory") && requests.includes("chunks"));
+    requests.length = 0;
+    let approvals = 0;
     received = await engine.syncFromSnapshot({
       projectId: fixture.projectId, snapshot, sessionId: "editors", port: 0,
-      trustApproval: async () => true,
+      trustApproval: async () => { approvals += 1; return true; },
     });
+    assert.deepEqual(requests, ["descriptor", "manifests"],
+      "A full cache still needs signed metadata but not Seed inventory or payloads");
+    assert.equal(approvals, 1);
+    assert.equal(received.download.peerInventoryHealth.skippedBecauseCached, true);
+    assert.equal(received.download.peerInventoryHealth.validatedInventories, 0);
+    assert.equal(received.download.peerInventoryHealth.unknownInventories, 1);
     assert.equal(received.activation.state, "Complete");
     assert.equal(received.download.transferredChunks, 0, "verified cached Chunks remain resumable");
     assert.equal(received.download.resumedChunks, received.download.totalChunks);

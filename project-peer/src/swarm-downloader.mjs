@@ -61,8 +61,10 @@ function validateInventory(inventory, projectUuid, manifestHash, allowed) {
 
 // Inventory is untrusted advertisement, not proof of retrievable or verified
 // content. This read-only summary is for operator diagnosis, not scheduling
-// authority or a guarantee that a download will complete.
-function summarizeAdvertisedInventory(uniqueChunks, peers) {
+// authority or a guarantee that a download will complete. When
+// skippedBecauseCached is true, all inventories are unknown: zero advertised
+// coverage means no observation, not that the Seeds lack the content.
+function summarizeAdvertisedInventory(uniqueChunks, peers, skippedBecauseCached) {
   const known = peers.filter(peer => peer.inventory instanceof Set);
   let advertisedChunks = 0;
   let singleAdvertiserChunks = 0;
@@ -106,6 +108,7 @@ function summarizeAdvertisedInventory(uniqueChunks, peers) {
   return Object.freeze({
     totalUniqueChunks: uniqueChunks.length,
     totalUniqueBytes,
+    ...(skippedBecauseCached ? { skippedBecauseCached: true } : {}),
     validatedInventories: known.length,
     unknownInventories: peers.length - known.length,
     advertisedChunks,
@@ -563,20 +566,7 @@ export class SwarmDownloader {
     }
   }
 
-  async download({ manifest, seeds, sessionId, signal = undefined }) {
-    throwIfDownloadCancelled(signal);
-    validateManifest(manifest);
-    if (!Array.isArray(seeds) || seeds.length === 0) {
-      throw new TeamForgePeerError("baseline_unavailable", "No direct Project Peer is available.");
-    }
-    const uniqueChunks = uniqueManifestChunks(manifest);
-    const chunkMap = new Map(uniqueChunks.map((chunk) => [chunk.hash, chunk]));
-    const peers = seeds.map((seed, index) => this.#peer(seed, index, {
-      projectUuid: manifest.projectUuid,
-      manifestHash: manifest.manifestHash,
-      sessionId,
-      timeoutMilliseconds: this.timeoutMilliseconds,
-    }));
+  async #readInventories(peers, manifest, chunkMap, signal) {
     let inventoryCancellation = null;
     await Promise.all(peers.map(async (peer) => {
       try {
@@ -593,21 +583,45 @@ export class SwarmDownloader {
         peer.inventory = null;
       }
     }));
+    return inventoryCancellation;
+  }
+
+  async download({ manifest, seeds, sessionId, signal = undefined }) {
     throwIfDownloadCancelled(signal);
-    if (inventoryCancellation) throw inventoryCancellation;
-
-    const peerInventoryHealth = summarizeAdvertisedInventory(uniqueChunks, peers);
-
+    validateManifest(manifest);
+    if (!Array.isArray(seeds) || seeds.length === 0) {
+      throw new TeamForgePeerError("baseline_unavailable", "No direct Project Peer is available.");
+    }
+    const uniqueChunks = uniqueManifestChunks(manifest);
+    const chunkMap = new Map(uniqueChunks.map((chunk) => [chunk.hash, chunk]));
+    const peers = seeds.map((seed, index) => this.#peer(seed, index, {
+      projectUuid: manifest.projectUuid,
+      manifestHash: manifest.manifestHash,
+      sessionId,
+      timeoutMilliseconds: this.timeoutMilliseconds,
+    }));
     let completedBytes = 0;
     let completedChunks = 0;
     let resumedChunks = 0;
     let resumedBytes = 0;
     const totalBytes = uniqueChunks.reduce((sum, chunk) => sum + chunk.size, 0);
+    let inventoriesRequested = false;
     const pending = [];
     for (const chunk of uniqueChunks) {
       throwIfDownloadCancelled(signal);
-      const cached = await this.store.has(chunk.hash, chunk.size, true);
+      let cached = await this.store.has(chunk.hash, chunk.size, true);
       throwIfDownloadCancelled(signal);
+      // This scan is serial and precedes all workers. Only a miss needs
+      // inventory hints. Probe all Seeds together once, then recheck that
+      // hash in case another receive published it while we were waiting.
+      if (!cached && !inventoriesRequested) {
+        inventoriesRequested = true;
+        const cancelled = await this.#readInventories(peers, manifest, chunkMap, signal);
+        throwIfDownloadCancelled(signal);
+        if (cancelled) throw cancelled;
+        cached = await this.store.has(chunk.hash, chunk.size, true);
+        throwIfDownloadCancelled(signal);
+      }
       if (cached) {
         completedBytes += chunk.size;
         completedChunks += 1;
@@ -620,6 +634,8 @@ export class SwarmDownloader {
         pending.push(chunk);
       }
     }
+
+    const peerInventoryHealth = summarizeAdvertisedInventory(uniqueChunks, peers, !inventoriesRequested);
 
     // Only reorders the missing unique chunks. Existing manifest, source
     // authorization, chunk verification and activation remain authoritative.
