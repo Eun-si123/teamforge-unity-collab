@@ -65,17 +65,24 @@ public partial class MainWindow
             if (!IsCurrentUnityOperation(operation)) return;
             _explicitlyVerifiedEditor = null;
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
-            var status = exception switch
-            {
-                TimeoutException => (Message: $"Unity {requiredUnityVersion} could not be verified in time.", Code: "unity_version_probe_timeout"),
-                UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 } =>
-                    (Message: "Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe.", Code: "unity_executable_unavailable"),
-                _ => (Message: $"That executable is not exactly Unity {requiredUnityVersion}.", Code: "unity_version_mismatch"),
-            };
+            var status = DescribeManualEditorVerificationFailure(exception, requiredUnityVersion);
             ShowFailure(status.Message, status.Code, exception.Message);
         }
         finally { FinishUnityOperation(operation); }
     }
+
+    private static (string Message, string Code) DescribeManualEditorVerificationFailure(
+        Exception exception, string requiredUnityVersion) => exception switch
+    {
+        TimeoutException => ($"Unity {requiredUnityVersion} could not be verified in time.", "unity_version_probe_timeout"),
+        UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 } =>
+            ("Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe.", "unity_executable_unavailable"),
+        IOException or Win32Exception or InvalidOperationException =>
+            ("Windows could not open or inspect the selected Unity Editor. Choose an accessible Unity.exe and try again.",
+                "unity_executable_unavailable"),
+        _ => ($"The selected executable could not be verified as Unity {requiredUnityVersion}. Choose its exact Unity.exe.",
+            "unity_version_mismatch"),
+    };
 
     private async void OpenUnity_Click(object sender, RoutedEventArgs e) => await TryOpenUnityAsync();
     private async void OpenExistingProjectRecovery_Click(object sender, RoutedEventArgs e) => await TryOpenExistingProjectAsync();
