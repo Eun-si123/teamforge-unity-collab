@@ -1252,3 +1252,176 @@ test("signed recovery warns when a retained FBX material remap points to a Host-
     [fbx,10,"modelMaterialRemap","knownGuidNotIndexed",["Assets/Painted.mat"]]]);
   assert.ok(guide.includes("Model.fbx.meta\":10 [knownGuidNotIndexed; FBX material remap]"));
 });
+
+// Only save after the candidate file has been opened for materialization,
+// not during an earlier analysis read of the same chunk.
+function duringCandidateWrite(t,save) {
+  const original=ChunkStore.prototype.read;
+  const materialHash=sha256(Buffer.from("local material"));
+  let saved=false;
+  const hook=t.mock.method(ChunkStore.prototype,"read",async function(...args) {
+    const bytes=await original.apply(this,args);
+    if (!saved && args[0]===materialHash && this.root.endsWith("temporary-chunks")) {
+      const target=path.join(path.dirname(this.root),"candidate/Assets/Local.mat");
+      if (await access(target).then(()=>true,()=>false)) {
+        await save();
+        saved=true;
+      }
+    }
+    return bytes;
+  });
+  return ()=>{hook.mock.restore();assert.equal(saved,true);};
+}
+
+test("Launcher recovery refuses a new Guest asset saved during candidate writes and includes it on retry",async t=>{
+  const d=await fixture(t);
+  const bridge=openRecoveryBridge(t);
+  const file=path.join(d.old.activePath,"Assets/NewScene.unity");
+  const restore=duringCandidateWrite(t,()=>writeFile(file,unityText("4")));
+  const frame=await bridge.send(recoveryFrame(d));
+  restore();
+  assert.equal(frame.event,"error");
+  assert.equal(frame.error.code,"recovery_source_changed");
+  assert.match(frame.error.userMessage,/saved work/i);
+  assert.ok(!JSON.stringify(frame).includes(d.root));
+  assert.ok(!JSON.stringify(frame).includes("NewScene.unity"));
+  assert.deepEqual(await readdir(d.outputParent),[]);
+  assert.equal(await readFile(file,"utf8"),unityText("4"));
+  const retry=await bridge.send(recoveryFrame(d,"retry"));
+  assert.equal(retry.event,"complete");
+  assert.equal(await readFile(path.join(retry.result.output,"candidate/Assets/NewScene.unity"),"utf8"),unityText("4"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("late equal-size Scene replacement invalidates a Guest choice, keeps the old review, and allows fresh selection",async t=>{
+  const d=await fixture(t,false,false,true);
+  const choose=async()=>{
+    const {output}=await recoverDetachedSavedWork(d.args);
+    const report=await readFile(path.join(output,"recovery-review.json"),"utf8");
+    return {output,report,token:JSON.parse(report).sceneChoiceReview.offers[0].token};
+  };
+  const old=await choose();
+  const guest=path.join(d.old.activePath,"Assets/Clash.unity");
+  const restore=duringCandidateWrite(t,async()=>{
+    const temp=path.join(d.root,"save.tmp");
+    await writeFile(temp,unityText("9"));
+    await rename(temp,guest);
+  });
+  const args={...d.args,takeGuestTokens:[old.token]};
+  await assert.rejects(recoverDetachedSavedWork(args),{code:"recovery_source_changed"});
+  restore();
+  assert.deepEqual(await readdir(d.outputParent),[path.basename(old.output)]);
+  assert.equal(await readFile(path.join(old.output,"recovery-review.json"),"utf8"),old.report);
+  assert.equal(await readFile(guest,"utf8"),unityText("9"));
+  assert.equal(await readFile(path.join(d.active.activePath,"Assets/Clash.unity"),"utf8"),unityText("2"));
+  await assert.rejects(recoverDetachedSavedWork(args),{code:"stale_recovery_choice"});
+  const fresh=await choose();
+  assert.notEqual(fresh.token,old.token);
+  const {output}=await recoverDetachedSavedWork({...d.args,takeGuestTokens:[fresh.token]});
+  assert.equal(await readFile(path.join(output,"candidate/Assets/Clash.unity"),"utf8"),unityText("9"));
+  assert.equal(await readFile(path.join(output,"replaced-host/Assets/Clash.unity"),"utf8"),unityText("2"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("generated Unity cache changes during materialization do not invalidate a Guest draft",async t=>{
+  const d=await fixture(t);
+  const restore=duringCandidateWrite(t,async()=>{
+    const dir=path.join(d.old.activePath,"Library");
+    await mkdir(dir,{recursive:true});
+    await writeFile(path.join(dir,"SessionCache"),"refresh");
+  });
+  const {output}=await recoverDetachedSavedWork(d.args);
+  restore();
+  assert.equal(await readFile(path.join(output,"candidate/Assets/Local.mat"),"utf8"),"local material");
+  await assert.rejects(access(path.join(output,"candidate/Library/SessionCache")),{code:"ENOENT"});
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("a switched retained descriptor during materialization prevents publishing the recovery report",async t=>{
+  const d=await fixture(t);
+  const descriptor="ProjectSettings/TeamForgeProject.json";
+  const guest=path.join(d.old.activePath,descriptor);
+  const newer=await readFile(path.join(d.active.activePath,descriptor));
+  const restore=duringCandidateWrite(t,()=>writeFile(guest,newer));
+  await assert.rejects(recoverDetachedSavedWork(d.args),{code:"recovery_source_changed"});
+  restore();
+  assert.deepEqual(await readdir(d.outputParent),[]);
+  assert.deepEqual(await readFile(guest),newer);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("a Guest save while the final signed Active is being validated blocks report publication",async t=>{
+  const d=await fixture(t);
+  const guest=path.join(d.old.activePath,"Assets/SavedDuringActiveValidation.unity");
+  const original=ManagedProjectStore.prototype.validatedCurrent;
+  let calls=0, saved=false;
+  t.mock.method(ManagedProjectStore.prototype,"validatedCurrent",async function(...args) {
+    calls++;
+    if (calls===2) {
+      const outputs=await readdir(d.outputParent);
+      assert.equal(outputs.length,1);
+      await access(path.join(d.outputParent,outputs[0],"recovery-review.pending.json"));
+      await writeFile(guest,unityText("5"));
+      saved=true;
+    }
+    return original.apply(this,args);
+  });
+  await assert.rejects(recoverDetachedSavedWork(d.args),{code:"recovery_source_changed"});
+  assert.equal(saved,true);
+  assert.equal(await readFile(guest,"utf8"),unityText("5"));
+  assert.deepEqual(await readdir(d.outputParent),[]);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("an Active pointer removed after full validation blocks publishing the detached report",async t=>{
+  const d=await fixture(t);
+  const moved=path.join(d.root,"concurrent-pointer.json");
+  const original=ManagedProjectStore.prototype.validatedCurrent;
+  let calls=0;
+  t.mock.method(ManagedProjectStore.prototype,"validatedCurrent",async function(...args) {
+    const current=await original.apply(this,args);
+    if (++calls===2) await rename(d.managed.currentPath,moved);
+    return current;
+  });
+  await assert.rejects(recoverDetachedSavedWork(d.args),{code:"recovery_current_changed"});
+  await assert.rejects(access(d.managed.currentPath),{code:"ENOENT"});
+  assert.deepEqual(await readFile(moved),d.pointer);
+  assert.deepEqual(await readdir(d.outputParent),[]);
+});
+
+test("cancel at the final Active pointer read never publishes a detached report and a fresh attempt still works", async t => {
+  const d = await fixture(t);
+  const original = ManagedProjectStore.prototype.current;
+  const controller = new AbortController();
+  const abortReason = new Error("owner cancelled at last pointer read");
+  let cancellationReached = false;
+  let validationCount = 0;
+  let finalSignedActiveChecked = false;
+  const validate = ManagedProjectStore.prototype.validatedCurrent;
+  t.mock.method(ManagedProjectStore.prototype, "validatedCurrent", async function (...args) {
+    const result = await validate.apply(this, args);
+    if (++validationCount === 2) finalSignedActiveChecked = true;
+    return result;
+  });
+  t.mock.method(ManagedProjectStore.prototype, "current", async function (...args) {
+    const current = await original.apply(this, args);
+    if (!finalSignedActiveChecked || cancellationReached) return current;
+    const outputs = await readdir(d.outputParent);
+    if (outputs.length !== 1) return current;
+    const pending = path.join(d.outputParent, outputs[0], "recovery-review.pending.json");
+    if (!(await access(pending).then(() => true, () => false))) return current;
+    // The complete signed Active and saved source checks preceded this pointer read.
+    cancellationReached = true;
+    controller.abort(abortReason);
+    return current;
+  });
+  await assert.rejects(recoverDetachedSavedWork({ ...d.args, signal: controller.signal }), { code: "download_cancelled" });
+  assert.equal(cancellationReached, true);
+  assert.deepEqual(await readdir(d.outputParent), []);
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+  assert.equal(await readFile(path.join(d.old.activePath, "Assets/Local.mat"), "utf8"), "local material");
+  const retry = await recoverDetachedSavedWork(d.args);
+  assert.equal(retry.state, "unvalidated_recovery_candidate");
+  assert.equal(await readFile(path.join(retry.output, "candidate/Assets/Local.mat"), "utf8"), "local material");
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+});

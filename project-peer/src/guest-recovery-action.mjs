@@ -163,6 +163,7 @@ export function recoveryActionError(error) {
   const messages = {
     invalid_recovery_selection: "Select an older retained TeamForge revision with a newer received revision.",
     invalid_recovery_destination: "Choose a separate existing folder outside TeamForge and other Unity projects.",
+    recovery_source_changed: "The retained saved work changed or could not be verified. Finish saving, then create a fresh draft.",
     recovery_current_changed: "The current revision changed since selection. Refresh the revision list.",
     recovery_trust_unavailable: "The current received revision does not match stored Guest trust. Receive and approve it again.",
     download_cancelled: "Recovery cancelled. The original projects remain unchanged.",

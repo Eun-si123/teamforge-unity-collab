@@ -17,7 +17,7 @@ import { createRecoveryMaterializationReader } from "./recovery-materialization-
 import { applyRecoverySceneChoices } from "./recovery-scene-choices.mjs";
 import { createRecoveryReviewGuide } from "./recovery-review-guide.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
-import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
+import { assertUnityProjectDescriptorUnchanged, readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 
 // Byte-level comparison, deliberately not a semantic Unity merge. Keep an
 // asset and its metadata together; a changed folder .meta also overlaps its
@@ -458,9 +458,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     const captured = new Set(), borrowed = new Set();
     const captureStorage = { stagedChunks:0, stagedBytes:0, reusedSignedChunks:0,
       reusedSignedBytes:0, duplicateChunks:0, duplicateBytes:0 };
-    const { manifest: local } = await buildManifest({
+    const { manifest: local, assertSourceUnchanged } = await buildManifest({
       projectRoot: oldPath, projectUuid, baselineRevision: previousRevision,
-      chunkSize: current.manifest.chunkSize, checkPublicationBudget: true,
+      chunkSize: current.manifest.chunkSize, checkPublicationBudget: true, signal, retainSourceCheck: true,
       store: { async put(bytes, hash) {
         throwIfDownloadCancelled(signal);
         if (captured.has(hash) || borrowed.has(hash)) {
@@ -541,11 +541,6 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       materializationReader.clear();
     }
     throwIfDownloadCancelled(signal);
-    const latest = await managed.validatedCurrent();
-    if (!latest || latest.manifestHash !== current.manifestHash || latest.descriptorHash !== current.descriptorHash ||
-        latest.baselineRevision !== current.baselineRevision) {
-      fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
-    }
     const report = {
       schemaVersion: 1, state: "unvalidated_recovery_candidate", projectUuid,
       previousRevision, previousManifestHash, previousDescriptorHash,
@@ -572,6 +567,31 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     await writeFile(reportTemp, JSON.stringify(report, null, 2) + "\n",
       { flag: "wx", mode: 0o600, flush: true });
     throwIfDownloadCancelled(signal);
+    const latest = await managed.validatedCurrent();
+    if (!latest || latest.manifestHash !== current.manifestHash || latest.descriptorHash !== current.descriptorHash ||
+        latest.baselineRevision !== current.baselineRevision) {
+      fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
+    }
+    // The Guest may save while analysis and materialization use the captured
+    // bytes. Recheck the file set/identities without rehashing or silently
+    // applying an old choice to a new save. The descriptor is not transferred.
+    try {
+      await assertSourceUnchanged(signal);
+      await assertUnityProjectDescriptorUnchanged({ projectRoot: oldPath, expectedDigest: digest });
+    } catch (error) {
+      if (error?.code !== "source_changed" && error?.code !== "unity_descriptor_changed") throw error;
+      fail("recovery_source_changed", "The retained saved work changed during recovery. Review a fresh draft.");
+    }
+    // The Active tree was verified above. Do not let the source rescan
+    // conceal replacement of the exact pointer checked by that verification.
+    const pointer = await managed.current();
+    if (!pointer || pointer.baselineRevision !== latest.baselineRevision ||
+        pointer.manifestHash !== latest.manifestHash || pointer.descriptorHash !== latest.descriptorHash ||
+        pointer.publisherKeyId !== latest.publisherKeyId || pointer.activeRelativePath !== latest.activeRelativePath ||
+        pointer.activatedAtUnixMs !== latest.activatedAtUnixMs) {
+      fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
+    }
+    throwIfDownloadCancelled(signal);
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,
@@ -591,6 +611,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
     // which is not ready unless recovery-review.json was written.
     try { await rm(output, { recursive: true, force: true }); }
     catch { fail("recovery_cleanup_failed", "Recovery failed and incomplete staging could not be removed. Original Projects remain unchanged."); }
+    if (signal?.aborted && error === signal.reason) throwIfDownloadCancelled(signal);
     throw error;
   }
 }
