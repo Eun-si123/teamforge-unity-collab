@@ -1,3 +1,4 @@
+import { rectLayoutFieldOf } from "./rect-transform-layout.mjs";
 import {
   validateQuaternion,
   validateText,
@@ -1233,6 +1234,7 @@ export function hierarchyRecordForTransform(record, operationId, userId, baseRev
     localPosition: copyVector3(record.localPosition),
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
     serverTimestampUnixMs: timestamp,
   };
 }

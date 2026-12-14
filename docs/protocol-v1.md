@@ -267,6 +267,12 @@ Hello의 optional `supportsHierarchyObjectSettings: true`는 Hierarchy Sync가 �
 
 `tag`가 없거나 빈 문자열이면 세 값 모두 "추적하지 않음"이다. JsonUtility는 int를 항상 0으로 쓰므로, 구버전 record를 Untagged/Default/비 Static으로 덮어쓰지 않기 위한 경계다. 저장된 Scene의 값은 모든 Editor의 Project 사본에 이미 있으므로 seed는 이 capability가 없는 Hierarchy Client가 있어도 받아들인다. 그런 Client는 새 Object를 Unity 기본값(Untagged, layer 0, 비 Static)으로 만들기 때문에, Session 중의 변경인 `set_object_settings`와 기본값이 아닌 값을 가진 `create_object`는 그런 Client가 있으면 `hierarchy_object_settings_peer_unsupported` conflict로 거부된다. 받아들여진 두 경우는 record에 `objectSettingsChanged: true`로 표시되고, 기본값으로 만든 Object는 표시하지 않는다. 표시된 record가 있는 Session에는 이 capability가 없는 Hierarchy Client의 hello가 `hierarchy_object_settings_upgrade_required` protocol error로 거부된다. 다른 Hierarchy 편집은 기존 값을 유지하며, durable checkpoint 복구도 같은 값과 표시를 검증해 복원한다. 받는 Editor의 Tag Manager에 없는 tag는 다른 tag로 바꾸지 않고, Object를 바꾸기 전에 적용을 거부한다.
 
+### UI 레이아웃(RectTransform) (#1143)
+
+Hello의 optional `supportsRectTransformLayout: true`는 Transform Sync가 협상된 Connection에서 `hello_ack`의 `rectTransformLayoutEnabled: true`로 확인된다. 협상된 Client만 `transform_update`에 `rectLayout`을 함께 보낼 수 있다. `rectLayout`은 정확히 `anchoredPosition`(x, y, z), `anchorMin`, `anchorMax`, `pivot`, `sizeDelta`(각각 x, y)만 갖고, 모든 값은 유한하고 절댓값 1,000,000,000 이하이다. 협상하지 않은 Connection이 보내면 `rect_transform_layout_not_negotiated`로 거부한다. Unity의 JsonUtility는 중첩 객체를 생략할 수 없으므로, `rectLayout`이 있는 행에는 `hasRectLayout: true`가 함께 실린다. Editor는 이 값이 true일 때만 `rectLayout`을 읽는다. 보낼 때 `hasRectLayout`은 boolean이어야 한다. false이면 함께 온 `rectLayout`(JsonUtility가 항상 쓰는 0 값)은 무시되고 보통 Transform으로 처리된다. 생략하면 `rectLayout`이 있는지로 판단한다.
+
+Screen Space Canvas의 크기는 Editor마다 Game view 크기를 따르므로, 같은 `localPosition`이 Editor마다 다른 자리에 놓인다. `rectLayout`은 Scene 파일에 저장되는, 해상도와 무관한 값이다. Server는 받은 `rectLayout`을 `transform_applied`, `transform_snapshot`, durable checkpoint에 그대로 싣는다. 협상하지 않은 Editor는 이 필드를 무시하고 예전처럼 `localPosition`을 적용한다. `rectLayout` 없이 온 Transform이나 Hierarchy operation이 만든 Transform 행은 이전 `rectLayout`을 남기지 않는다.
+
 Hierarchy operation은 Transform과 달리 **정확한** `baseRevision == serverRevision`을 요구한다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
 
 구조 충돌/안전 거부는 `hierarchy_conflict` 또는 공통 `error`로 fail closed한다. 주요 사유는 stale revision, missing parent, parent cycle, reused/deleted logical ID, unseeded Scene, 다른 Connection이 가진 target/parent/subtree lock, object/snapshot safety limit이다.
