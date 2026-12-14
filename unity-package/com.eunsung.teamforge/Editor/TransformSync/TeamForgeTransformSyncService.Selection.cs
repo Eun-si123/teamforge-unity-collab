@@ -248,7 +248,7 @@ namespace EunSung.TeamForge
             GameObject[] selection;
             try
             {
-                FinishTrackingSelection();
+                FinishTrackingSelection(changingSelection: true);
                 active = Selection.activeGameObject;
                 selection = Selection.gameObjects ?? Array.Empty<GameObject>();
                 BeginChangedSelection(!_deferredSelectionSuppressed, pending);
@@ -390,24 +390,24 @@ namespace EunSung.TeamForge
             RaiseChanged();
         }
 
-        private static void FinishTrackingSelection(bool sendFinalTransform = true)
+        private static void FinishTrackingSelection(bool sendFinalTransform = true, bool changingSelection = false)
         {
             using (FocusOn(PrimaryTarget))
             {
-                FinishSecondaryTargets(sendFinalTransform);
+                FinishSecondaryTargets(sendFinalTransform, changingSelection);
                 // The active selection finishes last so it owns the single
                 // preserved hierarchy-recovery slot, as before.
-                FinishTrackingTarget(sendFinalTransform);
+                FinishTrackingTarget(sendFinalTransform, changingSelection);
             }
         }
 
-        private static void FinishSecondaryTargets(bool sendFinalTransform)
+        private static void FinishSecondaryTargets(bool sendFinalTransform, bool changingSelection = false)
         {
             foreach (var target in SecondaryTargets.ToArray())
             {
                 using (FocusOn(target))
                 {
-                    FinishTrackingTarget(sendFinalTransform);
+                    FinishTrackingTarget(sendFinalTransform, changingSelection);
                 }
             }
             SecondaryTargets.Clear();
