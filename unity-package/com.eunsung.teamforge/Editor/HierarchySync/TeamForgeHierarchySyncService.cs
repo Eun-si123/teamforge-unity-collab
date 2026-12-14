@@ -588,9 +588,9 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery("A later change conflicted with an edit waiting for Edit Mode.");
                 return;
             }
-            if (!ownPending && !playEdit && WouldLoseReopenedName(message, changed))
+            if (!ownPending && !playEdit && WouldLoseReopenedEdit(message, changed))
             {
-                PauseHierarchyRecovery("A shared deletion could overwrite a name in the reopened Scene. Your local Scene was kept for review.");
+                PauseHierarchyRecovery("A shared deletion could discard edits in the reopened Scene. Your local Scene was kept for review.");
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
@@ -2734,9 +2734,13 @@ namespace EunSung.TeamForge
             {
                 target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
             }
+            var reopening = exists && (activeChanged || settingsChanged) && ReopenedSceneIds.Contains(state.SceneId) &&
+                ClosedInspectorFlags.TryGetValue(state.SceneId, out var saved) && saved.Rows.ContainsKey(state.ObjectId) ? saved : null;
             if (activeChanged)
             {
+                var applying = reopening != null && target.activeSelf != desiredActive;
                 target.SetActive(desiredActive);
+                if (applying) reopening.Applied(state.ObjectId, nameof(state.ActiveState));
             }
             if (PrefabUtility.IsPartOfPrefabInstance(target) &&
                 (parentChanged || siblingChanged || transformChanged))
@@ -2745,7 +2749,8 @@ namespace EunSung.TeamForge
             }
             if (settingsChanged)
             {
-                state.ApplyObjectSettings(target);
+                if (reopening != null) reopening.ApplySettings(state, target);
+                else state.ApplyObjectSettings(target);
             }
             if ((activeChanged || settingsChanged) && PrefabUtility.IsPartOfPrefabInstance(target))
             {
