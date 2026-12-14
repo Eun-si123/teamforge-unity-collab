@@ -59,6 +59,93 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RemoteSelectionDoesNotFollowAnObjectIntoAnotherLoadedScene(bool warmCache)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve an existing session.");
+
+            EnsureTemporaryFolder();
+            var sourcePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var destinationPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var userId = "presence-" + Guid.NewGuid().ToString("N");
+            var previousScene = SceneManager.GetActiveScene();
+            var previousSelection = Selection.objects;
+            Scene source = default;
+            Scene destination = default;
+            try
+            {
+                source = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(SceneManager.SetActiveScene(source), Is.True);
+                var target = new GameObject("Shared selection");
+                Assert.That(EditorSceneManager.SaveScene(source, sourcePath), Is.True);
+                destination = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(SceneManager.SetActiveScene(destination), Is.True);
+                var sentinel = new GameObject("Do not change my selection");
+                Assert.That(EditorSceneManager.SaveScene(destination, destinationPath), Is.True);
+                var sourceId = AssetDatabase.AssetPathToGUID(sourcePath);
+                var destinationId = AssetDatabase.AssetPathToGUID(destinationPath);
+                Selection.activeGameObject = target;
+                var before = CaptureCurrentPresence();
+                Assert.That(before.sceneId, Is.EqualTo(sourceId));
+                Assert.That(before.selectedObjectId, Is.Not.Empty);
+
+                var member = ValidPresence(before.selectedObjectId);
+                member.userId = userId;
+                member.sceneId = sourceId;
+                if (warmCache)
+                {
+                    Assert.That(TeamForgePresenceService.TryResolveRemoteSelection(member, out var resolved), Is.True);
+                    Assert.That(resolved, Is.SameAs(target), "The selected Scene need not be active.");
+                }
+                member.sceneId = destinationId;
+                Assert.That(TeamForgePresenceService.TryResolveRemoteSelection(member, out _), Is.False);
+                member.sceneId = sourceId;
+                Assert.That(TeamForgePresenceService.Registry.Upsert(member, out var error), Is.True, error);
+
+                SceneManager.MoveGameObjectToScene(target, destination);
+                Assert.That(Selection.activeGameObject, Is.SameAs(target));
+                Assert.That(CaptureCurrentPresence().selectedObjectId, Is.Not.EqualTo(before.selectedObjectId));
+                Selection.activeGameObject = sentinel;
+                var undoGroup = Undo.GetCurrentGroup();
+                Assert.That(TeamForgePresenceService.TryFrameRemoteSelection(userId), Is.False);
+                Assert.That(Selection.activeGameObject, Is.SameAs(sentinel));
+                Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undoGroup));
+                Assert.That(TeamForgePresenceService.TryResolveRemoteSelection(member, out var stale), Is.False);
+                Assert.That(stale, Is.Null);
+
+                Assert.That(EditorSceneManager.SaveScene(source), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(destination), Is.True);
+                Selection.activeGameObject = target;
+                var fresh = CaptureCurrentPresence();
+                Assert.That(fresh.selectedObjectId, Is.Not.Empty);
+                Assert.That(fresh.selectedObjectId, Is.Not.EqualTo(before.selectedObjectId));
+                Assert.That(fresh.sceneId, Is.EqualTo(destinationId));
+            }
+            finally
+            {
+                TeamForgePresenceService.Registry.Remove(userId);
+                Selection.objects = previousSelection;
+                if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
+                if (source.IsValid() && source.isLoaded) EditorSceneManager.CloseScene(source, true);
+                if (destination.IsValid() && destination.isLoaded) EditorSceneManager.CloseScene(destination, true);
+                AssetDatabase.DeleteAsset(sourcePath);
+                AssetDatabase.DeleteAsset(destinationPath);
+                if (AssetDatabase.IsValidFolder(TemporaryFolder) &&
+                    AssetDatabase.FindAssets(string.Empty, new[] { TemporaryFolder }).Length == 0)
+                    AssetDatabase.DeleteAsset(TemporaryFolder);
+            }
+        }
+
+        private static PresenceUpdateMessage CaptureCurrentPresence()
+        {
+            var sample = typeof(TeamForgePresenceService).GetMethod("CaptureSample",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
+            return (PresenceUpdateMessage)sample.GetType().GetMethod("ToMessage")
+                .Invoke(sample, new object[] { "observer" });
+        }
+
         [Test]
         public void SelectionBoundsRefreshInactiveDisabledAndRemovedRenderersBetweenDraws()
         {
