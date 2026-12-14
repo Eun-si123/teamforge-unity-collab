@@ -496,7 +496,7 @@ namespace EunSung.TeamForge
                     _finishingRemovedTargets = true;
                     try
                     {
-                        FinishSecondaryTargets(sendFinalTransform: true);
+                        FinishSecondaryTargets(sendFinalTransform: true, changingSelection: true);
                         RaiseChanged();
                     }
                     finally { _finishingRemovedTargets = false; }
@@ -514,7 +514,7 @@ namespace EunSung.TeamForge
             if (heldRename) RebindDuringRename(pending);
             else
             {
-                FinishTrackingSelection();
+                FinishTrackingSelection(changingSelection: true);
                 BeginChangedSelection(!suppressAutomaticLock, pending);
             }
             RefreshNativeHandleVisibility();
@@ -943,8 +943,9 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void FinishTrackingTarget(bool sendFinalTransform)
+        private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
+            if (changingSelection) RestoreRefusedFirstDragBeforeReset();
             PreserveCurrentRecoveryIntent(false);
             RestoreForeignLockedSelectionBeforeReset();
             if (ReferenceEquals(_focus, PrimaryTarget))

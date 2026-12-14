@@ -841,12 +841,16 @@ namespace EunSung.TeamForge
                     var display = _pending.AfterPeer.Display ?? _pending.LiveAtSend;
                     if (display == null || !actual.SameValue(display))
                     {
+                        // A native Undo/Redo also writes its submitted value before
+                        // sending. Its opposite gesture may be reversed before ACK.
+                        // Do not adopt an older draft or an unapplied UI request.
+                        var submitted = _pending.AfterPeer.Display == null && display != null &&
+                            display.SameTarget(_pending.Desired) && display.SameValue(_pending.Desired);
+                        if (_pending.HistoryDirection != 0 && submitted &&
+                            Recovery.TryGetValue(before.Key, out var held) &&
+                            held != _pending.HeldNativeUndo) continue;
                         Keep(actual);
-                        // The Inspector can return to its submitted value before
-                        // the reply. Remember only this pending edit's own draft.
-                        if (_pending.HistoryDirection == 0 && _pending.AfterPeer.Display == null &&
-                            display != null && display.SameTarget(_pending.Desired) && display.SameValue(_pending.Desired))
-                            _pending.HeldNativeUndo = actual;
+                        if (submitted) _pending.HeldNativeUndo = actual;
                     }
                     continue;
                 }

@@ -711,6 +711,7 @@ namespace EunSung.TeamForge.Tests
             var inverse = new[] { -1, -1, 1, 0, 3, 2 };
             var receipts = new List<string>();
             var directions = new List<bool>();
+            var expectedDirections = new List<bool>();
             void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
             Undo.undoRedoEvent += Observe;
             try
@@ -751,8 +752,27 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(messages.Count, Is.EqualTo(count));
                         }
                     }
-                    else if (step < 4) Undo.PerformUndo();
-                    else Undo.PerformRedo();
+                    else
+                    {
+                        var redo = step >= 4;
+                        if (redo) Undo.PerformRedo(); else Undo.PerformUndo();
+                        expectedDirections.Add(redo);
+                        if (step == 2 || step == 4)
+                        {
+                            // Reverse and restore this native compensation before its
+                            // ACK. This must still be one receipt, not three writes.
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            if (redo) Undo.PerformUndo(); else Undo.PerformRedo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[step - 1]));
+                            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                            if (redo) Undo.PerformRedo(); else Undo.PerformUndo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[step]));
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Assert.That(messages.Count, Is.EqualTo(count));
+                            expectedDirections.Add(!redo);
+                            expectedDirections.Add(redo);
+                        }
+                    }
 
                     yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
                         15, "Native personal radius receipt " + step);
@@ -760,8 +780,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
                     Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                     Assert.That(sphere.radius, Is.EqualTo(values[step]));
-                    Assert.That(directions.Count, Is.EqualTo(Math.Max(0, step - 1)));
-                    if (step >= 2) Assert.That(directions[step - 2], Is.EqualTo(step >= 4));
+                    Assert.That(directions, Is.EqualTo(expectedDirections));
                     var receipt = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
                     Assert.That(receipt.requestId, Is.Not.Null.And.Not.Empty);
                     Assert.That(receipt.operationId, Is.Not.Null.And.Not.Empty);
