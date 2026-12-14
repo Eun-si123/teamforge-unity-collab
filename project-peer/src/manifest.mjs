@@ -13,6 +13,7 @@ import {
 } from "./constants.mjs";
 import { canonicalJson } from "./canonical-json.mjs";
 import { sha256 } from "./hash.mjs";
+import { ChunkStore } from "./content-store.mjs";
 import {
   assertProjectContentUnchanged, discoverProjectContent, normalizeRelativePath, sameSourceIdentity,
 } from "./path-policy.mjs";
@@ -86,6 +87,17 @@ async function sourceFileIdentity(file, projectRoot, canonicalRoot) {
 }
 
 const SHA256_PLACEHOLDER = "0".repeat(64);
+// Only our own put implementation computes and verifies the digest it returns.
+// Other stores may not return a digest; retain their existing input contract.
+const putVerifiedChunk = ChunkStore.prototype.put;
+
+async function storeManifestChunk(store, buffer) {
+  const put = store.put;
+  if (put === putVerifiedChunk) return Reflect.apply(put, store, [buffer]);
+  const hash = sha256(buffer);
+  await Reflect.apply(put, store, [buffer, hash]);
+  return hash;
+}
 
 function manifestChunk(hash, size, offset) {
   return { hash, size, offset };
@@ -169,8 +181,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, sign
       }
       signal?.throwIfAborted();
       fileHasher.update(buffer);
-      const hash = sha256(buffer);
-      await store.put(buffer, hash);
+      const hash = await storeManifestChunk(store, buffer);
       chunks.push(manifestChunk(hash, buffer.length, offset));
       offset += buffer.length;
     }
