@@ -1089,6 +1089,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(parent.transform.GetChild(incomingSlot + 1), Is.SameAs(copy.transform));
                 Assert.That(parent.transform.GetChild(incomingSlot + 2), Is.SameAs(existingChild.transform));
                 yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
+                yield return ExerciseNativeAppends(parent, parentId, nativeChild, accepted);
+
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
                 var inactiveIds = CatalogIds();
@@ -1186,6 +1188,53 @@ namespace EunSung.TeamForge.Tests
                 if (parent != null) parent.layer = parentLayer;
                 Selection.activeObject = null;
             }
+        }
+
+        private IEnumerator ExerciseNativeAppends(GameObject parent, string parentId, GameObject source,
+            List<HierarchyAppliedMessage> accepted)
+        {
+            // Two native copies before Unity can deliver one hierarchyChanged scan.
+            var prefix = parent.transform.Cast<Transform>().ToArray();
+            var first = UnityEngine.Object.Instantiate(source, parent.transform);
+            var second = UnityEngine.Object.Instantiate(source, parent.transform);
+            first.name = "Native pair A";
+            second.name = "Native pair B";
+            first.transform.localPosition = new Vector3(10, 1, -2);
+            second.transform.localPosition = new Vector3(11, 1, -2);
+            second.SetActive(false);
+            var boxes = new[] { first.GetComponent<BoxCollider>(), second.GetComponent<BoxCollider>() };
+            var prior = accepted.Count;
+            EditorSceneManager.MarkSceneDirty(parent.scene);
+            yield return Wait(() => CatalogReady(4), 20, "Both simultaneous native appends receive signed admission");
+
+            var creates = accepted.Skip(prior).Where(row => row.kind == "create_object").ToArray();
+            Assert.That(creates, Has.Length.EqualTo(2));
+            Assert.That(creates[0].operationId, Is.Not.EqualTo(creates[1].operationId));
+            Assert.That(creates[0].serverRevision, Is.LessThan(creates[1].serverRevision));
+            Assert.That(parent.transform.Cast<Transform>().ToArray(),
+                Is.EqualTo(prefix.Concat(new[] { first.transform, second.transform }).ToArray()));
+            var rows = new TeamForgeColliderComponentCatalogRow[2];
+            for (var i = 0; i < creates.Length; i++)
+            {
+                var native = i == 0 ? first : second;
+                var record = creates[i].changedObjects.Single();
+                Assert.That(record.objectId, Is.EqualTo(creates[i].objectId));
+                Assert.That(record.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                Assert.That(record.parentObjectId, Is.EqualTo(parentId));
+                Assert.That(record.siblingIndex, Is.EqualTo(prefix.Length + i));
+                Assert.That(record.name, Is.EqualTo(i == 0 ? "Native pair A" : "Native pair B"));
+                Assert.That(record.activeState, Is.EqualTo(i == 0 ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
+                Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z),
+                    Is.EqualTo(new Vector3(10 + i, 1, -2)));
+                rows[i] = TeamForgeColliderSyncService.CatalogRows().Single(row => row.objectId == record.objectId);
+                Assert.That(ResolvePrimitiveOwner(rows[i]), Is.SameAs(native));
+                Assert.That(native.transform.localPosition, Is.EqualTo(new Vector3(10 + i, 1, -2)));
+                Assert.That(native.activeSelf, Is.EqualTo(i == 0));
+                Assert.That(Resolve<BoxCollider>(rows[i]), Is.SameAs(boxes[i]));
+            }
+            Assert.That(rows[0].componentId, Is.Not.EqualTo(rows[1].componentId));
+            yield return DeleteSharedPrimitive(second, rows[1], 3, "Second simultaneous native copy");
+            yield return DeleteSharedPrimitive(first, rows[0], 2, "First simultaneous native copy");
         }
 
         private IEnumerator ExerciseHeldInsertion(string fixtureRoot, string sceneId, GameObject mover, GameObject other,
