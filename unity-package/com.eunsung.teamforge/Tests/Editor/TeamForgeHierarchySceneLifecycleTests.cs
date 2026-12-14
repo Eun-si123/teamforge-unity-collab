@@ -1717,6 +1717,158 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false, "settings")]
+        [TestCase(true, "active")]
+        [TestCase(true, "name")]
+        [TestCase(false, "correction")]
+        [TestCase(true, "locked")]
+        public void LiveInsertionKeepsOnlyIndependentEditsOnShiftedSiblings(bool children, string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var connection = typeof(TeamForgeConnectionService);
+                var active = Field(connection, "<HierarchyActiveStateAvailable>k__BackingField");
+                var settings = Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var rename = Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField");
+                var sibling = Field(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField");
+                var revision = Field(service, "_appliedHierarchyRevision");
+                var notice = Field(service, "_hierarchyOnlyCreationNoticeIssued");
+                var saved = new[] { active.GetValue(null), settings.GetValue(null), rename.GetValue(null),
+                    sibling.GetValue(null), revision.GetValue(null), notice.GetValue(null) };
+                var inserted = "tf:" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    active.SetValue(null, true);
+                    settings.SetValue(null, true);
+                    rename.SetValue(null, false);
+                    sibling.SetValue(null, false);
+                    revision.SetValue(null, 0L);
+                    notice.SetValue(null, true);
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField").SetValue(null, false);
+                    var parent = children ? scenario.SecondRoot.transform : null;
+                    var scene = scenario.SecondRoot.scene;
+                    var sceneId = scenario.SecondSceneId;
+                    var pair = new[] { new GameObject("B"), new GameObject("C") };
+                    foreach (var item in pair)
+                    {
+                        if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
+                        if (children) item.transform.SetParent(parent, false);
+                    }
+                    scenario.SaveSecondGroup(pair);
+                    var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    var first = children ? 0 : 1;
+                    var added = new TeamForgeHierarchyState
+                    {
+                        SceneId = sceneId, ObjectId = inserted, Name = "Peer insertion",
+                        ParentObjectId = children ? scenario.SecondRootId : string.Empty,
+                        SiblingIndex = first, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                        CreatedRevision = next, HierarchyRevision = next,
+                    };
+                    var rows = new[] { added.ToRecord(), null, null };
+                    for (var i = 0; i < pair.Length; i++)
+                    {
+                        var item = pair[i];
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var id), Is.True);
+                        Assert.That(scenario.Registry.TryGet(sceneId, id, out var before), Is.True);
+                        before.ActiveState = TeamForgeHierarchyState.ActiveStateOf(item);
+                        before.CaptureObjectSettings(item);
+                        scenario.Registry.Upsert(before);
+                        var row = before.ToRecord();
+                        row.siblingIndex++;
+                        row.hierarchyRevision = next;
+                        rows[i + 1] = row;
+                        if (edit == "name") item.name += " local";
+                        else if (edit == "active") item.SetActive(false);
+                        else
+                        {
+                            item.tag = "EditorOnly";
+                            item.layer = 2;
+                            GameObjectUtility.SetStaticEditorFlags(item, StaticEditorFlags.BatchingStatic);
+                        }
+                    }
+
+                    var locks = TeamForgeTransformSyncService.Locks;
+                    if (edit == "locked")
+                        Assert.That(locks.Upsert(new TeamForgeLockRecord
+                        {
+                            sceneId = sceneId, objectId = rows[1].objectId, ownerUserId = "peer",
+                            ownerConnectionId = "peer-connection", ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                            expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                        }, out var error), Is.True, error);
+                    if (edit == "correction") rows[1].layer = 4;
+                    var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.NonPublic | BindingFlags.Static);
+                    void Apply(HierarchyAppliedMessage receipt) => receive.Invoke(null, new object[] { receipt });
+                    Apply(new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", kind = "create_object", operationId = Guid.NewGuid().ToString("N"),
+                        userId = "peer", sceneId = sceneId, objectId = inserted, baseRevision = next - 1, serverRevision = next,
+                        changedObjects = rows, deletedObjectIds = Array.Empty<string>(),
+                    });
+                    if (edit == "locked") Assert.That(locks.Remove(sceneId, rows[1].objectId), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(inserted, out var addedObject), Is.True);
+                    Assert.That(addedObject.transform.GetSiblingIndex(), Is.EqualTo(first));
+                    Assert.That(addedObject.transform.parent, Is.EqualTo(parent));
+                    Assert.That(scenario.SecondRoot.transform.GetSiblingIndex(), Is.Zero);
+                    var skip = edit == "locked" || edit == "correction" ? 1 : 0;
+                    for (var i = 0; i < pair.Length; i++)
+                    {
+                        var item = pair[i];
+                        var row = rows[i + 1];
+                        Assert.That(item.transform.GetSiblingIndex(), Is.EqualTo(first + 1 + i));
+                        Assert.That(item.transform.parent, Is.EqualTo(parent));
+                        Assert.That(item.name, Is.EqualTo(edit == "name" ? row.name + " local" : row.name));
+                        Assert.That(item.activeSelf, Is.EqualTo(edit != "active"));
+                        var local = i >= skip && edit != "active" && edit != "name";
+                        Assert.That(item.tag, Is.EqualTo(local ? "EditorOnly" : row.tag));
+                        Assert.That(item.layer, Is.EqualTo(local ? 2 : row.layer));
+                        Assert.That((int)GameObjectUtility.GetStaticEditorFlags(item),
+                            Is.EqualTo(local ? (int)StaticEditorFlags.BatchingStatic : row.staticFlags));
+                        Assert.That(scenario.Registry.TryGet(sceneId, row.objectId, out var actual), Is.True);
+                        Assert.That(actual.Name, Is.EqualTo(row.name));
+                        Assert.That(actual.Layer, Is.EqualTo(row.layer));
+                        Assert.That(actual.ActiveState, Is.EqualTo(row.activeState));
+                        if (i < skip) continue;
+
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(i + 1 - skip));
+                        var sent = scenario.SentOperations[i - skip];
+                        Assert.That(sent.objectId, Is.EqualTo(row.objectId));
+                        Assert.That(sent.baseRevision, Is.EqualTo(next));
+                        Assert.That(sent.kind, Is.EqualTo(edit == "name" ? "rename_object" :
+                            edit == "active" ? "set_active_state" : "set_object_settings"));
+                        if (edit == "name") row.name = sent.name;
+                        else if (edit == "active") row.activeState = sent.activeState;
+                        else { row.tag = sent.tag; row.layer = sent.layer; row.staticFlags = sent.staticFlags; }
+                        Assert.That(row.name, Is.EqualTo(item.name));
+                        Assert.That(row.activeState, Is.EqualTo(TeamForgeHierarchyState.ActiveStateOf(item)));
+                        Assert.That(row.tag, Is.EqualTo(item.tag));
+                        Assert.That(row.layer, Is.EqualTo(item.layer));
+                        Assert.That(row.staticFlags, Is.EqualTo((int)GameObjectUtility.GetStaticEditorFlags(item)));
+                        row.hierarchyRevision = ++next;
+                        Apply(new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", kind = sent.kind, operationId = sent.operationId, requestId = sent.requestId,
+                            userId = sent.userId, sceneId = sceneId, objectId = row.objectId, baseRevision = sent.baseRevision,
+                            serverRevision = next, changedObjects = new[] { row }, deletedObjectIds = Array.Empty<string>(),
+                        });
+                    }
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2 - skip), "No echo of the teammate's order.");
+                }
+                finally
+                {
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(inserted);
+                    active.SetValue(null, saved[0]);
+                    settings.SetValue(null, saved[1]);
+                    rename.SetValue(null, saved[2]);
+                    sibling.SetValue(null, saved[3]);
+                    revision.SetValue(null, saved[4]);
+                    notice.SetValue(null, saved[5]);
+                }
+            }
+        }
+
         [TestCase(true, "local")]
         [TestCase(false, "local")]
         [TestCase(true, "locked")]
