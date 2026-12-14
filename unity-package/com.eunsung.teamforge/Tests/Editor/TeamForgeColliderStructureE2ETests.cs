@@ -234,6 +234,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(File.ReadAllBytes(savedSceneFile + ".meta"), Is.EqualTo(originalSavedMetaBytes));
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "M2 owner lock");
+                var singleBox = TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId);
+                Assert.That(singleBox, Is.EqualTo(TeamForgeEditComparisonWindow.ColliderFingerprint(owner)));
 
                 var beforeIds = CatalogIds();
                 Assert.That(TeamForgeColliderSyncService.AddColliderToSelection(BoxType, out error), Is.True, error);
@@ -250,16 +252,22 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(firstId, Is.Not.EqualTo(secondId));
                 Assert.That(firstBox, Is.Not.SameAs(secondBox));
                 Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(3));
+                var beforeEdit = TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId);
+                Assert.That(beforeEdit, Is.Not.EqualTo("-").And.Not.EqualTo(singleBox));
 
                 var propertyCount = appliedProperties.Count;
                 firstBox.center = new Vector3(1f, 2f, 3f);
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => appliedProperties.Count > propertyCount && !TeamForgeColliderSyncService.Pending,
                     15, "Property commit on the first logical Component");
+                var centerOnly = TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId);
+                Assert.That(centerOnly, Is.Not.EqualTo("-").And.Not.EqualTo(beforeEdit));
                 propertyCount = appliedProperties.Count;
                 firstBox.size = new Vector3(2f, 3f, 4f);
                 yield return Wait(() => appliedProperties.Count > propertyCount && !TeamForgeColliderSyncService.Pending,
                     15, "Continuous logical Component property commit");
+                var editedBoxes = TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId);
+                Assert.That(editedBoxes, Is.Not.EqualTo("-").And.Not.EqualTo(centerOnly));
                 Assert.That(secondBox.center, Is.EqualTo(Vector3.zero));
                 Assert.That(initialBox.center, Is.EqualTo(Vector3.zero));
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
@@ -283,6 +291,22 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(secondBox.center, Is.EqualTo(Vector3.zero));
                 Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(3),
                     "Reopen must recover exact aliases instead of adding duplicate Colliders.");
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId), Is.EqualTo(editedBoxes));
+                var reversed = owner.GetComponents<Collider>().Reverse().ToArray();
+                var copiedRows = TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId);
+                Assert.That(TeamForgeEditComparisonWindow.MultipleColliderFingerprint(reversed, copiedRows), Is.EqualTo(editedBoxes));
+                Array.Reverse(copiedRows);
+                Assert.That(TeamForgeEditComparisonWindow.MultipleColliderFingerprint(reversed, copiedRows), Is.EqualTo(editedBoxes));
+                Assert.That(TeamForgeEditComparisonWindow.MultipleColliderFingerprint(reversed.Take(1).ToArray(), copiedRows), Is.EqualTo("-"));
+                // A copied row using the local saved alias cannot attest to
+                // the original shared ID, even if it resolves to the same Box.
+                var substitute = copiedRows.Single(row => row.componentId == secondId);
+                substitute.componentId = GlobalObjectId.GetGlobalObjectIdSlow(secondBox).ToString();
+                Assert.That(TeamForgeEditComparisonWindow.MultipleColliderFingerprint(reversed, copiedRows),
+                    Is.Not.EqualTo(editedBoxes));
+                substitute.componentId = firstId;
+                Assert.That(TeamForgeEditComparisonWindow.MultipleColliderFingerprint(reversed, copiedRows), Is.EqualTo("-"));
+
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Reopened owner lock");
                 Assert.That(TeamForgeColliderSyncService.RemoveCollider(first, out error), Is.True, error);
