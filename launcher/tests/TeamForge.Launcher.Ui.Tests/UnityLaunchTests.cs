@@ -127,14 +127,14 @@ internal static class UnityLaunchTests
 
     public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
     {
-        foreach (var failure in new Exception[]
+        foreach (var (failure, manualFailure, manualCode) in new (Exception, Exception, string)[]
         {
-            new TimeoutException("public slow probe"),
-            new InvalidDataException("public mismatched probe"),
-            new Win32Exception(5, "public OS Editor probe start refusal"),
-            new UnauthorizedAccessException("public Editor path access refusal"),
-            new FileNotFoundException("public Editor disappeared after discovery"),
-            new DirectoryNotFoundException("public Editor directory disappeared during verification"),
+            (new TimeoutException("public slow probe"), new TimeoutException("public manual probe timeout"), "unity_version_probe_timeout"),
+            (new InvalidDataException("public mismatched probe"), new InvalidDataException("public manual wrong version"), "unity_version_mismatch"),
+            (new Win32Exception(5, "public OS Editor probe start refusal"), new Win32Exception(193, "public invalid executable"), "unity_executable_unavailable"),
+            (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
+            (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
+            (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);
@@ -156,18 +156,20 @@ internal static class UnityLaunchTests
             var originalHandoff = File.ReadAllBytes(f.Project.HandoffPath);
             var verificationAttempts = 0;
             f.VerifyEditor = (_, _, _) => ++verificationAttempts == 1
-                ? Task.FromException<VerifiedUnityEditor>(new TimeoutException("public manual probe timeout"))
+                ? Task.FromException<VerifiedUnityEditor>(manualFailure)
                 : Task.FromResult(f.Editor);
             f.Install();
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 1 && f.Starts == 0 && f.Refreshed is null &&
                 Get(f.Window, "_explicitlyVerifiedEditor") is null && choose.IsEnabled,
-                "A timed-out manual check must leave another attempt available without opening Unity.");
+                "An unsuccessful manual check must leave another attempt available without opening Unity.");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == $"Code: {manualCode}",
+                "The manual check must not report a version mismatch when Windows could not inspect the executable.");
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
                 Get(f.Window, "_pendingAccessCode") is string retryCode && retryCode == PublicCode &&
                 File.ReadAllBytes(f.Project.HandoffPath).SequenceEqual(originalHandoff),
-                "The manual timeout must preserve the same verified receive and untouched handoff.");
+                "The manual failure must preserve the same verified receive and untouched handoff.");
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 2 && ReferenceEquals(Get(f.Window, "_explicitlyVerifiedEditor"), f.Editor) &&
