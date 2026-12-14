@@ -556,6 +556,34 @@ namespace EunSung.TeamForge.Tests
         }
 
 
+        private const string SdkReloadKey = "TeamForge.Tests.PrivatePlay.PendingSdk";
+        private static readonly string[] LinuxSdkNames =
+        {
+            "Unity.SysrootPackage.Editor", "Unity.Sysroot.Linux_x86_64",
+            "Unity.Sysroot.Linux_arm64", "Unity.Toolchain.Linux-x86_64-Linux"
+        };
+
+        // Absence from AppDomain alone is not a reload signal. Only consider
+        // files that first appeared after this test domain was initialized.
+        private static string[] _missingAtLoad = Array.Empty<string>();
+
+        [InitializeOnLoadMethod]
+        private static void CaptureMissingLinuxSdks()
+        {
+            if (Application.isBatchMode && Application.platform == RuntimePlatform.LinuxEditor &&
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") >= 0)
+                _missingAtLoad = Array.FindAll(LinuxSdkNames, name => !CompiledSdk(name));
+        }
+
+        private static bool CompiledSdk(string name) =>
+            File.Exists(Path.Combine(Application.dataPath, "..", "Library", "ScriptAssemblies", name + ".dll"));
+
+        private static bool LoadedSdk(string name) =>
+            Array.Exists(AppDomain.CurrentDomain.GetAssemblies(), assembly => assembly.GetName().Name == name);
+
+        private static string DeferredLinuxSdks() =>
+            string.Join(";", Array.FindAll(_missingAtLoad, name => CompiledSdk(name) && !LoadedSdk(name)));
+
         private RequestScenario _actualPlayScenario;
         private bool _previousPlayOptionsEnabled;
         private EnterPlayModeOptions _previousPlayOptions;
@@ -566,6 +594,32 @@ namespace EunSung.TeamForge.Tests
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the disposable Unity Realtime E2E Editor project.");
+            // UPM can finish installing the Linux Editor SDKs after startup.
+            // The runner holds domain reloads until the next Play transition.
+            // Drain only this compiled-but-not-loaded case before constructing
+            // the in-memory fixture: its Play transition must NOT reload.
+            if (Application.platform == RuntimePlatform.LinuxEditor)
+            {
+                var pending = SessionState.GetString(SdkReloadKey, string.Empty);
+                if (pending.Length == 0 && DeferredLinuxSdks() is { Length: > 0 } late)
+                {
+                    SessionState.SetString(SdkReloadKey, late);
+                    Debug.Log("TeamForge test: reload late Linux SDKs before fast Play: " + late);
+                    EditorUtility.RequestScriptReload();
+                    yield return new WaitForDomainReload();
+                    // The runner restores the iterator position, not locals.
+                    pending = SessionState.GetString(SdkReloadKey, string.Empty);
+                    Assert.That(pending, Is.Not.Empty, "Lost the pending SDK across domain reload.");
+                }
+                if (pending.Length != 0)
+                {
+                    foreach (var name in pending.Split(';'))
+                        Assert.That(Array.IndexOf(LinuxSdkNames, name) >= 0 && CompiledSdk(name) && LoadedSdk(name),
+                            Is.True, "The late SDK must be present in the active Editor domain: " + name);
+                    Assert.That(DeferredLinuxSdks(), Is.Empty, "An SDK still awaits reload before fast Play.");
+                    SessionState.EraseString(SdkReloadKey);
+                }
+            }
             _previousPlayOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             _previousPlayOptions = EditorSettings.enterPlayModeOptions;
             var scenario = _actualPlayScenario = new RequestScenario();
@@ -611,6 +665,8 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator CleanPrivatePlayColliderFixture()
         {
+            if (Application.isBatchMode && Application.platform == RuntimePlatform.LinuxEditor)
+                SessionState.EraseString(SdkReloadKey);
             if (_actualPlayScenario == null) yield break;
             if (EditorApplication.isPlaying) yield return new ExitPlayMode();
             EditorSettings.enterPlayModeOptions = _previousPlayOptions;
