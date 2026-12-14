@@ -54,11 +54,16 @@ namespace EunSung.TeamForge
                 sceneId = _selectedSceneId,
                 objectId = _selectedObjectId,
             };
+            // A snapshot can omit a previously held lease without clearing
+            // its pending renewal. Never carry that as a new acquisition.
+            var acquisitionConnectionId = renewal || _selectedLockGranted || knownLock != null
+                ? null : Authority.ConnectionId;
             if (!TeamForgeConnectionService.SendTransform(request, renewal ? "Lock renewal" : "Lock request"))
             {
                 return false;
             }
 
+            _pendingLockConnectionId = acquisitionConnectionId;
             _pendingLockRequestId = requestId;
             SetStatus(renewal ? "Renewing lock…" : "Requesting lock…");
             return true;
@@ -123,6 +128,13 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning("Rejected lock grant: message is empty.");
                 return;
             }
+            // A prior request for this object cannot authorize an outstanding
+            // first drag. The Coordinator echoes the granted request ID.
+            if (!_selectedLockGranted && !string.IsNullOrEmpty(_pendingLockRequestId) &&
+                _pendingLockConnectionId != null &&
+                message.lockState != null && message.lockState.ownerConnectionId == Authority.ConnectionId &&
+                message.lockState.sceneId == _selectedSceneId && message.lockState.objectId == _selectedObjectId &&
+                message.requestId != _pendingLockRequestId) return;
             if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
             {
                 TeamForgeDiagnostics.Warning($"Rejected lock grant: {error}");
@@ -307,6 +319,7 @@ namespace EunSung.TeamForge
                 lockState.ownerConnectionId == Authority.ConnectionId;
             if (_selectedLockGranted)
             {
+                _pendingLockConnectionId = null;
                 ScheduleLockRenewal(lockState, serverTimestampUnixMs);
                 SetStatus("Lock owned.");
                 return;
