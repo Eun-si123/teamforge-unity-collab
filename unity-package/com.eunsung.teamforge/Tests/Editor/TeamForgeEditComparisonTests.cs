@@ -251,6 +251,54 @@ namespace EunSung.TeamForge
                 .And.Not.Contain("private").And.Not.Contain(peer.CopyId).And.Not.Contain(peer.Connection).And.Not.Contain(local.Connection));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CorrectedLocalValueNeedsAnotherReconnectButLiveCompareRemainsAvailable(bool peerAlsoChanged)
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("host");
+            var peer = Receipt("guest");
+            bool Record()
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                return batch.TryRecord(batch.Next, "case", local, peer, _ => true, 1, out _, TestCandidateKey);
+            }
+
+            local.Revision = peer.Revision = 10;
+            Assert.That(Record(), Is.True);
+            local.Revision = peer.Revision = 11;
+            local.Hierarchy = peer.Hierarchy = "edited";
+            Assert.That(Record(), Is.True);
+            Assert.That(Record(), Is.True);
+            local.Connection = Receipt("first reconnect").Connection;
+            local.Revision = peer.Revision = 12;
+            local.Hierarchy = "changed while disconnected";
+            if (peerAlsoChanged) peer.Hierarchy = local.Hierarchy;
+            Assert.That(Record(), Is.False);
+            var discrepancy = peerAlsoChanged ? "STATE CHANGED" : "DIFFERENT";
+            var failed = batch.Summary();
+            Assert.That(failed, Does.Contain("After local reconnect: " + discrepancy));
+
+            local.Revision = peer.Revision = 13;
+            local.Hierarchy = peer.Hierarchy = "edited";
+            Assert.That(TeamForgeEditComparison.Compare(local, peer, _ => true), Does.StartWith("MATCH"));
+            Assert.That(Record(), Is.False, "Correcting the edit does not demonstrate a new reconnect.");
+            Assert.That(batch.Summary(), Is.EqualTo(failed));
+            local.Connection = Receipt("second reconnect").Connection;
+            Assert.That(Record(), Is.True);
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED")
+                .And.Contain("last discrepancy before retry: " + discrepancy));
+        }
+
+        [Test]
+        public void ComparisonRequiresUsableOpaqueConnections()
+        {
+            Assert.That(TeamForgeEditComparison.UsableConnection("editor A"), Is.True);
+            Assert.That(TeamForgeEditComparison.UsableConnection(new string('a', 128)), Is.True);
+            foreach (var invalid in new[] { null, "", "  ", "editor\nA", new string('a', 129) })
+                Assert.That(TeamForgeEditComparison.UsableConnection(invalid), Is.False);
+        }
+
         [Test]
         public void ReopenEvidenceRequiresFreshSaveAndKeepsPeerOnlyRetryComparable()
         {

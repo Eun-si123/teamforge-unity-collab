@@ -339,7 +339,7 @@ namespace EunSung.TeamForge
         private static PresenceRecord FindCurrentPeer(string connection)
         {
             foreach (var member in TeamForgePresenceService.RemoteMembers())
-                if (!string.IsNullOrEmpty(member.connectionId) &&
+                if (TeamForgeEditComparison.UsableConnection(member.connectionId) &&
                     TeamForgeEditComparison.Fingerprint("connection", member.connectionId) == connection) return member;
             return null;
         }
@@ -363,7 +363,7 @@ namespace EunSung.TeamForge
             var authority = TeamForgeAuthorityView.Current;
             if (EditorApplication.isPlayingOrWillChangePlaymode || !authority.IsConnected ||
                 !authority.PresenceAvailable || !authority.TransformSyncAvailable || !authority.HierarchySyncAvailable ||
-                string.IsNullOrEmpty(authority.ConnectionId) || !TeamForgeHierarchySyncService.SnapshotReady)
+                !TeamForgeEditComparison.UsableConnection(authority.ConnectionId) || !TeamForgeHierarchySyncService.SnapshotReady)
             {
                 error = "NOT READY — connect both Editors in Edit Mode and wait for Hierarchy.";
                 return false;

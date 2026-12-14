@@ -14,6 +14,11 @@ namespace EunSung.TeamForge
         internal const int MaxSelection = 16;
         private const string Prefix = "TFEDIT1";
 
+        // Connection IDs are opaque. A digest of a missing ID would still
+        // look different from every earlier connection.
+        internal static bool UsableConnection(string id) =>
+            !string.IsNullOrWhiteSpace(id) && id.Length <= 128 && !id.Any(char.IsControl);
+
         internal sealed class DisplayStamp
         {
             private readonly string _connection;
