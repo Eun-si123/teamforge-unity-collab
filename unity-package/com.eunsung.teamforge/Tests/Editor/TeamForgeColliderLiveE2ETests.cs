@@ -166,6 +166,22 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(connection, Is.Not.Empty);
                 Assert.That(snapshots, Has.Count.EqualTo(1));
                 Assert.That(scene.isDirty, Is.False);
+                var playTrace = new StringBuilder();
+                void TraceHierarchy() => playTrace.Append(" hierarchy-ready=")
+                    .Append(TeamForgeHierarchySyncService.SnapshotReady).Append(" awaiting-reopen=")
+                    .Append(TeamForgeHierarchySyncService.IsAwaitingReopenTransform(inventory.SceneId));
+                void TracePlay(PlayModeStateChange state)
+                {
+                    playTrace.Append(" ").Append(state);
+                    if (state == PlayModeStateChange.EnteredEditMode) TraceHierarchy();
+                }
+                void TraceClose(Scene closing, bool _) =>
+                    playTrace.Append(closing == scene ? " close-original" : " close-other");
+                void TraceOpen(Scene opened, OpenSceneMode _) =>
+                    playTrace.Append(opened.path == scenePath ? " open-expected" : " open-other");
+                EditorApplication.playModeStateChanged += TracePlay;
+                EditorSceneManager.sceneClosing += TraceClose;
+                EditorSceneManager.sceneOpened += TraceOpen;
                 var oldEnabled = EditorSettings.enterPlayModeOptionsEnabled;
                 var oldOptions = EditorSettings.enterPlayModeOptions;
                 try
@@ -181,12 +197,26 @@ namespace EunSung.TeamForge.Tests
                 }
                 finally
                 {
+                    EditorApplication.playModeStateChanged -= TracePlay;
+                    EditorSceneManager.sceneClosing -= TraceClose;
+                    EditorSceneManager.sceneOpened -= TraceOpen;
                     EditorSettings.enterPlayModeOptions = oldOptions;
                     EditorSettings.enterPlayModeOptionsEnabled = oldEnabled;
                 }
+                var restored = SceneManager.GetActiveScene();
+                playTrace.Append(restored == scene ? " same-handle" : " restored-handle");
+                TraceHierarchy();
+                Debug.Log("TeamForge clean Collider Play lifecycle:" + playTrace);
+                // A backup restore may replace Unity's in-memory Scene and
+                // Components. Require the original saved asset and identities.
+                Assert.That(restored.IsValid() && restored.isLoaded && !restored.isDirty, Is.True);
+                Assert.That(restored.path, Is.EqualTo(scenePath));
+                Assert.That(AssetDatabase.AssetPathToGUID(restored.path), Is.EqualTo(inventory.SceneId));
+                scene = restored;
                 yield return Wait(() => TeamForgeColliderSyncService.IsSceneEditReady(inventory.SceneId) &&
-                    TeamForgeColliderSyncService.Ready && snapshots.Count > 1, 20, "Automatic Collider return from clean Play");
-                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
+                    TeamForgeColliderSyncService.Ready && snapshots.Count > 1, 20,
+                    "Automatic Collider return from clean Play:" + playTrace);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(restored));
                 Assert.That(snapshots, Has.Count.EqualTo(2));
                 Assert.That(snapshots[1].requestId, Is.Not.EqualTo(snapshots[0].requestId));
                 Assert.That(snapshots[1].sceneId, Is.EqualTo(inventory.SceneId));
@@ -198,6 +228,12 @@ namespace EunSung.TeamForge.Tests
                 owner = scene.GetRootGameObjects()[0];
                 box = owner.GetComponent<BoxCollider>();
                 sphere = owner.GetComponent<SphereCollider>();
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(box, out var restoredBox, out error), Is.True, error);
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var restoredSphere, out error), Is.True, error);
+                Assert.That(restoredBox.ObjectId, Is.EqualTo(boxId.ObjectId));
+                Assert.That(restoredBox.ComponentId, Is.EqualTo(boxId.ComponentId));
+                Assert.That(restoredSphere.ObjectId, Is.EqualTo(sphereId.ObjectId));
+                Assert.That(restoredSphere.ComponentId, Is.EqualTo(sphereId.ComponentId));
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
 

@@ -60,6 +60,8 @@ namespace EunSung.TeamForge
         private static TeamForgeWp6PreviewSourceGate.ProjectPin _closedPin;
         private static Scene _reopenedScene;
         private static (TeamForgeWp6PreviewSourceGate.ProjectPin Pin, string Epoch, int Admission) _privatePlay;
+        private enum PlayReturn { None, Playing, Exiting, Closing, Opened, Waiting }
+        private static PlayReturn _playReturn;
         private static string _snapshotRequest = string.Empty;
         private static string _reportRequest = string.Empty;
         private static long _reportedRevision;
@@ -176,6 +178,15 @@ namespace EunSung.TeamForge
         private static void OnColliderSceneClosing(Scene scene, bool removingScene)
         {
             if (scene.path != _scenePath) return;
+            // Even with fast Play, Unity can close the runtime Scene while
+            // restoring the Editor backup. Only this single transition can
+            // retain the pre-Play receipt, never an ordinary close/reopen.
+            if (_playReturn == PlayReturn.Exiting && _privatePlay.Pin != null &&
+                _privatePlay.Admission == _admissionEpoch && scene == _reopenedScene)
+            {
+                _playReturn = PlayReturn.Closing;
+                return;
+            }
             var pin = CanRetainScene(scene) ? _pin : null;
             PreserveBeforeDisconnect();
             _reopenedInbox = null;
@@ -212,8 +223,17 @@ namespace EunSung.TeamForge
 
         private static void OnColliderSceneOpened(Scene scene, OpenSceneMode mode)
         {
+            var restoring = _playReturn == PlayReturn.Closing && _privatePlay.Pin != null &&
+                _privatePlay.Admission == _admissionEpoch;
             _admissionEpoch++;
             if (scene.path != _scenePath || !scene.isLoaded || EditorSceneManager.IsPreviewScene(scene)) return;
+            if (restoring)
+            {
+                _privatePlay.Admission = _admissionEpoch;
+                _playReturn = PlayReturn.Opened;
+                _reopenedScene = scene;
+                return;
+            }
             if (_closedPin != null) _reopenedScene = scene;
             _reopenedInbox = null;
             if (Recovery.Count == 0 || _source == null || _ready || _pin != null || Pending || scene.isDirty ||
@@ -234,6 +254,7 @@ namespace EunSung.TeamForge
             // persisted pause even on a new epoch of the same Session.
             if (_privatePlay.Pin != null) { _manualRetryRequired = true; _rejoinRequested = false; }
             _privatePlay = default;
+            _playReturn = PlayReturn.None;
             _closedPin = null;
         }
 
@@ -241,7 +262,10 @@ namespace EunSung.TeamForge
             !_manualRetryRequired && !EditorApplication.isPlayingOrWillChangePlaymode &&
             CanRefreshUnchangedScene(_closedPin) && (_privatePlay.Pin == null || SamePrivatePlayAdmission());
 
-        private static bool CanRefreshUnchangedScene(TeamForgeWp6PreviewSourceGate.ProjectPin pin)
+        private static bool CanRefreshUnchangedScene(TeamForgeWp6PreviewSourceGate.ProjectPin pin) =>
+            !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId) && UnchangedColliderScene(pin);
+
+        private static bool UnchangedColliderScene(TeamForgeWp6PreviewSourceGate.ProjectPin pin)
         {
             var scene = SceneManager.GetActiveScene();
             if (!AutomaticAdmission || Pending || Recovery.Count != 0 || StructureRecovery.Count != 0 ||
@@ -249,7 +273,6 @@ namespace EunSung.TeamForge
                 !scene.IsValid() || !scene.isLoaded || scene.isDirty || scene != _reopenedScene ||
                 scene.path != _scenePath || EditorSceneManager.IsPreviewScene(scene) ||
                 !TeamForgeHierarchySyncService.SnapshotReady ||
-                TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId) ||
                 !TeamForgeConnectionService.ComponentPropertySyncAvailable ||
                 (!string.IsNullOrEmpty(TeamForgeConnectionService.RequiredComponentSceneId) &&
                     TeamForgeConnectionService.RequiredComponentSceneId != _sceneId) ||
@@ -462,18 +485,20 @@ namespace EunSung.TeamForge
 
         private static void OnPlayModeStateChanged(PlayModeStateChange state)
         {
-            if (state == PlayModeStateChange.EnteredEditMode && _privatePlay.Pin != null && _closedPin == null)
+            if (_privatePlay.Pin != null && _closedPin == null)
             {
-                if (!_manualRetryRequired || _ready || !string.IsNullOrEmpty(_snapshotRequest) ||
-                    EditorApplication.isPlayingOrWillChangePlaymode ||
-                    !CanRefreshUnchangedScene(_privatePlay.Pin) || !SamePrivatePlayAdmission())
-                { CancelAutomaticRefresh(); return; }
-                // Keep the pause on disk until an exact reply. The existing
-                // close/reopen path checks all live values again at dispatch.
-                _closedPin = _privatePlay.Pin;
-                _manualRetryRequired = false;
-                RequestSnapshot();
-                return;
+                if (state == PlayModeStateChange.EnteredPlayMode) _playReturn = PlayReturn.Playing;
+                if (state == PlayModeStateChange.ExitingPlayMode && _playReturn == PlayReturn.Playing &&
+                    SceneManager.GetActiveScene() == _reopenedScene) _playReturn = PlayReturn.Exiting;
+                if (state == PlayModeStateChange.EnteredEditMode)
+                {
+                    // Some restores have no sceneOpened notification. A
+                    // replacement handle is eligible only after the exact
+                    // runtime Scene closed while Unity was leaving Play.
+                    if (_playReturn == PlayReturn.Closing) _reopenedScene = SceneManager.GetActiveScene();
+                    ResumePrivatePlay();
+                    return;
+                }
             }
             if (state != PlayModeStateChange.ExitingEditMode) return;
             CancelAutomaticRefresh();
@@ -491,6 +516,30 @@ namespace EunSung.TeamForge
             }
             finally { PauseRequests("Collider collaboration paused before entering Play Mode."); }
             if (resume) _privatePlay = (pin, epoch, admission);
+        }
+
+        private static void ResumePrivatePlay()
+        {
+            if (!_manualRetryRequired || _ready || !string.IsNullOrEmpty(_snapshotRequest) ||
+                EditorApplication.isPlayingOrWillChangePlaymode ||
+                !UnchangedColliderScene(_privatePlay.Pin) || !SamePrivatePlayAdmission())
+            { CancelAutomaticRefresh(); return; }
+            // sceneOpened defers Hierarchy reconciliation to Update. Never
+            // dispatch while it owns this Scene; recheck everything afterward.
+            if (TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId))
+            {
+                if (_playReturn != PlayReturn.Closing && _playReturn != PlayReturn.Opened)
+                { CancelAutomaticRefresh(); return; }
+                _playReturn = PlayReturn.Waiting;
+                _requestDeadline = EditorApplication.timeSinceStartup + 15;
+                return;
+            }
+            _playReturn = PlayReturn.None;
+            // Keep the pause on disk until an exact reply. The existing
+            // close/reopen path checks all live values again at dispatch.
+            _closedPin = _privatePlay.Pin;
+            _manualRetryRequired = false;
+            RequestSnapshot();
         }
 
         internal static void ObserveDurableAuthority(string authorityEpoch, string durableSessionId)
@@ -613,6 +662,15 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             if (!_ready)
             {
+                if (_playReturn == PlayReturn.Waiting)
+                {
+                    var active = SceneManager.GetActiveScene();
+                    if (now > _requestDeadline || active != _reopenedScene || !active.IsValid() ||
+                        !active.isLoaded || active.isDirty || _privatePlay.Admission != _admissionEpoch)
+                        CancelAutomaticRefresh();
+                    else if (!TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId)) ResumePrivatePlay();
+                    return;
+                }
                 RefreshClosedScene();
                 TryAutomaticAdmission(now);
                 if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) && now >= _nextJoinAttempt &&
