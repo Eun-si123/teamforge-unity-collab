@@ -107,6 +107,12 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     for (const form of [
       row => row.steps,
       row => "Required evidence: " + row.evidence,
+      row => "- " + row.steps,
+      row => "1. Required evidence: " + row.evidence,
+      row => "> - [x] " + row.steps + "\n> 2) " + row.evidence,
+      row => "- [ ] " + row.steps + "\n  " + row.evidence,
+      row => "- " + row.steps + "\n-",
+      row => "1. " + row.evidence + "\n2)",
       row => "> " + row.steps.replace(/ /u, "\n> ") + "\n\n> " + row.evidence,
       row => "> " + row.steps.replace(/ /u, "\n> ") + "\n> " +
         ("Required evidence: " + row.evidence).replace(/: (.+?) /u, ": $1\n> "),
@@ -120,6 +126,9 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     }
     assert.equal(inspect(paste(row => row.steps + "\nActual follow-up detail: the Guest opened the saved Scene.")).filled, true);
     assert.equal(inspect(paste(row => "> " + row.steps + "\n> Guest opened.")).filled, true);
+    assert.equal(inspect(paste(row => "- " + row.steps + "\n- Guest reopened the same Scene; observed X=3.5.")).filled, true);
+    assert.equal(inspect(paste(row => "1. " + row.evidence + "\n2. 관찰: 장면을 다시 열어도 값이 그대로였다.")).filled, true);
+    assert.equal(inspect(paste(row => "- " + row.steps + "\n-3.50 → -4.25 (Host/Guest).")).filled, true);
 
     assert.throws(() => inspect(noObservations.replace("Required evidence:", "Copied instructions:")), /evidence fields/u);
     assert.throws(() => inspect(noObservations.replace(footer, "An unrelated note.")), /footer/u);

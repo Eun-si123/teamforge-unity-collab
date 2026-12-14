@@ -98,9 +98,13 @@ export async function createFieldWorksheet(repoRoot, archive) {
 const normalizePrompt = text => text.trim().replace(/\s+/gu, " ");
 
 function hasObservation(lines, guidePrompts) {
-  // Pasting or quoting the worksheet's own directions is not a field
-  // observation. Other free-form text is not semantically verified here.
-  return lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")).join("\n").split(/\n[ \t]*\n/u).some(block => {
+  // Pasting the worksheet's own directions is not a field observation,
+  // even if a Markdown editor turns them into a quote, list or checklist.
+  // Compare the remaining text, not its formatting; free-form observations
+  // are still self-reported, not semantically verified here.
+  const plainLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
+    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""));
+  return plainLines.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
       const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));

@@ -584,6 +584,38 @@ namespace EunSung.TeamForge.Tests
         private static string DeferredLinuxSdks() =>
             string.Join(";", Array.FindAll(_missingAtLoad, name => CompiledSdk(name) && !LoadedSdk(name)));
 
+        // Either Collider fixture can be the first fast Play. UPM may
+        // finish compiling an SDK after startup while the runner defers
+        // loading it. Drain only that case, before creating any fixture.
+        internal static bool RequestLateSdkReload()
+        {
+            if (!Application.isBatchMode || Application.platform != RuntimePlatform.LinuxEditor ||
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0) return false;
+            if (SessionState.GetString(SdkReloadKey, string.Empty).Length != 0)
+            {
+                VerifyLateSdkReload();
+                return false;
+            }
+            var late = DeferredLinuxSdks();
+            if (late.Length == 0) return false;
+            SessionState.SetString(SdkReloadKey, late);
+            Debug.Log("TeamForge test: reload late Linux SDKs before fast Play: " + late);
+            EditorUtility.RequestScriptReload();
+            return true;
+        }
+
+        internal static void VerifyLateSdkReload()
+        {
+            // The runner restores the iterator position, not locals.
+            var pending = SessionState.GetString(SdkReloadKey, string.Empty);
+            SessionState.EraseString(SdkReloadKey);
+            Assert.That(pending, Is.Not.Empty, "Lost the pending SDK across domain reload.");
+            foreach (var name in pending.Split(';'))
+                Assert.That(Array.IndexOf(LinuxSdkNames, name) >= 0 && CompiledSdk(name) && LoadedSdk(name),
+                    Is.True, "The late SDK must be present in the active Editor domain: " + name);
+            Assert.That(DeferredLinuxSdks(), Is.Empty, "An SDK still awaits reload before fast Play.");
+        }
+
         private RequestScenario _actualPlayScenario;
         private bool _previousPlayOptionsEnabled;
         private EnterPlayModeOptions _previousPlayOptions;
@@ -594,31 +626,10 @@ namespace EunSung.TeamForge.Tests
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the disposable Unity Realtime E2E Editor project.");
-            // UPM can finish installing the Linux Editor SDKs after startup.
-            // The runner holds domain reloads until the next Play transition.
-            // Drain only this compiled-but-not-loaded case before constructing
-            // the in-memory fixture: its Play transition must NOT reload.
-            if (Application.platform == RuntimePlatform.LinuxEditor)
+            if (RequestLateSdkReload())
             {
-                var pending = SessionState.GetString(SdkReloadKey, string.Empty);
-                if (pending.Length == 0 && DeferredLinuxSdks() is { Length: > 0 } late)
-                {
-                    SessionState.SetString(SdkReloadKey, late);
-                    Debug.Log("TeamForge test: reload late Linux SDKs before fast Play: " + late);
-                    EditorUtility.RequestScriptReload();
-                    yield return new WaitForDomainReload();
-                    // The runner restores the iterator position, not locals.
-                    pending = SessionState.GetString(SdkReloadKey, string.Empty);
-                    Assert.That(pending, Is.Not.Empty, "Lost the pending SDK across domain reload.");
-                }
-                if (pending.Length != 0)
-                {
-                    foreach (var name in pending.Split(';'))
-                        Assert.That(Array.IndexOf(LinuxSdkNames, name) >= 0 && CompiledSdk(name) && LoadedSdk(name),
-                            Is.True, "The late SDK must be present in the active Editor domain: " + name);
-                    Assert.That(DeferredLinuxSdks(), Is.Empty, "An SDK still awaits reload before fast Play.");
-                    SessionState.EraseString(SdkReloadKey);
-                }
+                yield return new WaitForDomainReload();
+                VerifyLateSdkReload();
             }
             _previousPlayOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             _previousPlayOptions = EditorSettings.enterPlayModeOptions;
@@ -657,6 +668,8 @@ namespace EunSung.TeamForge.Tests
 
             Assert.That(failure, Is.Null);
             Assert.That(sawRealRuntimeValue, Is.True, "The fixture must resolve the changed native Collider during Play.");
+            Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+            Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.True);
             Assert.That(saved, Is.EqualTo(edited), "Persist the unsaved Edit value, not the Play-only value.");
             Assert.That(scenario.Recovery[scenario.Before.Key].Vector, Is.EqualTo(edited));
             Assert.That(scenario.Transport.Messages, Is.Empty);
