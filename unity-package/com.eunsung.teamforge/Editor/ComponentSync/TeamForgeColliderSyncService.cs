@@ -116,6 +116,8 @@ namespace EunSung.TeamForge
             internal TeamForgeColliderProperty Before;
             internal TeamForgeColliderProperty Desired;
             internal TeamForgeColliderProperty LiveAtSend;
+            // Never change the outgoing operation or its original before-image.
+            internal (TeamForgeColliderProperty Display, TeamForgeColliderProperty Intent, TeamForgeColliderProperty Held) AfterPeer;
             internal string Compensates;
             internal int HistoryDirection;
             internal double SentAt;
@@ -478,13 +480,29 @@ namespace EunSung.TeamForge
             // Inspector first. An unchanged live before-image is not a newer
             // edit and must not erase that still-unconfirmed outgoing intent.
             if (!EditorApplication.isPlaying && TeamForgeColliderProperty.TryRead(_pending.Desired, out var actual, out _))
+                return ObservePendingIntent(actual);
+            if (_pending.AfterPeer.Intent != null) return _pending.AfterPeer.Intent;
+            return Recovery.TryGetValue(_pending.Desired.Key, out var recovered) ? recovered : _pending.Desired;
+        }
+        private static TeamForgeColliderProperty ObservePendingIntent(TeamForgeColliderProperty actual)
+        {
+            if (_pending.AfterPeer.Display == null)
                 return _pending.LiveAtSend != null && actual.SameValue(_pending.LiveAtSend)
                     ? _pending.Desired : actual;
-            return Recovery.TryGetValue(_pending.Desired.Key, out var recovered) ? recovered : _pending.Desired;
+            // The peer's automatic Inspector write is not a personal edit.
+            // A later observed change (even back to LiveAtSend) is.
+            if (!actual.SameValue(_pending.AfterPeer.Display))
+                _pending.AfterPeer = (actual, actual, _pending.AfterPeer.Held);
+            return _pending.AfterPeer.Intent;
         }
         private static void PreservePendingLocal()
         {
-            Keep(PendingRecoveryValue());
+            var intent = PendingRecoveryValue();
+            // Save still checkpoints the pending request until its own reply.
+            // A confirmed peer match is not itself an unresolved local edit.
+            if (intent != null && Authoritative.TryGetValue(intent.Key, out var current) &&
+                current == _pending.AfterPeer.Display && current.SameValue(intent)) return;
+            Keep(intent);
         }
         private static void KeepObservedChange(TeamForgeColliderProperty local)
         {
@@ -679,7 +697,8 @@ namespace EunSung.TeamForge
                 {
                     // An unrelated native Undo must not roll back an in-flight
                     // Collider just because it differs from the last server value.
-                    if (_pending.LiveAtSend == null || !actual.SameValue(_pending.LiveAtSend)) Keep(actual);
+                    var display = _pending.AfterPeer.Display ?? _pending.LiveAtSend;
+                    if (display == null || !actual.SameValue(display)) Keep(actual);
                     continue;
                 }
                 if (actual.SameValue(before)) continue;
@@ -1095,7 +1114,20 @@ namespace EunSung.TeamForge
                 !local.SameValue(ownPending.LiveAtSend);
             var localConflict = !local.SameValue(row) && (!local.SameValue(before) || changedAfterSend);
             if (localConflict) Keep(local);
+            var displaced = ownPending == null && !message.replayed && string.IsNullOrEmpty(message.requestId) &&
+                row.SameTarget(_pending?.Desired) ? _pending : null;
             var applied = local.SameValue(row) || TeamForgeColliderProperty.TryApply(local, row, out _);
+            if (applied && displaced != null && displaced == _pending)
+            {
+                // A competing broadcast can arrive before the refusal of our
+                // stale request. Preserve what this exact write displaced.
+                var intent = ObservePendingIntent(local);
+                var matches = intent.SameValue(row);
+                if (!matches) Keep(intent);
+                else if (Recovery.TryGetValue(row.Key, out var held) && held == displaced.AfterPeer.Held)
+                    Recovery.Remove(row.Key);
+                displaced.AfterPeer = (row, intent, matches ? null : intent);
+            }
             Authoritative[row.Key] = row;
             _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
@@ -1121,6 +1153,7 @@ namespace EunSung.TeamForge
             Report(applied ? "applied" : "conflict");
             Save(); SetStatus("Server accepted Collider operation at revision " + _revision +
                 (!applied ? ". Editor apply failed; local work remains preserved for review." :
+                 displaced != null && displaced == _pending ? ". This Editor's Collider edit is still awaiting its own reply." :
                  Recovery.Count > 0 ? ". Local work awaits recovery review." : ". Shared state synchronized."));
         }
         private static void RequestSnapshot()
