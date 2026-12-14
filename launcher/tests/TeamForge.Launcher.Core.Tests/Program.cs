@@ -93,6 +93,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
     ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
+    ("Launcher SHA-256 identity callers share the same syntax check", JsonReadContractTests.Sha256IdentityContractAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
