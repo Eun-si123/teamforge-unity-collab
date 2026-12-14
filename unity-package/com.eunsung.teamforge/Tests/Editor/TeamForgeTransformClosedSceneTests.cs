@@ -60,8 +60,109 @@ namespace EunSung.TeamForge.Tests
         public void ReopenedRenameNeedsTheSameBytesEvenWhenTheVisibleNameMatches() =>
             CheckReopenedInspectorSource("Name", false, changedAfterClose: true);
 
+        [TestCase("Name", "local")]
+        [TestCase("Active", "local")]
+        [TestCase("Layer", "local")]
+        [TestCase("Delete", "local")]
+        [TestCase("Delete", "clean")]
+        [TestCase("Name", "other")]
+        public void LiveReceiptBeforeReopenUpdateUsesTheSameUnsavedEditPreflight(string field, string edit) =>
+            CheckReopenedInspectorSource(field, false, duringReopen: edit);
+
+        private static void CheckPendingReceipt(string field, string edit, string path,
+            TeamForgeHierarchyRegistry registry, TeamForgeHierarchyState initial,
+            System.Collections.Generic.HashSet<string> pending)
+        {
+            var service = typeof(TeamForgeHierarchySyncService);
+            var revision = service.GetField("_appliedHierarchyRevision", StaticNonPublic);
+            var status = service.GetField("_status", StaticNonPublic);
+            var oldRevision = revision.GetValue(null);
+            var oldStatus = status.GetValue(null);
+            var change = initial.Clone();
+            var id = initial.ObjectId;
+            var sceneId = initial.SceneId;
+            var deleting = field == "Delete";
+            if (field == "Active")
+            {
+                // Peer deactivated A while closed, then reactivates it after sceneOpened.
+                change.ActiveState = TeamForgeHierarchyState.Inactive;
+                registry.Upsert(change);
+            }
+            var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+            Assert.That(pending.Contains(sceneId), Is.True);
+            var a = reopened.GetRootGameObjects().Single(item => item.name == "A");
+            var b = reopened.GetRootGameObjects().Single(item => item.name == "B").GetComponent<BoxCollider>();
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            try
+            {
+                if (edit == "local")
+                {
+                    Undo.RegisterCompleteObjectUndo(a, "Edit before Hierarchy replay");
+                    if (field == "Active") a.SetActive(false);
+                    else if (field == "Layer") a.layer = 2;
+                    else a.name = "Local";
+                }
+                else if (edit == "other") b.center = new Vector3(3, 5, 7);
+                if (edit != "clean") EditorSceneManager.MarkSceneDirty(reopened);
+                else Assert.That(reopened.isDirty, Is.False);
+                if (field == "Name") change.Name = "Peer";
+                if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Active;
+                if (field == "Layer") change.Layer = 4;
+                var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                change.HierarchyRevision = next;
+                var message = new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied", userId = "peer", sceneId = sceneId, objectId = id,
+                    operationId = Guid.NewGuid().ToString("N"), baseRevision = next - 1, serverRevision = next,
+                    kind = deleting ? "delete_object" : field == "Active" ? "set_active_state" :
+                        field == "Layer" ? "set_object_settings" : "rename_object",
+                    changedObjects = deleting ? Array.Empty<TeamForgeHierarchyObjectRecord>() : new[] { change.ToRecord() },
+                    deletedObjectIds = deleting ? new[] { id } : Array.Empty<string>(),
+                };
+                service.GetMethod("HandleHierarchyApplied", StaticNonPublic).Invoke(null, new object[] { message });
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(next));
+                Assert.That(registry.IsTombstoned(sceneId, id), Is.EqualTo(deleting));
+                if (!deleting)
+                {
+                    Assert.That(registry.TryGet(sceneId, id, out var row), Is.True);
+                    Assert.That(row.HierarchyRevision, Is.EqualTo(next));
+                }
+                Assert.That(a != null, Is.True, "The receipt must not delete A ahead of deferred preflight.");
+                Assert.That(pending.Contains(sceneId), Is.True);
+                Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null),
+                    Is.EqualTo(edit != "local"));
+                Assert.That(pending.Contains(sceneId), Is.EqualTo(edit == "local"));
+                if (edit == "local")
+                {
+                    Assert.That(a != null, Is.True);
+                    Assert.That(a.name, Is.EqualTo(field == "Name" || deleting ? "Local" : "A"));
+                    Assert.That(a.activeSelf, Is.EqualTo(field != "Active"));
+                    Assert.That(a.layer, Is.EqualTo(field == "Layer" ? 2 : 0));
+                    Undo.PerformUndo();
+                    Assert.That(a.name, Is.EqualTo("A"));
+                    Assert.That(a.activeSelf, Is.True);
+                    Assert.That(a.layer, Is.Zero);
+                }
+                else if (deleting) Assert.That(a == null, Is.True);
+                else
+                {
+                    Assert.That(a.name, Is.EqualTo("Peer"));
+                    Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
+                }
+            }
+            finally
+            {
+                using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                if (deleting) registry.Upsert(initial); // Drop this fixture's tombstone before outer cleanup.
+                revision.SetValue(null, oldRevision);
+                status.SetValue(null, oldStatus);
+            }
+        }
+
         private static void CheckReopenedInspectorSource(string field, bool externalEdit,
-            bool localRename = false, bool peerRenamed = true, bool changedAfterClose = false)
+            bool localRename = false, bool peerRenamed = true, bool changedAfterClose = false,
+            string duringReopen = null)
         {
             using var shared = new TeamForgeSharedEditorStateScope();
             var hierarchy = typeof(TeamForgeHierarchySyncService);
@@ -84,6 +185,7 @@ namespace EunSung.TeamForge.Tests
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 var roots = new[] { new GameObject("A"), new GameObject("B") };
                 roots[1].AddComponent<BoxCollider>();
+                if (field == "Delete") roots[0].transform.SetAsLastSibling(); // No shifted rows.
                 Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
                 sceneId = AssetDatabase.AssetPathToGUID(path);
                 for (int i = 0; i < roots.Length; ++i)
@@ -129,6 +231,11 @@ namespace EunSung.TeamForge.Tests
                 }
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Assert.That(receipts.Contains(sceneId), Is.True, "Capture a clean, saved Scene before it closes.");
+                if (duringReopen != null)
+                {
+                    CheckPendingReceipt(field, duringReopen, path, registry, states[0], pending);
+                    return;
+                }
                 if (changedAfterClose)
                     System.IO.File.AppendAllText(TeamForgeBaselineFingerprint.ResolveProjectScenePath(path), "\n");
                 var change = states[0];

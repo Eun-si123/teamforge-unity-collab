@@ -201,8 +201,29 @@ namespace EunSung.TeamForge
         internal static bool IsAwaitingReopenTransform(string sceneId) =>
             _wasConnected && _receivedSnapshot && ReopenedSceneIds.Contains(sceneId);
 
-        private static bool IsSessionSceneClosed(string sceneId) =>
-            AuthoritativeSceneIds.Contains(sceneId) && !TryFindLoadedScene(sceneId, out _);
+        private static bool DeferRemoteSceneWrite(HierarchyAppliedMessage message)
+        {
+            var sceneId = message.sceneId;
+            if (!AuthoritativeSceneIds.Contains(sceneId)) return false;
+            if (!TryFindLoadedScene(sceneId, out var scene)) return true;
+            if (!ReopenedSceneIds.Contains(sceneId)) return false;
+
+            // Receipts can arrive after sceneOpened and before the first
+            // eligible Update. Let the same dirty-Scene preflight protect
+            // immediate edits and their Undo, even while another ACK is due.
+            if (message.kind == "rename_object" || message.kind == "set_active_state" || message.kind == "set_object_settings")
+                return message.deletedObjectIds.Length == 0 && message.changedObjects.Length == 1 &&
+                    message.changedObjects[0].sceneId == sceneId && message.changedObjects[0].objectId == message.objectId;
+
+            // A logical alias can lose its session binding with the delete
+            // receipt. Only defer a plain saved leaf with no shifted siblings.
+            return message.kind == "delete_object" && message.changedObjects.Length == 0 &&
+                message.deletedObjectIds.Length == 1 && message.deletedObjectIds[0] == message.objectId &&
+                !TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
+                TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var target) && target != null &&
+                target.scene == scene && target.transform.childCount == 0 && !IsUnsafePrefabContext(target) &&
+                TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) && id == message.objectId;
+        }
 
         private static void NoteReopenedScene(string sceneId)
         {

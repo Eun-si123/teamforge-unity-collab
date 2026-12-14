@@ -574,16 +574,16 @@ namespace EunSung.TeamForge
 
             var duplicatePrimitive = message.componentTopologyChanged && !ownPending &&
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
-            // A teammate's change to a Session Scene that is not open here is
-            // recorded in the shared model only; reopening the Scene applies it.
-            var sceneClosed = !ownPending && !message.componentTopologyChanged && IsSessionSceneClosed(message.sceneId);
-            var applySibling = !sceneClosed && ShouldApplySiblingReceipt(message, ownPending);
+            // Keep recording remote authority while the Scene is closed or
+            // the deferred reopen still owns this native write.
+            var deferWrite = !ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message);
+            var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
                 PauseHierarchyRecovery(siblingError);
                 return;
             }
-            if (!duplicatePrimitive && !applySibling && !sceneClosed &&
+            if (!duplicatePrimitive && !applySibling && !deferWrite &&
                 (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
             {
                 var restoredSiblingGroup = false;
