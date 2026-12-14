@@ -47,6 +47,8 @@ namespace EunSung.TeamForge
             internal long Revision;
             internal int SelectionSize = 1;
             internal bool PartialCollider;
+            // Local-only coverage. The visual digest binds coverage per selected object.
+            internal bool UnverifiedMesh;
         }
 
         internal static string Fingerprint(params string[] values)
@@ -79,6 +81,7 @@ namespace EunSung.TeamForge
                 Revision = first.Revision,
                 SelectionSize = ordered.Length,
                 PartialCollider = ordered.Any(item => item.Collider == "-"),
+                UnverifiedMesh = ordered.Any(item => item.UnverifiedMesh),
                 Hierarchy = Fingerprint(ordered.Select(item => item.Hierarchy).ToArray()),
                 Pose = Fingerprint(ordered.Select(item => item.Pose).ToArray()),
                 Visual = Fingerprint(ordered.Select(item => item.Visual).ToArray()),
@@ -137,13 +140,13 @@ namespace EunSung.TeamForge
             if (other.Connection == local.Connection || !isRemoteMember(other.Connection))
                 return "NOT COMPARABLE — use a code from a different Editor currently in this session.";
             if (other.Context != local.Context || other.SelectionSize != local.SelectionSize)
-                return "NOT COMPARABLE — check the candidate label, Unity/package version, session, Scene and selected object(s).";
+                return "NOT COMPARABLE — check the candidate label, Unity/package and Test Lab versions, session, Scene and selected object(s).";
             if (other.Revision != local.Revision)
                 return "NOT COMPARABLE — shared revision changed. Wait for the edit to settle and copy a fresh code.";
             var differences = new StringBuilder();
             if (local.Hierarchy != other.Hierarchy) differences.Append(" Hierarchy;");
             if (local.Pose != other.Pose) differences.Append(" Transform;");
-            if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence;");
+            if (local.Visual != other.Visual) differences.Append(" renderer/mesh presence, built-in shape or coverage;");
             var colliderObserved = local.Collider != "-" && other.Collider != "-";
             if (local.PartialCollider != other.PartialCollider) differences.Append(" Collider coverage;");
             else if (colliderObserved && local.Collider != other.Collider) differences.Append(
@@ -152,6 +155,7 @@ namespace EunSung.TeamForge
             var scope = local.SelectionSize == 1 ? string.Empty : " (" + local.SelectionSize.ToString(CultureInfo.InvariantCulture) + " objects)";
             var coverage = !colliderObserved ? " Collider configuration not covered." :
                 local.PartialCollider || other.PartialCollider ? " Some Collider configurations are not covered." : string.Empty;
+            if (local.UnverifiedMesh || other.UnverifiedMesh) coverage += " Mesh identity not covered for some objects.";
             outcome = differences.Length == 0 ? Outcome.Match : Outcome.Different;
             return (outcome == Outcome.Match ? "MATCH — selected live observation only" + scope + "." : "DIFFERENT —" + differences + scope) + coverage;
         }

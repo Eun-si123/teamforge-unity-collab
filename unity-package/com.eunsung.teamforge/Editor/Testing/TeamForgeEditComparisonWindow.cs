@@ -175,7 +175,7 @@ namespace EunSung.TeamForge
             root.Clear();
             var content = new ScrollView();
             root.Add(content);
-            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. A match compares this selection only, not disk persistence, materials, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. Only built-in Cube, Sphere, Capsule and Cylinder mesh references are identified. A match compares this selection only, not geometry, materials, disk persistence, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
             _candidate = new TextField("Candidate label") { name = "candidate-label", maxLength = 80 };
             _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_candidate);
@@ -435,14 +435,13 @@ namespace EunSung.TeamForge
             }
             if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
                 q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
-            var filter = selected.GetComponent<MeshFilter>();
-            var renderer = selected.GetComponent<MeshRenderer>();
             caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
                 settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                 baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
-                Context = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
+                // Older Test Lab codes recorded presence alone. Never compare across those policies.
+                Context = TeamForgeEditComparison.Fingerprint("built-in-mesh-v1", label.Trim(), Application.unityVersion, package.version,
                     settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                     TeamForgeConnectionService.AuthorityEpoch, baseline, sceneId, objectId),
                 Connection = TeamForgeEditComparison.Fingerprint("connection", authority.ConnectionId),
@@ -453,12 +452,22 @@ namespace EunSung.TeamForge
                     ((int)GameObjectUtility.GetStaticEditorFlags(selected)).ToString(CultureInfo.InvariantCulture)),
                 Pose = TeamForgeEditComparison.Fingerprint(Vec(tr.localPosition),
                     Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
-                Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(filter != null && filter.sharedMesh != null),
-                    Flag(renderer != null), Flag(renderer != null && renderer.enabled)),
                 Collider = ColliderFingerprint(selected, sceneId, objectId),
             };
+            CaptureVisual(selected, receipt);
             error = string.Empty;
             return true;
+        }
+
+        internal static void CaptureVisual(GameObject selected, TeamForgeEditComparison.Receipt receipt)
+        {
+            var filter = selected.GetComponent<MeshFilter>();
+            var renderer = selected.GetComponent<MeshRenderer>();
+            var mesh = filter == null ? null : filter.sharedMesh;
+            var template = TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(mesh);
+            receipt.UnverifiedMesh = mesh != null && template == null;
+            receipt.Visual = TeamForgeEditComparison.Fingerprint(Flag(filter != null), Flag(mesh != null),
+                Flag(renderer != null), Flag(renderer != null && renderer.enabled), template);
         }
 
         internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)

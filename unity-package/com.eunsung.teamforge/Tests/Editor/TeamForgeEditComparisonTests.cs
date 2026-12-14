@@ -25,6 +25,108 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void BuiltInMeshReferencesDistinguishCapsuleAndCylinderOnTheSameCollider()
+        {
+            var target = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            var cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            try
+            {
+                var filter = target.GetComponent<MeshFilter>();
+                var original = filter.sharedMesh;
+                var alternate = cylinder.GetComponent<MeshFilter>().sharedMesh;
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                local.Collider = TeamForgeEditComparisonWindow.ColliderFingerprint(target);
+                TeamForgeEditComparisonWindow.CaptureVisual(target, local);
+                Assert.That(filter.sharedMesh, Is.EqualTo(original), "Comparison must not instantiate the mesh.");
+                filter.sharedMesh = alternate;
+                peer.Collider = TeamForgeEditComparisonWindow.ColliderFingerprint(target);
+                TeamForgeEditComparisonWindow.CaptureVisual(target, peer);
+                Assert.That(filter.sharedMesh, Is.EqualTo(alternate));
+                Assert.That(local.Collider, Is.EqualTo(peer.Collider).And.Not.EqualTo("-"));
+                Assert.That(local.UnverifiedMesh || peer.UnverifiedMesh, Is.False);
+                Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(peer), out var decoded), Is.True);
+                Assert.That(TeamForgeEditComparison.Compare(local, decoded, _ => true),
+                    Does.StartWith("DIFFERENT").And.Contain("built-in shape"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(cylinder);
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void SameNamedCustomMeshIsNotIdentifiedAndKeptReportsPreserveTheGap()
+        {
+            var target = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var filter = target.GetComponent<MeshFilter>();
+            var copy = Object.Instantiate(filter.sharedMesh);
+            try
+            {
+                copy.name = filter.sharedMesh.name;
+                var known = Receipt("guest");
+                TeamForgeEditComparisonWindow.CaptureVisual(target, known);
+                Assert.That(known.UnverifiedMesh, Is.False);
+                filter.sharedMesh = copy;
+                TeamForgeEditComparison.Receipt Pair(string actor)
+                {
+                    var first = Receipt(actor);
+                    TeamForgeEditComparisonWindow.CaptureVisual(target, first);
+                    var second = Receipt(actor);
+                    second.Context = TeamForgeEditComparison.Fingerprint("second object");
+                    Assert.That(TeamForgeEditComparison.TryCombine(new[] { first, second }, out var pair), Is.True);
+                    return pair;
+                }
+                var custom = Receipt("host");
+                TeamForgeEditComparisonWindow.CaptureVisual(target, custom);
+                Assert.That(TeamForgeEditComparison.Compare(custom, known, _ => true),
+                    Does.StartWith("DIFFERENT").And.Contain("coverage"));
+                var local = Pair("host");
+                var peer = Pair("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(peer), out var decoded), Is.True);
+                Assert.That(TeamForgeEditComparison.Compare(local, decoded, _ => true),
+                    Does.StartWith("MATCH").And.Contain("Mesh identity not covered"));
+                var batch = new TeamForgeEditComparisonBatch();
+                Assert.That(batch.TryRecord(batch.Next, "case", local, decoded, _ => true, 0, out _, TestCandidateKey), Is.True);
+                var kept = new TeamForgeEditComparisonReport();
+                Assert.That(kept.TryKeep(batch), Is.True);
+                var restored = new TeamForgeEditComparisonReport();
+                Assert.That(restored.TryRestore(kept.Export(), kept.CandidateKey), Is.True);
+                Assert.That(restored.Summary(), Does.Contain("Visual scope:").And.Contain("mesh identity not covered"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void VisualOnlyChangeCannotProveASharedEditButIsRecheckedAfterReopen()
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("host");
+            var peer = Receipt("guest");
+            bool Record(long reopen = 0)
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                return batch.TryRecord(batch.Next, "case", local, peer, _ => true, reopen, out _, TestCandidateKey);
+            }
+            Assert.That(Record(), Is.True);
+            local.Revision = peer.Revision = local.Revision + 1;
+            local.Visual = peer.Visual = TeamForgeEditComparison.Fingerprint("local mesh assignment");
+            Assert.That(Record(), Is.False, "A different object's revision cannot prove mesh sharing.");
+            Assert.That(batch.Summary(), Does.Contain("After edit: NOT RUN"));
+            local.Hierarchy = peer.Hierarchy = TeamForgeEditComparison.Fingerprint("new shared name");
+            Assert.That(Record(), Is.True);
+            local.Visual = peer.Visual = TeamForgeEditComparison.Fingerprint("different reference after reopen");
+            Assert.That(Record(1), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After local save/reopen: STATE CHANGED"));
+        }
+
+        [Test]
         public void LiveSelectionDisplayExpiresWhenPeerLeavesWithoutARevisionChange()
         {
             var observed = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 18, "user-B", "editor-B");
