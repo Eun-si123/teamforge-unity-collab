@@ -80,6 +80,9 @@ namespace EunSung.TeamForge
         {
             internal TeamForgeColliderProperty Before;
             internal TeamForgeColliderProperty After;
+            internal long RestoredRevision;
+            internal string EditorConnection;
+            internal long TopologyRevision;
             internal string OperationId;
             internal string StructureKind;
             internal TeamForgeColliderComponentCatalogRow Component;
@@ -131,7 +134,7 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             AssemblyReloadEvents.beforeAssemblyReload += PreserveBeforeDisconnect;
             EditorApplication.quitting += PreserveBeforeDisconnect;
-            Undo.undoRedoPerformed += OnUndoRedo;
+            Undo.undoRedoEvent += OnUndoRedo;
             Undo.postprocessModifications += modifications => { _nextObservation = 0; return modifications; };
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorSceneManager.sceneOpened += (_, __) => _admissionEpoch++;
@@ -534,12 +537,14 @@ namespace EunSung.TeamForge
             SetStatus(reason + " Supported local values are preserved. Correct the Scene, connection, or server state, then use Join Scene to retry.");
         }
 
-        private static void OnUndoRedo()
+        private static void OnUndoRedo(in UndoRedoInfo info)
         {
             if (EditorApplication.isPlaying) return;
             if (!_ready) { CaptureUnconfirmedChanges(); Save(); return; }
-            TeamForgeColliderProperty compensationBefore = null;
-            TeamForgeColliderProperty compensationDesired = null;
+            OwnOperation compensation = null;
+            // Undo and Redo can both restore the same value (0 -> 1 -> 0).
+            // Use Unity's direction rather than guessing from the before-image.
+            var history = info.isRedo ? Redoable : Undoable;
             // Unity's native Undo may restore a whole Component, including fields
             // changed remotely since its Undo record. Classify every shared delta
             // before the polling observer may interpret any as a fresh edit.
@@ -554,27 +559,29 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 if (actual.SameValue(before)) continue;
-                if (!Pending && compensationBefore == null && CanNativeCompensate(before, actual))
-                { compensationBefore = before; compensationDesired = actual; continue; }
+                if (!Pending && compensation == null && CanNativeCompensate(history, before, actual))
+                { compensation = history[history.Count - 1]; continue; }
                 Keep(actual);
                 if (!TeamForgeColliderProperty.TryApply(actual, before, out _))
                 { _ready = false; SetStatus("Native Undo overlaps a shared field that could not be restored. Local work is preserved."); }
             }
-            if (_ready && compensationBefore != null) TryNativeCompensation(compensationBefore, compensationDesired);
+            if (_ready && compensation != null) Compensate(compensation, info.isRedo ? 1 : -1);
             Save(); _nextObservation = EditorApplication.timeSinceStartup + 0.25;
             RaiseChanged();
         }
-        private static bool CanNativeCompensate(TeamForgeColliderProperty current, TeamForgeColliderProperty observed)
+        private static bool SamePropertyContext(OwnOperation op) =>
+            !string.IsNullOrEmpty(_joinedConnection) && op.EditorConnection == _joinedConnection &&
+            op.TopologyRevision == _structureRevision;
+        private static bool MatchesReceipt(OwnOperation op, TeamForgeColliderProperty current) =>
+            op.After != null && current.SameTarget(op.After) && current.SameValue(op.After) &&
+            (op.RestoredRevision == 0 ? current.Revision == op.After.Revision :
+                SamePropertyContext(op) && current.Revision == op.RestoredRevision);
+        private static bool CanNativeCompensate(List<OwnOperation> history,
+            TeamForgeColliderProperty current, TeamForgeColliderProperty observed)
         {
-            foreach (var history in new[] { Undoable, Redoable })
-            {
-                if (history.Count == 0) continue;
-                var op = history[history.Count - 1];
-                if (op.After == null) continue;
-                if (op.After != null && current.SameTarget(op.After) && current.SameValue(op.After) &&
-                    current.Revision == op.After.Revision && observed.SameValue(op.Before)) return true;
-            }
-            return false;
+            if (history.Count == 0) return false;
+            var op = history[history.Count - 1];
+            return MatchesReceipt(op, current) && observed.SameTarget(op.Before) && observed.SameValue(op.Before);
         }
         private static bool OwnsLock(TeamForgeColliderProperty row)
         {
@@ -637,27 +644,43 @@ namespace EunSung.TeamForge
         {
             if (!string.IsNullOrEmpty(op.StructureKind)) return CompensateStructure(op, direction);
             if (!Authoritative.TryGetValue(op.After.Key, out var current) ||
-                !current.SameValue(op.After) || current.Revision != op.After.Revision)
+                !MatchesReceipt(op, current))
             { SetStatus("Shared Undo/Redo refused: another operation changed this property."); return false; }
             return Send(current, op.Before, op.OperationId, direction);
         }
-        private static bool TryNativeCompensation(TeamForgeColliderProperty current, TeamForgeColliderProperty observed)
+        private static void RecordPropertyReceipt(PendingOperation pending, TeamForgeColliderProperty row)
         {
-            if (Undoable.Count > 0)
+            var history = new OwnOperation
             {
-                var op = Undoable[Undoable.Count - 1];
-                if (op.After != null && current.SameTarget(op.After) && current.SameValue(op.After) &&
-                    current.Revision == op.After.Revision && observed.SameValue(op.Before))
-                    return Send(current, observed, op.OperationId, -1);
-            }
-            if (Redoable.Count > 0)
+                Before = pending.Before, After = row, OperationId = pending.OperationId,
+                EditorConnection = _joinedConnection, TopologyRevision = _structureRevision,
+            };
+            if (pending.HistoryDirection == 0)
             {
-                var op = Redoable[Redoable.Count - 1];
-                if (op.After != null && current.SameTarget(op.After) && current.SameValue(op.After) &&
-                    current.Revision == op.After.Revision && observed.SameValue(op.Before))
-                    return Send(current, observed, op.OperationId, 1);
+                Undoable.Add(history);
+                if (Undoable.Count > 256) Undoable.RemoveAt(0);
+                return;
             }
-            return false;
+            var undo = pending.HistoryDirection == -1;
+            var stack = undo ? Undoable : Redoable;
+            if (stack.Count == 0) return;
+            var used = stack[stack.Count - 1];
+            if (used.OperationId != pending.Compensates || !MatchesReceipt(used, pending.Before) ||
+                !row.SameTarget(used.Before) || !row.SameValue(used.Before)) return;
+            stack.RemoveAt(stack.Count - 1);
+            (undo ? Redoable : Undoable).Add(history);
+            // Restore only the immediately preceding own receipt on this
+            // field. A peer or an intervening ordinary edit that merely came
+            // back to the same value must not reconnect the chain.
+            if (!SamePropertyContext(used)) return;
+            for (var i = stack.Count - 1; i >= 0; i--)
+            {
+                var prior = stack[i];
+                if (!row.SameTarget(prior.After)) continue;
+                if (SamePropertyContext(prior) && MatchesReceipt(prior, used.Before))
+                    prior.RestoredRevision = row.Revision;
+                break;
+            }
         }
 
         internal static bool ResubmitRecovery(string selectedKey = null)
@@ -903,9 +926,12 @@ namespace EunSung.TeamForge
             { _ready = false; SetStatus("Collider operation validation failed. Request current server snapshot."); RequestSnapshot(); return; }
             if (ReceivedOperations.Contains(message.operationId)) return;
             var ownPending = _pending != null && _pending.OperationId == message.operationId ? _pending : null;
-            if (ownPending != null && (message.requestId != ownPending.RequestId ||
-                message.userId != TeamForgeConnectionService.Settings.UserId.Trim()))
-            { _ready = false; SetStatus("Collider acknowledgement does not match the sending Editor operation."); return; }
+            if (ownPending != null && (string.IsNullOrEmpty(message.requestId) ||
+                message.requestId != ownPending.RequestId ||
+                message.userId != TeamForgeConnectionService.Settings.UserId.Trim() ||
+                !row.SameTarget(ownPending.Desired) || !row.SameValue(ownPending.Desired) ||
+                (message.compensatesOperationId ?? string.Empty) != (ownPending.Compensates ?? string.Empty)))
+            { PauseRequests("Collider acknowledgement does not match the sending Editor operation."); return; }
             // A replay older than the accepted snapshot confirms an operation;
             // it never replaces a newer property or generates another Undo step.
             if (row.Revision <= before.Revision)
@@ -925,7 +951,8 @@ namespace EunSung.TeamForge
             // that is a newer local choice, not an untouched before-image.
             var changedAfterSend = ownPending?.LiveAtSend != null && local.SameTarget(ownPending.LiveAtSend) &&
                 !local.SameValue(ownPending.LiveAtSend);
-            if (!local.SameValue(row) && (!local.SameValue(before) || changedAfterSend)) Keep(local);
+            var localConflict = !local.SameValue(row) && (!local.SameValue(before) || changedAfterSend);
+            if (localConflict) Keep(local);
             var applied = local.SameValue(row) || TeamForgeColliderProperty.TryApply(local, row, out _);
             Authoritative[row.Key] = row;
             _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
@@ -933,20 +960,16 @@ namespace EunSung.TeamForge
             if (ownPending != null)
             {
                 _pending = null;
-                var history = new OwnOperation { Before = ownPending.Before, After = row, OperationId = message.operationId };
-                if (ownPending.HistoryDirection == -1)
+                // A confirmed fresh edit ends the old Redo branch even when
+                // a newer local value prevents recording this receipt.
+                if (ownPending.HistoryDirection == 0 && !message.replayed) Redoable.Clear();
+                if (applied && !localConflict && !message.replayed &&
+                    before.SameTarget(ownPending.Before) && before.SameValue(ownPending.Before) &&
+                    before.Revision == ownPending.Before.Revision)
                 {
-                    if (Undoable.Count > 0) Undoable.RemoveAt(Undoable.Count - 1);
-                    Redoable.Add(history);
+                    if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
+                    if (!Recovery.ContainsKey(row.Key)) RecordPropertyReceipt(ownPending, row);
                 }
-                else if (ownPending.HistoryDirection == 1)
-                {
-                    if (Redoable.Count > 0) Redoable.RemoveAt(Redoable.Count - 1);
-                    Undoable.Add(history);
-                }
-                else { Undoable.Add(history); Redoable.Clear(); }
-                if (Undoable.Count > 256) Undoable.RemoveAt(0);
-                if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
             }
             if (ReceivedOperations.Count >= 4096) ReceivedOperations.Clear();
             ReceivedOperations.Add(message.operationId);
