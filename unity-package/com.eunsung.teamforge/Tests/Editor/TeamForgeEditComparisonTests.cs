@@ -39,6 +39,49 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void InspectorChangesExpireOnlyTheCurrentSelectionObservation()
+        {
+            var selection = Selection.objects;
+            var first = new GameObject("observed");
+            var second = new GameObject("also observed");
+            var unrelated = new GameObject("unrelated");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                Selection.objects = new UnityEngine.Object[] { first, second };
+                window.CreateGUI();
+                var stamp = typeof(TeamForgeEditComparisonWindow).GetField("_displayStamp",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.That(stamp, Is.Not.Null);
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                var observed = new TeamForgeEditComparison.DisplayStamp("editor-A", "epoch", 2, "user-B", "editor-B");
+                stamp.SetValue(window, observed);
+                result.text = "MATCH — selected live observation only";
+                Assert.That(window.ExpireSelectionObservation(unrelated.transform), Is.False);
+                Assert.That(result.text, Does.StartWith("MATCH"));
+                Assert.That(window.ExpireSelectionObservation(second.transform), Is.True);
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+                Assert.That(stamp.GetValue(window), Is.Null);
+
+                // No outstanding live observation: do not replace a recorded batch detail.
+                result.text = "Observation recorded.";
+                Assert.That(window.ExpireSelectionObservation(first), Is.False);
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+
+                stamp.SetValue(window, observed);
+                Assert.That(window.ExpireSelectionObservation(first), Is.True);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+                UnityEngine.Object.DestroyImmediate(unrelated);
+            }
+        }
+
+        [Test]
         public void SelectionComparisonIsOrderIndependentAndNamesChangedGroups()
         {
             var a = Receipt("a");
