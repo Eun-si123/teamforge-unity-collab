@@ -1063,6 +1063,8 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private string recoveryPath;
             private string sessionStateKey;
+            private readonly List<(string Path, string SessionKey)> earlierCheckpointSlots =
+                new List<(string Path, string SessionKey)>();
             private bool disposed;
 
             internal RequestScenario()
@@ -1161,21 +1163,30 @@ namespace EunSung.TeamForge.Tests
             internal byte[] CheckpointBytes => File.Exists(recoveryPath) ? File.ReadAllBytes(recoveryPath) : null;
             internal void RestoreCheckpoint(string json, bool fromDisk = false)
             {
-                // Read only the fixture's checkpoint. Restore adopts the payload's
-                // project/session on success; never let cleanup write to those paths.
-                var project = Get<string>("_stateProjectId");
-                var session = Get<string>("_stateSessionId");
+                // Scene preparation can already checkpoint the first fixture slot.
+                // Use a second, unique slot for an actual cold disk read, and never
+                // overwrite the setup checkpoint or select the real Project path.
                 if (fromDisk)
                 {
-                    Assert.That(File.Exists(recoveryPath), Is.False, "The test must own a fresh path.");
-                    SessionState.EraseString(sessionStateKey);
+                    earlierCheckpointSlots.Add((recoveryPath, sessionStateKey));
+                    Set("_stateProjectId", "collider-request-disk-" + Guid.NewGuid().ToString("N"));
+                    recoveryPath = (string)Invoke("LocalStatePath");
+                    sessionStateKey = (string)RequiredField("StateKey").GetRawConstantValue() + Path.GetFileName(recoveryPath);
+                    Assert.That(File.Exists(recoveryPath) || Directory.Exists(recoveryPath), Is.False,
+                        "The disk fixture must own a fresh checkpoint slot.");
+                    Assert.That(CheckpointJson, Is.Empty);
                     if (json != null)
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(recoveryPath));
-                        File.WriteAllText(recoveryPath, json);
+                        using (var stream = new FileStream(recoveryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var writer = new StreamWriter(stream)) writer.Write(json);
                     }
                 }
                 else SessionState.SetString(sessionStateKey, json);
+                // Restore adopts the payload's Project/Session on success; keep
+                // later cleanup and writes isolated in the owned fixture slot.
+                var project = Get<string>("_stateProjectId");
+                var session = Get<string>("_stateSessionId");
                 Authoritative.Clear(); Recovery.Clear();
                 Set("_sceneId", string.Empty); Set("_source", null);
                 try { Invoke("Restore"); }
@@ -1249,6 +1260,12 @@ namespace EunSung.TeamForge.Tests
                     ?? throw new MissingMethodException(typeof(TeamForgeColliderSyncService).FullName, name);
                 return method.Invoke(null, arguments);
             }
+            private static void ClearOwnedCheckpoint(string path, string key)
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path);
+                if (!string.IsNullOrEmpty(key)) SessionState.EraseString(key);
+            }
+
             public void Dispose()
             {
                 if (disposed) return;
@@ -1262,8 +1279,9 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.DeleteAsset(scenePath);
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
-                    if (!string.IsNullOrEmpty(recoveryPath) && File.Exists(recoveryPath)) File.Delete(recoveryPath);
-                    if (!string.IsNullOrEmpty(sessionStateKey)) SessionState.EraseString(sessionStateKey);
+                    foreach (var slot in earlierCheckpointSlots)
+                        ClearOwnedCheckpoint(slot.Path, slot.SessionKey);
+                    ClearOwnedCheckpoint(recoveryPath, sessionStateKey);
                 }
                 finally
                 {
