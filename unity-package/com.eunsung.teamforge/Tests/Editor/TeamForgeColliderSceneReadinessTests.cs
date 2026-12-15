@@ -244,6 +244,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("tiny")]
         [TestCase("rotate")]
         [TestCase("scale")]
+        [TestCase("discard-then-edit")]
         public void SelectedReviewedTransformReceiptKeepsNewerNativeEditAndUndo(string action)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
@@ -300,7 +301,24 @@ namespace EunSung.TeamForge.Tests
                         scenario.UpdateTransform();
                     }
                     Assert.That(scenario.Transport.Messages, Is.Empty, "Neither a receipt nor discarding review publishes a pose.");
-                    if (edited)
+                    if (action == "unchanged" || action == "discard-then-edit")
+                    {
+                        // Verify the next native gesture independently: performing Undo
+                        // on two objects can also change Unity's active selection and emit
+                        // lock traffic. That is not the follow-up gesture tested here.
+                        live.localPosition = new Vector3(41, 42, 43);
+                        scenario.TransformField("_nextTransformSendAt", 0d);
+                        scenario.UpdateTransform();
+                        Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1),
+                            "Follow-up messages: " + string.Join(", ", scenario.Transport.Messages.ConvertAll(
+                                json => TeamForgeProtocol.Deserialize<ProtocolEnvelope>(json)?.type)));
+                        var next = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(scenario.Transport.Messages[0]);
+                        Assert.That(next.type, Is.EqualTo("transform_update"));
+                        Assert.That(next.objectId, Is.EqualTo(request.objectId));
+                        Assert.That(next.sceneId, Is.EqualTo(request.sceneId));
+                        Assert.That(next.localPosition.x, Is.EqualTo(41f));
+                    }
+                    else if (edited)
                     {
                         Undo.PerformUndo();
                         Assert.That(scenario.Other.transform.localPosition, Is.EqualTo(Vector3.zero));
@@ -308,13 +326,6 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(live.localRotation, Is.EqualTo(Quaternion.identity));
                         Assert.That(live.localScale, Is.EqualTo(Vector3.one));
                     }
-                    live.localPosition = new Vector3(41, 42, 43);
-                    scenario.TransformField("_nextTransformSendAt", 0d);
-                    scenario.UpdateTransform();
-                    Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1));
-                    var next = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(scenario.Transport.Messages[0]);
-                    Assert.That(next.type, Is.EqualTo("transform_update"));
-                    Assert.That(next.localPosition.x, Is.EqualTo(41f));
                 }
                 finally
                 {
