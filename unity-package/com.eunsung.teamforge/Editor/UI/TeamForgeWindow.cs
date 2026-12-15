@@ -373,7 +373,9 @@ namespace EunSung.TeamForge
                 $"v{TeamForgeProtocol.Version} / Session r{TeamForgeTransformSyncService.CurrentRevision}";
             _messagesValue.text = $"TX {TeamForgeConnectionService.MessagesSent} / RX {TeamForgeConnectionService.MessagesReceived}";
             _reconnectValue.text = serviceState == TeamForgeConnectionState.Reconnecting
-                ? $"Attempt {TeamForgeConnectionService.ReconnectAttempt}, in {TeamForgeConnectionService.SecondsUntilReconnect:F1}s"
+                ? TeamForgeConnectionService.PrimitiveOfferRequiresEditMode()
+                    ? "Waiting for Edit Mode"
+                    : $"Attempt {TeamForgeConnectionService.ReconnectAttempt}, in {TeamForgeConnectionService.SecondsUntilReconnect:F1}s"
                 : "—";
             _presenceStatusValue.text = TeamForgeConnectionService.PresenceAvailable
                 ? $"{TeamForgePresenceService.Registry.Count} member(s), local {ShortId(TeamForgePresenceService.LocalUserId)}"
@@ -535,7 +537,7 @@ namespace EunSung.TeamForge
             var followStatus = new Label(
                 "Live Camera Follow (opt-in, local Scene View only)\n" +
                 TeamForgeCameraFollowService.Status +
-                "\nEsc, Scene View navigation, or Stop ends follow; no Scene/Project edits.");
+                "\nTo stop, press Esc, choose Stop, or click, drag or scroll in the Scene View. Following never edits your Scene or Project.");
             followStatus.style.whiteSpace = WhiteSpace.Normal;
             followStatus.style.marginBottom = 8;
             _presenceContainer.Add(followStatus);

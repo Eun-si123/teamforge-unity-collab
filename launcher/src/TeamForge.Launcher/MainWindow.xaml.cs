@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private string? _pendingAccessCode;
     private bool _runtimeReady;
     private bool _receiving;
+    private bool _receiveInspecting;
     private bool _paused;
     private long _receiveEpoch;
     private bool _pauseCommandPending;
@@ -123,7 +124,19 @@ public partial class MainWindow : Window
         if (_closing) return;
         var runtime = await verifyRuntime();
         if (_closing) return;
-        _bridge = startBridge(runtime);
+        try
+        {
+            _bridge = startBridge(runtime);
+        }
+        catch (Win32Exception exception)
+        {
+            // A verified executable can still be moved or refused by Windows.
+            // The OS message may contain the user's full extraction path.
+            if (!_closing)
+                SetFailure("Windows could not start the bundled TeamForge Runtime.", "runtime_start_failed",
+                    $"Bundled Runtime process start failed (Windows error {exception.NativeErrorCode}).");
+            return;
+        }
         _bridge.EventReceived += Bridge_EventReceived;
         _bridge.DiagnosticReceived += Bridge_DiagnosticReceived;
         JsonElement health;
@@ -218,10 +231,22 @@ public partial class MainWindow : Window
 
         // An access code for one signed invite must never be reused after the invite changes.
         ClearPendingAccessCode(clearUserInput: true);
-        PreviewBorder.Visibility = Visibility.Collapsed;
         InvalidateReadyProject();
+        ResetInputFeedback();
         ClearFailure();
         UpdateButtons();
+    }
+
+    private void ResetInputFeedback()
+    {
+        // The previous invite or folder no longer owns the visible result.
+        // Startup, shutdown and an active receive have their own feedback.
+        if (!_runtimeReady || _closing || _receiving) return;
+        ReceiveProgress.Value = 0;
+        ReceiveProgress.IsIndeterminate = false;
+        StatusText.Text = string.IsNullOrWhiteSpace(InviteTextBox.Text)
+            ? "Ready. Paste the invite from your host."
+            : "Invite not yet verified. Preview it or receive the project.";
     }
 
     private void RememberCodeForRetries_Unchecked(object sender, RoutedEventArgs e)
@@ -489,6 +514,7 @@ public partial class MainWindow : Window
             AccessCodeBox.Clear();
         }
         ClearFailure();
+        _receiveInspecting = true;
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -524,6 +550,8 @@ public partial class MainWindow : Window
             values.Remove("authenticationToken");
             StatusText.Text = "Receiving the approved project…";
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
+            _receiveInspecting = false;
+            UpdateButtons();
             var result = await receiveTask;
             await CompleteReceiveAsync(managedRoot, result, epoch);
         }
@@ -652,7 +680,8 @@ public partial class MainWindow : Window
 
     private bool IsCurrentReceive(long epoch) => !_closing && _receiving && _receiveEpoch == epoch;
 
-    private bool PauseControlPending => _pauseCommandPending || _awaitingReceiveControlPhase is not null;
+    // Until inspection finishes there is no runtime receive to pause.
+    private bool PauseControlPending => _receiveInspecting || _pauseCommandPending || _awaitingReceiveControlPhase is not null;
 
     // Retire only a transition the runtime has not already confirmed by event.
     private bool RetireUnconfirmedControlPhase(string phase)
@@ -822,7 +851,7 @@ public partial class MainWindow : Window
             };
             RememberProjectsRootForNextRun(DestinationTextBox.Text);
             InvalidateReadyProject();
-            _existingVerifiedProject = null;
+            ResetInputFeedback();
             ClearFailure();
             UpdateButtons();
         }
@@ -1083,9 +1112,15 @@ public partial class MainWindow : Window
 
     private void SetReceiving(bool receiving)
     {
-        if (receiving) RetirePreview();
+        if (receiving)
+        {
+            RetirePreview();
+            StatusText.Text = "Checking the invite and destination folder…";
+            _diagnosticContext = _diagnosticContext with { Operation = "invite_inspection", TransferState = "inspecting" };
+        }
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
+        if (!receiving) _receiveInspecting = false;
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
@@ -1095,12 +1130,9 @@ public partial class MainWindow : Window
         _cancellingReceive = false;
         _invalidTrustChallenge = false;
         PauseButton.Content = "Pause";
+        // A full download or file count is not a completed activation.
+        ReceiveProgress.Value = !receiving && _readyProject is not null ? 100 : 0;
         ReceiveProgress.IsIndeterminate = receiving;
-        if (!receiving && _readyProject is not null)
-        {
-            ReceiveProgress.IsIndeterminate = false;
-            ReceiveProgress.Value = 100;
-        }
 
         UpdateButtons();
     }

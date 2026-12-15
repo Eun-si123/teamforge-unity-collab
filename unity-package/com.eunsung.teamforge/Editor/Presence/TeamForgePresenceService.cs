@@ -14,11 +14,13 @@ namespace EunSung.TeamForge
         private const float RotationThresholdDegrees = 0.1f;
         private const float SizeThreshold = 0.001f;
 
-        private static readonly Dictionary<string, GameObject> ResolvedObjects =
-            new Dictionary<string, GameObject>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, (GameObject Target, Scene Scene, string SceneId)> ResolvedObjects =
+            new Dictionary<string, (GameObject, Scene, string)>(StringComparer.Ordinal);
 
         private static PresenceSample _lastSentSample;
         private static GameObject _cachedSelectedObject;
+        private static Scene _cachedSelectedScene;
+        private static string _cachedSelectedSceneId = string.Empty;
         private static string _cachedSelectedObjectId = string.Empty;
         private static GUIStyle _remoteLabelStyle;
         private static bool _dirty = true;
@@ -55,15 +57,12 @@ namespace EunSung.TeamForge
         public static bool TryFrameRemoteSelection(string userId)
         {
             if (!Registry.TryGet(userId, out var member) ||
-                !TryResolveObject(member.selectedObjectId, out var gameObject))
+                !TryResolveRemoteSelection(member, out var gameObject))
             {
                 return false;
             }
 
-            using (TeamForgeTransformSyncService.SuppressSelectionLock())
-            {
-                Selection.activeGameObject = gameObject;
-            }
+            TeamForgeTransformSyncService.SelectForRemoteFrame(gameObject);
             var sceneView = SceneView.lastActiveSceneView;
             if (sceneView != null)
             {
@@ -211,19 +210,28 @@ namespace EunSung.TeamForge
             var selected = Selection.activeGameObject;
             var selectedObjectId = string.Empty;
             var selectedObjectName = string.Empty;
+            string sceneId = null;
             if (selected != null)
             {
                 selectedObjectName = TrimPrintable(selected.name, 128);
                 if (!EditorApplication.isPlayingOrWillChangePlaymode)
                 {
-                    if (_cachedSelectedObject != selected)
+                    // A Hierarchy move can change the Scene without changing the selected instance.
+                    var scene = selected.scene;
+                    var selectedSceneId = GetSceneId(scene);
+                    if (_cachedSelectedObject != selected || _cachedSelectedScene != scene ||
+                        _cachedSelectedSceneId != selectedSceneId)
                     {
+                        var nextId = selectedSceneId.Length != 0 &&
+                            TeamForgeObjectIdentity.TryGetCollaborativeObjectId(selected, out var objectId) &&
+                            MatchesScene(objectId, selectedSceneId) ? objectId : string.Empty;
                         _cachedSelectedObject = selected;
-                        _cachedSelectedObjectId = TeamForgeObjectIdentity.TryGetCollaborativeObjectId(selected, out var objectId)
-                            ? objectId
-                            : string.Empty;
+                        _cachedSelectedScene = scene;
+                        _cachedSelectedSceneId = selectedSceneId;
+                        _cachedSelectedObjectId = nextId;
                     }
                     selectedObjectId = _cachedSelectedObjectId;
+                    if (selectedObjectId.Length != 0 || scene == activeScene) sceneId = selectedSceneId;
                 }
             }
 
@@ -233,14 +241,9 @@ namespace EunSung.TeamForge
             var presenceScene = !string.IsNullOrEmpty(selectedObjectId) && selected != null
                 ? selected.scene
                 : activeScene;
-            var scenePath = presenceScene.IsValid() ? presenceScene.path : string.Empty;
-            var sceneId = string.IsNullOrWhiteSpace(scenePath)
-                ? string.Empty
-                : AssetDatabase.AssetPathToGUID(scenePath);
-
             var sample = new PresenceSample
             {
-                SceneId = sceneId ?? string.Empty,
+                SceneId = sceneId ?? GetSceneId(presenceScene),
                 SceneName = presenceScene.IsValid() ? TrimPrintable(presenceScene.name, 128) : string.Empty,
                 SelectedObjectId = selectedObjectId,
                 SelectedObjectName = selectedObjectName,
@@ -296,6 +299,8 @@ namespace EunSung.TeamForge
         private static void InvalidateSelection()
         {
             _cachedSelectedObject = null;
+            _cachedSelectedScene = default;
+            _cachedSelectedSceneId = string.Empty;
             _cachedSelectedObjectId = string.Empty;
             _dirty = true;
         }
@@ -322,9 +327,11 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // Resolve a Scene asset once per repaint, never across repaints or explicit framing.
+            using var lease = UnityEngine.Pool.DictionaryPool<string, string>.Get(out var sceneIds);
             foreach (var member in RemoteMembers())
             {
-                if (!TryResolveObject(member.selectedObjectId, out var selectedObject) ||
+                if (!TryResolveRemoteSelection(member, out var selectedObject, sceneIds) ||
                     !ColorUtility.TryParseHtmlString(member.color, out var color))
                 {
                     continue;
@@ -348,39 +355,73 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static bool TryResolveObject(string objectId, out GameObject gameObject)
+        private static string GetSceneId(Scene scene, Dictionary<string, string> sceneIds = null)
+        {
+            if (!scene.IsValid() || !scene.isLoaded)
+            {
+                return string.Empty;
+            }
+            var path = scene.path;
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            if (sceneIds != null && sceneIds.TryGetValue(path, out var cached)) return cached;
+            var id = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) ?? string.Empty;
+            if (sceneIds != null) sceneIds[path] = id;
+            return id;
+        }
+
+        private static bool MatchesScene(string objectId, string sceneId) =>
+            TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) ||
+            (GlobalObjectId.TryParse(objectId, out var id) && id.assetGUID.ToString() == sceneId);
+
+        internal static bool TryResolveRemoteSelection(
+            PresenceRecord member, out GameObject gameObject, Dictionary<string, string> sceneIds = null)
         {
             gameObject = null;
-            if (string.IsNullOrWhiteSpace(objectId))
+            if (member == null || string.IsNullOrWhiteSpace(member.sceneId) ||
+                string.IsNullOrWhiteSpace(member.selectedObjectId))
             {
                 return false;
             }
 
-            if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
-                !TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(objectId))
+            var objectId = member.selectedObjectId;
+            // A live Unity reference can outlast its original Scene membership.
+            if (ResolvedObjects.TryGetValue(objectId, out var cached))
             {
+                if (cached.Target != null && cached.Target.scene == cached.Scene &&
+                    GetSceneId(cached.Target.scene, sceneIds) == cached.SceneId && IsCurrentIdentity(objectId))
+                {
+                    if (cached.SceneId != member.sceneId) return false;
+                    gameObject = cached.Target;
+                    return true;
+                }
                 ResolvedObjects.Remove(objectId);
+            }
+
+            if (!MatchesScene(objectId, member.sceneId) || !TryResolveObject(objectId, out var target) ||
+                GetSceneId(target.scene, sceneIds) != member.sceneId)
+            {
                 return false;
             }
-
-            if (ResolvedObjects.TryGetValue(objectId, out gameObject) && gameObject != null)
-            {
-                return true;
-            }
-
-            if (!TeamForgeObjectIdentity.TryResolveGameObject(objectId, out gameObject))
-            {
-                ResolvedObjects.Remove(objectId);
-                return false;
-            }
-
-            ResolvedObjects[objectId] = gameObject;
+            ResolvedObjects[objectId] = (target, target.scene, member.sceneId);
+            gameObject = target;
             return true;
         }
 
-        private static Bounds CalculateBounds(GameObject gameObject)
+        private static bool IsCurrentIdentity(string objectId) =>
+            !TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) ||
+            TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(objectId);
+
+        private static bool TryResolveObject(string objectId, out GameObject gameObject)
         {
-            var renderers = gameObject.GetComponentsInChildren<Renderer>(true);
+            gameObject = null;
+            return IsCurrentIdentity(objectId) && TeamForgeObjectIdentity.TryResolveGameObject(objectId, out gameObject);
+        }
+
+        internal static Bounds CalculateBounds(GameObject gameObject)
+        {
+            // Reuse only the scratch list, never bounds or Renderer references across repaints.
+            using var lease = UnityEngine.Pool.ListPool<Renderer>.Get(out var renderers);
+            gameObject.GetComponentsInChildren(true, renderers);
             var hasBounds = false;
             var bounds = new Bounds(gameObject.transform.position, Vector3.zero);
             foreach (var renderer in renderers)

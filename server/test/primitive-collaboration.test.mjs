@@ -2161,3 +2161,24 @@ test("configured native primitive duplicate keeps GameObject settings and Collid
   const after = await f.join(late,copy.topology.serverRevision,{components:[],properties:[]});
   assert.deepEqual(after.components,[copy.collider]);
 });
+
+test("native insertion shifts an existing sibling without changing its agreed built-in settings", async t => {
+  const f=await fixture(t,{empty:true,durable:true});
+  const modern={activeState:true,objectSettings:true};
+  const a=await f.connect("sibling-creator",modern);
+  await f.bootstrap(a);
+  const initial=await f.join(a,0);
+  const existing=await create(f,a,initial,{parentObjectId:gid(10),siblingIndex:0,tag:"Player",layer:2,staticFlags:4,activeState:"inactive"});
+  const first=existing.applied.changedObjects.find(row=>row.objectId===existing.message.objectId);
+  const b=await f.connect("sibling-peer",modern);
+  await f.join(b,existing.topology.serverRevision);
+  const next=await create(f,a,existing.topology,{parentObjectId:gid(10),siblingIndex:0,name:"Ahead"});
+  const peerReceipt=await b.next(frame=>frame.type==="hierarchy_applied" && frame.operationId===next.message.operationId);
+  for (const frame of [next.applied,peerReceipt]) {
+    assert.equal(frame.changedObjects.length,2);
+    const shifted=frame.changedObjects.find(row=>row.objectId===existing.message.objectId);
+    assert.deepEqual(shifted,{...first,siblingIndex:1,hierarchyRevision:next.topology.serverRevision});
+  }
+  assert.equal(next.topology.components.length,2);
+  assert.deepEqual(next.topology.components.find(row=>row.objectId===existing.message.objectId),existing.collider);
+});

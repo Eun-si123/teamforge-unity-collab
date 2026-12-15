@@ -129,11 +129,17 @@ test("WP6 Unity CI fixture compares full signed placement and file identity acro
   const location = name => path.join(cwd, folder, name);
   await mkdir(path.join(cwd, folder), { recursive: true });
   const values = [stage, meta(sceneGuid), prefab, meta(guid)];
-  await Promise.all(files.map((file, i) => writeFile(location(file), values[i])));
   const script = fileURLToPath(new URL("../scripts/ci-wp6-repeated-prefab.mjs", import.meta.url));
-  const inspectFile = async () => (await promisify(execFile)(process.execPath, [script, folder, sceneGuid],
+  const runFixture = async (...args) => (await promisify(execFile)(process.execPath, [script, folder, ...args],
     { cwd, timeout: 15_000 })).stdout.trimEnd().split("\n");
+  const inspectFile = () => runFixture(sceneGuid);
   const hash = source => createHash("sha256").update(source).digest("hex");
+  await writeFile(location(files[2]), prefab);
+  await writeFile(location(files[3]), meta(guid));
+  assert.deepEqual(await runFixture(guid, "asset"), [[hash(prefab), hash(meta(guid)), guid, "5", "6"].join("|")]);
+  await assert.rejects(runFixture(sceneGuid, "asset"), error => error.stderr.includes("wp6_prefab_source_missing"));
+  await writeFile(location(files[0]), stage);
+  await writeFile(location(files[1]), meta(sceneGuid));
   const expected = [
     values.map(hash).join("|"),
     "0|2|1|" + b + "|" + guid + "|6|5||", "1|2|1|||||4|3", "2|2|1|" + a + "|" + guid + "|6|5||",
@@ -202,4 +208,34 @@ test("WP6 modern SceneRoots place direct Prefab instances by exact ID, without a
   ]) await assert.rejects(inspectStage(invalid), { code: "wp6_prefab_shape" });
   await assert.rejects(inspect(await run(t, { [scenePath]: body + roots, [source + ".meta"]: meta(sceneGuid) })),
     { code: "wp6_prefab_guid_ambiguous" });
+});
+
+test("WP6 accepts a redundant root order only for the exact signed root Transform and SceneRoots slot", async t => {
+  const target = "7682084060178167355";
+  const hint = "    - target: {fileID: " + target + ", guid: " + guid + ",\n        type: 3}\n" +
+    "      propertyPath: m_RootOrder\n      value: 1\n      objectReference: {fileID: 0}\n";
+  const direct = instance(a, 10).split("--- !u!4")[0].replace("    m_TransformParent: {fileID: 2}\n",
+    "    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n" +
+    hint + "    m_RemovedComponents: []\n");
+  const registry = "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n" +
+    "  m_Roots:\n  - {fileID: 2}\n  - {fileID: " + a + "}\n";
+  const body = preamble + direct + ordinary(1, 2, 0) + registry;
+  const check = async bytes => inspect(await run(t, {
+    [scenePath]: bytes, [source]: preamble + ordinary(5, target, 0),
+  }));
+  for (const bytes of [body, body.replace(",\n        type: 3", ", type: 3")]) {
+    const result = await check(bytes);
+    assert.equal(result.slots[0].slot, 1);
+    assert.equal(result.slots[0].sourceTransform, target);
+    assert.equal(result.ordinarySlots[0].slot, 0);
+  }
+  for (const invalid of [
+    body.replace("value: 1", "value: 0"), body.replace("value: 1", "value: 01"),
+    body.replace(guid, sceneGuid), body.replace(hint, hint + hint), body.replace(registry, ""),
+    body.replace("objectReference: {fileID: 0}", "objectReference: {fileID: 1}"),
+    body.replace("    m_Modifications:", "    m_AddedComponents:"),
+    body.replace(hint, hint + "      value: 0\n"),
+    stage.replace("  m_SourcePrefab:", "    m_Modifications:\n" + hint + "  m_SourcePrefab:"),
+  ]) await assert.rejects(check(invalid), { code: "wp6_prefab_shape" });
+  await assert.rejects(check(body.replace(target, "7682084060178167356")), { code: "wp6_prefab_root_mismatch" });
 });

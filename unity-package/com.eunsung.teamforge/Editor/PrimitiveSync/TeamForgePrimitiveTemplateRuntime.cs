@@ -35,6 +35,22 @@ namespace EunSung.TeamForge
         private static string MeshResource(string template) =>
             template == Cube ? "Cube.fbx" : template == Sphere ? "New-Sphere.fbx" :
             template == Capsule ? "New-Capsule.fbx" : "New-Cylinder.fbx";
+
+        // Identity only, not template admission: never instantiate MeshFilter.mesh
+        // or infer the shared mesh from a mutable name or the Collider type.
+        private static readonly string[] MeshTemplates = { Cube, Sphere, Capsule, Cylinder };
+        internal static string BuiltInMeshTemplate(Mesh mesh)
+        {
+            if (mesh == null) return null;
+            try
+            {
+                foreach (var template in MeshTemplates)
+                    if (Resources.GetBuiltinResource<Mesh>(MeshResource(template)) == mesh) return template;
+            }
+            catch (Exception) { /* A missing engine resource is not proof of identity. */ }
+            return null;
+        }
+
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
         // A Project property: every Editor of the same Project agrees on it, so a
@@ -135,6 +151,9 @@ namespace EunSung.TeamForge
                     capturedActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
                 !MatchesObjectSettings(target, capturedSettings))
                 return false;
+            // Like a generic Hierarchy create, a fixed primitive rebuilds a
+            // plain Transform. Do not drop UI layout through this fallback.
+            if (forNewShare && target.transform.GetType() != typeof(Transform)) return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
             var parts = target.GetComponents<Component>();
@@ -174,6 +193,15 @@ namespace EunSung.TeamForge
             // submission a local shadow edit must not strand the already
             // submitted object's native Collider during receipt/adoption.
             if (forNewShare && (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows))
+                return false;
+            // Anchor Override references a local Transform. A duplicate retains
+            // it, but the remote template would sample lighting at the Renderer
+            // instead. Keep the copy local without blocking a pending receipt.
+            if (forNewShare && renderer.probeAnchor != null)
+                return false;
+            // Extra vertex streams can override the visible geometry without
+            // changing the built-in MeshFilter. The template cannot carry them.
+            if (forNewShare && renderer.additionalVertexStreams != null)
                 return false;
             template = candidate;
             return true;

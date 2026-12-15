@@ -112,13 +112,14 @@ export async function previewHostCheckpoint({
   if (!matchesBaseline(approved.descriptor, baseline) || approved.descriptor.ownerKeyId !== before.published.ownerKeyId ||
       approved.descriptor.unityVersion !== before.source.descriptor.unityVersion) changedBaseline();
 
-  const { manifest } = await scanManifest({
+  const { manifest, assertSourceUnchanged } = await scanManifest({
     projectRoot: launch.sourceProjectRoot,
     projectUuid,
     baselineRevision: revision,
     chunkSize: approved.manifest.chunkSize,
     store: discardChunks,
     checkPublicationBudget: true,
+    retainSourceCheck: true,
   });
 
   const currentLaunch = await loadLaunchSettings(launch.filePath, { requireSeedSource: true });
@@ -132,7 +133,11 @@ export async function previewHostCheckpoint({
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const review = engine.summarizePublicationChanges(manifest, approved.manifest);
   review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
-  return { state: "preview_ready", baseline,
+  const response = { state: "preview_ready", baseline,
     review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath }),
     assetReview: reviewAssetChanges(approved.manifest, manifest, review) };
+  // Saving ordinary Project files during the pin re-read must not return
+  // the preceding scan as the current on-disk result.
+  await assertSourceUnchanged();
+  return response;
 }

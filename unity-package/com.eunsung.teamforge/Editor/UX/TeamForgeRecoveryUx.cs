@@ -106,6 +106,13 @@ namespace EunSung.TeamForge
                         "Host Project transfer is no longer available",
                         "TeamForge can no longer prove the exact Direct Seed is advertised. Restart Host collaboration before asking Guests to retry.",
                         "Restart Host");
+                case "host_commit_reply_timeout":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The Editor did not receive a Host start result",
+                        "Host start may still be running. Use Stop Collaboration (협업 중지) in TeamForge to confirm the original runtime is idle before starting again. " +
+                        "If Stop is unavailable, copy diagnostics before closing this Editor. This does not confirm a Coordinator or network failure.",
+                        "Copy Diagnostics");
                 case "host_runtime_protocol_error":
                 case "host_stop_unconfirmed":
                     return new TeamForgeRecoveryPresentation(
@@ -153,6 +160,75 @@ namespace EunSung.TeamForge
                             : "Copy diagnostics before retrying.",
                         "Copy Diagnostics");
             }
+        }
+
+        internal enum GuestJoinAction { Close, CopyDiagnostics, OpenProjectTools, SwitchToLauncher }
+
+        // A failed join has two choices unless there is a real Project or
+        // Scene recovery action. Never dispatch by comparing translated labels.
+        internal static GuestJoinAction PromptGuestJoin(
+            string code, bool windowsEditor, Func<string, string, string> text,
+            Func<string, string, string, string, bool> prompt,
+            Func<string, string, string, string, string, int> choose)
+        {
+            var recovery = FromStableCode(code);
+            var title = recovery.Title;
+            var message = recovery.Message;
+            switch (recovery.Code)
+            {
+                case "invalid_join_code":
+                    title = text("Check the session code", "세션 코드를 확인하세요");
+                    message = text("Ask the Host for the complete Unity Editor session code and check that your TeamForge versions match.",
+                        "호스트에게 Unity Editor용 세션 코드 전체를 받고 TeamForge 버전이 같은지 확인하세요.");
+                    break;
+                case "scene_unsaved_changes":
+                    title = text("The active Scene has unsaved changes", "현재 씬에 저장하지 않은 변경 사항이 있습니다");
+                    message = text("Back up your local edits. Before joining, use a saved Scene that matches the Host’s version.",
+                        "로컬 변경 사항을 백업하세요. 참가하려면 호스트와 일치하는 저장된 씬을 사용하세요.");
+                    break;
+                case "scene_open_cancelled":
+                    title = text("Join cancelled", "참가 취소됨");
+                    message = text("The session was not joined. Finish any pending work in Unity before trying again.",
+                        "세션에 참가하지 않았습니다. Unity에서 진행 중인 작업을 마친 뒤 다시 시도하세요.");
+                    break;
+                case "scene_baseline_unreadable":
+                case "scene_not_open":
+                case "scene_open_failed":
+                    title = text("Check the Host Scene", "호스트 씬을 확인하세요");
+                    message = text("Check that you can open the matching saved Scene in Unity. See Technical Details before retrying.",
+                        "Unity에서 호스트와 일치하는 저장된 씬을 열 수 있는지 확인하세요. 다시 시도하기 전에 기술 세부 정보를 확인하세요.");
+                    break;
+                case "collaboration_already_connected":
+                    title = text("Another session or operation is active", "다른 세션 또는 작업이 진행 중입니다");
+                    message = text("Wait for the current operation to finish or leave the current session before joining another.",
+                        "다른 세션에 참가하려면 진행 중인 작업이 끝날 때까지 기다리거나 현재 세션에서 나가세요.");
+                    break;
+                case "scene_baseline_mismatch":
+                    title = text(title, "저장된 씬이 호스트의 기준 버전과 다릅니다");
+                    message = text(message, "로컬 작업을 저장하거나 백업한 뒤 일치하는 프로젝트를 사용하세요. Windows에서는 서명된 협업 초대로 Guest Launcher에서 업데이트를 검토할 수 있습니다. 씬 기준 버전 검사는 생략할 수 없습니다.");
+                    break;
+                case "project_identity_mismatch":
+                    title = text(title, "다른 협업 프로젝트입니다");
+                    message = text(message, "호스트와 일치하는 검증된 프로젝트를 여세요. 현재 프로젝트의 식별자는 변경되지 않았습니다.");
+                    break;
+            }
+
+            var copy = text("Copy diagnostics", "진단 복사");
+            var close = text("Close", "닫기");
+            message += text("\n\nCode: ", "\n\n코드: ") + recovery.Code;
+            var sceneMismatch = recovery.Code == "scene_baseline_mismatch";
+            if (!sceneMismatch && recovery.Code != "project_identity_mismatch")
+                return prompt(title, message, copy, close) ? GuestJoinAction.CopyDiagnostics : GuestJoinAction.Close;
+
+            var useLauncher = sceneMismatch && windowsEditor;
+            var primary = useLauncher ? text("Switch to Guest Launcher", "Guest Launcher로 전환")
+                : text("Open Project Tools", "프로젝트 도구 열기");
+            return choose(title, message, primary, close, copy) switch
+            {
+                0 => useLauncher ? GuestJoinAction.SwitchToLauncher : GuestJoinAction.OpenProjectTools,
+                2 => GuestJoinAction.CopyDiagnostics,
+                _ => GuestJoinAction.Close,
+            };
         }
 
         public static void Record(string operation, string code, string detail)

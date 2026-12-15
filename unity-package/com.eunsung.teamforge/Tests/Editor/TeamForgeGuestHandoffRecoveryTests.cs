@@ -164,6 +164,166 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        private static void RequireDisposableReconnectProject()
+        {
+            var arguments = Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (Array.IndexOf(arguments, "-teamforgeCiE2E") < 0 &&
+                 Array.IndexOf(arguments, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Only replace Scenes in a disposable TeamForge Editor test project.");
+            if (TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve active collaboration.");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
+            CheckScenesCoveredBySaveDecision(true, newDirtyScene);
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InitialJoinOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
+            CheckScenesCoveredBySaveDecision(false, newDirtyScene);
+
+        private static void CheckScenesCoveredBySaveDecision(bool verifiedReconnect, bool newDirtyScene)
+        {
+            RequireDisposableReconnectProject();
+            var prefix = "Assets/__TeamForgeGuestPrompt_" + Guid.NewGuid().ToString("N");
+            var path = prefix + ".unity";
+            var firstPath = prefix + "_first.unity";
+            var secondPath = prefix + "_second.unity";
+            var opens = 0;
+            void OnOpen(Scene opened, OpenSceneMode mode)
+            {
+                if (opened.path == path) opens++;
+            }
+
+            try
+            {
+                var target = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(EditorSceneManager.SaveScene(target, path), Is.True);
+                var expected = new TeamForgeSceneBaseline
+                {
+                    scenePath = path,
+                    sceneGuid = AssetDatabase.AssetPathToGUID(path),
+                    sha256 = verifiedReconnect ? new string('f', 64) :
+                        TeamForgeBaselineFingerprint.HashBytes(
+                            File.ReadAllBytes(TeamForgeBaselineFingerprint.ResolveProjectScenePath(path))),
+                };
+                Assert.That(expected.sceneGuid, Is.Not.Empty);
+                var first = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(EditorSceneManager.SaveScene(first, firstPath), Is.True);
+                var second = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(EditorSceneManager.SaveScene(second, secondPath), Is.True);
+                EditorSceneManager.MarkSceneDirty(first);
+                Assert.That(first.isDirty, Is.True);
+                Assert.That(second.isDirty, Is.False);
+
+                var prompts = 0;
+                bool ConfirmDiscard()
+                {
+                    prompts++;
+                    if (newDirtyScene) EditorSceneManager.MarkSceneDirty(second);
+                    return true; // Simulate Don't Save for the first Scene; no modal in batch mode.
+                }
+                EditorSceneManager.sceneOpened += OnOpen;
+                bool accepted;
+                string error;
+                if (verifiedReconnect)
+                {
+                    accepted = TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(
+                        expected, true, ConfirmDiscard, out error);
+                }
+                else
+                {
+                    accepted = TeamForgeBaselineFingerprint.TryOpenExpectedScene(
+                        ConfirmDiscard, () => true,
+                        () => EditorSceneManager.OpenScene(path, OpenSceneMode.Single), out error, out var code, expected);
+                    Assert.That(code, Is.EqualTo(newDirtyScene ? "scene_open_cancelled" : string.Empty), error);
+                }
+                Assert.That(prompts, Is.EqualTo(1));
+                Assert.That(opens, Is.EqualTo(newDirtyScene ? 0 : 1));
+                Assert.That(accepted, Is.EqualTo(!newDirtyScene), error);
+                if (!newDirtyScene)
+                {
+                    Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(path));
+                    return;
+                }
+                Assert.That(error, Does.Contain("unsaved"));
+                Assert.That(first.isLoaded && first.isDirty, Is.True);
+                Assert.That(second.isLoaded && second.isDirty, Is.True);
+            }
+            finally
+            {
+                EditorSceneManager.sceneOpened -= OnOpen;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(secondPath);
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void VerifiedReconnectRechecksSceneAfterOpenCallbacks(bool editOnOpen)
+        {
+            RequireDisposableReconnectProject();
+            var prefix = "Assets/__TeamForgeGuestReopen_" + Guid.NewGuid().ToString("N");
+            var path = prefix + ".unity";
+            var otherPath = prefix + "_other.unity";
+            var opens = 0;
+            void OnOpen(Scene opened, OpenSceneMode mode)
+            {
+                if (opened.path != path) return;
+                opens++;
+                if (!editOnOpen) return;
+                opened.GetRootGameObjects()[0].name = "Edited on open";
+                EditorSceneManager.MarkSceneDirty(opened);
+            }
+
+            try
+            {
+                var target = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                new GameObject("Saved");
+                Assert.That(EditorSceneManager.SaveScene(target, path), Is.True);
+                var expected = new TeamForgeSceneBaseline
+                {
+                    scenePath = path,
+                    sceneGuid = AssetDatabase.AssetPathToGUID(path),
+                    sha256 = new string('f', 64), // a verified Guest can have saved newer Scene content
+                };
+                Assert.That(expected.sceneGuid, Is.Not.Empty);
+                var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(EditorSceneManager.SaveScene(other, otherPath), Is.True);
+                var validate = typeof(TeamForgeVerifiedGuestReconnect).GetMethod(
+                    "TryValidateSavedReconnectScene", StaticNonPublic);
+                Assert.That(validate, Is.Not.Null);
+                var args = new object[] { expected, true, null };
+                EditorSceneManager.sceneOpened += OnOpen;
+                var accepted = (bool)validate.Invoke(null, args);
+                Assert.That(opens, Is.EqualTo(1));
+                var active = SceneManager.GetActiveScene();
+                Assert.That(active.path, Is.EqualTo(path));
+                Assert.That(active.isDirty, Is.EqualTo(editOnOpen));
+                Assert.That(active.GetRootGameObjects()[0].name, Is.EqualTo(editOnOpen ? "Edited on open" : "Saved"));
+                Assert.That(accepted, Is.EqualTo(!editOnOpen), args[2] as string);
+                if (!editOnOpen) return;
+
+                Assert.That(args[2] as string, Does.Contain("unsaved"));
+                Assert.That(EditorSceneManager.SaveScene(active), Is.True);
+                Assert.That((bool)validate.Invoke(null, args), Is.True, args[2] as string);
+                Assert.That(opens, Is.EqualTo(1), "Retry after saving must not reload the active Scene.");
+            }
+            finally
+            {
+                EditorSceneManager.sceneOpened -= OnOpen;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(otherPath);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [Test]
         public void WindowsExecutionAliasMustResolveToExactCanonicalActivePath()
         {

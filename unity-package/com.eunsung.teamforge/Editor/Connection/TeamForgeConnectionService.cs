@@ -267,7 +267,9 @@ namespace EunSung.TeamForge
             _ownedHostRealtimePath = string.Empty;
         }
 
-        public static void Connect()
+        public static void Connect() => StartConnection(retainedHost: false);
+
+        private static void StartConnection(bool retainedHost)
         {
             if (_editorIsShuttingDown ||
                 State == TeamForgeConnectionState.Connecting ||
@@ -292,10 +294,20 @@ namespace EunSung.TeamForge
             }
 
             _connectionDesired = true;
-            _reconnectAttempt = 0;
+            // A retained Host is already running. This is its automatic Editor
+            // rejoin, including when Play starts while the socket is opening.
+            _reconnectAttempt = retainedHost ? 1 : 0;
             LastError = string.Empty;
             LastRoundTripMilliseconds = null;
-            BeginConnect(false);
+            if (retainedHost && PrimitiveOfferRequiresEditMode())
+            {
+                // Reuse the ordinary retry gate; keep the verified local route
+                // and record the intent if another domain reload intervenes.
+                _nextReconnectUtc = DateTime.MinValue;
+                SetState(TeamForgeConnectionState.Reconnecting);
+                return;
+            }
+            BeginConnect(retainedHost);
         }
 
         public static void Disconnect()
@@ -468,7 +480,14 @@ namespace EunSung.TeamForge
             ResolveComponentOffers(out _componentPropertyOffered, out _componentStructureOffered,
                 out _primitiveTemplateOffered);
             if (_primitiveTemplateOffered && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var primitiveError))
-            { HandleConnectionLoss(epoch, transport, primitiveError, false); return; }
+            {
+                // An automatic socket can finish opening after Play starts.
+                // Keep its normal retry policy, but never downgrade Hello or
+                // turn an explicit Connect into a deferred request.
+                var retryAfterPlay = _reconnectAttempt > 0 && EditorApplication.isPlayingOrWillChangePlaymode;
+                HandleConnectionLoss(epoch, transport, primitiveError, retryAfterPlay);
+                return;
+            }
             HelloMessage hello = _primitiveTemplateOffered
                 ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
                 : _componentPropertyOffered
@@ -1858,8 +1877,15 @@ namespace EunSung.TeamForge
 
             if (_connectionDesired && State == TeamForgeConnectionState.Reconnecting && DateTime.UtcNow >= _nextReconnectUtc)
             {
-                BeginConnect(true);
+                if (!PrimitiveOfferRequiresEditMode()) BeginConnect(true);
             }
+        }
+
+        internal static bool PrimitiveOfferRequiresEditMode()
+        {
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) return false;
+            ResolveComponentOffers(out _, out _, out var primitive);
+            return primitive;
         }
 
         private static void BeforeAssemblyReload()
@@ -1906,18 +1932,14 @@ namespace EunSung.TeamForge
 
             // Primitive collaboration is Edit-only. Opening a socket now faults
             // before Hello, while dropping the offer could join with wrong capabilities.
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (PrimitiveOfferRequiresEditMode())
             {
-                ResolveComponentOffers(out _, out _, out var primitive);
-                if (primitive)
+                if (!WaitingForEditMode)
                 {
-                    if (!WaitingForEditMode)
-                    {
-                        WaitingForEditMode = true;
-                        EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
-                    }
-                    return;
+                    WaitingForEditMode = true;
+                    EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
                 }
+                return;
             }
 
             ClearPendingReloadResume();
@@ -1946,10 +1968,10 @@ namespace EunSung.TeamForge
         // control identity and its local route was registered again.
         internal static void ResumeAfterRetainedHostReattach()
         {
-            if (_editorIsShuttingDown) return;
-            ClearPendingReloadResume();
+            if (_editorIsShuttingDown || _connectionDesired || !Settings.AutoReconnect ||
+                string.IsNullOrEmpty(_ownedHostControlAddress)) return;
             Settings.ResumeAfterAssemblyReload = false;
-            Connect();
+            StartConnection(retainedHost: true);
         }
 
         // A retained runtime that could not be reattached must not make this

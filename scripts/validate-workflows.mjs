@@ -95,7 +95,7 @@ export function assertReviewedGitleaksWorkflow(workflow, observer = gitleaksObse
 export function assertReviewedUnityRetryWorkflow(workflow, controller) {
   for (const [source, digest] of [
     [workflow, "674a85c7a6c69c82cb4b21a8cd0dfb4bb3f7ee66c316c4171df5d0f9910ba74f"],
-    [controller, "7f1c61b5ce238224f7b7aae5d8f079c26a13092b20554b81fe2f55d377f77ee3"],
+    [controller, "88905ff840c36c4b18821884076ca61597422aca395b3ebc35140a6e25ca8c42"],
   ]) {
     assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), digest,
       "Unity license retry workflow or controller changed; security review and digest update required.");

@@ -2,9 +2,79 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge.Tests
 {
+    // Separate from the synthetic SRP fixture: never switch the active pipeline
+    // or assign a material to the native object. The Unity Editor menu uses
+    // ObjectFactory, while the receiving Editor uses GameObject.CreatePrimitive.
+    public sealed class TeamForgeConfiguredPrimitivePipelineTests
+    {
+        [TestCase("Built-in")]
+        [TestCase("UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset")]
+        [TestCase("UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")]
+        public void EditorFactoryAndLocalReconstructionAgreeInConfiguredPipeline(string expectedPipeline)
+        {
+            var arguments = System.Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (System.Array.IndexOf(arguments, "-teamforgeConfiguredPipelineVerification") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiE2E") < 0 &&
+                 System.Array.IndexOf(arguments, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Opt in only in a disposable batch-mode Project; the Editor factory can affect its Scene and Undo history.");
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            var actual = pipeline == null ? "Built-in" : pipeline.GetType().FullName;
+            if (actual != expectedPipeline)
+                Assert.Ignore("This Project uses " + actual + "; the requested pipeline was not exercised.");
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve any active collaboration connection.");
+
+            var scene = SceneManager.GetActiveScene();
+            Assert.That(scene.IsValid() && scene.isLoaded, Is.True, "Fixture setup: the disposable Project needs a loaded active Scene.");
+            var previousSelection = Selection.objects;
+            try
+            {
+                foreach (var shape in new[] { PrimitiveType.Cube, PrimitiveType.Sphere, PrimitiveType.Capsule, PrimitiveType.Cylinder })
+                {
+                    GameObject native = null;
+                    GameObject remote = null;
+                    try
+                    {
+                        native = ObjectFactory.CreatePrimitive(shape);
+                        Assert.That(native.scene, Is.EqualTo(scene), "Fixture setup: use the disposable Project’s active Scene.");
+                        var source = native.GetComponent<MeshRenderer>();
+                        Assert.That(source.sharedMaterial, Is.Not.Null, shape.ToString());
+                        if (pipeline != null)
+                            Assert.That(source.sharedMaterial, Is.SameAs(pipeline.defaultMaterial), shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template),
+                            Is.True, shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.DisplayName(template), Is.EqualTo(shape.ToString()));
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                            native, template, native.GetComponent<Collider>()), Is.True, shape.ToString());
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out remote, out var error),
+                            Is.True, error);
+                        Assert.That(remote.scene, Is.EqualTo(scene), "Keep reconstruction inside the disposable Project’s active Scene.");
+                        var replica = remote.GetComponent<MeshRenderer>();
+                        Assert.That(replica.sharedMaterial, Is.SameAs(source.sharedMaterial), shape.ToString());
+                        Assert.That(replica.renderingLayerMask, Is.EqualTo(source.renderingLayerMask), shape.ToString());
+                        Assert.That(remote.GetComponent<MeshFilter>().sharedMesh,
+                            Is.SameAs(native.GetComponent<MeshFilter>().sharedMesh), shape.ToString());
+                        Assert.That(remote.GetComponents<Collider>(), Is.Empty, "Collider ownership stays with the catalog.");
+                    }
+                    finally
+                    {
+                        if (remote != null) Object.DestroyImmediate(remote);
+                        if (native != null) Object.DestroyImmediate(native);
+                    }
+                }
+            }
+            finally
+            {
+                Selection.objects = previousSelection;
+            }
+        }
+    }
+
     // URP and HDRP are not installed in the CI test Project. A minimal
     // scriptable pipeline exercises the contract both of them use: the
     // pipeline asset's defaultMaterial is the material Unity's own
@@ -168,6 +238,114 @@ namespace EunSung.TeamForge.Tests
             {
                 if (copy != null) Object.DestroyImmediate(copy);
                 Object.DestroyImmediate(source);
+            }
+        }
+
+        [Test]
+        public void RectTransformCannotBeSharedThroughThePrimitiveFallback()
+        {
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var layout = new GameObject("UI cube", typeof(RectTransform));
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True);
+                layout.AddComponent<MeshFilter>().sharedMesh = cube.GetComponent<MeshFilter>().sharedMesh;
+                layout.AddComponent<MeshRenderer>().sharedMaterial = cube.GetComponent<MeshRenderer>().sharedMaterial;
+                var collider = layout.AddComponent<BoxCollider>();
+                var rect = (RectTransform)layout.transform;
+                rect.sizeDelta = new Vector2(120, 80);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    layout, template, collider), Is.True, "All other template checks must pass for this control.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(layout, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(layout.GetComponent<BoxCollider>(), Is.SameAs(collider));
+                Assert.That(rect.sizeDelta, Is.EqualTo(new Vector2(120, 80)));
+            }
+            finally
+            {
+                Object.DestroyImmediate(layout);
+                Object.DestroyImmediate(cube);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsProbeAnchorLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            var anchor = new GameObject("Lighting Anchor");
+            GameObject copy = null;
+            try
+            {
+                var original = source.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var renderer = source.GetComponent<MeshRenderer>();
+                renderer.probeAnchor = anchor.transform;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(local.probeAnchor, Is.SameAs(anchor.transform));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.probeAnchor, Is.SameAs(anchor.transform));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "A local lighting edit must not strand a pending Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    copy, template, original), Is.False, "A duplicate must not adopt another object's Collider.");
+
+                local.probeAnchor = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.probeAnchor, Is.SameAs(anchor.transform));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(anchor);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsVertexStreamsLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            var stream = new Mesh();
+            GameObject copy = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var original = source.GetComponent<Collider>();
+                var mesh = source.GetComponent<MeshFilter>().sharedMesh;
+                var positions = new Vector3[mesh.vertexCount];
+                positions[0] = new Vector3(3, 2, 1);
+                stream.vertices = positions;
+                source.GetComponent<MeshRenderer>().additionalVertexStreams = stream;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(copy.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
+                Assert.That(local.additionalVertexStreams, Is.SameAs(stream));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.additionalVertexStreams, Is.SameAs(stream));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "A local vertex edit must not strand a pending Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, copy, out var error), Is.True, error);
+
+                local.additionalVertexStreams = null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(source.GetComponent<MeshRenderer>().additionalVertexStreams, Is.SameAs(stream));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(stream);
             }
         }
 

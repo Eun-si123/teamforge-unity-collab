@@ -12,16 +12,18 @@ test("checked-in field plan keeps clean Windows Launcher and two-PC acceptance s
   const plan = spawnSync(process.execPath, [runner, "plan", "field"], { encoding: "utf8", timeout: 10_000 });
   assert.equal(plan.status, 0, plan.stderr);
   assert.match(plan.stdout, /^1\. \[manual\] clean-windows-portable-launcher: docs\/STATUS\.md$/mu);
-  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/STATUS\.md$/mu);
+  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/TEST_LAB\.md$/mu);
+  assert.match(plan.stdout, /Check the current candidate and blockers in docs\/STATUS\.md/u);
+  assert.match(plan.stdout, /PASS, FAIL, BLOCKED, or NOT RUN per row/u);
 
   const doctor = spawnSync(process.execPath, [runner, "doctor", "field", "--json"], { encoding: "utf8", timeout: 10_000 });
   assert.equal(doctor.status, 2, doctor.stderr);
   const report = JSON.parse(doctor.stdout);
   assert.equal(report.status, "incomplete");
   assert.equal(report.testsExecuted, false);
-  assert.deepEqual(report.external.map(({ id, kind, status }) => [id, kind, status]), [
-    ["clean-windows-portable-launcher", "manual", "not-run"],
-    ["physical-field-run", "manual", "not-run"],
+  assert.deepEqual(report.external.map(({ id, kind, status, reference }) => [id, kind, status, reference]), [
+    ["clean-windows-portable-launcher", "manual", "not-run", "docs/STATUS.md"],
+    ["physical-field-run", "manual", "not-run", "docs/TEST_LAB.md"],
   ]);
 });
 
@@ -362,9 +364,12 @@ function sourceReceiptScenarios(code = "process.exit(0)") {
 }
 
 function fixtureGit(root, ...args) {
+  // Linked worktree setup also performs a checkout. It can exceed the short
+  // lookup/setup budget on shared Windows CI even for this tiny fixture.
+  const timeout = args[0] === "worktree" && args[1] === "add" ? 12_000 : 3_000;
   const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "core.hooksPath=.git/no-fixture-hooks", "-c", "commit.gpgsign=false", ...args],
-  { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  { cwd: root, encoding: "utf8", timeout, windowsHide: true });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   return result.stdout.trim();
 }

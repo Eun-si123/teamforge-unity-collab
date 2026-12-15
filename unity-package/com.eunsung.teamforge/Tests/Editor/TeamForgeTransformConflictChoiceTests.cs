@@ -141,6 +141,70 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SettlingActiveTransformPreservesAnotherSelectedObjectsPendingMove(bool keepLocal)
+        {
+            using (var scene = new ConflictScene(includeOther: true))
+            {
+                var shared = Pose(new Vector3(7, 11, 13));
+                var local = Capture(scene.Target);
+                scene.ReceiveSnapshot(shared, 4);
+                using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                {
+                    Selection.objects = new UnityEngine.Object[] { scene.Target, scene.Other };
+                    if (Selection.activeGameObject != scene.Target)
+                        Selection.objects = new UnityEngine.Object[] { scene.Other, scene.Target };
+                }
+                Assert.That(Selection.activeGameObject, Is.SameAs(scene.Target));
+                RequiredMethod("BeginTrackingSelection").Invoke(null, new object[] { false });
+                var slots = (System.Collections.IList)RequiredField("SecondaryTargets").GetValue(null);
+                Assert.That(slots.Count, Is.EqualTo(1));
+                var before = Capture(scene.Other);
+                using ((IDisposable)RequiredMethod("FocusOn").Invoke(null, new[] { slots[0] }))
+                {
+                    Assert.That(RequiredField("_selectedObject").GetValue(null), Is.SameAs(scene.Other));
+                    RequiredField("_pendingLockRequestId").SetValue(null, "other-request");
+                }
+                scene.Other.transform.localPosition = new Vector3(47, 53, 59);
+                var moved = Capture(scene.Other);
+
+                string message;
+                var resolved = keepLocal
+                    ? TeamForgeTransformSyncService.KeepLocalTransformForActiveSelection(out message)
+                    : TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out message);
+                Assert.That(resolved, Is.True, message);
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(keepLocal ? local : shared), Is.True);
+                Assert.That(TeamForgeTransformSyncService.TrackedObjects, Is.EquivalentTo(new[] { scene.Target, scene.Other }));
+                Assert.That(Capture(scene.Other).ApproximatelyEquals(moved), Is.True);
+                var pending = RequiredMethod("TargetForLockRequest").Invoke(null, new object[] { "other-request" });
+                Assert.That(pending, Is.SameAs(slots[0]), "Deferred replies must still identify the moving object.");
+                var identity = TeamForgeTransformSyncService.ResolveTransformSelectionIdentity(scene.Other);
+                var denial = new LockDeniedMessage
+                {
+                    type = "lock_denied",
+                    protocolVersion = TeamForgeProtocol.Version,
+                    requestId = "other-request",
+                    reason = "locked_by_other_user",
+                    lockState = new TeamForgeLockRecord
+                    {
+                        sceneId = identity.SceneId,
+                        objectId = identity.ObjectId,
+                        ownerUserId = "other-peer",
+                        ownerConnectionId = "other-connection",
+                        ownerDisplayName = "Peer",
+                        ownerColor = "#3366FF",
+                        expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                    },
+                };
+                RequiredMethod("OnTransformMessageReceived").Invoke(null,
+                    new object[] { "lock_denied", TeamForgeProtocol.Serialize(denial) });
+                Assert.That(Capture(scene.Other).ApproximatelyEquals(before), Is.True,
+                    "A refused move must return to the confirmed pose, not the unsent position.");
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(keepLocal ? local : shared), Is.True);
+            }
+        }
+
         private static TransformAppliedMessage Message(string sceneId, string objectId, long revision) =>
             new TransformAppliedMessage { sceneId = sceneId, objectId = objectId, serverRevision = revision };
 
@@ -177,7 +241,9 @@ namespace EunSung.TeamForge.Tests
 
             internal GameObject Target { get; }
 
-            internal ConflictScene()
+            internal GameObject Other { get; }
+
+            internal ConflictScene(bool includeOther = false)
             {
                 if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeTransformConflictChoiceTests");
                 _path = $"{Folder}/{Guid.NewGuid():N}.unity";
@@ -185,10 +251,20 @@ namespace EunSung.TeamForge.Tests
                 Target = new GameObject("Conflict Choice Target");
                 SceneManager.MoveGameObjectToScene(Target, scene);
                 Target.transform.localPosition = new Vector3(2, 3, 5);
+                if (includeOther)
+                {
+                    Other = new GameObject("Other Selected Target");
+                    SceneManager.MoveGameObjectToScene(Other, scene);
+                }
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 _sceneId = AssetDatabase.AssetPathToGUID(_path);
                 Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Target, out _objectId), Is.True);
                 TeamForgeTransformSyncService.SelectionBaseline.Upsert(_sceneId, _objectId, string.Empty);
+                if (includeOther)
+                {
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Other, out var otherId), Is.True);
+                    TeamForgeTransformSyncService.SelectionBaseline.Upsert(_sceneId, otherId, string.Empty);
+                }
                 Registry().Clear();
 
                 // The unsaved local edit the snapshot meets.

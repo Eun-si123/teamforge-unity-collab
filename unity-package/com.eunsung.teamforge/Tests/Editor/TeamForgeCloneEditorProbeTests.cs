@@ -92,20 +92,25 @@ namespace EunSung.TeamForge.Tests
             Assert.That(loaded.name, Is.EqualTo(PackageName));
             Assert.That(loaded.version, Is.Not.Null.And.Not.Empty);
             AssertSamePath(loaded.resolvedPath, Path.Combine(workspace, "unity-package", PackageName));
-            var manifest = ReadBytes(Path.Combine(source, "Packages", "manifest.json"));
+            var manifestPath = Path.Combine(source, "Packages", "manifest.json");
+            var manifest = ReadBytes(manifestPath);
             var lockPath = Path.Combine(source, "Packages", "packages-lock.json");
             var sourceLock = File.Exists(lockPath) ? ReadBytes(lockPath) : null;
 
             Assert.That(TeamForgeTestLabPackageSnapshot.TryPrepare(source, loaded.resolvedPath, loaded.version,
                 out var snapshot, out var prepareError), Is.True, prepareError);
             Assert.That(snapshot, Is.Not.Null, "The baseline source checkout must exercise its external local TeamForge package snapshot.");
+            RequireUnchangedManifest(manifestPath, manifest, "after-prepare");
             var destination = Path.Combine(runRoot, "clones");
             Assert.That(snapshot.TryValidateDestination(destination, out var destinationError), Is.True, destinationError);
             Assert.That(TeamForgeTestLab.TryAllocateCloneDirectories(source, destination, 1,
                 out var clones, out var allocateError), Is.True, allocateError);
             var clone = clones.Single();
             CopyProject(source, clone);
-            Assert.That(snapshot.TryApply(clone, out var applyError), Is.True, applyError);
+            RequireUnchangedManifest(manifestPath, manifest, "after-copy");
+            var applied = snapshot.TryApply(clone, out var applyError);
+            RequireUnchangedManifest(manifestPath, manifest, "after-apply");
+            Assert.That(applied, Is.True, applyError);
             // Stage a disk-only fixture in the disposable clone before its
             // first Editor import. Do not write Assets or Library in the source.
             WriteEmptyFolderFixture(clone);
@@ -113,7 +118,7 @@ namespace EunSung.TeamForge.Tests
             var files = CapturePackageFiles(loaded.resolvedPath);
             var clonedFiles = CapturePackageFiles(Path.Combine(clone, "Packages", PackageName));
             Assert.That(clonedFiles.Select(FileIdentity), Is.EqualTo(files.Select(FileIdentity)));
-            Assert.That(ReadBytes(Path.Combine(source, "Packages", "manifest.json")), Is.EqualTo(manifest));
+            RequireUnchangedManifest(manifestPath, manifest, "after-inventory");
             Assert.That(File.Exists(lockPath), Is.EqualTo(sourceLock != null));
             if (sourceLock != null)
             {
@@ -141,6 +146,50 @@ namespace EunSung.TeamForge.Tests
             };
             WriteNew(Path.Combine(runRoot, "export.json"), Utf8.GetBytes(JsonUtility.ToJson(receipt, true)));
             TestContext.Progress.WriteLine("Exported one owned clone for a separate sequential Editor; no clone Editor was launched by the test.");
+        }
+
+        // A distinct package-manager write is not a passing clone export.
+        // These snapshots keep the first observed failing phase actionable
+        // without putting registry configuration or other manifest text in CI.
+        private static void RequireUnchangedManifest(string path, byte[] initial, string stage)
+        {
+            var current = ReadBytes(path);
+            if (!current.SequenceEqual(initial))
+                Assert.Fail(DescribeManifestDrift(initial, current, stage));
+        }
+
+        private static string DescribeManifestDrift(byte[] initial, byte[] current, string stage)
+        {
+            const string linuxX64 = "\"com.unity.sdk.linux-x86_64\"";
+            string Fingerprint(byte[] bytes) =>
+                bytes.Length + " bytes sha256=" + Hash(bytes) +
+                " linux-x64-token=" + (Encoding.UTF8.GetString(bytes).Contains(linuxX64) ? "yes" : "no");
+            return "Source manifest changed during clone export (" + stage + "). " +
+                "Initial: " + Fingerprint(initial) + "; observed: " + Fingerprint(current) + ".";
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SourceManifestDriftFailsWithBoundedEvidence(bool withSdk)
+        {
+            var path = Path.GetTempFileName();
+            try
+            {
+                var initial = Utf8.GetBytes("{\"dependencies\": {}, \"test-value\": \"private fixture\"}");
+                File.WriteAllBytes(path, initial);
+                Assert.DoesNotThrow(() => RequireUnchangedManifest(path, initial, "after-copy"));
+                var updated = withSdk
+                    ? Utf8.GetBytes("{\"dependencies\": {\"com.unity.sdk.linux-x86_64\": \"1.1.1\"}}")
+                    : Utf8.GetBytes("{\"dependencies\": {}, \"test-value\": \"different text\"}");
+                File.WriteAllBytes(path, updated);
+                var error = Assert.Throws<AssertionException>(() => RequireUnchangedManifest(path, initial, "after-inventory"));
+                Assert.That(error.Message, Does.Contain("after-inventory"));
+                Assert.That(error.Message, Does.Contain(Hash(initial) + " linux-x64-token=no"));
+                Assert.That(error.Message, Does.Contain(Hash(updated) + " linux-x64-token=" + (withSdk ? "yes" : "no")));
+                Assert.That(error.Message, Does.Not.Contain("private fixture").And.Not.Contain("different text"));
+                Assert.That(ReadBytes(path), Is.EqualTo(updated), "Diagnosis must not restore or rewrite the source.");
+            }
+            finally { File.Delete(path); }
         }
 
         [Test]

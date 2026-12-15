@@ -9,6 +9,33 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
+        [TestCase(false, false, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        public void PublishReviewExplainsUnsavedConfirmedEditsOnlyWhenReplacingBaseline(
+            bool first, bool reuse, bool warns)
+        {
+            var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review
+            {
+                firstPublish = first,
+                reuseExistingBaseline = reuse,
+                changed = reuse ? 0 : 1,
+                totalFiles = 1,
+                addedPreview = new[] { "Assets/Example.txt" },
+            });
+            var warning = text.IndexOf("Confirmed collaboration edits", StringComparison.Ordinal);
+            Assert.That(warning >= 0, Is.EqualTo(warns));
+            if (warns)
+            {
+                StringAssert.Contains("will not appear in the new Session", text);
+                StringAssert.Contains("does not restore its edits", text);
+                StringAssert.Contains("cancel and save the affected Scenes", text);
+                Assert.That(warning, Is.LessThan(text.IndexOf("Advanced preview", StringComparison.Ordinal)));
+            }
+            if (reuse) StringAssert.Contains("No new revision will be published.", text);
+            else StringAssert.Contains("Publish & Start is an explicit approval", text);
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Ready)]
@@ -1867,6 +1894,33 @@ namespace EunSung.TeamForge.Tests
             member.cameraPivot.x = float.PositiveInfinity;
             Assert.That(TeamForgeCameraFollowPolicy.TryValidateTarget(
                 member, member.userId, member.connectionId, scene, out _), Is.False);
+        }
+
+        [TestCase(EventType.MouseDown, true)]
+        [TestCase(EventType.MouseDrag, true)]
+        [TestCase(EventType.ScrollWheel, true)]
+        [TestCase(EventType.MouseMove, false)]
+        [TestCase(EventType.MouseUp, false)]
+        [TestCase(EventType.KeyDown, false)]
+        public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
+            EventType original, bool stopsFollow)
+        {
+            var canvas = new Vector2(450, 190);
+            var overlay = new Vector2(335, 76);
+            foreach (var reported in new[] { original, EventType.Used })
+            {
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, canvas),
+                    Is.EqualTo(stopsFollow));
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, overlay),
+                    Is.False, "The Follow overlay handles its own input.");
+            }
+        }
+
+        [Test]
+        public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
+        {
+            Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(
+                EventType.Layout, EventType.MouseDrag, new Vector2(450, 190)), Is.False);
         }
 
         [Test]

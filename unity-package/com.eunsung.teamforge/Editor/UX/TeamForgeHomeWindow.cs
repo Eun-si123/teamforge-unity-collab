@@ -18,6 +18,7 @@ namespace EunSung.TeamForge
         private Label _roleLabel;
         private Label _headline;
         private Label _detail;
+        private Label _hierarchyDelayNotice;
         private Label _projectValue;
         private Label _sessionValue;
         private Label _membersValue;
@@ -80,6 +81,7 @@ namespace EunSung.TeamForge
         private void OnEnable()
         {
             TeamForgeConnectionService.Changed += Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged += RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
@@ -90,6 +92,7 @@ namespace EunSung.TeamForge
             _lanDiagnostics?.Dispose();
             _lanDiagnostics = null;
             TeamForgeConnectionService.Changed -= Refresh;
+            TeamForgeHierarchySyncService.SeedReplyDelayChanged -= RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
@@ -150,6 +153,10 @@ namespace EunSung.TeamForge
             _detail.style.whiteSpace = WhiteSpace.Normal;
             _detail.style.marginTop = 4;
             statusCard.Add(_detail);
+            _hierarchyDelayNotice = new Label();
+            _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
+            _hierarchyDelayNotice.style.marginTop = 4;
+            statusCard.Add(_hierarchyDelayNotice);
 
             Section(
                 scroll,
@@ -748,9 +755,21 @@ namespace EunSung.TeamForge
             Refresh();
         }
 
+        private void RefreshHierarchyDelayNotice()
+        {
+            if (_hierarchyDelayNotice == null) return;
+            var show = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                       TeamForgeHierarchySyncService.IsSeedReplyDelayed;
+            _hierarchyDelayNotice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            _hierarchyDelayNotice.text = show ? T(
+                "The Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes.",
+                "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
+            RefreshHierarchyDelayNotice();
             _lanDiagnostics?.Refresh();
 
             var settings = TeamForgeConnectionService.Settings;
@@ -791,18 +810,18 @@ namespace EunSung.TeamForge
                 {
                     _headline.text = T("⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨");
                     _detail.text = T(
-                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
                 else
                 {
                     _headline.text = T("● Collaboration active", "● 협업 활성화됨");
                     _detail.text = T(
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"Hierarchy: {TeamForgeHierarchySyncService.Status} · " +
+                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
                         $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
                 }
             }
@@ -871,7 +890,8 @@ namespace EunSung.TeamForge
             }
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
-                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready);
+                                    TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready &&
+                                    !TeamForgeHostFlow.MustConfirmTimedOutStart);
             var configurationEnabled = CanEditConnectionConfiguration();
             if (_ownershipLockNotice != null)
             {
@@ -1207,6 +1227,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (!CanEditConnectionConfiguration()) return;
             var folder = EditorUtility.OpenFolderPanel(
                 T("Choose the host Unity Project", "호스트 Unity 프로젝트 선택"),
                 string.Empty,
@@ -1216,30 +1237,52 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (!TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(
-                    folder,
-                    payload.projectUuid,
-                    out _,
-                    out var error))
+            if (!TrySwitchToMatchingProject(folder, payload.projectUuid,
+                    EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo, () =>
+                    {
+                        // Do not dispatch log callbacks between final validation and OpenProject.
+                        StorePendingInvite(code, payload.projectUuid);
+                        EditorApplication.OpenProject(folder);
+                    }, out var error) && !string.IsNullOrEmpty(error))
+                EditorUtility.DisplayDialog(T("Project not opened", "프로젝트를 열지 않았습니다"), error, "OK");
+        }
+
+        internal static bool TrySwitchToMatchingProject(string folder, string projectUuid,
+            Func<bool> confirmSceneSave, Action switchProject, out string error)
+        {
+            // A folder picker or save callback can outlive the original idle state.
+            if (!CanSwitch(out error)) return false;
+            var promptedScenes = TeamForgeBaselineFingerprint.CaptureDirtyLoadedScenes();
+            if (!confirmSceneSave()) return false;
+
+            // Re-read the selected folder before replacing any pending invite.
+            if (!CanSwitch(out error)) return false;
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedScenes(promptedScenes))
             {
-                EditorUtility.DisplayDialog(
-                    T("That Project Does Not Match", "프로젝트가 일치하지 않습니다"),
-                    T(
-                        $"TeamForge did not open that folder.\n\n{error}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
-                        $"TeamForge가 해당 폴더를 열지 않았습니다.\n\n{error}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다."),
-                    "OK");
-                return;
+                error = T("Another Scene has new unsaved changes. Review them before switching Projects.",
+                    "다른 씬에 저장하지 않은 변경 사항이 생겼습니다. 프로젝트를 전환하기 전에 확인하세요.");
+                return false;
             }
 
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            {
-                return;
-            }
+            switchProject();
+            return true;
 
-            StorePendingInvite(code, payload.projectUuid);
-            TeamForgeDiagnostics.Info(
-                "A matching host Project was selected. The secret-free session invite will be restored after Unity opens that Project.");
-            EditorApplication.OpenProject(folder);
+            bool CanSwitch(out string message)
+            {
+                if (!CanEditConnectionConfiguration() || EditorApplication.isPlayingOrWillChangePlaymode ||
+                    EditorApplication.isPlaying)
+                {
+                    message = T("Finish the current operation or leave Play Mode before switching Projects.",
+                        "진행 중인 작업을 마치거나 플레이 모드를 종료한 뒤 프로젝트를 전환하세요.");
+                    return false;
+                }
+                if (TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(folder, projectUuid, out _, out message))
+                    return true;
+                message = T(
+                    $"{message}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
+                    $"{message}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다.");
+                return false;
+            }
         }
 
         private void ShowProjectTransferGuide(TeamForgeJoinCodePayload payload)
@@ -1472,32 +1515,21 @@ namespace EunSung.TeamForge
 
         private void ShowRecovery(string code, string technicalDetail)
         {
+            // A Host update can refresh the window while the modal is open.
+            // Copy the failure the user actually chose, not a later status.
+            var reason = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
+            var detail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
             _lastRecoveryRole = "Guest";
             _lastRecoveryOperation = "guest_join";
-            _lastRecoveryCode = string.IsNullOrWhiteSpace(code) ? "teamforge_operation_failed" : code;
-            _lastRecoveryDetail = TeamForgeRecoveryUx.SanitizeDiagnosticText(technicalDetail ?? string.Empty);
-            var presentation = TeamForgeRecoveryUx.FromStableCode(_lastRecoveryCode);
-            TeamForgeRecoveryUx.Record("guest_join", _lastRecoveryCode, _lastRecoveryDetail);
-            var sceneMismatch = string.Equals(_lastRecoveryCode, "scene_baseline_mismatch", StringComparison.Ordinal);
+            _lastRecoveryCode = reason;
+            _lastRecoveryDetail = detail;
+            TeamForgeRecoveryUx.Record("guest_join", reason, detail);
             var windowsEditor = Application.platform == RuntimePlatform.WindowsEditor;
-            var primaryAction = sceneMismatch
-                ? windowsEditor
-                    ? T("Switch to Guest Launcher", "Guest Launcher로 전환")
-                    : T("Open Project Tools", "프로젝트 도구 열기")
-                : presentation.PrimaryAction;
-            var action = EditorUtility.DisplayDialogComplex(
-                presentation.Title,
-                presentation.Message + "\n\nCode: " + presentation.Code,
-                primaryAction,
-                T("Close", "닫기"),
-                T("Copy diagnostics", "진단 복사"));
-            if (action == 0 && sceneMismatch)
+            var action = TeamForgeRecoveryUx.PromptGuestJoin(reason, windowsEditor, T,
+                EditorUtility.DisplayDialog, EditorUtility.DisplayDialogComplex);
+            if (action == TeamForgeRecoveryUx.GuestJoinAction.SwitchToLauncher)
             {
-                if (!windowsEditor)
-                {
-                    TeamForgeWindow.Open();
-                }
-                else if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
+                if (TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(windowsEditor))
                 {
                     ShowNotification(new GUIContent(T(
                         "Guest Launcher activation requested. If it does not appear, switch to it manually.",
@@ -1512,25 +1544,24 @@ namespace EunSung.TeamForge
                         T("Close", "닫기"));
                 }
             }
-            else if (action == 0 && string.Equals(_lastRecoveryCode, "project_identity_mismatch", StringComparison.Ordinal))
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.OpenProjectTools)
             {
                 TeamForgeWindow.Open();
             }
-            else if (action == 2)
+            else if (action == TeamForgeRecoveryUx.GuestJoinAction.CopyDiagnostics)
             {
-                CopyRecoveryDiagnostics();
+                CopyDiagnosticsFor("Guest", "guest_join", reason, detail);
             }
             Refresh();
         }
 
-        private void CopyRecoveryDiagnostics()
+        private void CopyRecoveryDiagnostics() =>
+            CopyDiagnosticsFor(_lastRecoveryRole, _lastRecoveryOperation, _lastRecoveryCode, _lastRecoveryDetail);
+
+        private void CopyDiagnosticsFor(string role, string operation, string code, string detail)
         {
             EditorGUIUtility.systemCopyBuffer = TeamForgeRecoveryUx.BuildCopyDiagnostics(
-                _lastRecoveryRole,
-                _lastRecoveryOperation,
-                _lastRecoveryCode,
-                _lastRecoveryDetail,
-                false);
+                role, operation, code, detail, false);
             ShowNotification(new GUIContent(T("Diagnostics copied · secrets redacted", "진단 복사됨 · 비밀정보 제거됨")));
         }
 

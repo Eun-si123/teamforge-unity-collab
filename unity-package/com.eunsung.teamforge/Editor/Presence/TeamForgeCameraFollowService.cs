@@ -290,6 +290,15 @@ namespace EunSung.TeamForge
                 : string.Empty;
         }
 
+        internal static bool IsManualPointerInput(EventType type, EventType rawType, Vector2 position)
+        {
+            // Editor handles can consume a drag before duringSceneGui. Observe the
+            // original gesture without taking it away from the tool or the overlay.
+            if (type == EventType.Used) type = rawType;
+            return (type == EventType.MouseDown || type == EventType.MouseDrag ||
+                    type == EventType.ScrollWheel) && !OverlayArea.Contains(position);
+        }
+
         private static void DuringSceneGui(SceneView view)
         {
             if (!IsFollowing || view == null || view != _targetView) return;
@@ -302,12 +311,9 @@ namespace EunSung.TeamForge
                 current.Use();
                 return;
             }
-            if ((current.type == EventType.MouseDown ||
-                 current.type == EventType.MouseDrag ||
-                 current.type == EventType.ScrollWheel) &&
-                !OverlayArea.Contains(current.mousePosition))
+            if (IsManualPointerInput(current.type, current.rawType, current.mousePosition))
             {
-                Stop("Manual Scene View navigation; camera follow stopped.");
+                Stop("Local Scene View input; camera follow stopped.");
                 return;
             }
 

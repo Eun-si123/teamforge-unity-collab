@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 
 namespace EunSung.TeamForge
@@ -59,7 +60,7 @@ namespace EunSung.TeamForge
             }
 
             if (wasProtected) SnapshotConflictCount = Math.Max(0, SnapshotConflictCount - 1);
-            BeginTrackingSelection(false);
+            TrackAfterConflictChoice(false);
             message = "The shared Transform replaced your unsaved local one.";
             RaiseChanged();
             return true;
@@ -87,10 +88,31 @@ namespace EunSung.TeamForge
             }
             // Tracking starts from the local pose, so a lock refusal or a
             // foreign lock leaves the Scene as the user has it.
-            BeginTrackingSelection(true);
+            TrackAfterConflictChoice(true);
             message = "Your Transform is kept; it is shared once this object's lock is granted.";
             RaiseChanged();
             return true;
+        }
+
+        private static void TrackAfterConflictChoice(bool requestImmediately)
+        {
+            // Settling the active object is not a selection change. Restarting
+            // the other targets would release their locks and treat any moves
+            // still waiting for a grant or send tick as already confirmed.
+            var active = Selection.activeGameObject;
+            if (SecondaryTargets.Count > 0 && active != null && Selection.gameObjects is { } selection)
+            {
+                var remaining = new HashSet<UnityEngine.GameObject>(selection);
+                if (remaining.Remove(active) &&
+                    SecondaryTargets.TrueForAll(target => target.Object != null && remaining.Remove(target.Object)) &&
+                    UntrackedSelectionNotes.TrueForAll(note => note.Key != null && remaining.Remove(note.Key)) &&
+                    remaining.Count == 0)
+                {
+                    using (FocusOn(PrimaryTarget)) BeginTrackingTarget(active, requestImmediately);
+                    return;
+                }
+            }
+            BeginTrackingSelection(requestImmediately);
         }
 
         // Called with the kept object in focus when its lock is granted: the

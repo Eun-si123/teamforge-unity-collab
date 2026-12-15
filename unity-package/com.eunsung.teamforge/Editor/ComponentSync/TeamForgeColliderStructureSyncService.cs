@@ -448,7 +448,7 @@ namespace EunSung.TeamForge
                 {
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
-                        !local.SameValue(previous) && !local.SameValue(incoming)) Keep(local);
+                        !local.SameValue(previous) && !local.SameValue(incoming)) KeepObservedChange(local);
                     if (local.SameValue(incoming)) continue;
                     if (!TeamForgeColliderProperty.TryApply(local, incoming, out error)) { applied = false; break; }
                     changed.Add(incoming); beforeValues.Add(local);
@@ -476,6 +476,7 @@ namespace EunSung.TeamForge
                 Authoritative.Add(row.Key, row); RowOrder.Add(row.Key);
                 if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
             }
+            _reopenedInbox = null;
             _source = message.source; _epoch = message.epoch; _structureVersion = 1;
             _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _structureRevision = message.structureRevision; _revision = message.serverRevision; _snapshotHash = message.snapshotHash;

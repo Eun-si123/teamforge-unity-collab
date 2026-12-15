@@ -496,7 +496,13 @@ export class ComponentCollaboration {
     if (retained) return denied(retained.error, retained.reason);
     if (!session.operations.has(message.operationId) && message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "New edits must observe the current shared Session revision.");
-    for (const id of state.results.keys()) if (!session.operations.has(id)) state.results.delete(id);
+    // Reuse the bounded receipt sweep. Never reconstruct ownership or a
+    // predecessor from a matching value, or carry these links across restart.
+    let head;
+    for (const [id,receipt] of state.results) {
+      if (!session.operations.has(id)) state.results.delete(id);
+      else if (receipt.reply.serverRevision === message.expectedRevision) head = receipt;
+    }
     const cached = state.results.get(message.operationId);
     if (cached) {
       if (cached.fingerprint !== fingerprint) return denied("operation_id_conflict", "The operation ID already belongs to a different request.");
@@ -508,12 +514,26 @@ export class ComponentCollaboration {
     if (!previous) return denied("component_property_target_missing", "The exact Collider property was not admitted.");
     if (previous.serverRevision !== message.expectedRevision || !sameValue(previous.value,message.expectedValue))
       return denied("component_property_conflict", "The property changed after the local before-image. Preserve local work and recover.");
+    // Only this live editor may step back through a proven chain of
+    // inverses on this exact field. Other editors, topology changes and
+    // history eviction break continuity even if the value went A -> B -> A.
+    const sameEditor = receipt => receipt && connection.connectionId &&
+      receipt.connectionId === connection.connectionId && receipt.reply.userId === connection.userId &&
+      receipt.reply.epoch === state.epoch && receipt.reply.structureRevision === before.structureRevision &&
+      targetKey(receipt.reply) === targetKey(message);
+    const cursor = sameEditor(head) && sameValue(head.reply.value,previous.value) ? head : null;
+    let undone, redone;
     if (message.compensatesOperationId) {
-      const original = state.results.get(message.compensatesOperationId)?.reply;
+      const receipt = state.results.get(message.compensatesOperationId);
+      const original = receipt?.reply;
+      if (cursor && sameEditor(receipt)) {
+        if (cursor.undo === original.serverRevision) undone = receipt;
+        else if (cursor.redo === original.serverRevision) redone = receipt;
+      }
       if (!original || original.userId !== connection.userId || targetKey(original)!==targetKey(message) ||
-          original.serverRevision !== previous.serverRevision || !sameValue(original.value,previous.value) ||
-          !sameValue(original.previousValue,message.value))
-        return denied("component_compensation_conflict", "Undo/Redo can compensate only this user's latest unchanged property operation.");
+          (original.serverRevision !== previous.serverRevision && !undone && !redone) ||
+          !sameValue(original.value,previous.value) || !sameValue(original.previousValue,message.value))
+        return denied("component_compensation_conflict", "Undo/Redo requires the current matching personal property history.");
     }
     const projected = {...before,requestId:"\uffff".repeat(128),serverRevision:session.revision+1,
       properties:before.properties.map(row=>targetKey(row)===targetKey(message)
@@ -533,7 +553,12 @@ export class ComponentCollaboration {
       snapshotHash:current.snapshotHash,
       ...(current.structureVersion === 1 ? {structureVersion:1,structureRevision:current.structureRevision} : {}),serverCommitted:true,editorApplyVerified:false,diskSaved:false,
       replayed:result.status==="replayed"};
-    state.results.set(message.operationId,{fingerprint,reply});
+    // One link to the next receipt on the same stack, plus its two heads.
+    // Store only revisions, not object chains that pin evicted history.
+    state.results.set(message.operationId,{fingerprint,reply,connectionId:connection.connectionId,
+      earlier:undone ? cursor.redo : cursor?.undo,
+      undo:undone ? undone.earlier : reply.serverRevision,
+      redo:undone ? reply.serverRevision : redone?.earlier});
     return reply;
   }
 

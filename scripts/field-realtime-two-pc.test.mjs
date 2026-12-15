@@ -131,6 +131,19 @@ test("Unity result requires the exact selected test to pass, not merely one unre
   const ok='<test-run result="Passed" total="1" passed="1" failed="0" skipped="0" inconclusive="0">'
     +'<test-suite><test-case fullname="'+selected+'" result="Passed" /></test-suite></test-run>';
   assert.equal(readNunitResult(ok,selected).passed,1);
+  // Unity emits this real output shape even for a successful single test.
+  const output = "<output><![CDATA[Ordinary Unity editor log.]]></output>";
+  assert.equal(readNunitResult(ok.replace("</test-suite>",output+"</test-suite>"),selected).passed,1);
+  const split = "<output><![CDATA[line with ]]]]><![CDATA[> character]]></output>";
+  assert.equal(readNunitResult(ok.replace("</test-suite>",split+"</test-suite>"),selected).passed,1);
+  assert.throws(()=>readNunitResult(ok.replace("</test-suite>",
+    "<output><![CDATA[unfinished output</output></test-suite>"),selected),{code:"unity_test_result_invalid"});
+  assert.throws(()=>readNunitResult(ok.replace("</test-suite>",
+    "<output><![CDATA[closed section]]>missing output close</test-suite>"),selected),{code:"unity_test_result_invalid"});
+  const noCase=ok.replace(/<test-case[^>]*\/>/u,"");
+  const structuredOutput="<output><![CDATA[<message>Test was not run</message>]]></output>";
+  assert.throws(()=>readNunitResult(noCase.replace("</test-suite>",structuredOutput+"</test-suite>"),selected),
+    {code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok,selected+"Other"),{code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok.replace('fullname="'+selected+'"','fullname="Other.Test"'),selected),{code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok.replace('result="Passed" />','result="Skipped" />'),selected),{code:"unity_field_assertions_failed"});

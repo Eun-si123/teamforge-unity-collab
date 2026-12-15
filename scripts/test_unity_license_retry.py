@@ -3,6 +3,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("retry", Path(__file__).with_name("unity-license-retry.py"))
 retry = importlib.util.module_from_spec(spec)
@@ -27,6 +28,33 @@ def job(job_id=7, name="Unity Realtime Authority E2E", failed_step="Run Unity Ed
     return {"id": job_id, "name": name, "status": "completed", "conclusion": "failure",
             "steps": [step("Checkout", "success"), step(failed_step, "failure"),
                       step("Verify actual evidence", "skipped"), step("Cleanup", "success")]}
+
+
+class ApiCaptureTests(unittest.TestCase):
+    def test_allow_escapes_only_for_raw_job_logs_captured_in_a_file(self):
+        log_path = f"repos/{REPO}/actions/jobs/7/logs"
+        run_path = f"repos/{REPO}/actions/runs/42"
+        post_path = run_path + "/rerun-failed-jobs"
+        colored = "payload \x1b[36mline\x1b[0m"
+
+        def fake_run(args, *, stdout, stderr, timeout, check):
+            self.assertEqual(stderr, retry.subprocess.DEVNULL)
+            self.assertEqual(timeout, 60)
+            self.assertFalse(check)
+            if args[-1] == log_path and args[3] == "GET":
+                self.assertIn("--allow-escape-sequences", args)
+                stdout.write(colored.encode("utf-8"))
+            else:
+                self.assertNotIn("--allow-escape-sequences", args)
+                stdout.write(b'{"id":42}')
+            return retry.subprocess.CompletedProcess(args, 0)
+
+        with patch.object(retry.subprocess, "run", side_effect=fake_run) as runner:
+            self.assertEqual(retry.api(log_path, raw=True), colored)
+            self.assertEqual(retry.api(run_path), {"id": 42})
+            self.assertEqual(retry.api(run_path, raw=True), '{"id":42}')
+            self.assertIsNone(retry.api(post_path, post=True))
+            self.assertEqual(runner.call_count, 4)
 
 
 class ControllerTests(unittest.TestCase):

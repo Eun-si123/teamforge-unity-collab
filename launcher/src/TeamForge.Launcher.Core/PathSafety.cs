@@ -96,9 +96,11 @@ public static partial class PathSafety
         return Convert.ToHexStringLower(hash);
     }
 
+    internal static bool MatchesSha256Syntax(string value) => Sha256Regex().IsMatch(value);
+
     public static string RequireSha256(string value, string fieldName)
     {
-        if (!Sha256Regex().IsMatch(value))
+        if (!MatchesSha256Syntax(value))
         {
             throw new InvalidDataException($"{fieldName} is not a canonical SHA-256 value.");
         }

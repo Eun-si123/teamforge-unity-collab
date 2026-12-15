@@ -6,7 +6,10 @@ import { lstat, mkdir, readFile, rename, symlink, writeFile } from "node:fs/prom
 import path from "node:path";
 import test from "node:test";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
-import { inspectWp6ActiveSceneProvenance, inspectWp6ActivePrefabSource } from "../src/wp6-active-scene-provenance.mjs";
+import {
+  inspectWp6ActiveSceneProvenance, inspectWp6ActivePrefabSource, inspectWp6ActivePrefabAsset,
+} from "../src/wp6-active-scene-provenance.mjs";
+import { inspectWp6PublishedPrefabAsset } from "../src/wp6-signed-scene-source.mjs";
 import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
 import * as fixtureData from "./wp6-prefab-fixture.mjs";
 
@@ -375,4 +378,107 @@ test("Guest diagnostic follows signed direct root Prefab placements", async t =>
   assert.equal(await readFile(sourceMeta, "utf8"), edited);
   await writeFile(sourceMeta, meta(guid));
   assert.deepEqual(await inspect(), confirmed);
+});
+
+function assetProbe({ publication, managed }, prefabGuid) {
+  const expectedBaseline = Object.fromEntries(["projectId", "projectUuid", "baselineRevision", "manifestHash",
+    "descriptorHash", "ownerKeyId"].map(k => [k, publication.descriptor[k]]));
+  return {
+    expectedBaseline,
+    published: () => inspectWp6PublishedPrefabAsset({ publication, expectedBaseline, prefabGuid }),
+    active: () => inspectWp6ActivePrefabAsset({ managed, prefabGuid }),
+  };
+}
+
+test("Prefab source IDs match signed chunks and Active bytes before the first placement", async t => {
+  const { source, guid, preamble, ordinary, meta, a, b } = fixtureData;
+  const bytes = preamble + ordinary(a, b, 0);
+  const f = await fixture({ [source]: bytes, [source + ".meta"]: meta(guid) });
+  t.after(() => cleanup(f.root));
+  const probe = assetProbe(f, guid);
+  const shared = {
+    projectUuid: f.publication.projectUuid, baselineRevision: 1, manifestHash: f.publication.manifest.manifestHash,
+    descriptorHash: f.publication.descriptor.descriptorHash, prefabGuid: guid,
+    sourceOwner: a, sourceTransform: b, fileHash: sha256(bytes), metaHash: sha256(meta(guid)),
+    placementVerified: false, editorApplyVerified: false, networkWriteAuthorized: false,
+  };
+  assert(!f.publication.manifest.files.some(file => file.path.endsWith(".unity")));
+  const published = await probe.published(), active = await probe.active();
+  assert(Object.isFrozen(published) && Object.isFrozen(active));
+  assert.deepEqual(published, { ...shared, status: "signed_published_prefab_asset_only" });
+  assert.deepEqual(active, { ...shared, status: "signed_active_prefab_asset_only", currentServerSessionVerified: false });
+  const expected = probe.published();
+  probe.expectedBaseline.manifestHash = "0".repeat(64);
+  f.publication.manifest.files.length = 0;
+  assert.deepEqual(await expected, published);
+  await assert.rejects(readFile(path.join(f.managedRoot, "peer-client.json")), { code: "ENOENT" });
+});
+
+test("Source probe never substitutes for Scene placement, nor signed cache for changed Guest bytes", async t => {
+  const { source, guid, preamble, ordinary, prefab, assets, scenePath, sceneGuid, stage, meta } = fixtureData;
+  const f = await fixture({ ...assets, [scenePath]: preamble + ordinary(1, 2, 0) });
+  t.after(() => cleanup(f.root));
+  const probe = assetProbe(f, guid);
+  const root = (await f.managed.validatedCurrent()).activePath;
+  const slots = () => inspectWp6ActivePrefabSource({ managed: f.managed, scenePath, sceneGuid });
+  await assert.rejects(slots(), { code: "wp6_prefab_shape" });
+  const before = await probe.active();
+  await writeFile(path.join(root, scenePath), stage);
+  await assert.rejects(slots(), { code: "wp6_active_scene_source_invalid" });
+  assert.deepEqual(await probe.active(), before);
+  for (const [file, original, change] of [
+    [source, prefab, prefab.replace("fileID: 5", "fileID: 7")],
+    [source + ".meta", meta(guid), meta("e".repeat(32))],
+  ]) {
+    const target = path.join(root, file);
+    assert.equal(Buffer.byteLength(original), Buffer.byteLength(change));
+    await writeFile(target, change);
+    await assert.rejects(probe.active(), { code: "wp6_active_prefab_files_changed" });
+    assert.equal((await probe.published()).fileHash, before.fileHash);
+    assert.equal(await readFile(target, "utf8"), change);
+    await writeFile(target, original);
+  }
+  probe.expectedBaseline.baselineRevision++;
+  await assert.rejects(probe.published(), { code: "wp6_scene_baseline_mismatch" });
+});
+
+test("First-placement probe refuses ambiguous GUIDs, extra Components, children and bad IDs on both sides", async t => {
+  const { source, guid, prefab, meta, ordinary, assets } = fixtureData;
+  for (const [requested, changes, code] of [
+    [guid, { "Assets/Other.asset.meta": meta(guid) }, "wp6_prefab_guid_ambiguous"],
+    [guid, { [source + ".meta"]: meta("e".repeat(32)) }, "wp6_prefab_source_missing"],
+    [guid, { [source]: prefab + ordinary(7, 8, 6) }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab.replace("m_Children: []", "m_Children:\n  - {fileID: 8}") }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab.replace("m_Children: []", "m_Children: []\n  - {fileID: 8}") }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab.replace("--- !u!4", "\n  - component: {fileID: 9, type: 3}\n--- !u!4") }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab + "--- !u!114 &9\nMonoBehaviour:\n  m_GameObject: {fileID: 5}\n" }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab.replace("--- !u!4", "  - component: {fileID: 9}\n--- !u!4") }, "wp6_prefab_shape"],
+    [guid, { [source]: prefab.replace("fileID: 6", "fileID: 7") }, "wp6_prefab_shape"],
+    ["0".repeat(32), {}, "wp6_prefab_identity_invalid"], [guid.toUpperCase(), {}, "wp6_prefab_identity_invalid"],
+  ]) {
+    const f = await fixture({ ...assets, ...changes });
+    t.after(() => cleanup(f.root));
+    const probe = assetProbe(f, requested);
+    await assert.rejects(probe.published(), { code });
+    await assert.rejects(probe.active(), { code });
+  }
+});
+
+test("First-placement Active source rejects pointer rotation and metadata replacement during final check", async t => {
+  const { guid, assets, meta } = fixtureData;
+  const other = "Assets/Other.asset.meta";
+  const f = await fixture({ ...assets, [other]: meta("e".repeat(32)) });
+  t.after(() => cleanup(f.root));
+  const original = f.managed.validatedCurrent.bind(f.managed);
+  const probe = assetProbe(f, guid);
+  for (const rotate of [2, 3, null]) {
+    let calls = 0;
+    f.managed.validatedCurrent = async () => {
+      const state = await original();
+      if (++calls === rotate) return { ...state, baselineRevision: state.baselineRevision + 1 };
+      if (calls === 3) await writeFile(path.join(state.activePath, other), meta(guid));
+      return state;
+    };
+    await assert.rejects(probe.active(), { code: "wp6_active_scene_source_invalid" });
+  }
 });
