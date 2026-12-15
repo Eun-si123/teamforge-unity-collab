@@ -20,6 +20,13 @@ namespace EunSung.TeamForge
             "Library", "Temp", "Logs", "obj", "UserSettings", ".vs", ".idea", ".git",
         };
 
+        // These cache names can also be real imported folders under Assets.
+        // Private settings and VCS/IDE metadata never get the exception.
+        private static readonly HashSet<string> ImportedFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Library", "Temp", "Logs", "obj",
+        };
+
         public static bool IsExcludedDirectoryName(string name)
         {
             return !string.IsNullOrWhiteSpace(name) && ExcludedDirectoryNames.Contains(name);
@@ -581,7 +588,7 @@ namespace EunSung.TeamForge
             var sourceInfo = new DirectoryInfo(sourceRoot);
             var files = new List<FileInfo>();
             var directories = new List<DirectoryInfo>();
-            CollectFiles(sourceInfo, files, directories);
+            CollectFiles(sourceInfo, DirectoryPrefix(Path.Combine(sourceInfo.FullName, "Assets")), files, directories);
             Directory.CreateDirectory(targetRoot);
             foreach (var directory in directories)
             {
@@ -604,21 +611,105 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void CollectFiles(DirectoryInfo directory, List<FileInfo> files, List<DirectoryInfo> directories)
+        private static bool IsImportedAssetFolder(DirectoryInfo directory, string assetsPrefix)
         {
+            if (!ImportedFolderNames.Contains(directory.Name) ||
+                !directory.FullName.StartsWith(assetsPrefix, PathComparison())) return false;
+            var marker = directory.FullName + ".meta";
+            try
+            {
+                const int maxBytes = 64 * 1024;
+                var attributes = File.GetAttributes(marker);
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                    return false;
+                using (var stream = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (stream.Length <= 0 || stream.Length > maxBytes) return false;
+                    var bytes = new byte[maxBytes + 1];
+                    var count = 0;
+                    while (count < bytes.Length)
+                    {
+                        var read = stream.Read(bytes, count, bytes.Length - count);
+                        if (read == 0) break;
+                        count += read;
+                    }
+                    return count <= maxBytes && IsUnityFolderMetadata(new UTF8Encoding(false, true).GetString(bytes, 0, count));
+                }
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (DecoderFallbackException) { return false; }
+            // Other access/read failures must abort copying rather than
+            // silently open a clone missing a potentially imported folder.
+        }
+
+        // Mirror the known Unity folder headers accepted by Project Peer's
+        // folder layout reader. A regular nonempty .meta might be for a file
+        // or a stale marker and does not establish imported folder identity.
+        private static bool IsUnityFolderMetadata(string text)
+        {
+            if (text.Length > 0 && text[0] == '\ufeff') text = text.Substring(1);
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            if (lines.Length < 3 || lines[0] != "fileFormatVersion: 2" ||
+                !lines[1].StartsWith("guid: ", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(lines[1].Substring(6), "N", out var guid) || guid == Guid.Empty ||
+                lines[1] != "guid: " + guid.ToString("N") || lines[2] != "folderAsset: yes") return false;
+            if (lines.Length < 4 || lines[3].Length == 0)
+            {
+                for (var i = 4; i < lines.Length; i++)
+                    foreach (var c in lines[i])
+                        if (c == '\u0085' || (!char.IsWhiteSpace(c) && c != '\ufeff')) return false;
+                return true;
+            }
+            var importer = 3;
+            if (lines[importer] != "DefaultImporter:")
+            {
+                const string timePrefix = "timeCreated: ";
+                if (lines.Length < 6 || !lines[3].StartsWith(timePrefix, StringComparison.Ordinal) ||
+                    (lines[4] != "licenseType: Free" && lines[4] != "licenseType: Pro") ||
+                    lines[5] != "DefaultImporter:") return false;
+                var time = lines[3].Substring(timePrefix.Length);
+                if (time.Length < 1 || time.Length > 13 || (time.Length > 1 && time[0] == '0')) return false;
+                foreach (var c in time) if (c < '0' || c > '9') return false;
+                importer = 5;
+            }
+            for (var i = importer + 1; i < lines.Length; i++)
+                if (lines[i].Length != 0 && !lines[i].StartsWith("  ", StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        private static void CollectFiles(DirectoryInfo directory, string assetsPrefix,
+            List<FileInfo> files, List<DirectoryInfo> directories, bool insideImportedFolder = false)
+        {
+            HashSet<string> omittedFolderMarkers = null;
             foreach (var child in directory.EnumerateDirectories())
             {
-                if (IsExcludedDirectoryName(child.Name) ||
-                    (child.Attributes & FileAttributes.ReparsePoint) != 0)
+                var excluded = IsExcludedDirectoryName(child.Name);
+                if ((child.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    (excluded && !IsImportedAssetFolder(child, assetsPrefix)) ||
+                    (insideImportedFolder && (child.Name.StartsWith(".", StringComparison.Ordinal) ||
+                        child.Name.Equals("secrets", StringComparison.OrdinalIgnoreCase) ||
+                        child.Name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))))
                 {
+                    // Do not leave a folder .meta without its owner in Assets.
+                    if (child.FullName.StartsWith(assetsPrefix, PathComparison()))
+                    {
+                        omittedFolderMarkers ??= new HashSet<string>(Path.DirectorySeparatorChar == '\\'
+                            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                        omittedFolderMarkers.Add(child.Name + ".meta");
+                    }
                     continue;
                 }
                 directories.Add(child);
-                CollectFiles(child, files, directories);
+                CollectFiles(child, assetsPrefix, files, directories, insideImportedFolder || excluded);
             }
             foreach (var file in directory.EnumerateFiles())
             {
-                if (!string.Equals(file.Name, ".git", StringComparison.OrdinalIgnoreCase)) files.Add(file);
+                if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+                    (insideImportedFolder && file.Name.StartsWith(".", StringComparison.Ordinal)) ||
+                    string.Equals(file.Name, ".git", StringComparison.OrdinalIgnoreCase) ||
+                    omittedFolderMarkers?.Contains(file.Name) == true) continue;
+                files.Add(file);
             }
         }
 
