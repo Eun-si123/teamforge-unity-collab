@@ -191,6 +191,10 @@ public static class RecoveryUx
                 message = "TeamForge could not establish a verified short Unity path on this PC. Choose another safe location or retry after checking Technical Details.";
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
                 break;
+            case "runtime_start_failed":
+                title = "TeamForge Runtime could not start";
+                message = "Close the Launcher, check that the entire package is extracted, and open it again. If Windows blocks the Runtime, check with your administrator.";
+                break;
             case "runtime_integrity_failed":
             case "runtime_missing":
                 title = "TeamForge Runtime is damaged";

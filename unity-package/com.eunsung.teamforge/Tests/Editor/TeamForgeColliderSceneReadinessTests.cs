@@ -598,6 +598,10 @@ namespace EunSung.TeamForge.Tests
         [TestCase("admission-remove")]
         [TestCase("granted")]
         [TestCase("granted-before-ack")]
+        [TestCase("granted-renewal")]
+        [TestCase("granted-renewal-before-ack")]
+        [TestCase("granted-renewal-undo")]
+        [TestCase("granted-renewal-drop")]
         [TestCase("granted-undo")]
         [TestCase("granted-drop")]
         [TestCase("granted-cancel")]
@@ -628,7 +632,8 @@ namespace EunSung.TeamForge.Tests
                     scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
                 }
                 var deferred = action.StartsWith("admission", StringComparison.Ordinal);
-                var drop = action == "drop-before-grant" || action == "admission-drop" || action == "granted-drop";
+                var renewing = action.StartsWith("granted-renewal", StringComparison.Ordinal);
+                var drop = action == "granted-renewal-drop" || action == "drop-before-grant" || action == "admission-drop" || action == "granted-drop";
                 if (!deferred) Admit();
                 scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
                 scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
@@ -686,7 +691,15 @@ namespace EunSung.TeamForge.Tests
                         first = ReadRequest(shared.ObjectId);
                         if (granted) scenario.GrantSelectedLock(first.requestId, first.objectId);
                     }
-                    var undo = action == "undo" || action == "granted-undo" || action == "undo-before-selection" || action == "admission-undo";
+                    LockRequestMessage renewal = null;
+                    if (renewing)
+                    {
+                        scenario.TransformField("_nextLockRenewalAt", 0d);
+                        scenario.UpdateTransform();
+                        renewal = ReadRequest(shared.ObjectId);
+                        Assert.That(renewal.requestId, Is.Not.EqualTo(first.requestId));
+                    }
+                    var undo = action == "granted-renewal-undo" || action == "undo" || action == "granted-undo" || action == "undo-before-selection" || action == "admission-undo";
                     if (undo) Undo.RecordObject(box.transform, "Pending first drag");
                     box.transform.localPosition = new Vector3(11, 12, 13);
                     Undo.FlushUndoRecordObjects();
@@ -706,7 +719,8 @@ namespace EunSung.TeamForge.Tests
                             Is.EqualTo(rename.operationId));
                         messages.Clear();
                     }
-                    var awaitingRename = action == "awaiting-rename" || action == "granted-before-ack";
+                    var awaitingRename = action == "awaiting-rename" ||
+                        action == "granted-before-ack" || action == "granted-renewal-before-ack";
                     if (awaitingRename) SendRename();
                     if (action == "undo-before-selection") Undo.PerformUndo();
                     if (action == "admission-ready") Admit();
@@ -832,6 +846,7 @@ namespace EunSung.TeamForge.Tests
                     }
                     if (undo && action != "undo-before-selection") Undo.PerformUndo();
                     if (!deferred && !granted) scenario.GrantSelectedLock(first.requestId, first.objectId);
+                    if (renewing) scenario.GrantSelectedLock(renewal.requestId, renewal.objectId);
                     scenario.GrantSelectedLock(second.requestId, second.objectId);
                     scenario.UpdateTransform();
                     Assert.That(messages, Is.Empty, "The rename still blocks Transform sends.");
