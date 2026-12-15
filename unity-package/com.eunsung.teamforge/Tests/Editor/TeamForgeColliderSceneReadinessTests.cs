@@ -96,6 +96,122 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("move")]
+        [TestCase("durable")]
+        [TestCase("peer")]
+        [TestCase("undo")]
+        [TestCase("passive")]
+        [TestCase("newer")]
+        [TestCase("after-newer")]
+        public void FramedSelectionKeepsTheMoveBeforeItsFirstLock(string action)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable navigation fixture requires an idle Editor.");
+            using var scenario = new ReadinessScenario(includeOther: true);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+            scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+            if (action == "durable") scenario.PrepareScopedRecovery();
+            scenario.KnownSource();
+            scenario.ColliderField("_ready", true);
+            scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+            var box = scenario.Box.gameObject;
+            var id = TeamForgeTransformSyncService.SelectedObjectId;
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+            var peer = new PresenceRecord
+            {
+                userId = "frame-" + Guid.NewGuid().ToString("N"), connectionId = "other-editor",
+                displayName = "Peer", color = "#64B5F6", sceneId = scenario.SceneId, selectedObjectId = id,
+                cameraPosition = new TeamForgeVector3Dto(), cameraRotation = new TeamForgeQuaternionDto { w = 1 },
+                cameraPivot = new TeamForgeVector3Dto(), cameraSize = 10,
+            };
+            var messages = scenario.Transport.Messages;
+            TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+            Assert.That(TeamForgePresenceService.Registry.Upsert(peer, out var error), Is.True, error);
+            try { Assert.That(TeamForgePresenceService.TryFrameRemoteSelection(peer.userId), Is.True); }
+            finally { TeamForgePresenceService.Registry.Remove(peer.userId); }
+            Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(box));
+            scenario.UpdateTransform();
+            Assert.That(messages, Is.Empty, "Framing must not ask for a lease.");
+
+            var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+            var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+            Selection.selectionChanged -= dispatch;
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            try
+            {
+                if (action == "undo") Undo.RecordObject(box.transform, "Move framed object");
+                var updated = action == "newer" || action == "after-newer";
+                if (updated)
+                {
+                    scenario.ReceiveLock(AcceptedTransform(new TransformUpdateMessage
+                    {
+                        userId = peer.userId, sceneId = scenario.SceneId, objectId = id,
+                        requestId = Guid.NewGuid().ToString("N"), operationId = Guid.NewGuid().ToString("N"),
+                        baseRevision = TeamForgeTransformSyncService.CurrentRevision,
+                        localPosition = new TeamForgeVector3Dto { x = 43 }, localRotation = new TeamForgeQuaternionDto { w = 1 },
+                        localScale = new TeamForgeVector3Dto { x = 1, y = 1, z = 1 },
+                    }));
+                    Assert.That(box.transform.localPosition.x, Is.EqualTo(43f));
+                }
+                if (action != "passive" && action != "newer") box.transform.localPosition = new Vector3(11, 12, 13);
+                Undo.FlushUndoRecordObjects();
+                // The multi-selection callback beats the first Update that would request a lock.
+                Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                dispatch();
+                Assert.That(messages, Has.Count.EqualTo(2));
+                var requests = new Dictionary<string, string>();
+                foreach (var json in messages)
+                {
+                    var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(json);
+                    Assert.That(request.type, Is.EqualTo("lock_request"));
+                    requests.Add(request.objectId, request.requestId);
+                }
+                messages.Clear();
+                if (action == "undo") Undo.PerformUndo();
+                scenario.GrantSelectedLock(requests[otherId], otherId);
+                scenario.GrantSelectedLock("stale", id);
+                scenario.UpdateTransform();
+                Assert.That(messages, Is.Empty, "Only the framed object's own current grant can authorize its move.");
+                if (action == "peer")
+                {
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    scenario.ReceiveLock(new LockDeniedMessage
+                    {
+                        type = "lock_denied", protocolVersion = TeamForgeProtocol.Version,
+                        requestId = requests[id], reason = "locked_by_other_user", serverTimestampUnixMs = now,
+                        lockState = new TeamForgeLockRecord
+                        {
+                            sceneId = scenario.SceneId, objectId = id, ownerUserId = peer.userId,
+                            ownerConnectionId = peer.connectionId, ownerDisplayName = peer.displayName,
+                            ownerColor = peer.color, expiresAtUnixMs = now + 60000,
+                        },
+                    });
+                }
+                else scenario.GrantSelectedLock(requests[id], id);
+                scenario.Other.transform.localPosition = new Vector3(21, 22, 23);
+                scenario.UpdateTransform();
+                scenario.UpdateTransform();
+                var sent = new Dictionary<string, float>();
+                foreach (var json in messages)
+                {
+                    var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(json);
+                    Assert.That(move.type, Is.EqualTo("transform_update"));
+                    sent.Add(move.objectId, move.localPosition.x);
+                }
+                Assert.That(sent[otherId], Is.EqualTo(21f));
+                var moved = action == "move" || action == "durable" || action == "after-newer";
+                Assert.That(box.transform.localPosition.x, Is.EqualTo(moved ? 11f : updated ? 43f : 0f));
+                if (moved) Assert.That(sent[id], Is.EqualTo(11f));
+                else Assert.That(sent.ContainsKey(id), Is.False);
+            }
+            finally
+            {
+                try { using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group); }
+                finally { Selection.selectionChanged += dispatch; }
+            }
+        }
+
         [Test]
         public void ColliderReadinessBlocksLockAndTransformUntilOneAutomaticRearmForUnchangedSelection()
         {

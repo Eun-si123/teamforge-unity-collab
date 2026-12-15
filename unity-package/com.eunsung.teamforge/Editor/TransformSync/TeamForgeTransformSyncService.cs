@@ -749,7 +749,11 @@ namespace EunSung.TeamForge
                 else SetStatus(prior.Status);
                 return;
             }
-            _lastObservedState = TeamForgeTransformState.Capture(selected.transform);
+            _lastObservedState = requestImmediately && pending != null &&
+                pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
+                navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
+                navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
+                ? navigation.LastConfirmed : TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -772,6 +776,7 @@ namespace EunSung.TeamForge
             }
             else
             {
+                RememberNavigationStart();
                 SetStatus("Navigation selection; lock will be requested on edit.");
             }
         }
@@ -1070,6 +1075,7 @@ namespace EunSung.TeamForge
             _pendingLockRequestId = string.Empty;
             _pendingLockConnectionId = null;
             _focus.InitialAdmissionConnection = null;
+            _focus.Navigation = default;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
