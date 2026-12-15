@@ -19,6 +19,7 @@ namespace EunSung.TeamForge
     {
         private const string StateKey = "EunSung.TeamForge.ColliderSync.Session.v1";
         private const int MaximumRecovery = TeamForgeColliderContract.MaximumProperties;
+        private const int MaximumCheckpointBytes = 2 * 1024 * 1024;
         private const int MaximumSendAttempts = 3;
         private static readonly Dictionary<string, TeamForgeColliderProperty> Authoritative =
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
@@ -1402,7 +1403,10 @@ namespace EunSung.TeamForge
             if (_rejectedCheckpointPath == path) _rejectedCheckpointPath = null;
             try
             {
-                if (savedJson.Length > 2 * 1024 * 1024) throw new IOException("Local recovery state exceeds its bounded file budget.");
+                // A UTF-8 file must fit the same byte budget the cold reader enforces.
+                var utf8 = new UTF8Encoding(false);
+                if (utf8.GetByteCount(savedJson) > MaximumCheckpointBytes)
+                    throw new IOException("Local recovery state exceeds its bounded file budget.");
                 var library = Path.GetDirectoryName(Path.GetDirectoryName(path));
                 if (!SafeDirectory(library, true) || !SafeDirectory(Path.GetDirectoryName(path), true))
                     throw new IOException("Local recovery directory is redirected.");
@@ -1410,7 +1414,7 @@ namespace EunSung.TeamForge
                     throw new IOException("Local recovery file is redirected.");
                 var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.Write(savedJson);
+                using (var writer = new StreamWriter(stream, utf8)) writer.Write(savedJson);
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
             }
@@ -1461,15 +1465,22 @@ namespace EunSung.TeamForge
                 {
                     using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
-                        const int maximum = 2 * 1024 * 1024;
-                        if (stream.Length < 1 || stream.Length > maximum) return;
-                        var bytes = new byte[maximum + 1]; var length = 0; int count;
+                        // An unreadable file is not an empty slot. Preserve it
+                        // through passive Undo, disconnect and reload callbacks.
+                        var expected = stream.Length;
+                        if (expected < 1 || expected > MaximumCheckpointBytes)
+                            throw new IOException("Invalid local recovery file size.");
+                        var bytes = new byte[(int)expected]; var length = 0; int count;
                         while (length < bytes.Length && (count = stream.Read(bytes, length, bytes.Length - length)) > 0) length += count;
-                        if (length > maximum || stream.Length != length) return;
+                        if (length != expected || stream.Length != expected)
+                            throw new IOException("Local recovery file size changed during restore.");
                         json = new UTF8Encoding(false, true).GetString(bytes, 0, length);
                     }
                 }
-                if (string.IsNullOrEmpty(json) || json.Length > 2 * 1024 * 1024) return;
+                if (string.IsNullOrEmpty(json)) return;
+                // Keep the existing character limit for in-session recovery:
+                // a multibyte value can still be available after a failed disk write.
+                if (json.Length > 2 * 1024 * 1024) throw new InvalidOperationException("Local recovery state is too large.");
                 var saved = JsonUtility.FromJson<SavedState>(json);
                 if (saved == null || saved.projectId != TeamForgeConnectionService.Settings.ProjectId ||
                     saved.sessionId != TeamForgeConnectionService.Settings.SessionId) return;

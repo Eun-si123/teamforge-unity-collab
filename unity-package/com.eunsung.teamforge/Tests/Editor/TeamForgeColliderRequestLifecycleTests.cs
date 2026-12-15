@@ -925,6 +925,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("foreign-recovery")]
         [TestCase("duplicate-recovery")]
         [TestCase("duplicate-confirmed")]
+        [TestCase("session-overflow")]
         public void ReloadRestoresOnlyCompleteColliderPropertyCheckpoints(string kind)
         {
             using (var scenario = new RequestScenario())
@@ -949,6 +950,7 @@ namespace EunSung.TeamForge.Tests
                     sessionId = TeamForgeConnectionService.Settings.SessionId,
                     properties = properties.ToArray(), recovery = recovery.ToArray(),
                 });
+                if (kind == "session-overflow") json = json.PadRight(2 * 1024 * 1024 + 1);
                 scenario.RestoreCheckpoint(json);
 
                 Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
@@ -989,6 +991,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("properties")]
         [TestCase("recovery")]
         [TestCase("over-limit")]
+        [TestCase("empty-file")]
+        [TestCase("byte-overflow")]
         [TestCase("absent")]
         public void IncompleteColliderCheckpointFromDiskSurvivesPassiveSave(string missing)
         {
@@ -1015,6 +1019,16 @@ namespace EunSung.TeamForge.Tests
                         properties = new[] { row }, recovery = rows,
                     });
                 }
+                else if (missing == "empty-file") json = string.Empty;
+                else if (missing == "byte-overflow")
+                {
+                    json = JsonUtility.ToJson(new RecoveryCheckpoint
+                    {
+                        sceneId = header.sceneId, scenePath = header.scenePath, projectId = header.projectId, sessionId = header.sessionId,
+                        properties = new[] { row }, recovery = new[] { row },
+                    });
+                    json += new string(' ', 2 * 1024 * 1024 + 1 - System.Text.Encoding.UTF8.GetByteCount(json));
+                }
                 else if (present) StringAssert.DoesNotContain("\"" + missing + "\":", json);
                 scenario.RestoreCheckpoint(json, fromDisk: true);
                 var before = scenario.CheckpointBytes;
@@ -1029,7 +1043,7 @@ namespace EunSung.TeamForge.Tests
                 scenario.PreserveDisconnect();
                 if (present)
                 {
-                    Assert.That(scenario.CheckpointBytes, Is.EqualTo(before));
+                    Assert.That(System.Linq.Enumerable.SequenceEqual(scenario.CheckpointBytes, before), Is.True);
                     Assert.That(scenario.CheckpointJson, Is.Empty);
                     StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
                 }
@@ -1039,6 +1053,41 @@ namespace EunSung.TeamForge.Tests
                 scenario.Set("_sceneId", scenario.Before.SceneId);
                 scenario.Recovery.Add(fresh.Key, fresh);
                 scenario.SaveCheckpoint();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void ColliderCheckpointKeepsTheLastReadableFileWhenUtf8CrossesTheByteLimit()
+        {
+            using (var scenario = new RequestScenario())
+            {
+                const int limit = 2 * 1024 * 1024;
+                var utf8 = new System.Text.UTF8Encoding(false);
+                // Synthetic padding in serialized metadata only, never a filesystem path.
+                var label = "Assets/작업.unity";
+                scenario.Set("_scenePath", label);
+                scenario.SaveCheckpoint();
+                var remaining = limit - utf8.GetByteCount(scenario.CheckpointJson);
+                var exact = label + new string('a', remaining);
+                scenario.Set("_scenePath", exact);
+                scenario.SaveCheckpoint();
+                var before = scenario.CheckpointBytes;
+                Assert.That(before.Length, Is.EqualTo(limit));
+                Assert.That(utf8.GetString(before) == scenario.CheckpointJson, Is.True);
+
+                scenario.Set("_scenePath", exact + "x");
+                scenario.SaveCheckpoint();
+                Assert.That(utf8.GetByteCount(scenario.CheckpointJson), Is.EqualTo(limit + 1));
+                Assert.That(System.Linq.Enumerable.SequenceEqual(scenario.CheckpointBytes, before), Is.True);
+                StringAssert.Contains("retained for this Editor session", TeamForgeColliderSyncService.EditorApplyStatus);
+
+                scenario.Set("_scenePath", scenario.ScenePath);
+                var fresh = scenario.Before.WithValue(Vector3.right * 33);
+                scenario.Recovery.Add(fresh.Key, fresh);
+                scenario.SaveCheckpoint();
+                Assert.That(utf8.GetString(scenario.CheckpointBytes), Is.EqualTo(scenario.CheckpointJson));
                 Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector));
                 Assert.That(scenario.Transport.Messages, Is.Empty);
             }
