@@ -389,17 +389,23 @@ namespace EunSung.TeamForge
             TeamForgeDiagnostics.Warning(message);
         }
 
-        // Unity can change the name or checkbox immediately after Create/Duplicate.
-        // Either edit belongs to this exact fresh create and paired topology,
-        // never to a replay. Leave combined edits for explicit reconciliation.
+        // Keep one ordinary edit (name, Active or the Tag/Layer/Static group)
+        // across a fresh native create and its paired Collider adoption.
+        // Mixed operations and replay still require reconciliation.
         private static bool CanKeepPendingNativeEdit(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt)
         {
             if (!_wasConnected || !SnapshotReady || EditorApplication.isPlayingOrWillChangePlaymode ||
                 string.IsNullOrEmpty(origin.Epoch) || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(origin.Owner.name)) return false;
-            if (NativeCheckboxChanged(origin) &&
-                (!TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                 origin.Owner.name != origin.Before.Name ||
+            var checkbox = NativeCheckboxChanged(origin);
+            var settings = origin.Before.ObjectSettingsDiffer(origin.Owner);
+            var inspector = checkbox || settings;
+            if (checkbox && (!TeamForgeConnectionService.HierarchyActiveStateAvailable || settings)) return false;
+            if (settings && (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Before.Tag, origin.Before.Layer) ||
+                !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Owner.tag, origin.Owner.layer))) return false;
+            if (inspector &&
+                (origin.Owner.name != origin.Before.Name ||
                  ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
                  ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId))) return false;
             if (receipt != null)
@@ -411,7 +417,9 @@ namespace EunSung.TeamForge
                 origin.Before.HierarchyRevision + 1 == _appliedPrimitiveRevision &&
                 Authoritative.TryGet(origin.SceneId, origin.ObjectId, out var created) &&
                 created.Name == origin.Before.Name && created.CreatedRevision == _appliedPrimitiveRevision &&
-                (!NativeCheckboxChanged(origin) || created.ActiveState == origin.Before.ActiveState) &&
+                (!inspector || created.ActiveState == origin.Before.ActiveState) &&
+                (!settings || (created.Tag == origin.Before.Tag && created.Layer == origin.Before.Layer &&
+                    created.StaticFlags == origin.Before.StaticFlags)) &&
                 created.HierarchyRevision == _appliedPrimitiveRevision;
         }
 
@@ -419,25 +427,35 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState.TryGetActiveSelf(origin.Before.ActiveState, out var submitted) &&
             origin.Owner.activeSelf != submitted;
 
-        private static string NativeActiveForAdoption(NativePrimitiveOrigin origin) =>
-            NativeCheckboxChanged(origin) ? TeamForgeHierarchyState.ActiveStateOf(origin.Owner) : origin.Before.ActiveState;
+        private static bool HasPendingNativeEdit(NativePrimitiveOrigin origin) =>
+            origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin) ||
+            origin.Before.ObjectSettingsDiffer(origin.Owner);
 
         private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
         {
             if (origin?.Owner == null || origin.Before == null ||
-                ((origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin)) &&
-                    !CanKeepPendingNativeEdit(origin, receipt)) ||
+                (HasPendingNativeEdit(origin) && !CanKeepPendingNativeEdit(origin, receipt)) ||
                 !TryCaptureNativeParent(origin.Before, origin.Owner, out var parent, out var created, out var hierarchy) ||
                 parent != origin.Parent || created != origin.ParentCreatedRevision || hierarchy != origin.ParentHierarchyRevision ||
                 origin.Owner.transform.GetSiblingIndex() != origin.Before.SiblingIndex ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(origin.Owner, out var objectId) ||
                 objectId != origin.ObjectId ||
                 !TryGetSceneId(origin.Owner.scene, out var sceneId) ||
-                sceneId != origin.SceneId ||
-                !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    origin.Owner, origin.Template, origin.NativeCollider, NativeActiveForAdoption(origin), origin.Before)) return false;
+                sceneId != origin.SceneId) return false;
             var current = TeamForgeTransformState.Capture(origin.Owner.transform);
-            return current != null && current.ApproximatelyEquals(origin.Before.Transform);
+            if (current == null || !current.ApproximatelyEquals(origin.Before.Transform)) return false;
+            // The template still validates the exact native Collider, mesh,
+            // material and current settings. Never mutate the signed before-image.
+            var expected = origin.Before;
+            if (expected.ObjectSettingsDiffer(origin.Owner))
+            {
+                expected = origin.Before.Clone();
+                expected.CaptureObjectSettings(origin.Owner);
+            }
+            var active = NativeCheckboxChanged(origin)
+                ? TeamForgeHierarchyState.ActiveStateOf(origin.Owner) : origin.Before.ActiveState;
+            return TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                origin.Owner, origin.Template, origin.NativeCollider, active, expected);
         }
 
         private static bool ValidateNativePrimitiveBeforeApply(HierarchyAppliedMessage message,
@@ -571,7 +589,7 @@ namespace EunSung.TeamForge
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
-            if (origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin))
+            if (HasPendingNativeEdit(origin))
             {
                 // Project only the native apply. Keep the signed create untouched;
                 // after adoption the normal scan submits the latest local edit.
@@ -581,6 +599,8 @@ namespace EunSung.TeamForge
                 nativeChanges[index].Name = origin.Owner.name;
                 if (NativeCheckboxChanged(origin))
                     nativeChanges[index].ActiveState = TeamForgeHierarchyState.ActiveStateOf(origin.Owner);
+                if (origin.Before.ObjectSettingsDiffer(origin.Owner))
+                    nativeChanges[index].CaptureObjectSettings(origin.Owner);
             }
             error = string.Empty;
             return true;
@@ -620,9 +640,7 @@ namespace EunSung.TeamForge
                 row.objectId != origin.ObjectId || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
                 row.typeName != TeamForgePrimitiveTemplateRuntime.ColliderTypeName(origin.Template) ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
-                state.PrimitiveTemplate != origin.Template || !NativeOriginMatches(origin) ||
-                !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    owner, origin.Template, origin.NativeCollider, NativeActiveForAdoption(origin), origin.Before))
+                state.PrimitiveTemplate != origin.Template || !NativeOriginMatches(origin))
                 return false;
             component = origin.NativeCollider;
             return true;
@@ -650,8 +668,7 @@ namespace EunSung.TeamForge
             {
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.
-                if (origin.Following != null || (origin.Owner != null &&
-                    (origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin))))
+                if (origin.Following != null || (origin.Owner != null && HasPendingNativeEdit(origin)))
                     _scanScheduled = true;
             }
         }
