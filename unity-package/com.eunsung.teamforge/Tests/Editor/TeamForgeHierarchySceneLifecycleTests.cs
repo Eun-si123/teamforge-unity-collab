@@ -1947,6 +1947,108 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("tag", "layer", false)]
+        [TestCase("layer", "tag", false)]
+        [TestCase("static", "layer", false)]
+        [TestCase("layer", "static", false)]
+        [TestCase("tag", "static", false)]
+        [TestCase("static", "tag", false)]
+        [TestCase("tag+layer", "static", false)]
+        [TestCase("tag+layer", "layer", false)]
+        [TestCase("tag", "layer", true)]
+        public void LiveSettingsKeepOnlyDisjointUnsentInspectorEdits(string local, string peer, bool locked)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var connection = typeof(TeamForgeConnectionService);
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                var fields = new[]
+                {
+                    Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                    Field(hierarchy, "_appliedHierarchyRevision"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    fields[0].SetValue(null, true);
+                    fields[1].SetValue(null, true);
+                    fields[2].SetValue(null, false);
+                    fields[3].SetValue(null, 0L);
+                    var target = scenario.FirstRoot;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                    row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    row.CaptureObjectSettings(target);
+                    scenario.Registry.Upsert(row);
+                    var locks = TeamForgeTransformSyncService.Locks;
+                    if (locked)
+                        Assert.That(locks.Upsert(new TeamForgeLockRecord
+                        {
+                            sceneId = row.SceneId, objectId = row.ObjectId,
+                            ownerUserId = "scene-lifecycle-teammate", ownerConnectionId = "other-connection",
+                            ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                            expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                        }, out var error), Is.True, error);
+
+                    if (local.Contains("tag")) target.tag = "EditorOnly";
+                    if (local.Contains("layer")) target.layer = 2;
+                    if (local == "static") GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    if (peer == "tag") row.Tag = "Player";
+                    if (peer == "layer") row.Layer = 4;
+                    if (peer == "static") row.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+
+                    scenario.ReceiveTeammateChange("set_object_settings", row.ObjectId, row);
+                    Assert.That(scenario.SentOperations, Is.Empty, "Applying a receipt must not submit an edit.");
+                    Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var shared), Is.True);
+                    Assert.That(shared.Tag, Is.EqualTo(row.Tag));
+                    Assert.That(shared.Layer, Is.EqualTo(row.Layer));
+                    Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
+                    if (locked) Assert.That(locks.Remove(row.SceneId, row.ObjectId), Is.True);
+                    scenario.Update();
+                    if (locked || local.Contains(peer))
+                    {
+                        Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "A conflict takes the full shared tuple.");
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+
+                    Assert.That(target.tag, Is.EqualTo(local.Contains("tag") ? "EditorOnly" : row.Tag));
+                    Assert.That(target.layer, Is.EqualTo(local.Contains("layer") ? 2 : row.Layer));
+                    Assert.That(TeamForgeHierarchyState.StaticFlagsOf(target), Is.EqualTo(
+                        local == "static" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("set_object_settings"));
+                    Assert.That(sent.objectId, Is.EqualTo(row.ObjectId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    Assert.That(sent.tag, Is.EqualTo(target.tag));
+                    Assert.That(sent.layer, Is.EqualTo(target.layer));
+                    Assert.That(sent.staticFlags, Is.EqualTo(TeamForgeHierarchyState.StaticFlagsOf(target)));
+                    row.Tag = sent.tag;
+                    row.Layer = sent.layer;
+                    row.StaticFlags = sent.staticFlags;
+                    row.HierarchyRevision++;
+                    hierarchy.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", kind = sent.kind, operationId = sent.operationId, requestId = sent.requestId,
+                            userId = sent.userId, sceneId = row.SceneId, objectId = row.ObjectId, baseRevision = sent.baseRevision,
+                            serverRevision = row.HierarchyRevision, changedObjects = new[] { row.ToRecord() },
+                            deletedObjectIds = Array.Empty<string>(),
+                        } });
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "No echo after approval.");
+                    Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
+                    Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
+                }
+                finally
+                {
+                    for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
+                }
+            }
+        }
+
         [TestCase(true, false, false)]
         [TestCase(false, false, false)]
         [TestCase(true, true, false)]
