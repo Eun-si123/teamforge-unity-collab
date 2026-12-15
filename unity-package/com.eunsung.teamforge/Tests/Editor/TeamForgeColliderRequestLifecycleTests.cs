@@ -247,8 +247,9 @@ namespace EunSung.TeamForge.Tests
         [TestCase("undo-only", 1)]
         [TestCase("independent", 1)]
         [TestCase("same-as-reply", 1)]
+        [TestCase("replay-without-retry", 1)]
         [TestCase("redo", 2)] // Another operation already advanced the server.
-        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int retryRevision)
+        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int replayRevision)
         {
             using (var scenario = new RequestScenario())
             {
@@ -264,6 +265,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.FlushUndoRecordObjects();
                     Undo.IncrementCurrentGroup();
                     var pending = scenario.Pending(desired);
+                    var originalJson = (string)RequestScenario.PendingField(pending, "Json");
                     scenario.Set("_ready", true);
                     Undo.PerformUndo();
                     Assert.That(scenario.Box.center, Is.EqualTo(scenario.Before.Vector));
@@ -276,15 +278,21 @@ namespace EunSung.TeamForge.Tests
                     // The same numeric value in an unrelated recovery row is not ours to discard.
                     if (action == "independent") scenario.Recovery[desired.Key] = scenario.Before;
                     if (action == "same-as-reply") scenario.Recovery[desired.Key] = desired;
-                    var retry = retryRevision != 0;
+                    var replay = replayRevision != 0;
+                    var retry = replay && action != "replay-without-retry";
                     if (retry)
                     {
                         scenario.Tick(14);
-                        Assert.That(RequestScenario.PendingField(pending, "SendAttempts"), Is.EqualTo(2));
+                        var edits = scenario.Transport.Messages.FindAll(json => json.Contains("component_property_set"));
+                        Assert.That(edits, Is.EqualTo(new[] { originalJson }));
+                        var sent = JsonUtility.FromJson<TeamForgeComponentSet>(edits[0]);
+                        Assert.That(sent.requestId, Is.EqualTo(RequestScenario.PendingField(pending, "RequestId")));
+                        Assert.That(sent.operationId, Is.EqualTo(RequestScenario.PendingField(pending, "OperationId")));
                     }
+                    Assert.That(RequestScenario.PendingField(pending, "SendAttempts"), Is.EqualTo(retry ? 2 : 1));
                     var peer = action == "peer-match";
                     scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current",
-                        replay: retry, broadcast: peer, currentServerRevision: retryRevision);
+                        replay: replay, broadcast: peer, currentServerRevision: replayRevision);
                     if (peer)
                     {
                         Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
@@ -298,13 +306,16 @@ namespace EunSung.TeamForge.Tests
                         });
                     }
 
-                    var keep = action == "independent" || action == "undo-only" || action == "same-as-reply" || retryRevision > 1;
+                    var keep = action == "independent" || action == "undo-only" || action == "same-as-reply" ||
+                        action == "replay-without-retry" || replayRevision > 1;
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
                     Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
                     Assert.That(scenario.Authoritative[desired.Key].Vector, Is.EqualTo(desired.Vector));
-                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer || retry ? 0 : 1));
+                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer || replay ? 0 : 1));
                     Assert.That(scenario.Get<IList>("Redoable").Count, Is.Zero);
                     Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(keep));
+                    if (action == "replay-without-retry")
+                        Assert.That(scenario.Recovery[desired.Key], Is.SameAs(RequestScenario.PendingField(pending, "HeldNativeUndo")));
                     Assert.That(scenario.Recovery[trigger.Key], Is.SameAs(trigger));
                     var checkpoint = ReadRecoveryCheckpoint(scenario);
                     Assert.That(checkpoint[trigger.Key].Boolean, Is.True);
