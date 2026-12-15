@@ -65,6 +65,56 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void CancellingManagedCloneCopyStopsBeforeTheNextFileAndKeepsPartialData()
+        {
+            File.WriteAllText(Path.Combine(_source, "second.txt"), "second");
+            File.WriteAllText(Path.Combine(_source, "third.txt"), "third");
+            var calls = 0;
+            Assert.Throws<OperationCanceledException>(() =>
+                TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => ++calls == 2));
+            Assert.That(calls, Is.EqualTo(2));
+            var copied = Directory.GetFiles(_destination).Single();
+            Assert.That(File.ReadAllText(copied), Is.EqualTo(File.ReadAllText(Path.Combine(_source, Path.GetFileName(copied)))));
+            Assert.That(Directory.GetFiles(_source), Has.Length.EqualTo(3));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CancelOrBrokenProgressStopsTheOwnedCopyChild(bool progressFails)
+        {
+            var windows = Path.DirectorySeparatorChar == '\\';
+            var start = new ProcessStartInfo
+            {
+                FileName = windows
+                    ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                    : "/bin/sleep",
+                Arguments = windows ? "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30" : "30",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = _root,
+            };
+            using (var process = Process.Start(start))
+            {
+                Assert.That(process, Is.Not.Null);
+                try
+                {
+                    var failure = new ArgumentException("progress UI failed");
+                    if (progressFails)
+                        Assert.That(Assert.Throws<ArgumentException>(() =>
+                            TeamForgeTestLab.WaitForCloneCopy(process, () => throw failure)), Is.SameAs(failure));
+                    else
+                        Assert.Throws<OperationCanceledException>(() => TeamForgeTestLab.WaitForCloneCopy(process, () => true));
+                    Assert.That(process.HasExited, Is.True);
+                }
+                finally
+                {
+                    if (!process.HasExited) process.Kill();
+                    Assert.That(process.WaitForExit(5000), Is.True);
+                }
+            }
+        }
+
+        [Test]
         public void RepeatedCloneLaunchDisposesOnlyTheProcessWrapper()
         {
             for (var attempt = 0; attempt < 3; attempt += 1)
