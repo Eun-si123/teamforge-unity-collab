@@ -92,6 +92,13 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (renewal && knownLock != null)
+            {
+                // Only this exact lease can carry its in-flight renewal through
+                // a selection change. A replacement snapshot is not evidence.
+                SelectionRenewals.Remove(knownLock);
+                SelectionRenewals.Add(knownLock, requestId);
+            }
             _focus.InitialAdmissionConnection = null;
             _pendingLockConnectionId = acquisitionConnectionId;
             _pendingLockRequestId = requestId;
@@ -99,8 +106,10 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // Tie the release to the exact observed lease, not a reused Scene/Object
-        // key. A replacement grant or snapshot cannot inherit this receipt.
+        // Tie each request to the exact observed lease, not a reused Scene/Object
+        // key. A replacement grant or snapshot cannot inherit these receipts.
+        private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionRenewals =
+            new ConditionalWeakTable<TeamForgeLockRecord, string>();
         private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
             new ConditionalWeakTable<TeamForgeLockRecord, string>();
 
