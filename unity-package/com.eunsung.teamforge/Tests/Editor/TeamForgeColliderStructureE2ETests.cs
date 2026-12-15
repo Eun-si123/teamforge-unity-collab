@@ -1117,7 +1117,7 @@ namespace EunSung.TeamForge.Tests
                 if (type != "hierarchy_applied") return;
                 var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
                 if (!applied.replayed && (applied.kind == "reparent_object" || applied.kind == "rename_object" ||
-                    applied.kind == "set_active_state" ||
+                    applied.kind == "set_active_state" || applied.kind == "set_object_settings" ||
                     (applied.kind == "create_object" && applied.componentTopologyChanged)))
                     accepted.Add(applied);
             };
@@ -1349,6 +1349,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(nativeChild.layer, Is.EqualTo(4));
                 yield return DeleteSharedPrimitive(configured, configuredRow, 2, "Configured native Cube");
                 Debug.Log("TeamForge verified native copy Tag, Layer and Static flags on creation.");
+                yield return ExercisePendingNativeSettings(sceneId, nativeChild, accepted);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1380,6 +1381,57 @@ namespace EunSung.TeamForge.Tests
                 if (parent != null) parent.layer = parentLayer;
                 Selection.activeObject = null;
             }
+        }
+
+        private IEnumerator ExercisePendingNativeSettings(string sceneId, GameObject source,
+            List<HierarchyAppliedMessage> accepted)
+        {
+            var prior = CatalogIds();
+            var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var box = copy.GetComponent<BoxCollider>();
+            string pendingId = null;
+            void EditWhileCreating()
+            {
+                if (pendingId != null ||
+                    !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(copy, out var id) ||
+                    !TeamForgeHierarchySyncService.IsOperationPendingFor(sceneId, id)) return;
+                pendingId = id;
+                copy.tag = "Player";
+                copy.layer = 2;
+                GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.BatchingStatic);
+                EditorSceneManager.MarkSceneDirty(copy.scene);
+            }
+            EditorSceneManager.MarkSceneDirty(copy.scene);
+            TeamForgeHierarchySyncService.Changed += EditWhileCreating;
+            try
+            {
+                yield return Wait(() => CatalogReady(3), 20, "Adopt the native Collider despite the pending Inspector edit");
+            }
+            finally { TeamForgeHierarchySyncService.Changed -= EditWhileCreating; }
+            var row = NewlyCreatedPrimitive(prior, BoxType);
+            Assert.That(pendingId, Is.EqualTo(row.objectId));
+            yield return Wait(() => !TeamForgeHierarchySyncService.HasPendingOperation &&
+                accepted.Any(message => message.kind == "set_object_settings" && message.objectId == row.objectId),
+                20, "The Inspector group is shared separately from the signed native create");
+            var creation = accepted.Single(message => message.kind == "create_object" && message.objectId == row.objectId);
+            var submitted = creation.changedObjects.Single(record => record.objectId == row.objectId);
+            Assert.That(submitted.tag, Is.EqualTo("Untagged"));
+            Assert.That(submitted.layer, Is.EqualTo(4));
+            Assert.That(submitted.staticFlags, Is.Zero);
+            var edit = accepted.Single(message => message.kind == "set_object_settings" && message.objectId == row.objectId);
+            Assert.That(edit.serverRevision, Is.GreaterThan(creation.serverRevision));
+            var result = edit.changedObjects.Single();
+            Assert.That(result.tag, Is.EqualTo("Player"));
+            Assert.That(result.layer, Is.EqualTo(2));
+            Assert.That(result.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+            Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(copy));
+            Assert.That(Resolve<BoxCollider>(row), Is.SameAs(box));
+            Assert.That(copy.tag, Is.EqualTo(result.tag));
+            Assert.That(copy.layer, Is.EqualTo(result.layer));
+            Assert.That((int)GameObjectUtility.GetStaticEditorFlags(copy), Is.EqualTo(result.staticFlags));
+            Assert.That(source.layer, Is.EqualTo(4));
+            yield return DeleteSharedPrimitive(copy, row, 2, "Native Cube edited during creation");
+            Debug.Log("TeamForge verified pending native Cube settings after signed creation and Collider adoption.");
         }
 
         private IEnumerator ExerciseNativePair(GameObject parent, string parentId, GameObject source,
