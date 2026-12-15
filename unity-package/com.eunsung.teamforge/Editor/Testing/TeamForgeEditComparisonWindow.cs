@@ -16,6 +16,9 @@ namespace EunSung.TeamForge
         private TextField _peerCode;
         private Label _result;
         private TeamForgeEditComparison.DisplayStamp _displayStamp;
+        private (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? _displayPublication;
+        private bool _displayRequiresReadyPublication;
+        private (Transform Target, Scene Scene, Transform Parent, int Index)[] _displayPlacements;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
         private Button _record;
@@ -93,9 +96,11 @@ namespace EunSung.TeamForge
             RestoreKeptReport();
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
+            TeamForgeProjectService.Changed += OnProjectPublicationChanged;
             TeamForgeColliderSyncService.Changed += OnColliderChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
             ObjectChangeEvents.changesPublished += OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
@@ -105,14 +110,16 @@ namespace EunSung.TeamForge
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
+            TeamForgeProjectService.Changed -= OnProjectPublicationChanged;
             TeamForgeColliderSyncService.Changed -= OnColliderChanged;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             ObjectChangeEvents.changesPublished -= OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
-            _displayStamp = null;
+            ClearObservation();
         }
 
         internal void OnLocalSelectionEdited(ref ObjectChangeEventStream stream)
@@ -166,9 +173,55 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
-        private void InvalidateResult()
+        // Project publication is a separate revision stream. Do not leave a
+        // live match on screen for a previous publication when hierarchy has
+        // not changed. Peer discovery and transfer progress are not new pins.
+        private static (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? CurrentPublication()
+        {
+            var baseline = TeamForgeProjectService.RegistrySnapshotReceived ? TeamForgeProjectService.Registry.Baseline : null;
+            return baseline == null ? null :
+                (baseline.projectUuid, baseline.baselineRevision, baseline.manifestHash, baseline.descriptorHash);
+        }
+
+        private static bool IsLocalPublicationReady =>
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.Ready ||
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.BaselineAvailableNoSeed;
+
+        private void OnProjectPublicationChanged()
+        {
+            if (_displayStamp != null && (_displayPublication != CurrentPublication() ||
+                (_displayRequiresReadyPublication && !IsLocalPublicationReady)))
+                InvalidateResult();
+        }
+
+        private void ClearObservation()
         {
             _displayStamp = null;
+            _displayPublication = null;
+            _displayRequiresReadyPublication = false;
+            _displayPlacements = null;
+        }
+
+        // Moving a different sibling can change the observed index without a
+        // property edit on the selection or a new server revision. Only check
+        // the placements captured by the live display (at most 16 objects).
+        internal void OnHierarchyChanged()
+        {
+            if (_displayStamp == null || _displayPlacements == null) return;
+            foreach (var entry in _displayPlacements)
+            {
+                if (entry.Target == null || entry.Target.gameObject.scene != entry.Scene ||
+                    !ReferenceEquals(entry.Target.parent, entry.Parent) || entry.Target.GetSiblingIndex() != entry.Index)
+                {
+                    InvalidateResult();
+                    return;
+                }
+            }
+        }
+
+        private void InvalidateResult()
+        {
+            ClearObservation();
             if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
         }
 
@@ -184,12 +237,16 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
-        private void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
+        internal void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
         {
             var authority = TeamForgeAuthorityView.Current;
             // Only resolve Scene IDs on explicit capture, never on a status notification.
             var scenes = TeamForgeConnectionService.ComponentStructureSyncAvailable
                 ? selected.Select(item => AssetDatabase.AssetPathToGUID(item.scene.path)).ToArray() : null;
+            _displayPlacements = selected.Select(item =>
+                (item.transform, item.scene, item.transform.parent, item.transform.GetSiblingIndex())).ToArray();
+            _displayPublication = CurrentPublication();
+            _displayRequiresReadyPublication = _displayPublication.HasValue && IsLocalPublicationReady;
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
                 TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
                 scenes, ReadyCatalogScene);
@@ -228,7 +285,10 @@ namespace EunSung.TeamForge
             _record = new Button(RecordCheckpoint);
             content.Add(_record);
             content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
-            content.Add(new Button(ResetBatch) { text = "Discard current batch" });
+            content.Add(new Button(() => DiscardCurrentBatch(() => EditorUtility.DisplayDialogComplex(
+                "Discard current Test Lab batch?",
+                "This removes the observations and differences in the current batch. Kept reports are unchanged.",
+                "Continue testing", "Cancel", "Discard current batch") == 2)) { text = "Discard current batch" });
             content.Add(new HelpBox("Keep multiple batches and copy them together. Kept summaries survive script reload and reopening this window in the same Editor session. Copy them before quitting Unity. The current unkept batch is not saved.", HelpBoxMessageType.Info));
             _keepBatch = new Button(() =>
             {
@@ -249,6 +309,14 @@ namespace EunSung.TeamForge
                 RefreshBatch();
             }) { text = "Clear kept batches" });
             RefreshBatch();
+        }
+
+        internal void DiscardCurrentBatch(Func<bool> confirmDiscard)
+        {
+            var batch = _batch;
+            if (batch.HasObservations && !confirmDiscard()) return;
+            if (!ReferenceEquals(_batch, batch)) return;
+            ResetBatch();
         }
 
         private void ResetBatch()
@@ -337,7 +405,7 @@ namespace EunSung.TeamForge
 
         internal void RecordCheckpoint()
         {
-            _displayStamp = null;
+            ClearObservation();
             var selection = Selection.gameObjects;
             var target = selection.Length > 1 ? selection[0] : Selection.activeGameObject;
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
@@ -369,7 +437,7 @@ namespace EunSung.TeamForge
 
         private void CopyCode()
         {
-            _displayStamp = null;
+            ClearObservation();
             if (TryCaptureSelection(out var selected, out var receipt, out var error))
             {
                 TrackObservation(selected);
@@ -382,7 +450,7 @@ namespace EunSung.TeamForge
 
         internal void Compare()
         {
-            _displayStamp = null;
+            ClearObservation();
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var remote))
             {
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";

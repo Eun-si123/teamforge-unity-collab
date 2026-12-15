@@ -237,12 +237,19 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase("redo")]
-        [TestCase("typed-back")]
-        [TestCase("undo-only")]
-        [TestCase("independent")]
-        [TestCase("peer-match")]
-        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action)
+        [TestCase("redo", 0)]
+        [TestCase("typed-back", 0)]
+        [TestCase("undo-only", 0)]
+        [TestCase("independent", 0)]
+        [TestCase("peer-match", 0)]
+        [TestCase("redo", 1)]
+        [TestCase("typed-back", 1)]
+        [TestCase("undo-only", 1)]
+        [TestCase("independent", 1)]
+        [TestCase("same-as-reply", 1)]
+        [TestCase("replay-without-retry", 1)]
+        [TestCase("redo", 2)] // Another operation already advanced the server.
+        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int replayRevision)
         {
             using (var scenario = new RequestScenario())
             {
@@ -258,6 +265,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.FlushUndoRecordObjects();
                     Undo.IncrementCurrentGroup();
                     var pending = scenario.Pending(desired);
+                    var originalJson = (string)RequestScenario.PendingField(pending, "Json");
                     scenario.Set("_ready", true);
                     Undo.PerformUndo();
                     Assert.That(scenario.Box.center, Is.EqualTo(scenario.Before.Vector));
@@ -269,9 +277,22 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.Get<object>("_pending"), Is.SameAs(pending));
                     // The same numeric value in an unrelated recovery row is not ours to discard.
                     if (action == "independent") scenario.Recovery[desired.Key] = scenario.Before;
-
+                    if (action == "same-as-reply") scenario.Recovery[desired.Key] = desired;
+                    var replay = replayRevision != 0;
+                    var retry = replay && action != "replay-without-retry";
+                    if (retry)
+                    {
+                        scenario.Tick(14);
+                        var edits = scenario.Transport.Messages.FindAll(json => json.Contains("component_property_set"));
+                        Assert.That(edits, Is.EqualTo(new[] { originalJson }));
+                        var sent = JsonUtility.FromJson<TeamForgeComponentSet>(edits[0]);
+                        Assert.That(sent.requestId, Is.EqualTo(RequestScenario.PendingField(pending, "RequestId")));
+                        Assert.That(sent.operationId, Is.EqualTo(RequestScenario.PendingField(pending, "OperationId")));
+                    }
+                    Assert.That(RequestScenario.PendingField(pending, "SendAttempts"), Is.EqualTo(retry ? 2 : 1));
                     var peer = action == "peer-match";
-                    scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current", broadcast: peer);
+                    scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current",
+                        replay: replay, broadcast: peer, currentServerRevision: replayRevision);
                     if (peer)
                     {
                         Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
@@ -285,18 +306,24 @@ namespace EunSung.TeamForge.Tests
                         });
                     }
 
-                    var keep = action == "independent" || action == "undo-only";
+                    var keep = action == "independent" || action == "undo-only" || action == "same-as-reply" ||
+                        action == "replay-without-retry" || replayRevision > 1;
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
                     Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
                     Assert.That(scenario.Authoritative[desired.Key].Vector, Is.EqualTo(desired.Vector));
-                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer ? 0 : 1));
+                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer || replay ? 0 : 1));
+                    Assert.That(scenario.Get<IList>("Redoable").Count, Is.Zero);
                     Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(keep));
+                    if (action == "replay-without-retry")
+                        Assert.That(scenario.Recovery[desired.Key], Is.SameAs(RequestScenario.PendingField(pending, "HeldNativeUndo")));
                     Assert.That(scenario.Recovery[trigger.Key], Is.SameAs(trigger));
                     var checkpoint = ReadRecoveryCheckpoint(scenario);
                     Assert.That(checkpoint[trigger.Key].Boolean, Is.True);
                     Assert.That(checkpoint.ContainsKey(desired.Key), Is.EqualTo(keep));
-                    if (keep) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(scenario.Before.Vector));
-                    Assert.That(scenario.Transport.Messages.Exists(json => json.Contains("component_property_set")), Is.False);
+                    if (keep) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(
+                        action == "same-as-reply" ? desired.Vector : scenario.Before.Vector));
+                    Assert.That(scenario.Transport.Messages.FindAll(json => json.Contains("component_property_set")),
+                        Has.Count.EqualTo(retry ? 1 : 0), "Only the explicit retry may send a property request.");
                 }
                 finally { Undo.ClearUndo(scenario.Box); }
             }
@@ -584,6 +611,38 @@ namespace EunSung.TeamForge.Tests
         private static string DeferredLinuxSdks() =>
             string.Join(";", Array.FindAll(_missingAtLoad, name => CompiledSdk(name) && !LoadedSdk(name)));
 
+        // Either Collider fixture can be the first fast Play. UPM may
+        // finish compiling an SDK after startup while the runner defers
+        // loading it. Drain only that case, before creating any fixture.
+        internal static bool RequestLateSdkReload()
+        {
+            if (!Application.isBatchMode || Application.platform != RuntimePlatform.LinuxEditor ||
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0) return false;
+            if (SessionState.GetString(SdkReloadKey, string.Empty).Length != 0)
+            {
+                VerifyLateSdkReload();
+                return false;
+            }
+            var late = DeferredLinuxSdks();
+            if (late.Length == 0) return false;
+            SessionState.SetString(SdkReloadKey, late);
+            Debug.Log("TeamForge test: reload late Linux SDKs before fast Play: " + late);
+            EditorUtility.RequestScriptReload();
+            return true;
+        }
+
+        internal static void VerifyLateSdkReload()
+        {
+            // The runner restores the iterator position, not locals.
+            var pending = SessionState.GetString(SdkReloadKey, string.Empty);
+            SessionState.EraseString(SdkReloadKey);
+            Assert.That(pending, Is.Not.Empty, "Lost the pending SDK across domain reload.");
+            foreach (var name in pending.Split(';'))
+                Assert.That(Array.IndexOf(LinuxSdkNames, name) >= 0 && CompiledSdk(name) && LoadedSdk(name),
+                    Is.True, "The late SDK must be present in the active Editor domain: " + name);
+            Assert.That(DeferredLinuxSdks(), Is.Empty, "An SDK still awaits reload before fast Play.");
+        }
+
         private RequestScenario _actualPlayScenario;
         private bool _previousPlayOptionsEnabled;
         private EnterPlayModeOptions _previousPlayOptions;
@@ -594,31 +653,10 @@ namespace EunSung.TeamForge.Tests
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the disposable Unity Realtime E2E Editor project.");
-            // UPM can finish installing the Linux Editor SDKs after startup.
-            // The runner holds domain reloads until the next Play transition.
-            // Drain only this compiled-but-not-loaded case before constructing
-            // the in-memory fixture: its Play transition must NOT reload.
-            if (Application.platform == RuntimePlatform.LinuxEditor)
+            if (RequestLateSdkReload())
             {
-                var pending = SessionState.GetString(SdkReloadKey, string.Empty);
-                if (pending.Length == 0 && DeferredLinuxSdks() is { Length: > 0 } late)
-                {
-                    SessionState.SetString(SdkReloadKey, late);
-                    Debug.Log("TeamForge test: reload late Linux SDKs before fast Play: " + late);
-                    EditorUtility.RequestScriptReload();
-                    yield return new WaitForDomainReload();
-                    // The runner restores the iterator position, not locals.
-                    pending = SessionState.GetString(SdkReloadKey, string.Empty);
-                    Assert.That(pending, Is.Not.Empty, "Lost the pending SDK across domain reload.");
-                }
-                if (pending.Length != 0)
-                {
-                    foreach (var name in pending.Split(';'))
-                        Assert.That(Array.IndexOf(LinuxSdkNames, name) >= 0 && CompiledSdk(name) && LoadedSdk(name),
-                            Is.True, "The late SDK must be present in the active Editor domain: " + name);
-                    Assert.That(DeferredLinuxSdks(), Is.Empty, "An SDK still awaits reload before fast Play.");
-                    SessionState.EraseString(SdkReloadKey);
-                }
+                yield return new WaitForDomainReload();
+                VerifyLateSdkReload();
             }
             _previousPlayOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             _previousPlayOptions = EditorSettings.enterPlayModeOptions;
@@ -657,6 +695,8 @@ namespace EunSung.TeamForge.Tests
 
             Assert.That(failure, Is.Null);
             Assert.That(sawRealRuntimeValue, Is.True, "The fixture must resolve the changed native Collider during Play.");
+            Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+            Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.True);
             Assert.That(saved, Is.EqualTo(edited), "Persist the unsaved Edit value, not the Play-only value.");
             Assert.That(scenario.Recovery[scenario.Before.Key].Vector, Is.EqualTo(edited));
             Assert.That(scenario.Transport.Messages, Is.Empty);
@@ -673,6 +713,41 @@ namespace EunSung.TeamForge.Tests
             EditorSettings.enterPlayModeOptionsEnabled = _previousPlayOptionsEnabled;
             _actualPlayScenario.Dispose();
             _actualPlayScenario = null;
+        }
+
+        [TestCase("round-trip", 0)]
+        [TestCase("independent", 35)]
+        [TestCase("newer", 42)]
+        [TestCase("replay", 35)]
+        [TestCase("ui-undo", 35)]
+        public void ReviewedColliderResubmissionRetiresOnlyItsOwnTransientGesture(string action, int retained)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.right * 55);
+                var pending = scenario.Pending(desired);
+                if (action == "ui-undo") RequestScenario.SetPendingField(pending, "HistoryDirection", -1);
+                else RequestScenario.SetPendingField(pending, "ReviewedResubmission", true);
+                scenario.Set("_ready", true);
+                scenario.Box.center = Vector3.right * 35;
+                scenario.ObserveUndo();
+                Assert.That(scenario.Recovery[desired.Key].Vector, Is.EqualTo(Vector3.right * 35));
+                scenario.Box.center = scenario.Before.Vector;
+                scenario.ObserveUndo();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[desired.Key].Vector, Is.EqualTo(desired.Vector));
+                if (action == "independent") scenario.Recovery[desired.Key] = desired.WithValue(Vector3.right * 35);
+                if (action == "newer") scenario.Box.center = Vector3.right * 42;
+                if (action == "replay") scenario.Tick(14);
+                scenario.Accept(desired.WithRevision(1), replay: action == "replay", currentServerRevision: 1);
+
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
+                Assert.That(TeamForgeColliderSyncService.CanUndo, Is.EqualTo(retained == 0));
+                var checkpoint = ReadRecoveryCheckpoint(scenario);
+                Assert.That(checkpoint.Count, Is.EqualTo(retained == 0 ? 0 : 1));
+                Assert.That(scenario.Recovery.Count, Is.EqualTo(checkpoint.Count));
+                if (retained != 0) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(Vector3.right * retained));
+            }
         }
 
         [TestCase("timeout")]
@@ -880,6 +955,192 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("valid")]
+        [TestCase("malformed-recovery")]
+        [TestCase("foreign-recovery")]
+        [TestCase("duplicate-recovery")]
+        [TestCase("duplicate-confirmed")]
+        [TestCase("session-overflow")]
+        public void ReloadRestoresOnlyCompleteColliderPropertyCheckpoints(string kind)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var before = scenario.Before;
+                var held = before.WithValue(Vector3.right * 11);
+                var properties = new List<string> { before.ToWireJson() };
+                var recovery = new List<string> { held.ToWireJson() };
+                if (kind == "malformed-recovery") recovery.Add("{}");
+                if (kind == "foreign-recovery")
+                {
+                    var foreign = held.ToWireJson().Replace(before.SceneId, Guid.NewGuid().ToString("N"));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(foreign, out _, out _), Is.True);
+                    recovery.Add(foreign);
+                }
+                if (kind == "duplicate-recovery") recovery.Add(held.WithValue(Vector3.right * 55).ToWireJson());
+                if (kind == "duplicate-confirmed") properties.Add(before.ToWireJson());
+                var json = JsonUtility.ToJson(new RecoveryCheckpoint
+                {
+                    sceneId = before.SceneId, scenePath = scenario.ScenePath,
+                    projectId = TeamForgeConnectionService.Settings.ProjectId,
+                    sessionId = TeamForgeConnectionService.Settings.SessionId,
+                    properties = properties.ToArray(), recovery = recovery.ToArray(),
+                });
+                if (kind == "session-overflow") json = json.PadRight(2 * 1024 * 1024 + 1);
+                scenario.RestoreCheckpoint(json);
+
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                Assert.That(scenario.Box.center, Is.EqualTo(before.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+                if (kind == "valid")
+                {
+                    Assert.That(scenario.Authoritative[before.Key].Vector, Is.EqualTo(before.Vector));
+                    Assert.That(scenario.Recovery[held.Key].Vector, Is.EqualTo(held.Vector));
+                    Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.False);
+                    return;
+                }
+                Assert.That(scenario.Recovery, Is.Empty);
+                Assert.That(scenario.Authoritative, Is.Empty);
+                Assert.That(scenario.Get<string>("_sceneId"), Is.Empty);
+                Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.True);
+                StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
+
+                scenario.ObserveUndo();
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                scenario.PreserveDisconnect(); // Also used on reload and quit.
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
+                scenario.FirstJoinInFlight();
+                scenario.Set("_sceneId", before.SceneId);
+                scenario.SaveCheckpoint();
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json), "A request alone is not an accepted snapshot.");
+                var fresh = held.WithValue(Vector3.right * 33);
+                scenario.Recovery.Add(fresh.Key, fresh);
+                scenario.SaveCheckpoint();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector),
+                    "The guard must not suppress a fresh local recovery value.");
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
+        [TestCase("properties")]
+        [TestCase("recovery")]
+        [TestCase("over-limit")]
+        [TestCase("empty-file")]
+        [TestCase("byte-overflow")]
+        [TestCase("absent")]
+        public void IncompleteColliderCheckpointFromDiskSurvivesPassiveSave(string missing)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var row = scenario.Before.WithValue(Vector3.right * 11).ToWireJson();
+                // Use distinct serializable envelopes to omit the field entirely.
+                DiskCheckpointIdentity header = missing == "properties"
+                    ? (DiskCheckpointIdentity)new RecoveryOnlyCheckpoint { recovery = new[] { row } }
+                    : new ConfirmedOnlyCheckpoint { properties = new[] { row } };
+                header.sceneId = scenario.Before.SceneId;
+                header.scenePath = scenario.ScenePath;
+                header.projectId = TeamForgeConnectionService.Settings.ProjectId;
+                header.sessionId = TeamForgeConnectionService.Settings.SessionId;
+                var present = missing != "absent";
+                var json = present ? JsonUtility.ToJson(header) : null;
+                if (missing == "over-limit")
+                {
+                    var rows = new string[TeamForgeColliderContract.MaximumProperties + 1];
+                    for (var i = 0; i < rows.Length; i++) rows[i] = row;
+                    json = JsonUtility.ToJson(new RecoveryCheckpoint
+                    {
+                        sceneId = header.sceneId, scenePath = header.scenePath, projectId = header.projectId, sessionId = header.sessionId,
+                        properties = new[] { row }, recovery = rows,
+                    });
+                }
+                else if (missing == "empty-file") json = string.Empty;
+                else if (missing == "byte-overflow")
+                {
+                    json = JsonUtility.ToJson(new RecoveryCheckpoint
+                    {
+                        sceneId = header.sceneId, scenePath = header.scenePath, projectId = header.projectId, sessionId = header.sessionId,
+                        properties = new[] { row }, recovery = new[] { row },
+                    });
+                    json += new string(' ', 2 * 1024 * 1024 + 1 - System.Text.Encoding.UTF8.GetByteCount(json));
+                }
+                else if (present) StringAssert.DoesNotContain("\"" + missing + "\":", json);
+                scenario.RestoreCheckpoint(json, fromDisk: true);
+                var before = scenario.CheckpointBytes;
+                Assert.That(before == null, Is.EqualTo(!present));
+                Assert.That(scenario.CheckpointJson, Is.Empty);
+                Assert.That(scenario.Authoritative, Is.Empty);
+                Assert.That(scenario.Recovery, Is.Empty);
+                Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.EqualTo(present));
+                Assert.That(scenario.Box.center, Is.EqualTo(scenario.Before.Vector));
+
+                scenario.ObserveUndo();
+                scenario.PreserveDisconnect();
+                if (present)
+                {
+                    Assert.That(System.Linq.Enumerable.SequenceEqual(scenario.CheckpointBytes, before), Is.True);
+                    Assert.That(scenario.CheckpointJson, Is.Empty);
+                    StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
+                }
+                else Assert.That(scenario.CheckpointJson, Is.Not.Empty);
+
+                var fresh = scenario.Before.WithValue(Vector3.right * 33);
+                scenario.Set("_sceneId", scenario.Before.SceneId);
+                scenario.Recovery.Add(fresh.Key, fresh);
+                scenario.SaveCheckpoint();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void ColliderCheckpointKeepsTheLastReadableFileWhenUtf8CrossesTheByteLimit()
+        {
+            using (var scenario = new RequestScenario())
+            {
+                const int limit = 2 * 1024 * 1024;
+                var utf8 = new System.Text.UTF8Encoding(false);
+                // Synthetic padding in serialized metadata only, never a filesystem path.
+                var label = "Assets/작업.unity";
+                scenario.Set("_scenePath", label);
+                scenario.SaveCheckpoint();
+                var remaining = limit - utf8.GetByteCount(scenario.CheckpointJson);
+                var exact = label + new string('a', remaining);
+                scenario.Set("_scenePath", exact);
+                scenario.SaveCheckpoint();
+                var before = scenario.CheckpointBytes;
+                Assert.That(before.Length, Is.EqualTo(limit));
+                Assert.That(utf8.GetString(before) == scenario.CheckpointJson, Is.True);
+
+                scenario.Set("_scenePath", exact + "x");
+                scenario.SaveCheckpoint();
+                Assert.That(utf8.GetByteCount(scenario.CheckpointJson), Is.EqualTo(limit + 1));
+                Assert.That(System.Linq.Enumerable.SequenceEqual(scenario.CheckpointBytes, before), Is.True);
+                StringAssert.Contains("retained for this Editor session", TeamForgeColliderSyncService.EditorApplyStatus);
+
+                scenario.Set("_scenePath", scenario.ScenePath);
+                var fresh = scenario.Before.WithValue(Vector3.right * 33);
+                scenario.Recovery.Add(fresh.Key, fresh);
+                scenario.SaveCheckpoint();
+                Assert.That(utf8.GetString(scenario.CheckpointBytes), Is.EqualTo(scenario.CheckpointJson));
+                Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
+        [Serializable] private class DiskCheckpointIdentity
+        {
+            public string sceneId, scenePath, projectId, sessionId;
+        }
+        [Serializable] private sealed class RecoveryOnlyCheckpoint : DiskCheckpointIdentity
+        {
+            public string[] recovery;
+        }
+        [Serializable] private sealed class ConfirmedOnlyCheckpoint : DiskCheckpointIdentity
+        {
+            public string[] properties;
+        }
+
         private static Dictionary<string, TeamForgeColliderProperty> ReadRecoveryCheckpoint(RequestScenario scenario)
         {
             var json = scenario.CheckpointJson;
@@ -896,7 +1157,11 @@ namespace EunSung.TeamForge.Tests
             }
             return result;
         }
-        [Serializable] private sealed class RecoveryCheckpoint { public string[] recovery; }
+        [Serializable] private sealed class RecoveryCheckpoint
+        {
+            public string sceneId, scenePath, projectId, sessionId;
+            public string[] properties, recovery;
+        }
 
         private sealed class RequestScenario : IDisposable
         {
@@ -909,6 +1174,8 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private string recoveryPath;
             private string sessionStateKey;
+            private readonly List<(string Path, string SessionKey)> earlierCheckpointSlots =
+                new List<(string Path, string SessionKey)>();
             private bool disposed;
 
             internal RequestScenario()
@@ -1004,6 +1271,38 @@ namespace EunSung.TeamForge.Tests
             }
             internal void ObserveUndo() => Invoke("OnUndoRedo", default(UndoRedoInfo));
             internal void SaveCheckpoint() => Invoke("Save");
+            internal byte[] CheckpointBytes => File.Exists(recoveryPath) ? File.ReadAllBytes(recoveryPath) : null;
+            internal void RestoreCheckpoint(string json, bool fromDisk = false)
+            {
+                // Scene preparation can already checkpoint the first fixture slot.
+                // Use a second, unique slot for an actual cold disk read, and never
+                // overwrite the setup checkpoint or select the real Project path.
+                if (fromDisk)
+                {
+                    earlierCheckpointSlots.Add((recoveryPath, sessionStateKey));
+                    Set("_stateProjectId", "collider-request-disk-" + Guid.NewGuid().ToString("N"));
+                    recoveryPath = (string)Invoke("LocalStatePath");
+                    sessionStateKey = (string)RequiredField("StateKey").GetRawConstantValue() + Path.GetFileName(recoveryPath);
+                    Assert.That(File.Exists(recoveryPath) || Directory.Exists(recoveryPath), Is.False,
+                        "The disk fixture must own a fresh checkpoint slot.");
+                    Assert.That(CheckpointJson, Is.Empty);
+                    if (json != null)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(recoveryPath));
+                        using (var stream = new FileStream(recoveryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var writer = new StreamWriter(stream)) writer.Write(json);
+                    }
+                }
+                else SessionState.SetString(sessionStateKey, json);
+                // Restore adopts the payload's Project/Session on success; keep
+                // later cleanup and writes isolated in the owned fixture slot.
+                var project = Get<string>("_stateProjectId");
+                var session = Get<string>("_stateSessionId");
+                Authoritative.Clear(); Recovery.Clear();
+                Set("_sceneId", string.Empty); Set("_source", null);
+                try { Invoke("Restore"); }
+                finally { Set("_stateProjectId", project); Set("_stateSessionId", session); }
+            }
             internal string CheckpointJson => SessionState.GetString(sessionStateKey, string.Empty);
             internal object Pending(TeamForgeColliderProperty desired)
             {
@@ -1022,7 +1321,7 @@ namespace EunSung.TeamForge.Tests
                 Set("_pending", pending); return pending;
             }
             internal void Accept(TeamForgeColliderProperty row, string operation = "operation-current",
-                string compensates = "", bool replay = false, bool broadcast = false)
+                string compensates = "", bool replay = false, bool broadcast = false, long currentServerRevision = 0)
             {
                 var source = new TeamForgeComponentSource { scenePath = scenePath };
                 var message = new TeamForgeComponentMessage
@@ -1030,6 +1329,7 @@ namespace EunSung.TeamForge.Tests
                     sceneId = row.SceneId, epoch = "11111111-1111-4111-8111-111111111111",
                     requestId = broadcast ? "" : "property-current", operationId = operation,
                     baseRevision = row.Revision - 1, compensatesOperationId = compensates, replayed = replay,
+                    currentServerRevision = currentServerRevision,
                     userId = TeamForgeConnectionService.Settings.UserId.Trim(), serverRevision = row.Revision,
                 };
                 Set("_source", source); Set("_epoch", message.epoch); Set("_structureVersion", 0);
@@ -1072,6 +1372,12 @@ namespace EunSung.TeamForge.Tests
                     ?? throw new MissingMethodException(typeof(TeamForgeColliderSyncService).FullName, name);
                 return method.Invoke(null, arguments);
             }
+            private static void ClearOwnedCheckpoint(string path, string key)
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path);
+                if (!string.IsNullOrEmpty(key)) SessionState.EraseString(key);
+            }
+
             public void Dispose()
             {
                 if (disposed) return;
@@ -1085,8 +1391,9 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.DeleteAsset(scenePath);
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
-                    if (!string.IsNullOrEmpty(recoveryPath) && File.Exists(recoveryPath)) File.Delete(recoveryPath);
-                    if (!string.IsNullOrEmpty(sessionStateKey)) SessionState.EraseString(sessionStateKey);
+                    foreach (var slot in earlierCheckpointSlots)
+                        ClearOwnedCheckpoint(slot.Path, slot.SessionKey);
+                    ClearOwnedCheckpoint(recoveryPath, sessionStateKey);
                 }
                 finally
                 {

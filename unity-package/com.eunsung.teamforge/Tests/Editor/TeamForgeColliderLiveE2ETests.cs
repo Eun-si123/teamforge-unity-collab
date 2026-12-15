@@ -35,6 +35,12 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_ContinuousColliderUndoRemoteApplyAndReconnectRecovery()
         {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeComponentE2E") >= 0 &&
+                TeamForgeColliderRequestLifecycleTests.RequestLateSdkReload())
+            {
+                yield return new WaitForDomainReload();
+                TeamForgeColliderRequestLifecycleTests.VerifyLateSdkReload();
+            }
             var enabled = false;
             var exerciseAutomaticReconnect = false;
             foreach (var argument in Environment.GetCommandLineArgs())
@@ -71,7 +77,12 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                 10, "Disconnect before M1 E2E");
             var messages = new List<string>();
-            Action<string, string> capture = (type, json) => { if (type == "component_property_applied") messages.Add(json); };
+            var snapshots = new List<TeamForgeComponentMessage>();
+            Action<string, string> capture = (type, json) =>
+            {
+                if (type == "component_property_applied") messages.Add(json);
+                if (type == "component_snapshot") snapshots.Add(JsonUtility.FromJson<TeamForgeComponentMessage>(json));
+            };
             TeamForgeConnectionService.ComponentMessageReceived += capture;
             var releases = new List<LockReleasedMessage>();
             Action<string, string> captureRelease = (type, json) =>
@@ -149,6 +160,80 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeColliderSyncService.Ready, 30,
                     "Automatic signed Collider Scene admission and Editor snapshot apply");
                 Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(inventory.SceneId));
+                // No manual join or new Scene seed. Exercise the production
+                // Play callbacks before the first real Inspector commit.
+                var connection = TeamForgeConnectionService.ConnectionId;
+                Assert.That(connection, Is.Not.Empty);
+                Assert.That(snapshots, Has.Count.EqualTo(1));
+                Assert.That(scene.isDirty, Is.False);
+                var playTrace = new StringBuilder();
+                void TraceHierarchy() => playTrace.Append(" hierarchy-ready=")
+                    .Append(TeamForgeHierarchySyncService.SnapshotReady).Append(" awaiting-reopen=")
+                    .Append(TeamForgeHierarchySyncService.IsAwaitingReopenTransform(inventory.SceneId));
+                void TracePlay(PlayModeStateChange state)
+                {
+                    playTrace.Append(" ").Append(state);
+                    if (state == PlayModeStateChange.EnteredEditMode) TraceHierarchy();
+                }
+                void TraceClose(Scene closing, bool _) =>
+                    playTrace.Append(closing == scene ? " close-original" : " close-other");
+                void TraceOpen(Scene opened, OpenSceneMode _) =>
+                    playTrace.Append(opened.path == scenePath ? " open-expected" : " open-other");
+                EditorApplication.playModeStateChanged += TracePlay;
+                EditorSceneManager.sceneClosing += TraceClose;
+                EditorSceneManager.sceneOpened += TraceOpen;
+                var oldEnabled = EditorSettings.enterPlayModeOptionsEnabled;
+                var oldOptions = EditorSettings.enterPlayModeOptions;
+                try
+                {
+                    EditorSettings.enterPlayModeOptionsEnabled = true;
+                    EditorSettings.enterPlayModeOptions =
+                        EnterPlayModeOptions.DisableSceneReload | EnterPlayModeOptions.DisableDomainReload;
+                    yield return new EnterPlayMode(false);
+                    var paused = EditorApplication.isPlaying && !TeamForgeColliderSyncService.Ready &&
+                        !TeamForgeColliderSyncService.IsSceneEditReady(inventory.SceneId) && snapshots.Count == 1;
+                    yield return new ExitPlayMode();
+                    Assert.That(paused, Is.True, "No Collider traffic or readiness in private Play.");
+                }
+                finally
+                {
+                    EditorApplication.playModeStateChanged -= TracePlay;
+                    EditorSceneManager.sceneClosing -= TraceClose;
+                    EditorSceneManager.sceneOpened -= TraceOpen;
+                    EditorSettings.enterPlayModeOptions = oldOptions;
+                    EditorSettings.enterPlayModeOptionsEnabled = oldEnabled;
+                }
+                var restored = SceneManager.GetActiveScene();
+                playTrace.Append(restored == scene ? " same-handle" : " restored-handle");
+                TraceHierarchy();
+                Debug.Log("TeamForge clean Collider Play lifecycle:" + playTrace);
+                // A backup restore may replace Unity's in-memory Scene and
+                // Components. Require the original saved asset and identities.
+                Assert.That(restored.IsValid() && restored.isLoaded && !restored.isDirty, Is.True);
+                Assert.That(restored.path, Is.EqualTo(scenePath));
+                Assert.That(AssetDatabase.AssetPathToGUID(restored.path), Is.EqualTo(inventory.SceneId));
+                scene = restored;
+                yield return Wait(() => TeamForgeColliderSyncService.IsSceneEditReady(inventory.SceneId) &&
+                    TeamForgeColliderSyncService.Ready && snapshots.Count > 1, 20,
+                    "Automatic Collider return from clean Play:" + playTrace);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(restored));
+                Assert.That(snapshots, Has.Count.EqualTo(2));
+                Assert.That(snapshots[1].requestId, Is.Not.EqualTo(snapshots[0].requestId));
+                Assert.That(snapshots[1].sceneId, Is.EqualTo(inventory.SceneId));
+                Assert.That(snapshots[1].epoch, Is.EqualTo(snapshots[0].epoch));
+                Assert.That(snapshots[1].snapshotHash, Is.EqualTo(snapshots[0].snapshotHash));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(messages, Is.Empty);
+                owner = scene.GetRootGameObjects()[0];
+                box = owner.GetComponent<BoxCollider>();
+                sphere = owner.GetComponent<SphereCollider>();
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(box, out var restoredBox, out error), Is.True, error);
+                Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var restoredSphere, out error), Is.True, error);
+                Assert.That(restoredBox.ObjectId, Is.EqualTo(boxId.ObjectId));
+                Assert.That(restoredBox.ComponentId, Is.EqualTo(boxId.ComponentId));
+                Assert.That(restoredSphere.ObjectId, Is.EqualTo(sphereId.ObjectId));
+                Assert.That(restoredSphere.ComponentId, Is.EqualTo(sphereId.ComponentId));
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
 
@@ -159,6 +244,12 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
                     15, "First production Inspector Collider commit");
+                Assert.That(snapshots, Has.Count.EqualTo(2));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
+                var firstCommit = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
+                Assert.That(firstCommit.epoch, Is.EqualTo(snapshots[1].epoch));
+                Assert.That(firstCommit.userId, Is.EqualTo(settings.UserId));
+                Assert.That(firstCommit.serverRevision, Is.GreaterThan(snapshots[1].serverRevision));
                 Assert.That(box.center, Is.EqualTo(new Vector3(0.1f, 0.2f, 0.3f)),
                     "Decimal binary32 values must converge through the production wire codec.");
                 count = messages.Count;
@@ -287,7 +378,7 @@ namespace EunSung.TeamForge.Tests
                     if (recovered.Path == "m_IsTrigger" && recovered.Kind == "boolean" &&
                         !recovered.Boolean) recoveredTrigger = true;
                 }
-                _diagnostics = "Native Undo group=" + nativeUndoGroup + " callbacks=" + nativeEvents +
+                _diagnostics = "Clean Play return: same connection, one refresh, first commit accepted | Native Undo group=" + nativeUndoGroup + " callbacks=" + nativeEvents +
                     " finalCenter=" + box.center + " finalTrigger=" + box.isTrigger +
                     " recoveredHistoricalCenter=" + recoveredCenter + " recoveredHistoricalTrigger=" + recoveredTrigger +
                     " ready=" + TeamForgeColliderSyncService.Ready +
@@ -341,9 +432,28 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(OwnsSelectedLock, 15, "Unity reconnect lock reacquisition");
                 count = messages.Count;
                 Assert.That(TeamForgeColliderSyncService.ResubmitRecovery(), Is.True);
+                // No yield: the reviewed value is pending and the Inspector
+                // still shows size A. Reverse a temporary edit before its ACK.
+                var transientSize = new Vector3(4f, 5f, 6f);
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(box, "Temporary size during Collider resubmission");
+                box.size = transientSize;
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Undo.PerformUndo();
+                Assert.That(box.size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                Undo.PerformRedo();
+                Assert.That(box.size, Is.EqualTo(transientSize));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                Undo.PerformUndo();
+                Assert.That(box.size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                Assert.That(messages.Count, Is.EqualTo(count));
                 yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending &&
                     TeamForgeColliderSyncService.RecoveryCount == 0 && box.size == new Vector3(3f, 4f, 5f),
                     20, "Explicit resubmission confirms newer local size B after lost size A acknowledgement");
+                Assert.That(messages.Count, Is.EqualTo(count + 1));
+                Undo.ClearUndo(box);
                 yield return Wait(() => TeamForgeColliderSyncService.ReportStatus.StartsWith("Server received Editor apply report", StringComparison.Ordinal),
                     15, "Distinct Editor apply report acknowledgement");
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
@@ -572,6 +682,7 @@ namespace EunSung.TeamForge.Tests
         {
             var cleanup = _cleanup;
             if (cleanup == null) yield break;
+            if (EditorApplication.isPlaying) yield return new ExitPlayMode();
             try
             {
                 BeginCleanupDisconnect();
@@ -619,6 +730,7 @@ namespace EunSung.TeamForge.Tests
             var inverse = new[] { -1, -1, 1, 0, 3, 2 };
             var receipts = new List<string>();
             var directions = new List<bool>();
+            var expectedDirections = new List<bool>();
             void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
             Undo.undoRedoEvent += Observe;
             try
@@ -659,8 +771,27 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(messages.Count, Is.EqualTo(count));
                         }
                     }
-                    else if (step < 4) Undo.PerformUndo();
-                    else Undo.PerformRedo();
+                    else
+                    {
+                        var redo = step >= 4;
+                        if (redo) Undo.PerformRedo(); else Undo.PerformUndo();
+                        expectedDirections.Add(redo);
+                        if (step == 2 || step == 4)
+                        {
+                            // Reverse and restore this native compensation before its
+                            // ACK. This must still be one receipt, not three writes.
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            if (redo) Undo.PerformUndo(); else Undo.PerformRedo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[step - 1]));
+                            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                            if (redo) Undo.PerformRedo(); else Undo.PerformUndo();
+                            Assert.That(sphere.radius, Is.EqualTo(values[step]));
+                            Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                            Assert.That(messages.Count, Is.EqualTo(count));
+                            expectedDirections.Add(!redo);
+                            expectedDirections.Add(redo);
+                        }
+                    }
 
                     yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending,
                         15, "Native personal radius receipt " + step);
@@ -668,8 +799,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
                     Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                     Assert.That(sphere.radius, Is.EqualTo(values[step]));
-                    Assert.That(directions.Count, Is.EqualTo(Math.Max(0, step - 1)));
-                    if (step >= 2) Assert.That(directions[step - 2], Is.EqualTo(step >= 4));
+                    Assert.That(directions, Is.EqualTo(expectedDirections));
                     var receipt = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[count]);
                     Assert.That(receipt.requestId, Is.Not.Null.And.Not.Empty);
                     Assert.That(receipt.operationId, Is.Not.Null.And.Not.Empty);

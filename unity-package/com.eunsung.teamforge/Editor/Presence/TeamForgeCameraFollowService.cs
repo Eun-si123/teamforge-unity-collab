@@ -41,6 +41,13 @@ namespace EunSung.TeamForge
                 error = "Camera follow requires the same saved Scene identity; it will not switch Scenes.";
                 return false;
             }
+            // With domain reload disabled, a teammate can enter Play without
+            // changing the connection, saved Scene or advertised Scene View.
+            if (string.Equals(member.activity, "Play Mode", StringComparison.Ordinal))
+            {
+                error = "The teammate is in Play Mode. Choose Follow again after they return to Edit Mode.";
+                return false;
+            }
             if (!member.hasSceneView)
             {
                 error = "The teammate is not sharing a Scene View camera right now.";
@@ -91,10 +98,51 @@ namespace EunSung.TeamForge
         private static string _sceneGuid = string.Empty;
         private static string _displayName = string.Empty;
         private static SceneView _targetView;
-        private static double _nextApplyAt;
-        private static double _lastObservedAt;
-        private static long _lastHeartbeat;
-        private static long _lastAppliedHeartbeat;
+        private static FollowCursor _cursor;
+
+        // Server wall-clock milliseconds can repeat or step backwards. Each
+        // accepted Presence message replaces its member record; changes from
+        // other members leave that reference alone.
+        internal struct FollowCursor
+        {
+            private PresenceRecord _observed;
+            private PresenceRecord _applied;
+            private double _nextApplyAt;
+            public double LastObservedAt { get; private set; }
+
+            public FollowCursor(PresenceRecord initial, double now)
+            {
+                _observed = _applied = initial;
+                LastObservedAt = now;
+                _nextApplyAt = 0;
+            }
+
+            internal static bool TryStart(TeamForgePresenceRegistry registry, PresenceRecord member,
+                double now, out FollowCursor cursor)
+            {
+                cursor = default;
+                if (!registry.TryGetObservedAt(member, out var observedAt) ||
+                    !TeamForgeCameraFollowPolicy.IsFresh(now, observedAt)) return false;
+                cursor = new FollowCursor(member, observedAt);
+                return true;
+            }
+
+            public void Observe(PresenceRecord member, double now)
+            {
+                if (ReferenceEquals(member, _observed)) return;
+                _observed = member;
+                LastObservedAt = now;
+            }
+
+            public bool TryAdvance(double now)
+            {
+                if (now < _nextApplyAt || ReferenceEquals(_observed, _applied)) return false;
+                _nextApplyAt = now + ApplyIntervalSeconds;
+                _applied = _observed;
+                return true;
+            }
+        }
+
         private static string _message = "Select Follow Camera beside a teammate to start.";
 
         static TeamForgeCameraFollowService()
@@ -127,6 +175,8 @@ namespace EunSung.TeamForge
                    !EditorApplication.isPlayingOrWillChangePlaymode &&
                    member != null &&
                    member.userId != TeamForgePresenceService.LocalUserId &&
+                   FollowCursor.TryStart(TeamForgePresenceService.Registry, member,
+                       EditorApplication.timeSinceStartup, out _) &&
                    TeamForgeCameraFollowPolicy.TryValidateTarget(
                        member, member.userId, member.connectionId, CurrentSceneGuid(), out _);
         }
@@ -148,6 +198,13 @@ namespace EunSung.TeamForge
             if (!TeamForgeCameraFollowPolicy.TryValidateTarget(
                     member, userId, member.connectionId, sceneGuid, out error))
             {
+                return false;
+            }
+
+            if (!FollowCursor.TryStart(TeamForgePresenceService.Registry, member,
+                    EditorApplication.timeSinceStartup, out var cursor))
+            {
+                error = "The teammate's camera is stale. Wait for a new Presence update.";
                 return false;
             }
 
@@ -175,10 +232,7 @@ namespace EunSung.TeamForge
             _sceneGuid = sceneGuid;
             _displayName = member.displayName;
             _targetView = view;
-            _lastHeartbeat = member.lastHeartbeatUnixMs;
-            _lastAppliedHeartbeat = member.lastHeartbeatUnixMs;
-            _lastObservedAt = EditorApplication.timeSinceStartup;
-            _nextApplyAt = 0;
+            _cursor = cursor;
             _message = string.Empty;
             Version++;
             Changed?.Invoke();
@@ -204,10 +258,7 @@ namespace EunSung.TeamForge
             _sceneGuid = string.Empty;
             _displayName = string.Empty;
             _targetView = null;
-            _lastHeartbeat = 0;
-            _lastAppliedHeartbeat = 0;
-            _nextApplyAt = 0;
-            _lastObservedAt = 0;
+            _cursor = default;
             _message = reason;
             Version++;
             Changed?.Invoke();
@@ -229,17 +280,18 @@ namespace EunSung.TeamForge
         {
             if (!IsFollowing) return;
             if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member) ||
-                !TeamForgeCameraFollowPolicy.TryValidateTarget(
-                    member, _userId, _remoteConnectionId, _sceneGuid, out _))
+                !TeamForgePresenceService.Registry.TryGetObservedAt(member, out var observedAt))
             {
-                Stop("Teammate unavailable or changed Scene; camera follow stopped.");
+                Stop("Teammate unavailable; camera follow stopped.");
                 return;
             }
-            if (member.lastHeartbeatUnixMs > _lastHeartbeat)
+            if (!TeamForgeCameraFollowPolicy.TryValidateTarget(
+                    member, _userId, _remoteConnectionId, _sceneGuid, out var reason))
             {
-                _lastHeartbeat = member.lastHeartbeatUnixMs;
-                _lastObservedAt = EditorApplication.timeSinceStartup;
+                Stop("Camera follow stopped. " + reason);
+                return;
             }
+            _cursor.Observe(member, observedAt);
         }
 
         private static void Update()
@@ -264,16 +316,12 @@ namespace EunSung.TeamForge
             }
 
             var now = EditorApplication.timeSinceStartup;
-            if (!TeamForgeCameraFollowPolicy.IsFresh(
-                    now, _lastObservedAt))
+            if (!TeamForgeCameraFollowPolicy.IsFresh(now, _cursor.LastObservedAt))
             {
                 Stop("Teammate Presence updates went stale; camera follow stopped.");
                 return;
             }
-            if (now < _nextApplyAt || member.lastHeartbeatUnixMs == _lastAppliedHeartbeat) return;
-            _nextApplyAt = now + ApplyIntervalSeconds;
-            _lastAppliedHeartbeat = member.lastHeartbeatUnixMs;
-            Apply(member);
+            if (_cursor.TryAdvance(now)) Apply(member);
         }
 
         private static void Apply(PresenceRecord member)
@@ -290,6 +338,15 @@ namespace EunSung.TeamForge
                 : string.Empty;
         }
 
+        internal static bool IsManualPointerInput(EventType type, EventType rawType, Vector2 position)
+        {
+            // Editor handles can consume a drag before duringSceneGui. Observe the
+            // original gesture without taking it away from the tool or the overlay.
+            if (type == EventType.Used) type = rawType;
+            return (type == EventType.MouseDown || type == EventType.MouseDrag ||
+                    type == EventType.ScrollWheel) && !OverlayArea.Contains(position);
+        }
+
         private static void DuringSceneGui(SceneView view)
         {
             if (!IsFollowing || view == null || view != _targetView) return;
@@ -302,12 +359,9 @@ namespace EunSung.TeamForge
                 current.Use();
                 return;
             }
-            if ((current.type == EventType.MouseDown ||
-                 current.type == EventType.MouseDrag ||
-                 current.type == EventType.ScrollWheel) &&
-                !OverlayArea.Contains(current.mousePosition))
+            if (IsManualPointerInput(current.type, current.rawType, current.mousePosition))
             {
-                Stop("Manual Scene View navigation; camera follow stopped.");
+                Stop("Local Scene View input; camera follow stopped.");
                 return;
             }
 

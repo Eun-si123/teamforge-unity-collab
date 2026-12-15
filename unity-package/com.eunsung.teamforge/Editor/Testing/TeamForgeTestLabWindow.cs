@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -24,6 +25,7 @@ namespace EunSung.TeamForge
         private string _twoPcCheckConnectionId = string.Empty;
         private TeamForgeConnectionService.PingProbe _twoPcPingProbe;
         private TeamForgeConnectionService.PingProbe _twoPcPassedProbe;
+        private List<(string UserId, string ConnectionId)> _twoPcPassedPeers;
 
         [MenuItem("Window/TeamForge/Test Lab", priority = 130)]
         public static void Open()
@@ -366,13 +368,15 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var report = TeamForgeTwoPcSmokeCheck.Capture(_twoPcPingProbe);
+            var report = TeamForgeTwoPcSmokeCheck.Capture(_twoPcPingProbe, out var peers);
             if (report.Passed)
             {
                 var passedProbe = _twoPcPingProbe;
                 CancelTwoPcCheck();
                 _twoPcPassedProbe = passedProbe;
+                _twoPcPassedPeers = peers.ConvertAll(peer => (peer.userId, peer.connectionId));
                 TeamForgeConnectionService.Changed += InvalidatePassedTwoPcCheck;
+                TeamForgePresenceService.Registry.Changed += InvalidatePassedTwoPcCheck;
                 _twoPcStatus.text = "PASS (connection smoke only) — " + report.Detail;
                 return;
             }
@@ -389,17 +393,34 @@ namespace EunSung.TeamForge
 
         private void InvalidatePassedTwoPcCheck()
         {
-            if (_twoPcPassedProbe == null || _twoPcPassedProbe.IsCurrent) return;
+            if (_twoPcPassedProbe == null) return;
+            var localCurrent = _twoPcPassedProbe.IsCurrent;
+            if (localCurrent)
+            {
+                // A check needs one remote member. A newcomer or a reconnected
+                // user cannot inherit a PASS from the original connections.
+                var registry = TeamForgePresenceService.Registry;
+                var localUser = TeamForgePresenceService.LocalUserId;
+                foreach (var observed in _twoPcPassedPeers)
+                    if (observed.UserId != localUser &&
+                        registry.TryGet(observed.UserId, out var member) && member.connectionId == observed.ConnectionId)
+                        return;
+            }
             ClearPassedTwoPcCheck();
             // An unrelated action (such as copying an invite) may already
             // have replaced the label; do not overwrite that feedback.
             if (_twoPcStatus != null && _twoPcStatus.text.StartsWith("PASS (connection smoke only)", StringComparison.Ordinal))
-                _twoPcStatus.text = "NOT RUN — the connection changed after the last check. Run checks on the current session.";
+                _twoPcStatus.text = localCurrent
+                    ? "NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer."
+                    : "NOT RUN — the connection changed after the last check. Run checks on the current session.";
         }
 
         private void ClearPassedTwoPcCheck()
         {
+            if (_twoPcPassedProbe == null) return;
             TeamForgeConnectionService.Changed -= InvalidatePassedTwoPcCheck;
+            TeamForgePresenceService.Registry.Changed -= InvalidatePassedTwoPcCheck;
+            _twoPcPassedPeers = null;
             _twoPcPassedProbe = null;
         }
 

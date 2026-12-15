@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import path from "node:path";
-import { parseConfig, readNunitResult, validateGuestMachine, session, gatherRealtimeFieldEvidence } from "./field-realtime-two-pc.mjs";
+import { parseConfig, readNunitResult, validateGuestMachine, session, gatherRealtimeFieldEvidence, waitForFieldUnityProcess } from "./field-realtime-two-pc.mjs";
 import { validateFieldFrame } from "./field-realtime-guest.mjs";
 
 const head="a".repeat(40);
@@ -86,6 +86,65 @@ test("Host lanes retain the starting commit and require unchanged tracked files"
   }
 });
 
+test("Unity timeout requests stop but waits for its own Editor to close",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const child=new EventEmitter();
+  let killed=0,settled=false;
+  child.kill=()=>{killed++;return true;};
+  const pending=waitForFieldUnityProcess(child,{runTimeoutMs:10,stopTimeoutMs:20});
+  pending.catch(()=>{settled=true;});
+  child.emit("spawn");
+  t.mock.timers.tick(10);
+  await Promise.resolve();
+  assert.equal(killed,1);
+  assert.equal(settled,false,"a kill request is not a confirmed stop");
+  child.emit("close",0);
+  await assert.rejects(pending,{code:"unity_timeout"});
+  assert.equal(settled,true);
+});
+
+test("Unity cleanup without close is bounded and reported as unconfirmed",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  for(const kill of [()=>true,()=>false,()=>{throw Error("cannot send stop");}]){
+    const child=new EventEmitter();
+    let unref=0;
+    child.kill=kill;
+    child.unref=()=>{unref++;};
+    const pending=waitForFieldUnityProcess(child,{runTimeoutMs:10,stopTimeoutMs:20});
+    child.emit("spawn");
+    t.mock.timers.tick(10);
+    child.emit("error",Object.assign(Error("could not stop"),{code:"EPERM"}));
+    t.mock.timers.tick(20);
+    await assert.rejects(pending,{code:"unity_stop_unconfirmed"});
+    assert.equal(unref,1);
+  }
+});
+
+test("Unity wait keeps ordinary success and spawn or exit failure distinct",async()=>{
+  for(const [action,code] of [
+    [child=>{child.emit("spawn");child.emit("close",0);},null],
+    [child=>{child.emit("spawn");child.emit("close",1);},"unity_process_failed"],
+    [child=>child.emit("close",0),"unity_process_failed"],
+    [child=>child.emit("error",{code:"ENOENT"}),"ENOENT"],
+  ]){
+    const child=new EventEmitter();
+    child.kill=()=>assert.fail("no termination on completed launch");
+    const pending=waitForFieldUnityProcess(child);
+    action(child);
+    if(code)await assert.rejects(pending,{code});else await pending;
+  }
+});
+
+test("a real timed-out child is closed before the field wait returns",async()=>{
+  const child=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore",windowsHide:true});
+  let closed=false;
+  child.once("close",()=>{closed=true;});
+  try{
+    await assert.rejects(waitForFieldUnityProcess(child,{runTimeoutMs:200,stopTimeoutMs:3000}),{code:"unity_timeout"});
+    assert.equal(closed,true);
+  }finally{if(!closed)child.kill();}
+});
+
 test("realtime harness rejects missing values, shell injection and invalid networks",()=>{
   assert.throws(()=>parseConfig({},ips),{code:"field_environment_missing"});
   assert.deepEqual(parseConfig(config,ips),{
@@ -131,6 +190,19 @@ test("Unity result requires the exact selected test to pass, not merely one unre
   const ok='<test-run result="Passed" total="1" passed="1" failed="0" skipped="0" inconclusive="0">'
     +'<test-suite><test-case fullname="'+selected+'" result="Passed" /></test-suite></test-run>';
   assert.equal(readNunitResult(ok,selected).passed,1);
+  // Unity emits this real output shape even for a successful single test.
+  const output = "<output><![CDATA[Ordinary Unity editor log.]]></output>";
+  assert.equal(readNunitResult(ok.replace("</test-suite>",output+"</test-suite>"),selected).passed,1);
+  const split = "<output><![CDATA[line with ]]]]><![CDATA[> character]]></output>";
+  assert.equal(readNunitResult(ok.replace("</test-suite>",split+"</test-suite>"),selected).passed,1);
+  assert.throws(()=>readNunitResult(ok.replace("</test-suite>",
+    "<output><![CDATA[unfinished output</output></test-suite>"),selected),{code:"unity_test_result_invalid"});
+  assert.throws(()=>readNunitResult(ok.replace("</test-suite>",
+    "<output><![CDATA[closed section]]>missing output close</test-suite>"),selected),{code:"unity_test_result_invalid"});
+  const noCase=ok.replace(/<test-case[^>]*\/>/u,"");
+  const structuredOutput="<output><![CDATA[<message>Test was not run</message>]]></output>";
+  assert.throws(()=>readNunitResult(noCase.replace("</test-suite>",structuredOutput+"</test-suite>"),selected),
+    {code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok,selected+"Other"),{code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok.replace('fullname="'+selected+'"','fullname="Other.Test"'),selected),{code:"unity_field_assertions_failed"});
   assert.throws(()=>readNunitResult(ok.replace('result="Passed" />','result="Skipped" />'),selected),{code:"unity_field_assertions_failed"});

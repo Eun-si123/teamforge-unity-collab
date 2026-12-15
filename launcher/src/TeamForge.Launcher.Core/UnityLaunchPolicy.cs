@@ -560,6 +560,13 @@ public static partial class UnityLaunchPolicy
 
     private static string ParseUnityVersion(string text)
     {
+        // Reject conflicting or repeated declarations rather than choosing the
+        // first parseable line. The separate WithRevision field is not counted.
+        if (ProjectVersionKeyRegex().Count(text) > 1)
+        {
+            throw new InvalidDataException("ProjectVersion.txt contains more than one m_EditorVersion field.");
+        }
+
         var match = ProjectVersionRegex().Match(text);
         if (!match.Success)
         {
@@ -734,4 +741,7 @@ public static partial class UnityLaunchPolicy
 
     [GeneratedRegex("(?m)^m_EditorVersion:\\s*([0-9]{4}\\.[0-9]+\\.[0-9]+[abfp][0-9]+(?:c[0-9]+)?)\\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectVersionRegex();
+
+    [GeneratedRegex("(?m)^m_EditorVersion:", RegexOptions.CultureInvariant)]
+    private static partial Regex ProjectVersionKeyRegex();
 }

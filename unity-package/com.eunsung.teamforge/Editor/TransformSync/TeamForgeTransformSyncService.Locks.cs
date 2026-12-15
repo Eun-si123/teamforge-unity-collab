@@ -10,6 +10,32 @@ namespace EunSung.TeamForge
     // do to the tracked target.
     public static partial class TeamForgeTransformSyncService
     {
+        // A selection change can arrive after a lock-limit refusal but
+        // before Update reverts the unsupported drag. Do not checkpoint it
+        // or adopt it as a confirmed pose on immediate re-selection.
+        private static void RestoreRefusedFirstDragBeforeReset()
+        {
+            if (!_lockLimitRefused || _selectedObject == null || _selectedLockGranted ||
+                _syncBlocked || _awaitingColliderScene || !_wasConnected || PlayModeActive ||
+                TeamForgeRemoteApplyScope.IsActive || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(_pendingLockConnectionId) || _pendingLockConnectionId != Authority.ConnectionId ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) || _lastConfirmedState == null ||
+                !_lastConfirmedState.ApproximatelyEquals(_lastObservedState) ||
+                !_lastConfirmedState.ApproximatelyEquals(_stateAtLockRequest) ||
+                Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _) ||
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                !TeamForgeColliderSyncService.IsSceneEditReady(_selectedSceneId) ||
+                IsHierarchyReconciliationInProgress()) return;
+
+            var target = ResolveTransformSelectionIdentity(_selectedObject);
+            if (!target.CanTrack || target.SceneId != _selectedSceneId || target.ObjectId != _selectedObjectId ||
+                target.ParentObjectId != _selectedParentObjectId) return;
+            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            if (current != null && !_lastConfirmedState.ApproximatelyEquals(current) &&
+                TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState))
+                TeamForgeDiagnostics.Warning("Local Transform edit was restored before selection changed because the lock limit was reached.");
+        }
+
         private static bool SendLockRequest(bool renewal)
         {
             if (_selectedObject == null ||
@@ -56,13 +82,23 @@ namespace EunSung.TeamForge
             };
             // A snapshot can omit a previously held lease without clearing
             // its pending renewal. Never carry that as a new acquisition.
-            var acquisitionConnectionId = renewal || _selectedLockGranted || knownLock != null
+            // A quick re-selection queues a new request behind the release of
+            // the exact lease still in the registry. It is not a renewal.
+            var acquisitionConnectionId = renewal || _selectedLockGranted ||
+                (knownLock != null && !IsLeavingSelectionLease(knownLock))
                 ? null : Authority.ConnectionId;
             if (!TeamForgeConnectionService.SendTransform(request, renewal ? "Lock renewal" : "Lock request"))
             {
                 return false;
             }
 
+            if (renewal && knownLock != null)
+            {
+                // Only this exact lease can carry its in-flight renewal through
+                // a selection change. A replacement snapshot is not evidence.
+                SelectionRenewals.Remove(knownLock);
+                SelectionRenewals.Add(knownLock, requestId);
+            }
             _focus.InitialAdmissionConnection = null;
             _pendingLockConnectionId = acquisitionConnectionId;
             _pendingLockRequestId = requestId;
@@ -70,10 +106,17 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // Tie the release to the exact observed lease, not a reused Scene/Object
-        // key. A replacement grant or snapshot cannot inherit this receipt.
+        // Tie each request to the exact observed lease, not a reused Scene/Object
+        // key. A replacement grant or snapshot cannot inherit these receipts.
+        private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionRenewals =
+            new ConditionalWeakTable<TeamForgeLockRecord, string>();
         private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
             new ConditionalWeakTable<TeamForgeLockRecord, string>();
+
+        private static bool IsLeavingSelectionLease(TeamForgeLockRecord lease) =>
+            lease.ownerConnectionId == Authority.ConnectionId &&
+            lease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
+            SelectionReleases.TryGetValue(lease, out _);
 
         private static bool SendLockReleaseFor(string sceneId, string objectId,
             bool colliderAdmissionRelease = false, bool leavingSelection = false)

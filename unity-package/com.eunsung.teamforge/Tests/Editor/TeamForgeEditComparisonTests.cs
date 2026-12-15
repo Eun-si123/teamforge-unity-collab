@@ -239,6 +239,217 @@ namespace EunSung.TeamForge
             }
         }
 
+        [TestCase("reorder")]
+        [TestCase("remove")]
+        [TestCase("reparent")]
+        public void IndirectPlacementChangesExpireOnlyTheLiveObservation(string action)
+        {
+            var selection = Selection.objects;
+            var parent = new GameObject("parent");
+            var destination = new GameObject("destination");
+            var first = new GameObject("first");
+            var sibling = new GameObject("sibling");
+            var second = new GameObject("second");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                sibling.transform.SetParent(parent.transform);
+                second.transform.SetParent(parent.transform);
+                first.transform.SetParent(destination.transform);
+                Selection.objects = new Object[] { first, second };
+                window.CreateGUI();
+                window.TrackObservation(new[] { first, second });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                new GameObject("after").transform.SetParent(parent.transform);
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Appending after the observed index is unrelated.");
+
+                Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(1));
+                if (action == "remove") Object.DestroyImmediate(sibling);
+                else if (action == "reorder") sibling.transform.SetAsLastSibling();
+                else
+                {
+                    second.transform.SetParent(destination.transform);
+                    Assert.That(second.transform.GetSiblingIndex(), Is.EqualTo(1), "Parent changed at the same index.");
+                }
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+                result.text = "Observation recorded.";
+                window.OnHierarchyChanged();
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Object.DestroyImmediate(parent);
+                Object.DestroyImmediate(destination);
+            }
+        }
+
+        [TestCase("published")]
+        [TestCase("updated")]
+        [TestCase("removed")]
+        public void ProjectPublicationChangesExpireOnlyTheLiveObservation(string change)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve a live Project registry.");
+
+            var service = typeof(TeamForgeProjectService);
+            const System.Reflection.BindingFlags staticPrivate = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic;
+            var snapshotField = service.GetField("_receivedRegistrySnapshot", staticPrivate);
+            var stateField = service.GetField("<State>k__BackingField", staticPrivate);
+            var versionField = service.GetField("<Version>k__BackingField", staticPrivate);
+            var refresh = service.GetMethod("RefreshState", staticPrivate);
+            var registry = TeamForgeProjectService.Registry;
+            var baselineField = typeof(TeamForgeProjectRegistry).GetField("_baseline",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var savedSnapshot = snapshotField.GetValue(null);
+            var savedState = stateField.GetValue(null);
+            var savedVersion = versionField.GetValue(null);
+            var savedBaseline = baselineField.GetValue(registry);
+            var selection = Selection.objects;
+            var selected = new GameObject("publication observation");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                snapshotField.SetValue(null, true);
+                var baseline = Tests.TestProjectData.ValidBaseline();
+                baselineField.SetValue(registry, change == "published" ? null : baseline);
+                Selection.activeGameObject = selected;
+                window.CreateGUI();
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                var revision = TeamForgeAuthorityView.Current.SessionRevision;
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Project service notifications alone do not expire a result.");
+
+                if (change == "updated") baseline.baselineRevision++;
+                baselineField.SetValue(registry, change == "removed" ? null : baseline);
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(revision));
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                result.text = "Observation recorded.";
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                baselineField.SetValue(registry, savedBaseline);
+                snapshotField.SetValue(null, savedSnapshot);
+                stateField.SetValue(null, savedState);
+                versionField.SetValue(null, savedVersion);
+                Selection.objects = selection;
+                Object.DestroyImmediate(selected);
+            }
+        }
+
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, true)]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorInvalid, true)]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorMissing, true)]
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, false)]
+        public void LocalProjectReadinessExpiresOnlyAnObservationOfTheSamePublishedProject(
+            TeamForgeProjectBootstrapState nextState, bool published)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve a live Project registry.");
+
+            var service = typeof(TeamForgeProjectService);
+            const System.Reflection.BindingFlags staticPrivate = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic;
+            var snapshot = service.GetField("_receivedRegistrySnapshot", staticPrivate);
+            var state = service.GetField("<State>k__BackingField", staticPrivate);
+            var changed = service.GetField("Changed", staticPrivate);
+            var registry = TeamForgeProjectService.Registry;
+            var baseline = typeof(TeamForgeProjectRegistry).GetField("_baseline",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var savedSnapshot = snapshot.GetValue(null);
+            var savedState = state.GetValue(null);
+            var savedBaseline = baseline.GetValue(registry);
+            var selected = new GameObject("local descriptor observation");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                snapshot.SetValue(null, true);
+                baseline.SetValue(registry, published ? Tests.TestProjectData.ValidBaseline() : null);
+                state.SetValue(null, TeamForgeProjectBootstrapState.Ready);
+                window.CreateGUI();
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                state.SetValue(null, TeamForgeProjectBootstrapState.BaselineAvailableNoSeed);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Losing a Seed alone does not change which Project is open.");
+
+                state.SetValue(null, nextState);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                if (published) Assert.That(result.text, Does.StartWith("NOT RUN"));
+                else Assert.That(result.text, Is.EqualTo("MATCH"), "An unpublished comparison has no Project pin.");
+                result.text = "Observation recorded.";
+                state.SetValue(null, TeamForgeProjectBootstrapState.Ready);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                baseline.SetValue(registry, savedBaseline);
+                snapshot.SetValue(null, savedSnapshot);
+                state.SetValue(null, savedState);
+                Object.DestroyImmediate(selected);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NativeSiblingInsertionExpiresCopiedSelectionWithoutARevision()
+        {
+            if (!Application.isBatchMode || TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("The hierarchy fixture uses an isolated Editor batch.");
+            var selection = Selection.objects;
+            var parent = new GameObject("parent");
+            var selected = new GameObject("observed");
+            var sibling = new GameObject("other");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                selected.transform.SetParent(parent.transform);
+                sibling.transform.SetParent(parent.transform);
+                Selection.activeGameObject = selected;
+                window.CreateGUI();
+                yield return null;
+                yield return null;
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "COPIED";
+
+                var laterSibling = new GameObject("Unrelated appended sibling");
+                laterSibling.transform.SetParent(parent.transform);
+                yield return null;
+                yield return null;
+                Assert.That(selected.transform.GetSiblingIndex(), Is.Zero);
+                Assert.That(result.text, Is.EqualTo("COPIED"),
+                    "Unrelated hierarchy events must not invalidate the current observation.");
+                sibling.transform.SetAsFirstSibling();
+                Assert.That(selected.transform.GetSiblingIndex(), Is.EqualTo(1));
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (result.text == "COPIED" && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(Selection.activeGameObject, Is.SameAs(selected));
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                Selection.objects = selection;
+                Object.DestroyImmediate(parent);
+            }
+        }
+
         [UnityTest]
         public IEnumerator NativeUndoableInspectorEditInvalidatesTheLiveDisplay()
         {
@@ -494,7 +705,8 @@ namespace EunSung.TeamForge
             foreach (var selected in local) selected.Connection = Receipt("editor-a-reconnected").Connection;
             Assert.That(Record(), Is.True);
             Assert.That(batch.Complete, Is.True);
-            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED (some Collider configurations not covered)"));
+            Assert.That(batch.Summary(), Does.Contain("After local reconnect: MATCH OBSERVED (some Collider configurations not covered)")
+                .And.Contain("Selected objects: " + count + "\n").And.Contain("Observed edit groups: Transform\n"));
         }
 
         [Test]
@@ -814,6 +1026,45 @@ namespace EunSung.TeamForge
                 .And.Not.Contain(peer.CopyId).And.Not.Contain("private"));
         }
 
+        [TestCase(true, false, false, "Hierarchy")]
+        [TestCase(false, true, false, "Transform")]
+        [TestCase(false, false, true, "Collider")]
+        [TestCase(true, true, true, "Hierarchy, Transform, Collider")]
+        public void KeptBatchReportsOnlyConfirmedEditGroupsAfterRestore(bool rename, bool move, bool resize, string groups)
+        {
+            var batch = new TeamForgeEditComparisonBatch();
+            var local = Receipt("private-host");
+            var peer = Receipt("private-guest");
+            bool Record(long reopen = 0)
+            {
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                return batch.TryRecord(batch.Next, "private-case", local, peer, _ => true, reopen, out _, TestCandidateKey);
+            }
+
+            Assert.That(batch.Summary(), Does.Not.Contain("Selected objects:"));
+            Assert.That(Record(), Is.True);
+            peer.Revision = ++local.Revision;
+            if (rename) local.Hierarchy = peer.Hierarchy = "private rename";
+            if (move) local.Pose = peer.Pose = "private move";
+            if (resize) local.Collider = peer.Collider = "private radius";
+            local.Visual = "private mesh";
+            Assert.That(Record(), Is.False);
+            Assert.That(batch.Summary(), Does.Contain("After edit: DIFFERENT").And.Not.Contain("Observed edit groups:"));
+
+            peer.Visual = local.Visual;
+            Assert.That(Record(), Is.True);
+            Assert.That(Record(1), Is.True);
+            local.Connection = "private-reconnect";
+            Assert.That(Record(), Is.True);
+            var report = new TeamForgeEditComparisonReport();
+            Assert.That(report.TryKeep(batch), Is.True);
+            var restored = new TeamForgeEditComparisonReport();
+            Assert.That(restored.TryRestore(report.Export(), report.CandidateKey), Is.True);
+            Assert.That(restored.Summary(), Does.Contain("Selected objects: 1\n")
+                .And.Contain("Observed edit groups: " + groups + "\n").And.Contain("last discrepancy before retry")
+                .And.Not.Contain("private").And.Not.Contain(peer.CopyId).And.Not.Contain(TestCandidateKey));
+        }
+
         [Test]
         public void KeptReportRejectsDifferentCandidateAfterRestoreWithoutDiscardingEitherBatch()
         {
@@ -889,6 +1140,68 @@ namespace EunSung.TeamForge
             finally
             {
                 Object.DestroyImmediate(window);
+                RestoreReportSession(key, previous);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DiscardCurrentBatchRequiresConfirmationForRecordedObservations(bool different)
+        {
+            var key = TeamForgeEditComparisonWindow.ReportSessionKey;
+            var previous = SessionState.GetString(key, string.Empty);
+            TeamForgeEditComparisonWindow window = null;
+            try
+            {
+                var kept = new TeamForgeEditComparisonReport();
+                var keptBatch = new TeamForgeEditComparisonBatch();
+                var local = Receipt("host");
+                var peer = Receipt("guest");
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                Assert.That(keptBatch.TryRecord(keptBatch.Next, "kept", local, peer, _ => true, 0, out _, TestCandidateKey), Is.True);
+                Assert.That(kept.TryKeep(keptBatch), Is.True);
+                TeamForgeEditComparisonWindow.SaveKeptReport(kept);
+                var originalKept = SessionState.GetString(key, string.Empty);
+
+                var current = new TeamForgeEditComparisonBatch();
+                peer.CopyId = System.Guid.NewGuid().ToString("N");
+                if (different) peer.Pose = "different pose in the current batch";
+                Assert.That(current.TryRecord(current.Next, "current", local, peer, _ => true, 0, out _, TestCandidateKey), Is.EqualTo(!different));
+                Assert.That(current.HasObservations, Is.True, "Both a match and a recorded difference are evidence.");
+                window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+                var field = typeof(TeamForgeEditComparisonWindow).GetField("_batch",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                Assert.That(field, Is.Not.Null);
+                field.SetValue(window, current);
+                window.CreateGUI();
+                var summary = window.rootVisualElement.Q<Label>("batch-summary");
+                var code = window.rootVisualElement.Q<TextField>("peer-observation");
+                code.SetValueWithoutNotify("temporary comparison input");
+                var original = summary.text;
+                Assert.That(original, Does.Contain(different ? "Before edit: DIFFERENT" : "Before edit: MATCH OBSERVED"));
+
+                var prompts = 0;
+                window.DiscardCurrentBatch(() => { prompts++; return false; });
+                Assert.That(prompts, Is.EqualTo(1));
+                Assert.That(summary.text, Is.EqualTo(original));
+                Assert.That(code.value, Is.EqualTo("temporary comparison input"));
+                Assert.That(SessionState.GetString(key, string.Empty), Is.EqualTo(originalKept));
+
+                window.DiscardCurrentBatch(() => { prompts++; return true; });
+                Assert.That(prompts, Is.EqualTo(2));
+                Assert.That(summary.text, Does.Contain("Before edit: NOT RUN"));
+                Assert.That(code.value, Is.Empty);
+                Assert.That(window.rootVisualElement.Q<Label>("kept-batch-count").text, Is.EqualTo("Kept batches: 1"));
+                Assert.That(SessionState.GetString(key, string.Empty), Is.EqualTo(originalKept));
+
+                code.SetValueWithoutNotify("scratch input");
+                window.DiscardCurrentBatch(() => { prompts++; return false; });
+                Assert.That(prompts, Is.EqualTo(2), "No prompt is needed on an empty batch.");
+                Assert.That(code.value, Is.Empty);
+            }
+            finally
+            {
+                if (window != null) Object.DestroyImmediate(window);
                 RestoreReportSession(key, previous);
             }
         }

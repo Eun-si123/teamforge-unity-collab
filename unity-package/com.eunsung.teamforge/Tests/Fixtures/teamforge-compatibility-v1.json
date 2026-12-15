@@ -254,6 +254,14 @@
     "hello_ack",
     "project_registry_snapshot@1:peers=1"
   ],
+  "publishedBaselineRevisionCases": [
+    {"id": "negative", "revision": "-1", "accepted": false},
+    {"id": "zero", "revision": "0", "accepted": false},
+    {"id": "first", "revision": "1", "accepted": true},
+    {"id": "below-safe-limit", "revision": "9007199254740990", "accepted": true},
+    {"id": "safe-limit", "revision": "9007199254740991", "accepted": true},
+    {"id": "above-safe-limit", "revision": "9007199254740992", "accepted": false}
+  ],
   "launchProjectUuidCases": [
     {"id": "v1", "projectUuid": "123e4567-e89b-12d3-a456-426614174000", "accepted": true},
     {"id": "v2", "projectUuid": "123e4567-e89b-22d3-a456-426614174000", "accepted": true},

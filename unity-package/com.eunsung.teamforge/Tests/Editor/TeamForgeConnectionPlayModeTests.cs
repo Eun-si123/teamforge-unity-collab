@@ -153,7 +153,15 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator PrivatePlayRestoresPeerActiveAndLatestLayerBeforeNextLocalEdit() =>
             PrivatePlayHandoff(inspector: true);
 
-        private IEnumerator PrivatePlayHandoff(bool inspector)
+        [UnityTest]
+        public IEnumerator PrivatePlayRestoresActiveAndSettingsOnTheSameObjectInEitherOrder() =>
+            PrivatePlayHandoff(inspector: true, combined: true);
+
+        [UnityTest]
+        public IEnumerator PrivatePlayRestoresRenamesAndInspectorChangesInEitherOrder() =>
+            PrivatePlayHandoff(inspector: true, combined: true, renamed: true);
+
+        private IEnumerator PrivatePlayHandoff(bool inspector, bool combined = false, bool renamed = false)
         {
             PrepareLoopback();
             Selection.activeObject = null;
@@ -183,7 +191,7 @@ namespace EunSung.TeamForge.Tests
             var inbox = new ConcurrentQueue<string>();
             peer.TextReceived += inbox.Enqueue;
             string response = null;
-            IEnumerator Await(Task write, string type)
+            IEnumerator Await(Task write, string type, ConcurrentQueue<string> source = null)
             {
                 var end = EditorApplication.timeSinceStartup + 10;
                 while (EditorApplication.timeSinceStartup < end)
@@ -192,7 +200,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         write.GetAwaiter().GetResult();
                         if (type == null) yield break;
-                        while (inbox.TryDequeue(out var json))
+                        while ((source ?? inbox).TryDequeue(out var json))
                         {
                             Assert.That(TeamForgeProtocol.TryReadEnvelope(json, out var header, out var error), Is.True, error);
                             Assert.That(header.type, Is.Not.EqualTo("error"));
@@ -235,8 +243,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(runtimeB, Is.Not.Null);
                 runtimeB.layer = 5;
             }
-            // Exercise one negotiated group per target on the same socket.
-            var commands = inspector ? new[] {
+            // In the combined case A gets Active first and B gets Layer first.
+            var commands = combined ? new[] {
+                new HierarchyOperationMessage { kind = "set_active_state", objectId = id, activeState = "inactive" },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = id, tag = "Untagged", layer = 2 },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 2 },
+                new HierarchyOperationMessage { kind = "set_active_state", objectId = otherId, activeState = "inactive" },
+                new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 4 },
+            } : inspector ? new[] {
                 new HierarchyOperationMessage { kind = "set_active_state", objectId = id, activeState = "inactive" },
                 new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 2 },
                 new HierarchyOperationMessage { kind = "set_object_settings", objectId = otherId, tag = "Untagged", layer = 4 },
@@ -244,6 +258,14 @@ namespace EunSung.TeamForge.Tests
                 new HierarchyOperationMessage { kind = "rename_object", objectId = id, name = "Peer one" },
                 new HierarchyOperationMessage { kind = "rename_object", objectId = id, name = "Peer two" },
             };
+            if (renamed)
+            {
+                // A gets a name before its Inspector changes, B gets one after.
+                var edits = new System.Collections.Generic.List<HierarchyOperationMessage>(commands);
+                edits.Insert(0, new HierarchyOperationMessage { kind = "rename_object", objectId = id, name = "Peer A" });
+                edits.Add(new HierarchyOperationMessage { kind = "rename_object", objectId = otherId, name = "Peer B" });
+                commands = edits.ToArray();
+            }
             foreach (var op in commands)
             {
                 op.type = "hierarchy_operation";
@@ -259,6 +281,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ack.kind, Is.EqualTo(op.kind));
                 Assert.That(ack.changedObjects.Length, Is.EqualTo(1));
                 Assert.That(ack.changedObjects[0].objectId, Is.EqualTo(op.objectId));
+                if (op.kind == "rename_object") Assert.That(ack.changedObjects[0].name, Is.EqualTo(op.name));
                 if (op.kind == "set_active_state") Assert.That(ack.changedObjects[0].activeState, Is.EqualTo("inactive"));
                 if (op.kind == "set_object_settings") Assert.That(ack.changedObjects[0].layer, Is.EqualTo(op.layer));
                 revision++;
@@ -272,6 +295,12 @@ namespace EunSung.TeamForge.Tests
                 {
                     Assert.That(runtime.activeSelf, Is.True);
                     Assert.That(runtimeB.layer, Is.EqualTo(5));
+                    Assert.That(runtimeB.name, Is.EqualTo("Saved B"));
+                    if (combined)
+                    {
+                        Assert.That(runtime.layer, Is.Zero);
+                        Assert.That(runtimeB.activeSelf, Is.True);
+                    }
                 }
             }
 
@@ -279,12 +308,19 @@ namespace EunSung.TeamForge.Tests
             yield return null;
             Assert.That(Ready && Connection.ConnectionId == connectionId, Is.True, Connection.LastError);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var restored), Is.True);
-            Assert.That(restored.name, Is.EqualTo(inspector ? "Saved A" : "Peer two"));
+            var expectedName = renamed ? "Peer A" : inspector ? "Saved A" : "Peer two";
+            Assert.That(restored.name, Is.EqualTo(expectedName));
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var companion), Is.True);
+            if (renamed) Assert.That(companion.name, Is.EqualTo("Peer B"));
             if (inspector)
             {
                 Assert.That(restored.activeSelf, Is.False);
                 Assert.That(companion.layer, Is.EqualTo(4));
+            }
+            if (combined)
+            {
+                Assert.That(restored.layer, Is.EqualTo(2));
+                Assert.That(companion.activeSelf, Is.False);
             }
             Undo.RecordObject(companion, "Independent edit after Play");
             companion.name = "Edit B";
@@ -296,12 +332,30 @@ namespace EunSung.TeamForge.Tests
             Assert.That(edit.objectId, Is.EqualTo(otherId));
             Assert.That(edit.kind, Is.EqualTo("rename_object"));
             Assert.That(edit.changedObjects[0].name, Is.EqualTo("Edit B"));
-            Assert.That(restored.name, Is.EqualTo(inspector ? "Saved A" : "Peer two"));
+            Assert.That(restored.name, Is.EqualTo(expectedName));
             if (inspector)
             {
                 Assert.That(restored.activeSelf, Is.False);
                 Assert.That(companion.layer, Is.EqualTo(4));
                 Assert.That(edit.changedObjects[0].layer, Is.EqualTo(4));
+                if (combined) Assert.That(edit.changedObjects[0].activeState, Is.EqualTo("inactive"));
+            }
+            if (renamed)
+            {
+                // A late peer must see the exact revision, not a stale echo from Play.
+                using var observer = new ClientWebSocketTransport(new Uri("ws://127.0.0.1:5080/ws"), new ClientWebSocket());
+                var observed = new ConcurrentQueue<string>();
+                observer.TextReceived += observed.Enqueue;
+                yield return Await(observer.ConnectAsync(limit.Token), null);
+                hello.userId = hello.userName = "play-late-peer";
+                hello.requestId = "play-late";
+                yield return Await(observer.SendTextAsync(TeamForgeProtocol.Serialize(hello), limit.Token), "hierarchy_snapshot", observed);
+                var late = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(response);
+                Assert.That(late.serverRevision, Is.EqualTo(revision + 1));
+                Assert.That(Array.Exists(late.objects, x => x.objectId == id && x.name == "Peer A" &&
+                    x.activeState == "inactive" && x.layer == 2), Is.True);
+                Assert.That(Array.Exists(late.objects, x => x.objectId == otherId && x.name == "Edit B" &&
+                    x.activeState == "inactive" && x.layer == 4), Is.True);
             }
         }
 

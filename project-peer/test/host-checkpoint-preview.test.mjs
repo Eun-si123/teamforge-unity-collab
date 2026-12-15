@@ -123,6 +123,73 @@ test("Host previews saved changes and exact no-op without credentials, listeners
   assert.deepEqual(await treeSnapshot(d.root), saved);
 });
 
+test("Host preview identifies missing, malformed and BOM-prefixed package JSON without modifying it", async t => {
+  const d = await fixture(t);
+  for (const [file, invalid, missing] of [
+    ["manifest.json", "invalid_packages_manifest", "required_packages_manifest_missing"],
+    ["packages-lock.json", "invalid_packages_lock", "required_packages_lock_missing"],
+  ]) {
+    const target = path.join(d.source, "Packages", file);
+    const original = await readFile(target);
+    for (const [bytes, code, bom] of [
+      [null, missing, false],
+      ['{"PRIVATE_LOCAL_FIXTURE":', invalid, false],
+      ["\uFEFF[]", invalid, false],
+      ["\uFEFF" + original, invalid, true],
+    ]) {
+      if (bytes === null) await unlink(target);
+      else await writeFile(target, bytes);
+      const before = await treeSnapshot(d.root);
+      const result = await runCli(cliOptions(d.input));
+      assert.equal(result.state, "needs_action");
+      assert.equal(result.failure.rawCode, code);
+      assert.ok(result.failure.message.includes("Packages/" + file));
+      assert.equal(result.failure.message.includes("UTF-8 without BOM"), bom);
+      assert.equal(result.failure.reason, bom ? "utf8_bom" : undefined);
+      assert.equal(result.review, undefined);
+      assert.deepEqual(await treeSnapshot(d.root), before);
+    }
+    await writeFile(target, original);
+    const retry = await runCli(cliOptions(d.input));
+    assert.equal(retry.state, "preview_ready");
+    assert.deepEqual(retry.baseline, d.baseline);
+    assert.equal(retry.review.reuseExistingBaseline, true);
+  }
+});
+
+test("Host preview explains a Windows path collision without echoing names and recovers after a rename", async t => {
+  const d = await fixture(t);
+  const assets = path.join(d.source, "Assets");
+  const upper = path.join(assets, "PrivateProject");
+  const lower = path.join(assets, "privateproject");
+  await mkdir(upper);
+  try {
+    await mkdir(lower);
+  } catch (error) {
+    if (error.code === "EEXIST") return t.skip("This volume folds directory casing.");
+    throw error;
+  }
+  await writeFile(path.join(upper, "One.txt"), "one");
+  await writeFile(path.join(lower, "Two.txt"), "two");
+
+  const before = await treeSnapshot(d.root);
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.state, "needs_action");
+  assert.equal(result.failure.rawCode, "case_collision");
+  assert.match(result.failure.message, /Windows/);
+  assert.match(result.failure.message, /rename/i);
+  assert.doesNotMatch(JSON.stringify(result), /PrivateProject/i);
+  assert.ok(!JSON.stringify(result).includes(d.root));
+  assert.equal(result.review, undefined);
+  assert.deepEqual(await treeSnapshot(d.root), before);
+
+  await rename(lower, path.join(assets, "Other"));
+  const retry = await runCli(cliOptions(d.input));
+  assert.equal(retry.state, "preview_ready");
+  assert.deepEqual(retry.baseline, d.baseline);
+  assert.deepEqual(retry.review.addedPreview, ["Assets/Other/Two.txt", "Assets/PrivateProject/One.txt"]);
+});
+
 test("Host checkpoint preview refuses a saved file list that cannot be published", { timeout: 30_000 }, async t => {
   const d = await fixture(t);
   const managedBefore = await treeSnapshot(d.managedRoot);

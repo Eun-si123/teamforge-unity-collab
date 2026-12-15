@@ -393,7 +393,7 @@ async function inspectUnityProject(projectRoot) {
     return failureCheck(
       "project.version",
       "unsupported_unity_version",
-      "ProjectVersion.txt must record a stable Unity 6000.3 or experimental 6000.6 Editor version.",
+      "ProjectVersion.txt must contain one m_EditorVersion field with a stable Unity 6000.3 or experimental 6000.6 Editor version.",
       { projectRoot: root, path: versionPath, version: version ?? null },
     );
   }

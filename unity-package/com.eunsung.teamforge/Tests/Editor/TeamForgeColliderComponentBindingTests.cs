@@ -153,6 +153,37 @@ namespace EunSung.TeamForge.Tests
                 "An existing canonical identity cannot be rebound to a different live sibling.");
         }
 
+        [Test]
+        public void EachBindChecksTheIncomingSavedAliasAgainstEverySibling()
+        {
+            var sibling = owner.AddComponent<BoxCollider>();
+            var fresh = owner.AddComponent<BoxCollider>();
+            Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+            var first = LogicalRow(); var second = LogicalRow(); var third = LogicalRow();
+            Assert.That(TeamForgeColliderComponentBindings.TryBind(first, initial, out var error), Is.True, error);
+            Assert.That(TeamForgeColliderComponentBindings.TryBind(second, sibling, out error), Is.True, error);
+            Assert.That(TeamForgeColliderComponentBindings.TryBind(third, sibling, out error), Is.False);
+            Assert.That(error, Does.Contain("native Collider"));
+
+            // Simulate a different Editor process: old EntityIds cannot
+            // establish a duplicate. Only the saved file ID can reject it.
+            typeof(TeamForgeColliderComponentBindings).GetField("processNonce", PrivateStatic)
+                .SetValue(null, Guid.NewGuid().ToString("N"));
+            foreach (var existing in new[] { initial, sibling })
+            {
+                Assert.That(TeamForgeColliderComponentBindings.TryBind(third, existing, out error), Is.False);
+                Assert.That(error, Does.Contain("saved Collider alias"));
+                Assert.That(TeamForgeColliderComponentBindings.HasBinding(third), Is.False);
+            }
+            Assert.That(TeamForgeColliderComponentBindings.TryBind(third, fresh, out error), Is.True, error);
+            Assert.That(Resolve(first, out var a), Is.True);
+            Assert.That(Resolve(second, out var b), Is.True);
+            Assert.That(Resolve(third, out var c), Is.True);
+            Assert.That(a, Is.SameAs(initial));
+            Assert.That(b, Is.SameAs(sibling));
+            Assert.That(c, Is.SameAs(fresh));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void SavedAliasesResolveExactLogicalComponentsAfterSceneReopenAndDiskReload(bool durableRestart)

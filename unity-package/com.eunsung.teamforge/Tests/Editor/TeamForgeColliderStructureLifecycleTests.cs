@@ -112,6 +112,81 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeColliderPropertyWire.TryParseRows(refused, out _, out _), Is.False);
         }
 
+        [TestCase(100001f)]
+        [TestCase(-100001f)]
+        public void OutOfBoundsCenterCannotStageRemovalOrBlockOtherEdits(float value)
+        {
+            using (var scenario = new Scenario())
+            {
+                var row = TrackBox(scenario);
+                var selection = new object[2];
+                scenario.Box.center = Vector3.right * 100000f;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.True);
+                Assert.That(((TeamForgeColliderProperty)selection[1]).Vector.x, Is.EqualTo(100000f));
+
+                scenario.Box.center = Vector3.right * value;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.False);
+                Assert.That(TeamForgeColliderSyncService.Status, Does.Contain("outside"));
+                Assert.That(scenario.Box.center.x, Is.EqualTo(value));
+                scenario.Box.size = Vector3.one * 2;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.True);
+                Assert.That(((TeamForgeColliderProperty)selection[1]).Path, Is.EqualTo("m_Size"));
+                Assert.That(scenario.Box.center.x, Is.EqualTo(value));
+
+                // Simulate the other value returning to its confirmed state.
+                // This is the poll selector, not a transport or lock fixture.
+                scenario.Box.size = Vector3.one;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.False);
+                Assert.That(TeamForgeColliderSyncService.Status, Does.Contain("outside"));
+                scenario.Box.center = Vector3.zero;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.False);
+                Assert.That(TeamForgeColliderSyncService.Status, Does.Not.Contain("outside"));
+
+                scenario.Box.center = Vector3.right * 7;
+                Assert.That((bool)Invoke("TryFindColliderEdit", selection), Is.True);
+                Assert.That(selection[0], Is.SameAs(scenario.Before));
+                var corrected = (TeamForgeColliderProperty)selection[1];
+                Assert.That(corrected.ComponentId, Is.EqualTo(row.componentId));
+                Assert.That(corrected.Vector.x, Is.EqualTo(7f));
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+                Invoke("Save");
+                var saved = JsonUtility.FromJson<IntentCheckpoint>(scenario.CheckpointJson);
+                Assert.That(saved.structureRecovery, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void ActualColliderRemovalStillPreservesTheExactReviewIntent()
+        {
+            using (var scenario = new Scenario())
+            {
+                var row = TrackBox(scenario);
+                UnityEngine.Object.DestroyImmediate(scenario.Box);
+                Assert.That((bool)Invoke("TryFindColliderEdit", new object[2]), Is.False);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.EqualTo(1));
+                var saved = JsonUtility.FromJson<IntentCheckpoint>(scenario.CheckpointJson);
+                Assert.That(saved.structureRecovery, Has.Length.EqualTo(1));
+                Assert.That(saved.structureRecovery[0].kind, Is.EqualTo("remove_component"));
+                Assert.That(saved.structureRecovery[0].componentId, Is.EqualTo(row.componentId));
+            }
+        }
+
+        private static TeamForgeColliderComponentCatalogRow TrackBox(Scenario scenario)
+        {
+            var before = scenario.Before;
+            var row = new TeamForgeColliderComponentCatalogRow
+            {
+                sceneId = before.SceneId, objectId = before.ObjectId, componentId = before.ComponentId,
+                typeName = before.TypeName, serverRevision = 1,
+            };
+            Get<Dictionary<string, TeamForgeColliderComponentCatalogRow>>("Catalog").Add(row.componentId, row);
+            return row;
+        }
+
         [Test]
         public void PendingStructureLostAckRetriesExactPayloadThenPreservesIntentAndUnrelatedInspectorEdit()
         {

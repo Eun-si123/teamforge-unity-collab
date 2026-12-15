@@ -93,6 +93,9 @@ public static class RecoveryUx
                 title = "Host cannot be reached";
                 message = "Check that the Host collaboration is running and reachable, then retry.";
                 actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                if (actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject))
+                    message += " If Open existing verified project is available, it opens the local copy and does not join the session.";
                 break;
             case "baseline_unavailable":
                 title = "The Host Project is not ready to receive";
@@ -187,6 +190,10 @@ public static class RecoveryUx
                 title = "Project path is too long or unsafe";
                 message = "TeamForge could not establish a verified short Unity path on this PC. Choose another safe location or retry after checking Technical Details.";
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                break;
+            case "runtime_start_failed":
+                title = "TeamForge Runtime could not start";
+                message = "Close the Launcher, check that the entire package is extracted, and open it again. If Windows blocks the Runtime, check with your administrator.";
                 break;
             case "runtime_integrity_failed":
             case "runtime_missing":

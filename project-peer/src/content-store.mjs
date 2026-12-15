@@ -83,12 +83,26 @@ export class ChunkStore {
           if (!writeError) throw error;
         }
       }
+      let windowsRenameDenied;
       try {
         await rename(temporary, destination);
       } catch (error) {
-        if (error.code !== "EEXIST") throw error;
+        if (process.platform === "win32" && error.code === "EPERM") {
+          // An open destination from another writer can prevent replacement.
+          // Treat this as success only if the required bytes are already there.
+          windowsRenameDenied = error;
+        } else if (error.code !== "EEXIST") {
+          throw error;
+        }
       }
-      if (!(await this.has(actualHash, buffer.length, true))) {
+      let verified;
+      try {
+        verified = await this.has(actualHash, buffer.length, true);
+      } catch (error) {
+        throw windowsRenameDenied ?? error;
+      }
+      if (!verified) {
+        if (windowsRenameDenied) throw windowsRenameDenied;
         // Another writer may have repaired this path since verification.
         // Removing it by pathname could delete that newer valid chunk.
         // A subsequent put() can atomically replace a corrupt entry.

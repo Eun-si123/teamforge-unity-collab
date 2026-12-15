@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 
 namespace EunSung.TeamForge.Tests
@@ -27,6 +28,145 @@ namespace EunSung.TeamForge.Tests
             Assert.That(remaining.displayName, Is.EqualTo("Editor B"));
             Assert.That(changes, Is.EqualTo(3));
             Assert.That(registry.Version, Is.EqualTo(3));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void LiveCameraFollowRejectsPlayWithTheSameConnectionAndSceneButKeepsPresence(
+            int heartbeatIncrement)
+        {
+            var registry = new TeamForgePresenceRegistry();
+            var peer = ValidPresence("editor-a", "Editor A");
+            var observations = new List<(PresenceRecord Member, bool CanFollow, string Reason)>();
+            // Observe the same notification used by live follow, without opening a
+            // SceneView or mutating the shared Editor connection state.
+            registry.Changed += () =>
+            {
+                Assert.That(registry.TryGet(peer.userId, out var current), Is.True);
+                var canFollow = TeamForgeCameraFollowPolicy.TryValidateTarget(
+                    current, peer.userId, peer.connectionId, peer.sceneId, out var reason);
+                observations.Add((current, canFollow, reason));
+            };
+
+            Assert.That(registry.Upsert(peer, out var error), Is.True, error);
+            var playing = ValidPresence(peer.userId, peer.displayName);
+            playing.activity = "Play Mode";
+            playing.lastHeartbeatUnixMs = peer.lastHeartbeatUnixMs + heartbeatIncrement;
+            Assert.That(registry.Upsert(playing, out error), Is.True, error);
+            var returned = ValidPresence(peer.userId, peer.displayName);
+            returned.activity = "Selecting";
+            returned.lastHeartbeatUnixMs = playing.lastHeartbeatUnixMs + 1;
+            Assert.That(registry.Upsert(returned, out error), Is.True, error);
+
+            Assert.That(registry.Count, Is.EqualTo(1));
+            Assert.That(observations.Count, Is.EqualTo(3));
+            Assert.That(observations[0].Member, Is.SameAs(peer));
+            Assert.That(observations[0].CanFollow, Is.True);
+            Assert.That(observations[1].Member, Is.SameAs(playing));
+            Assert.That(observations[1].Member.hasSceneView, Is.True);
+            Assert.That(observations[1].CanFollow, Is.False);
+            Assert.That(observations[1].Reason, Does.Contain("Play Mode"));
+            Assert.That(observations[2].Member, Is.SameAs(returned));
+            Assert.That(observations[2].CanFollow, Is.True);
+        }
+
+        [TestCase("")]
+        [TestCase("Play Mode notes")]
+        [TestCase("Playing")]
+        public void LiveCameraFollowKeepsOptionalAndCustomActivityLabels(string activity)
+        {
+            var peer = ValidPresence("editor-a", "Editor A");
+            peer.activity = activity;
+            Assert.That(TeamForgeCameraFollowPolicy.TryValidateTarget(
+                peer, peer.userId, peer.connectionId, peer.sceneId, out var error), Is.True, error);
+        }
+
+        [TestCase(0)]
+        [TestCase(-500000)]
+        [TestCase(1)]
+        public void LiveCameraFollowUsesTargetArrivalsNotServerClockOrder(int clockStep)
+        {
+            var registry = new TeamForgePresenceRegistry();
+            var initial = ValidPresence("editor-a", "Editor A");
+            Assert.That(registry.ReplaceAll(new[] { initial }, out var error), Is.True, error);
+            var cursor = new TeamForgeCameraFollowService.FollowCursor(initial, 10);
+            var now = 100d;
+            registry.Changed += () =>
+            {
+                Assert.That(registry.TryGet(initial.userId, out var current), Is.True);
+                cursor.Observe(current, now);
+            };
+
+            var moved = ValidPresence(initial.userId, initial.displayName);
+            moved.lastHeartbeatUnixMs += clockStep;
+            moved.cameraPivot.x = 5;
+            Assert.That(registry.Upsert(moved, out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(now));
+
+            // Changing the view once more inside the throttle window must
+            // remain pending even if both poses have the same timestamp.
+            now = 100.1;
+            var final = ValidPresence(initial.userId, initial.displayName);
+            final.lastHeartbeatUnixMs = moved.lastHeartbeatUnixMs;
+            final.cameraPivot.x = 7;
+            Assert.That(registry.Upsert(final, out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.False);
+            Assert.That(cursor.TryAdvance(100.3), Is.True);
+            Assert.That(registry.TryGet(initial.userId, out var currentTarget), Is.True);
+            Assert.That(currentTarget.cameraPivot.x, Is.EqualTo(7));
+
+            now = 251;
+            Assert.That(registry.Upsert(ValidPresence("editor-b", "Editor B"), out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.False);
+            Assert.That(TeamForgeCameraFollowPolicy.IsFresh(now, cursor.LastObservedAt), Is.False,
+                "Other teammates must not keep a silent camera alive.");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LiveCameraFollowCannotReviveASilentTargetByStartingAgain(bool fromSnapshot)
+        {
+            var now = 10d;
+            var registry = new TeamForgePresenceRegistry(() => now);
+            var peer = ValidPresence("editor-a", "Editor A");
+            string error;
+            var accepted = fromSnapshot
+                ? registry.ReplaceAll(new[] { peer }, out error)
+                : registry.Upsert(peer, out error);
+            Assert.That(accepted, Is.True, error);
+
+            now = 160;
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out var cursor), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(10d));
+            now += 0.001;
+            Assert.That(TeamForgeCameraFollowPolicy.IsFresh(now, cursor.LastObservedAt), Is.False);
+
+            var other = ValidPresence("editor-b", "Editor B");
+            Assert.That(registry.Upsert(other, out error), Is.True, error);
+            Assert.That(registry.ReplaceAll(new[] { peer, other }, out error), Is.True, error);
+            var invalid = ValidPresence(peer.userId, peer.displayName);
+            invalid.cameraSize = float.NaN;
+            Assert.That(registry.Upsert(invalid, out _), Is.False);
+            var fresh = ValidPresence(peer.userId, peer.displayName);
+            Assert.That(registry.ReplaceAll(new[] { fresh, invalid }, out _), Is.False);
+            Assert.That(registry.TryGetObservedAt(peer, out var unchanged), Is.True);
+            Assert.That(unchanged, Is.EqualTo(10d));
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out _), Is.False);
+
+            // A newly received identical pose is fresh even if the server clock stayed still.
+            Assert.That(registry.Upsert(fresh, out error), Is.True, error);
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, fresh, now, out cursor), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(now));
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out _), Is.False);
+            Assert.That(registry.Remove(fresh.userId), Is.True);
+            Assert.That(registry.TryGetObservedAt(fresh, out _), Is.False);
+            registry.Clear();
+            Assert.That(registry.TryGetObservedAt(other, out _), Is.False);
         }
 
         [Test]
