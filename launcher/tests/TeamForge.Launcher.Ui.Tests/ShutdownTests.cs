@@ -930,6 +930,14 @@ internal static class ShutdownTests
             Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal)
                 && ((ProgressBar)fixture.Window.FindName("ReceiveProgress")).IsIndeterminate,
                 "The pending inspection needs its own feedback before the first transfer event.");
+            Require(!((Button)fixture.Window.FindName("PauseButton")).IsEnabled
+                && ((Button)fixture.Window.FindName("CancelButton")).IsEnabled,
+                "Only cancellation is available while inspecting an invite.");
+            var prematurePause = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            Require(prematurePause.IsCompletedSuccessfully && GetField(fixture.Window, "_pauseCommandPending") is false,
+                "A premature Pause must not send a runtime request.");
+            Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal),
+                "A premature Pause must not overwrite inspection feedback.");
             var cancel = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
             fixture.Release();
             WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Cancelled inspection did not settle.");
@@ -1103,6 +1111,8 @@ internal static class ShutdownTests
             var receive = (Task)Invoke(window, "ReceiveAsync")!;
             var status = (TextBlock)window.FindName("StatusText");
             WaitUntil(() => status.Text == "Receiving the approved project…", pump, "Receive did not start.");
+            Require(((Button)window.FindName("PauseButton")).IsEnabled,
+                "Pause becomes available when the transfer start request has been made.");
             var progress = (ProgressBar)window.FindName("ReceiveProgress");
             using var full = JsonDocument.Parse("""{"state":"Downloading","completedBytes":100,"totalBytes":100}""");
             using var verifying = JsonDocument.Parse("""{"state":"Verifying"}""");
