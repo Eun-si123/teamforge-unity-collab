@@ -41,6 +41,13 @@ namespace EunSung.TeamForge
                 error = "Camera follow requires the same saved Scene identity; it will not switch Scenes.";
                 return false;
             }
+            // With domain reload disabled, a teammate can enter Play without
+            // changing the connection, saved Scene or advertised Scene View.
+            if (string.Equals(member.activity, "Play Mode", StringComparison.Ordinal))
+            {
+                error = "The teammate is in Play Mode. Choose Follow again after they return to Edit Mode.";
+                return false;
+            }
             if (!member.hasSceneView)
             {
                 error = "The teammate is not sharing a Scene View camera right now.";
@@ -228,11 +235,15 @@ namespace EunSung.TeamForge
         private static void OnPresenceChanged()
         {
             if (!IsFollowing) return;
-            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member) ||
-                !TeamForgeCameraFollowPolicy.TryValidateTarget(
-                    member, _userId, _remoteConnectionId, _sceneGuid, out _))
+            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member))
             {
-                Stop("Teammate unavailable or changed Scene; camera follow stopped.");
+                Stop("Teammate unavailable; camera follow stopped.");
+                return;
+            }
+            if (!TeamForgeCameraFollowPolicy.TryValidateTarget(
+                    member, _userId, _remoteConnectionId, _sceneGuid, out var reason))
+            {
+                Stop("Camera follow stopped. " + reason);
                 return;
             }
             if (member.lastHeartbeatUnixMs > _lastHeartbeat)
