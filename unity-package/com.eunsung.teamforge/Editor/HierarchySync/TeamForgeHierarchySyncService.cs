@@ -1221,9 +1221,16 @@ namespace EunSung.TeamForge
                 bool TryGetSameParentState(TeamForgeHierarchyState row, out TeamForgeHierarchyState shared) =>
                     previousById.TryGetValue(row.ObjectId, out shared) && row.ParentObjectId == shared.ParentObjectId;
 
+                // A scan between native creation and Collider adoption is too
+                // early for this object's rename, Active or settings operation.
+                bool TryGetInspectorState(TeamForgeHierarchyState row, out TeamForgeHierarchyState shared) =>
+                    TryGetSameParentState(row, out shared) &&
+                    !(_nativePrimitiveOrigin is { Accepted: true } creating &&
+                      creating.SceneId == sceneId && creating.ObjectId == row.ObjectId);
+
                 foreach (var currentState in current)
                 {
-                    if (!TryGetSameParentState(currentState, out var previousState))
+                    if (!TryGetInspectorState(currentState, out var previousState))
                     {
                         continue;
                     }
@@ -1250,13 +1257,10 @@ namespace EunSung.TeamForge
                 foreach (var currentState in current)
                 {
                     if (!TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                        !TryGetSameParentState(currentState, out var previousState) ||
+                        !TryGetInspectorState(currentState, out var previousState) ||
                         string.IsNullOrEmpty(previousState.ActiveState) ||
                         string.IsNullOrEmpty(currentState.ActiveState) ||
-                        currentState.ActiveState == previousState.ActiveState ||
-                        // A scan between creation and Collider adoption is too early.
-                        (_nativePrimitiveOrigin is { Accepted: true } creating &&
-                         creating.SceneId == sceneId && creating.ObjectId == currentState.ObjectId))
+                        currentState.ActiveState == previousState.ActiveState)
                     {
                         continue;
                     }
@@ -1272,7 +1276,7 @@ namespace EunSung.TeamForge
                 foreach (var currentState in current)
                 {
                     if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
-                        !TryGetSameParentState(currentState, out var previousState) ||
+                        !TryGetInspectorState(currentState, out var previousState) ||
                         !previousState.TracksObjectSettings || !currentState.TracksObjectSettings ||
                         (currentState.Tag == previousState.Tag && currentState.Layer == previousState.Layer &&
                          currentState.StaticFlags == previousState.StaticFlags))
