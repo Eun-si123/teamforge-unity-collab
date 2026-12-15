@@ -499,9 +499,23 @@ namespace EunSung.TeamForge.Tests
             }
             if (outcome == "drop-after-switch" || logical)
             {
-                using (TeamForgeTransformSyncService.SuppressSelectionLock())
-                    TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
+                // EditMode can deliver Selection.selectionChanged on a later
+                // tick. Dispatch the real listener exactly once before the drop.
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Selection.selectionChanged -= dispatch;
+                try
+                {
+                    using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                    {
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
+                        Assert.That(Selection.activeGameObject, Is.SameAs(scenario.Other));
+                        dispatch();
+                    }
+                }
+                finally { Selection.selectionChanged += dispatch; }
                 Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(scenario.Other));
+                Assert.That(scenario.HasPendingTransform(request.requestId), Is.True);
             }
             live.localPosition = Vector3.zero;
             if (outcome == "drop" || outcome == "drop-after-switch" || logical)
