@@ -1117,6 +1117,7 @@ namespace EunSung.TeamForge.Tests
                 if (type != "hierarchy_applied") return;
                 var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
                 if (!applied.replayed && (applied.kind == "reparent_object" || applied.kind == "rename_object" ||
+                    applied.kind == "set_active_state" ||
                     (applied.kind == "create_object" && applied.componentTopologyChanged)))
                     accepted.Add(applied);
             };
@@ -1223,8 +1224,31 @@ namespace EunSung.TeamForge.Tests
                 copy.transform.SetSiblingIndex(incomingSlot + 1);
                 var copyBox = copy.GetComponent<BoxCollider>();
                 EditorSceneManager.MarkSceneDirty(scene);
-                yield return Wait(() => CatalogReady(3), 20, "A copy of a shared Cube receives its own signed M3 admission");
+                // Duplicate, then uncheck Active while the copied Cube is
+                // pending. The sent create must retain its original value.
+                string toggledId = null;
+                void ToggleWhileCreating()
+                {
+                    if (toggledId != null ||
+                        !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(copy, out var id) ||
+                        !TeamForgeHierarchySyncService.IsOperationPendingFor(sceneId, id)) return;
+                    toggledId = id;
+                    copy.SetActive(false);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                }
+                Assert.That(copy.activeSelf, Is.True);
+                TeamForgeHierarchySyncService.Changed += ToggleWhileCreating;
+                try
+                {
+                    yield return Wait(() => CatalogReady(3), 20, "A copy of a shared Cube receives its own signed M3 admission");
+                }
+                finally { TeamForgeHierarchySyncService.Changed -= ToggleWhileCreating; }
                 var copyRow = NewlyCreatedPrimitive(copyIds, BoxType);
+                Assert.That(toggledId, Is.EqualTo(copyRow.objectId));
+                Assert.That(copy.activeSelf, Is.False);
+                yield return Wait(() => !TeamForgeHierarchySyncService.HasPendingOperation &&
+                    accepted.Any(message => message.kind == "set_active_state" && message.objectId == copyRow.objectId),
+                    20, "The pending checkbox is shared as an ordinary toggle after Collider adoption");
                 Assert.That(ResolvePrimitiveOwner(copyRow), Is.SameAs(copy),
                     "Approval must reuse the copied GameObject, not create another.");
                 Assert.That(copyRow.objectId, Is.Not.EqualTo(nativeRow.objectId));
@@ -1243,6 +1267,13 @@ namespace EunSung.TeamForge.Tests
                 var inserted = created.changedObjects.Single(row => row.objectId == copyRow.objectId);
                 Assert.That(inserted.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(inserted.siblingIndex, Is.EqualTo(incomingSlot + 1));
+                Assert.That(inserted.activeState, Is.EqualTo(TeamForgeHierarchyState.Active));
+                var toggled = accepted.Single(message => message.kind == "set_active_state" && message.objectId == copyRow.objectId);
+                Assert.That(toggled.serverRevision, Is.GreaterThan(created.serverRevision));
+                Assert.That(toggled.changedObjects.Single().activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(copy.activeSelf, Is.False);
+                Assert.That(nativeChild.activeSelf, Is.True);
+                Debug.Log("TeamForge verified a pending native Cube checkbox after signed creation and Collider adoption.");
                 Assert.That(created.changedObjects.Single(row => row.objectId == existingId).siblingIndex, Is.EqualTo(incomingSlot + 2));
                 Assert.That(incoming.transform.localPosition, Is.EqualTo(incomingPose));
                 Assert.That(parent.transform.GetChild(incomingSlot), Is.SameAs(incoming.transform));
