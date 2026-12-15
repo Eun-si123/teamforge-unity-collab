@@ -30,6 +30,44 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void LiveCameraFollowRejectsPlayWithTheSameConnectionAndSceneButKeepsPresence()
+        {
+            var registry = new TeamForgePresenceRegistry();
+            var peer = ValidPresence("editor-a", "Editor A");
+            bool CanFollow(PresenceRecord record, out string reason) =>
+                TeamForgeCameraFollowPolicy.TryValidateTarget(
+                    record, peer.userId, peer.connectionId, peer.sceneId, out reason);
+
+            Assert.That(CanFollow(peer, out _), Is.True);
+            var playing = ValidPresence(peer.userId, peer.displayName);
+            playing.activity = "Play Mode";
+            playing.lastHeartbeatUnixMs++;
+            Assert.That(registry.Upsert(playing, out var error), Is.True, error);
+            Assert.That(registry.TryGet(peer.userId, out var current), Is.True);
+            Assert.That(current.hasSceneView, Is.True);
+            Assert.That(CanFollow(current, out var reason), Is.False);
+            Assert.That(reason, Does.Contain("Play Mode"));
+
+            var returned = ValidPresence(peer.userId, peer.displayName);
+            returned.activity = "Selecting";
+            returned.lastHeartbeatUnixMs += 2;
+            Assert.That(registry.Upsert(returned, out error), Is.True, error);
+            Assert.That(registry.TryGet(peer.userId, out current), Is.True);
+            Assert.That(CanFollow(current, out _), Is.True);
+        }
+
+        [TestCase("")]
+        [TestCase("Play Mode notes")]
+        [TestCase("Playing")]
+        public void LiveCameraFollowKeepsOptionalAndCustomActivityLabels(string activity)
+        {
+            var peer = ValidPresence("editor-a", "Editor A");
+            peer.activity = activity;
+            Assert.That(TeamForgeCameraFollowPolicy.TryValidateTarget(
+                peer, peer.userId, peer.connectionId, peer.sceneId, out var error), Is.True, error);
+        }
+
+        [Test]
         public void InvalidSnapshotDoesNotReplaceLastKnownGoodState()
         {
             var registry = new TeamForgePresenceRegistry();
