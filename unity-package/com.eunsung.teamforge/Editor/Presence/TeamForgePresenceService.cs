@@ -62,10 +62,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            using (TeamForgeTransformSyncService.SuppressSelectionLock())
-            {
-                Selection.activeGameObject = gameObject;
-            }
+            TeamForgeTransformSyncService.SelectForRemoteFrame(gameObject);
             var sceneView = SceneView.lastActiveSceneView;
             if (sceneView != null)
             {
