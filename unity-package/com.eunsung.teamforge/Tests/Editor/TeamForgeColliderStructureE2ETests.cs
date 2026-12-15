@@ -1144,16 +1144,47 @@ namespace EunSung.TeamForge.Tests
                 nativeChild.transform.localPosition = localPose;
                 Assert.That(nativeChild.layer, Is.EqualTo(4));
                 EditorSceneManager.MarkSceneDirty(scene);
-                yield return Wait(() => CatalogReady(2), 20,
-                    "Normal Unity Cube created under a shared parent receives signed M3 admission");
+                // Rename after the native create is sent, not before its first
+                // capture. Use the pending notification so no network timing
+                // assumption can turn this into a rename after approval.
+                var submittedName = nativeChild.name;
+                const string finalName = "입구 기둥";
+                string pendingId = null;
+                void RenameWhileCreating()
+                {
+                    if (pendingId != null ||
+                        !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(nativeChild, out var id) ||
+                        !TeamForgeHierarchySyncService.IsOperationPendingFor(sceneId, id)) return;
+                    pendingId = id;
+                    nativeChild.name = "기둥";
+                    nativeChild.name = finalName;
+                    EditorSceneManager.MarkSceneDirty(scene);
+                }
+                TeamForgeHierarchySyncService.Changed += RenameWhileCreating;
+                try
+                {
+                    yield return Wait(() => CatalogReady(2), 20,
+                        "Normal Unity Cube created under a shared parent receives signed M3 admission");
+                }
+                finally { TeamForgeHierarchySyncService.Changed -= RenameWhileCreating; }
                 var nativeRow = NewlyCreatedPrimitive(nativeIds, BoxType);
+                Assert.That(pendingId, Is.EqualTo(nativeRow.objectId));
+                Assert.That(nativeChild.name, Is.EqualTo(finalName));
+                yield return Wait(() => !TeamForgeHierarchySyncService.HasPendingOperation &&
+                    accepted.Any(message => message.kind == "rename_object" && message.objectId == nativeRow.objectId),
+                    20, "The pending Cube name is shared as a separate ordinary rename");
                 Assert.That(ResolvePrimitiveOwner(nativeRow), Is.SameAs(nativeChild),
                     "Approval must reuse the exact child GameObject the user made through Unity.");
                 Assert.That(Resolve<BoxCollider>(nativeRow), Is.SameAs(nativeBox));
                 Assert.That(nativeChild.transform.parent, Is.SameAs(parent.transform),
                     "Sharing must keep the native Cube under its parent.");
-                var nativeRecord = accepted.Single(message => message.objectId == nativeRow.objectId)
-                    .changedObjects.Single(record => record.objectId == nativeRow.objectId);
+                var nativeCreate = accepted.Single(message => message.kind == "create_object" && message.objectId == nativeRow.objectId);
+                var nativeRename = accepted.Single(message => message.kind == "rename_object" && message.objectId == nativeRow.objectId);
+                var nativeRecord = nativeCreate.changedObjects.Single(record => record.objectId == nativeRow.objectId);
+                Assert.That(nativeRecord.name, Is.EqualTo(submittedName));
+                Assert.That(nativeRename.serverRevision, Is.GreaterThan(nativeCreate.serverRevision));
+                Assert.That(nativeRename.changedObjects.Single().name, Is.EqualTo(finalName));
+                Assert.That(nativeChild.name, Is.EqualTo(finalName));
                 Assert.That(nativeRecord.sceneId, Is.EqualTo(sceneId));
                 Assert.That(nativeRecord.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(nativeRecord.siblingIndex, Is.EqualTo(targetSlot));
@@ -1161,6 +1192,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(existingChild.transform.GetSiblingIndex(), Is.EqualTo(targetSlot + 1));
                 Assert.That(nativeChild.transform.localPosition, Is.EqualTo(localPose));
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                Debug.Log("TeamForge verified a pending native Cube rename after signed creation and Collider adoption.");
 
                 var incoming = new GameObject("Incoming shared root");
                 if (incoming.scene != scene) SceneManager.MoveGameObjectToScene(incoming, scene);
