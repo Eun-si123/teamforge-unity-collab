@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace EunSung.TeamForge
@@ -68,18 +69,19 @@ namespace EunSung.TeamForge
         {
             // Compatibility snapshot for callers inspecting the last measurement.
             // Interactive checks use the request-specific overload below.
-            return CaptureWithRoundTrip(TeamForgeConnectionService.LastRoundTripMilliseconds);
+            return CaptureWithRoundTrip(TeamForgeConnectionService.LastRoundTripMilliseconds, out _);
         }
 
-        internal static TeamForgeTwoPcSmokeResult Capture(TeamForgeConnectionService.PingProbe probe)
-        {
-            return CaptureWithRoundTrip(probe != null && probe.IsCurrent ? probe.RoundTripMilliseconds : null);
-        }
+        internal static TeamForgeTwoPcSmokeResult Capture(TeamForgeConnectionService.PingProbe probe) =>
+            Capture(probe, out _);
 
-        private static TeamForgeTwoPcSmokeResult CaptureWithRoundTrip(double? roundTripMilliseconds)
+        internal static TeamForgeTwoPcSmokeResult Capture(TeamForgeConnectionService.PingProbe probe, out List<PresenceRecord> peers) =>
+            CaptureWithRoundTrip(probe != null && probe.IsCurrent ? probe.RoundTripMilliseconds : null, out peers);
+
+        private static TeamForgeTwoPcSmokeResult CaptureWithRoundTrip(double? roundTripMilliseconds, out List<PresenceRecord> peers)
         {
             var state = TeamForgeConnectionService.State;
-            var peers = TeamForgePresenceService.RemoteMembers();
+            peers = TeamForgePresenceService.RemoteMembers();
             var settings = TeamForgeConnectionService.Settings;
             return Evaluate(
                 state == TeamForgeConnectionState.Connected,

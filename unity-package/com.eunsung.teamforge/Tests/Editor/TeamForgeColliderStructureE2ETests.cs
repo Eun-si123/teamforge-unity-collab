@@ -1353,7 +1353,10 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log("TeamForge verified native copy Tag, Layer and Static flags on creation.");
                 yield return ExercisePendingNativeSettings(sceneId, nativeChild, accepted, false);
                 yield return ExercisePendingNativeSettings(sceneId, nativeChild, accepted, true);
-                yield return ExercisePendingNativePosition(sceneId, nativeChild, accepted);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Rotation);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1470,21 +1473,40 @@ namespace EunSung.TeamForge.Tests
                 : "TeamForge verified pending native Cube settings after signed creation and Collider adoption.");
         }
 
-        private IEnumerator ExercisePendingNativePosition(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted)
+        private enum PendingPoseEdit { Position, Rotation, Scale, Combined }
+
+        private static void AssertPendingPose(TeamForgeTransformState actual, TeamForgeTransformState expected,
+            string context)
+        {
+            Assert.That(actual.LocalPosition, Is.EqualTo(expected.LocalPosition), context);
+            Assert.That(Quaternion.Angle(actual.LocalRotation, expected.LocalRotation), Is.LessThan(0.01f), context);
+            Assert.That(actual.LocalScale, Is.EqualTo(expected.LocalScale), context);
+        }
+
+        private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit)
         {
             var prior = CatalogIds();
             var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
             var collider = copy.GetComponent<BoxCollider>();
-            var original = copy.transform.localPosition;
-            var desired = original + new Vector3(5f, 2f, -3f);
+            var original = TeamForgeTransformState.Capture(copy.transform);
+            var parent = copy.transform.parent;
+            var parentPose = TeamForgeTransformState.Capture(parent);
+            var desired = original.Clone();
+            if (edit == PendingPoseEdit.Position || edit == PendingPoseEdit.Combined)
+                desired.LocalPosition += new Vector3(5f, 2f, -3f);
+            if (edit == PendingPoseEdit.Rotation || edit == PendingPoseEdit.Combined)
+                desired.LocalRotation = new Quaternion(0f, 1f, 0f, 0f);
+            if (edit == PendingPoseEdit.Scale || edit == PendingPoseEdit.Combined)
+                desired.LocalScale = new Vector3(2f, 0.5f, 1.5f);
+            Assert.That(original.ApproximatelyEquals(desired), Is.False);
             Selection.objects = new UnityEngine.Object[] { copy };
             string pendingId = null;
             var adoptedAtGrant = false;
             var ownedAtGrant = false;
             var ordered = new List<string>();
             var moved = new List<TransformAppliedMessage>();
-            void MoveWhileCreating()
+            void EditWhileCreating()
             {
                 if (pendingId != null ||
                     !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(copy, out var id) ||
@@ -1492,8 +1514,14 @@ namespace EunSung.TeamForge.Tests
                 pendingId = id;
                 Assert.That(Selection.activeGameObject, Is.SameAs(copy));
                 Assert.That(Selection.gameObjects, Has.Length.EqualTo(1));
-                Undo.RecordObject(copy.transform, "Move native copy");
-                copy.transform.localPosition = desired;
+                Undo.RecordObject(copy.transform, "Edit native copy");
+                if (edit == PendingPoseEdit.Combined) copy.transform.localScale = Vector3.one * 3f;
+                if (edit == PendingPoseEdit.Position || edit == PendingPoseEdit.Combined)
+                    copy.transform.localPosition = desired.LocalPosition;
+                if (edit == PendingPoseEdit.Rotation || edit == PendingPoseEdit.Combined)
+                    copy.transform.localRotation = desired.LocalRotation;
+                if (edit == PendingPoseEdit.Scale || edit == PendingPoseEdit.Combined)
+                    copy.transform.localScale = desired.LocalScale;
                 EditorSceneManager.MarkSceneDirty(copy.scene);
             }
             void RecordFrames(string type, string json)
@@ -1516,16 +1544,17 @@ namespace EunSung.TeamForge.Tests
                 }
             }
             EditorSceneManager.MarkSceneDirty(copy.scene);
-            TeamForgeHierarchySyncService.Changed += MoveWhileCreating;
+            TeamForgeHierarchySyncService.Changed += EditWhileCreating;
             TeamForgeConnectionService.TransformMessageReceived += RecordFrames;
             try
             {
                 yield return Wait(() =>
                 {
-                    if (pendingId != null) Assert.That(copy.transform.localPosition, Is.EqualTo(desired),
-                        "The signed first pose must not overwrite the pending native move.");
+                    if (pendingId != null)
+                        AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired,
+                            $"The signed first pose must not overwrite the pending {edit} edit.");
                     return CatalogReady(3) && moved.Count > 0;
-                }, 20, "The selected native copy keeps its first ordinary move through creation and lease approval");
+                }, 20, $"The selected native copy keeps its {edit} edit through creation and lease approval");
                 yield return null;
                 Assert.That(ordered, Is.EqualTo(new[] { "lock_granted", "transform_applied" }));
                 Assert.That(adoptedAtGrant, Is.True, "The exact native Collider is adopted by the time of the Transform lease.");
@@ -1535,20 +1564,27 @@ namespace EunSung.TeamForge.Tests
                 var creation = accepted.Single(item => item.kind == "create_object" && item.objectId == row.objectId);
                 var record = creation.changedObjects.Single(item => item.objectId == row.objectId);
                 var sent = moved.Single();
-                Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z), Is.EqualTo(original));
-                Assert.That(new Vector3(sent.localPosition.x, sent.localPosition.y, sent.localPosition.z), Is.EqualTo(desired));
+                Assert.That(TeamForgeHierarchyState.TryFromRecord(record, out var signed, out var createError),
+                    Is.True, createError);
+                AssertPendingPose(signed.Transform, original, "The create must keep the submitted pose.");
+                Assert.That(TeamForgeTransformState.TryFromMessage(sent, out var delta, out var transformError),
+                    Is.True, transformError);
+                AssertPendingPose(delta, desired, "The leased Transform must carry the final pose.");
                 Assert.That(sent.operationId, Is.Not.EqualTo(creation.operationId));
                 Assert.That(sent.serverRevision, Is.GreaterThan(creation.serverRevision));
                 Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(copy));
                 Assert.That(Resolve<BoxCollider>(row), Is.SameAs(collider));
-                Assert.That(copy.transform.localPosition, Is.EqualTo(desired));
-                yield return DeleteSharedPrimitive(copy, row, 2, "Selected native copy moved during creation");
-                Debug.Log("TeamForge verified the selected native copy's first in-flight position, exact Collider adoption and separate leased Transform.");
+                Assert.That(copy.transform.parent, Is.SameAs(parent));
+                AssertPendingPose(TeamForgeTransformState.Capture(parent), parentPose, "Parent changed.");
+                AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
+                AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
+                yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
+                Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
             }
             finally
             {
                 TeamForgeConnectionService.TransformMessageReceived -= RecordFrames;
-                TeamForgeHierarchySyncService.Changed -= MoveWhileCreating;
+                TeamForgeHierarchySyncService.Changed -= EditWhileCreating;
             }
         }
 

@@ -13,7 +13,7 @@ namespace EunSung.TeamForge
     internal enum TeamForgeCheckpointPreviewState
     {
         Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged, FileListTooLarge,
-        MissingPackageManifest, MissingPackageLock, InvalidPackageManifest, InvalidPackageLock, PackageManifestBom, PackageLockBom,
+        MissingPackageManifest, MissingPackageLock, InvalidPackageManifest, InvalidPackageLock, PackageManifestBom, PackageLockBom, CaseCollision,
     }
 
     public static partial class TeamForgeHostFlow
@@ -243,6 +243,7 @@ namespace EunSung.TeamForge
                 var hasBom = TeamForgeColliderPropertyWire.TryReadStringField(failure, "reason", out var reason) && reason == "utf8_bom";
                 previewState = code switch
                 {
+                    "case_collision" => TeamForgeCheckpointPreviewState.CaseCollision,
                     "metadata_too_large" => TeamForgeCheckpointPreviewState.FileListTooLarge,
                     "source_changed" => TeamForgeCheckpointPreviewState.SourceChanged,
                     "host_preview_baseline_changed" => TeamForgeCheckpointPreviewState.BaselineChanged,

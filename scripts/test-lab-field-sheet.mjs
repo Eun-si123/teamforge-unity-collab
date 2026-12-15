@@ -239,6 +239,7 @@ const unrunUnityLabels = [
   "NOT RUN — select a loaded Scene GameObject (not a Project asset).",
   "NOT RUN — connect to a verified Host session first.",
   "NOT RUN — the connection changed after the last check. Run checks on the current session.",
+  "NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer.",
   "NOT RUN — capture or compare the current selection again.",
   "NOT RUN — choose the same shared Scene object in both Editors.",
   "NOT COMPARABLE — paste a fresh code from the other Editor.",

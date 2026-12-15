@@ -996,6 +996,8 @@ namespace EunSung.TeamForge
                         "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.CaseCollision => T("Two paths conflict on Windows. Rename one of the files or folders that differ only by case, then review again.",
+                        "Windows에서 경로가 겹칩니다. 대소문자만 다른 파일이나 폴더 중 하나의 이름을 바꾼 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
                         "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.MissingPackageManifest => T("Check that Packages/manifest.json exists as a regular file, then try again.",

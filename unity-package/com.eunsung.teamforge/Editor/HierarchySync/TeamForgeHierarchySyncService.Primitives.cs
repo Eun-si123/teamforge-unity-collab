@@ -19,7 +19,7 @@ namespace EunSung.TeamForge
             internal TeamForgeHierarchyState Before;
             internal bool Accepted;
             internal string PoseConnection;
-            internal bool ProjectedPendingPosition;
+            internal bool ProjectedPendingPose;
             internal TeamForgeTransformState AcceptedTransformBaseline;
             internal (GameObject Owner, string Id, long Created, long Hierarchy)[] SharedSiblings;
             internal LocalCopy[] Following;
@@ -295,7 +295,7 @@ namespace EunSung.TeamForge
                 Parent = exactParent, ParentCreatedRevision = parentCreated, ParentHierarchyRevision = parentHierarchy,
             };
             CaptureFollowingCopies(origin);
-            if (origin.Following == null && TeamForgeTransformSyncService.CanTrackFreshNativePosition(target, sceneId, state.ObjectId))
+            if (origin.Following == null && TeamForgeTransformSyncService.CanTrackFreshNativePose(target, sceneId, state.ObjectId))
                 origin.PoseConnection = Authority.ConnectionId;
             if (!SendPrimitiveOperation(operation, out error)) return false;
             _nativePrimitiveOrigin = origin;
@@ -444,9 +444,9 @@ namespace EunSung.TeamForge
             origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin) ||
             origin.Before.ObjectSettingsDiffer(origin.Owner);
 
-        // A normal first drag is not part of the signed create. Only admit a
-        // position-only edit of this newly tracked, selected native owner.
-        private static bool CanKeepPendingNativePosition(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt,
+        // A move, rotation or resize made while creation is pending remains
+        // a local pose. Only the subsequent leased Transform can publish it.
+        private static bool CanKeepPendingNativePose(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt,
             TeamForgeTransformState current)
         {
             if (origin.Following != null || string.IsNullOrEmpty(origin.PoseConnection) ||
@@ -458,9 +458,7 @@ namespace EunSung.TeamForge
                 ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId) ||
                 !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(origin.Owner, out var template,
                     origin.Before.ActiveState, origin.Before) || template != origin.Template ||
-                !TeamForgeTransformRecoveryRow.ValidPose(current) || origin.Before.Transform == null ||
-                !current.LocalRotation.Equals(origin.Before.Transform.LocalRotation) ||
-                !current.LocalScale.Equals(origin.Before.Transform.LocalScale))
+                !TeamForgeTransformRecoveryRow.ValidPose(current) || origin.Before.Transform == null)
                 return false;
             if (receipt != null)
             {
@@ -471,19 +469,19 @@ namespace EunSung.TeamForge
                     (!Authoritative.Contains(origin.SceneId, alias) && !Authoritative.IsTombstoned(origin.SceneId, alias))) &&
                     !Authoritative.Contains(origin.SceneId, origin.ObjectId) &&
                     !Authoritative.IsTombstoned(origin.SceneId, origin.ObjectId) &&
-                    TeamForgeTransformSyncService.CanTrackFreshNativePosition(origin.Owner, origin.SceneId, origin.ObjectId);
+                    TeamForgeTransformSyncService.CanTrackFreshNativePose(origin.Owner, origin.SceneId, origin.ObjectId);
             }
-            return origin.ProjectedPendingPosition && Authority.SessionRevision == _appliedPrimitiveRevision &&
+            return origin.ProjectedPendingPose && Authority.SessionRevision == _appliedPrimitiveRevision &&
                 Authoritative.TryGet(origin.SceneId, origin.ObjectId, out var accepted) &&
                 origin.Before.Transform.ApproximatelyEquals(accepted.Transform) &&
-                TeamForgeTransformSyncService.HasNativePositionBaseline(origin.Owner, origin.SceneId, origin.ObjectId,
+                TeamForgeTransformSyncService.HasNativePoseBaseline(origin.Owner, origin.SceneId, origin.ObjectId,
                     origin.AcceptedTransformBaseline);
         }
 
         // Keep the ordinary Transform lock/send path paused for this owner
         // until the Component transaction commits the exact native Collider.
-        private static bool IsPendingNativePosition(string sceneId, string objectId, GameObject target) =>
-            _nativePrimitiveOrigin is { ProjectedPendingPosition: true } origin && origin.Owner == target &&
+        private static bool IsPendingNativePose(string sceneId, string objectId, GameObject target) =>
+            _nativePrimitiveOrigin is { ProjectedPendingPose: true } origin && origin.Owner == target &&
             origin.SceneId == sceneId && origin.ObjectId == objectId;
 
         private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
@@ -499,8 +497,8 @@ namespace EunSung.TeamForge
                 sceneId != origin.SceneId) return false;
             var current = TeamForgeTransformState.Capture(origin.Owner.transform);
             if (current == null ||
-                ((origin.ProjectedPendingPosition || !current.ApproximatelyEquals(origin.Before.Transform)) &&
-                    !CanKeepPendingNativePosition(origin, receipt, current)))
+                ((origin.ProjectedPendingPose || !current.ApproximatelyEquals(origin.Before.Transform)) &&
+                    !CanKeepPendingNativePose(origin, receipt, current)))
                 return false;
             // The template still validates the exact native Collider, mesh,
             // material and current settings. Never mutate the signed before-image.
@@ -649,9 +647,9 @@ namespace EunSung.TeamForge
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
             var pose = TeamForgeTransformState.Capture(origin.Owner.transform);
             if (pose == null) return false;
-            var keepPosition = !pose.ApproximatelyEquals(origin.Before.Transform);
-            if (keepPosition && !CanKeepPendingNativePosition(origin, message, pose)) return false;
-            if (keepPosition || HasPendingNativeEdit(origin))
+            var keepPose = !pose.ApproximatelyEquals(origin.Before.Transform);
+            if (keepPose && !CanKeepPendingNativePose(origin, message, pose)) return false;
+            if (keepPose || HasPendingNativeEdit(origin))
             {
                 // Project only the native apply. Keep the signed create untouched;
                 // after adoption the normal scan submits the latest local edit.
@@ -663,10 +661,10 @@ namespace EunSung.TeamForge
                     nativeChanges[index].ActiveState = TeamForgeHierarchyState.ActiveStateOf(origin.Owner);
                 if (origin.Before.ObjectSettingsDiffer(origin.Owner))
                     nativeChanges[index].CaptureObjectSettings(origin.Owner);
-                if (keepPosition)
+                if (keepPose)
                 {
                     nativeChanges[index].Transform = pose;
-                    origin.ProjectedPendingPosition = true;
+                    origin.ProjectedPendingPose = true;
                 }
             }
             error = string.Empty;
@@ -733,8 +731,8 @@ namespace EunSung.TeamForge
                 row.sceneId == origin.SceneId && row.objectId == origin.ObjectId &&
                 adopted != null && adopted == origin.NativeCollider)
             {
-                if (origin.ProjectedPendingPosition && !NativeOriginMatches(origin))
-                    PauseHierarchyRecovery("The native position changed context before Collider admission finished.");
+                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin))
+                    PauseHierarchyRecovery("The native pose changed context before Collider admission finished.");
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.
                 if (origin.Following != null || (origin.Owner != null && HasPendingNativeEdit(origin)))

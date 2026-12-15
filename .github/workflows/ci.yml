@@ -360,6 +360,9 @@ jobs:
       - name: Verify pinned Publish Manifest source reads on Windows
         run: node --test --test-reporter=spec project-peer/test/manifest-source-safety.test.mjs project-peer/test/manifest-path.test.mjs project-peer/test/owner-json-scan.test.mjs
 
+      - name: Verify denied chunk publication has matching bytes on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "Windows rename denial accepts only an already verified concurrent chunk" project-peer/test/content-store.test.mjs
+
       - name: Verify Guest trust pinned read and redirected-root safety on Windows
         run: node --test --test-reporter=spec project-peer/test/guest-trust-read-race.test.mjs project-peer/test/guest-safety.test.mjs
 

@@ -338,8 +338,13 @@ export class SwarmDownloader {
       if (signal?.aborted) {
         throw new TeamForgePeerError("download_cancelled", "Project download was cancelled.");
       }
-      const waitUntil = Math.max(peer.cooldownUntil, peer.nextRequestAt);
-      await this.#sleep(Math.max(0, waitUntil - Date.now()), signal);
+      // A sibling request can extend this Seed's cooldown during our wait.
+      // Keep the pacing slot and wait only for newly announced deadlines.
+      let waitUntil;
+      do {
+        waitUntil = Math.max(peer.cooldownUntil, peer.nextRequestAt);
+        await this.#sleep(Math.max(0, waitUntil - Date.now()), signal);
+      } while (peer.cooldownUntil > waitUntil);
       peer.nextRequestAt = Date.now() + this.minimumPeerIntervalMilliseconds;
     } finally {
       release();
