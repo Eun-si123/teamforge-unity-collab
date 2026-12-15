@@ -231,6 +231,19 @@ const emptyEditComparison = [
 
 const foldedEmptyEditComparison = emptyEditComparison.join(" ");
 
+// Unity's Test Lab and Compare Edits display these before any observation
+// exists. Match known labels, not arbitrary notes that begin with NOT RUN.
+const unrunUnityLabels = [
+  "NOT RUN — Start Host on PC A, then join from PC B.",
+  "NOT RUN — select the same Scene object on each PC to compare Inspector components.",
+  "NOT RUN — connect to a verified Host session first.",
+  "NOT RUN — the connection changed after the last check. Run checks on the current session.",
+  "NOT RUN — capture or compare the current selection again.",
+  "NOT RUN — choose the same shared Scene object in both Editors.",
+].flatMap(label => [label, ...["`", "``", "*", "**", "***", "_", "__", "___"]
+  .map(mark => mark + label + mark)]);
+
+
 function withoutEmptyEditComparisons(lines) {
   const evidence = [];
   for (let i = 0; i < lines.length; i++) {
@@ -246,12 +259,13 @@ function withoutEmptyEditComparisons(lines) {
 function hasObservation(lines, guidePrompts) {
   // The outcome is already recorded in Status. A bare restatement is not
   // an observation, but an outcome on a line with concrete details may be.
+  const boilerplate = [...unrunUnityLabels, ...guidePrompts];
   const observations = withoutEmptyEditComparisons(visibleEvidenceLines(lines))
     .filter(line => !bareOutcome.test(line.trim()));
   return observations.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
-      const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
+      const copied = boilerplate.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
       if (!copied) return remaining !== foldedEmptyEditComparison && !bareOutcome.test(remaining);
       remaining = remaining.slice(copied.length).trimStart();
     }

@@ -309,3 +309,52 @@ test("an unrun Compare Edits summary is not a field observation", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("copied unrun Unity Test Lab labels are not direct field observations", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tf-field-unrun-label-"));
+  try {
+    const archive = path.join(dir, "fixture.zip");
+    const bytes = Buffer.from("synthetic candidate for Test Lab status evidence");
+    await writeFile(archive, bytes);
+    const candidate = { ...current, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const sheet = (await renderFieldWorksheet({ archive, candidate, guide }))
+      .replace(/^(- (?:Test date|Windows \/ Unity|Launcher\/runtime).+:)$/gmu, "$1 supplied")
+      .replaceAll("Status: NOT RUN", "Status: PASS");
+    const label = "Actual observation / sanitized evidence:\n";
+    const statuses = [
+      "NOT RUN — Start Host on PC A, then join from PC B.",
+      "NOT RUN — select the same Scene object on each PC to compare Inspector components.",
+      "NOT RUN — connect to a verified Host session first.",
+      "NOT RUN — the connection changed after the last check. Run checks on the current session.",
+      "NOT RUN — capture or compare the current selection again.",
+      "NOT RUN — choose the same shared Scene object in both Editors.",
+    ];
+    function review(note, setup) {
+      let index = 0;
+      const form = (setup === undefined ? sheet : sheet.replace(/(^- Test date[^:\n]*:) supplied$/mu, "$1 " + setup))
+        .replaceAll(label, () => label + (index++ === 0 ? note : "Recorded direct test observation.") + "\n");
+      return reviewFieldWorksheet({ sheet: form, candidate, guide });
+    }
+    for (const status of statuses) {
+      for (const form of [status, "> " + status, status.replace("RUN — ", "RUN —\n"), status + " <!-- not evidence -->"]) {
+        const result = review(form);
+        assert.equal(result.results[0].missingObservation, true, form);
+        assert.equal(result.filled, false);
+      }
+      for (const mark of ["`", "``", "*", "**", "***", "_", "__", "___"]) {
+        const wrapped = mark + status + mark;
+        assert.equal(review(wrapped).results[0].missingObservation, true, wrapped);
+        assert.equal(review(wrapped + "\n다른 PC에서 접속 후 이름이 공유됐어요.").filled, true, wrapped);
+      }
+      assert.equal(review(status + "\n다른 PC에서 접속 후 이름이 공유됐어요.").filled, true, status);
+      assert.equal(review("Observed after session change: " + status).filled, true, status);
+    }
+    assert.equal(review(statuses.join("\n")).results[0].missingObservation, true);
+    assert.equal(review("NOT RUN — Guest disconnected before reconnect could finish.").filled, true);
+    const setup = review("Connected from both machines.", statuses[2]);
+    assert.equal(setup.missingSetup, 1);
+    assert.equal(setup.filled, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
