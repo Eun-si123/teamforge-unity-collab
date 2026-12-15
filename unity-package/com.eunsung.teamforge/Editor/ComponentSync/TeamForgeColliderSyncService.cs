@@ -68,6 +68,8 @@ namespace EunSung.TeamForge
         private static string _reportedEpoch = string.Empty;
         private static bool _rejoinRequested;
         private static bool _manualRetryRequired;
+        private static string _rejectedCheckpointPath;
+        private const string RestoreFailedStatus = "Local Collider session could not be restored. Existing Scene values and the checkpoint file were preserved.";
         // Ordinary users never open the Collider window: a connected Editor
         // joins its clean saved active Scene by itself. Each connection, Scene
         // and save/open is tried once; only admission races are retried.
@@ -565,7 +567,7 @@ namespace EunSung.TeamForge
             TeamForgeColliderComponentBindings.ClearContext();
             if (differentLineage) { _manualRetryRequired = true; _rejoinRequested = false; }
             else if (sameLocalScope) _durableSessionId = durableSessionId ?? string.Empty;
-            Save();
+            if (!Save()) { SetStatus(RestoreFailedStatus); return; }
             SetStatus(differentLineage
                 ? "A different durable Session was detected. Previous work remains quarantined for explicit review; disconnect and leave the previous shared Scene before joining."
                 : "Authority context changed. Confirmed state requires a fresh snapshot; unconfirmed work remains in the recovery inbox and is never automatically replayed.");
@@ -590,7 +592,7 @@ namespace EunSung.TeamForge
             _structurePending = null;
             _ready = false; _pending = null; _snapshotRequest = string.Empty; _reportRequest = string.Empty;
             _rejoinRequested = false; _joinedConnection = string.Empty; _pin = null;
-            Save();
+            if (!Save()) { SetStatus(RestoreFailedStatus); return; }
             SetStatus("Disconnected — unconfirmed Collider work is preserved in the recovery inbox.");
         }
         private static void CaptureUnconfirmedChanges()
@@ -1364,8 +1366,13 @@ namespace EunSung.TeamForge
         private static string Append(string json, string fields)
         { return json.Substring(0, json.Length - 1) + "," + fields + "}"; }
 
-        private static void Save()
+        // False means a rejected checkpoint still owns this exact slot. Undo,
+        // disconnect, quit, reload or a join request alone cannot replace it.
+        private static bool Save()
         {
+            var path = LocalStatePath();
+            if (_rejectedCheckpointPath == path && !_ready && !Pending &&
+                Recovery.Count == 0 && StructureRecovery.Count == 0) return false;
             var properties = new List<string>(); var recovery = new List<string>();
             foreach (var row in Authoritative.Values) properties.Add(Append(row.ToWireJson(), "\"serverRevision\":" + row.Revision));
             var persistedRecovery = new Dictionary<string, TeamForgeColliderProperty>(Recovery, StringComparer.Ordinal);
@@ -1385,11 +1392,11 @@ namespace EunSung.TeamForge
                 components = CopyCatalog(Catalog).ToArray(), tombstones = CopyCatalog(Tombstones).ToArray(),
                 structureRecovery = StructureRecoveryForSave(),
             });
-            SessionState.SetString(StateKey + Path.GetFileName(LocalStatePath()), savedJson);
+            SessionState.SetString(StateKey + Path.GetFileName(path), savedJson);
+            if (_rejectedCheckpointPath == path) _rejectedCheckpointPath = null;
             try
             {
                 if (savedJson.Length > 2 * 1024 * 1024) throw new IOException("Local recovery state exceeds its bounded file budget.");
-                var path = LocalStatePath();
                 var library = Path.GetDirectoryName(Path.GetDirectoryName(path));
                 if (!SafeDirectory(library, true) || !SafeDirectory(Path.GetDirectoryName(path), true))
                     throw new IOException("Local recovery directory is redirected.");
@@ -1405,6 +1412,7 @@ namespace EunSung.TeamForge
             {
                 EditorApplyStatus = "Local recovery is retained for this Editor session; writing the project Library recovery file failed.";
             }
+            return true;
         }
         private static string LocalStatePath()
         {
@@ -1422,12 +1430,25 @@ namespace EunSung.TeamForge
             if (!directory.Exists && create) directory.Create();
             return directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) == 0;
         }
+        private static Dictionary<string, TeamForgeColliderProperty> ReadCheckpointRows(string[] values, string sceneId)
+        {
+            var rows = new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
+            foreach (var json in values)
+            {
+                if (!TeamForgeColliderProperty.TryParseRow(json, out var row, out _) || row.SceneId != sceneId || rows.ContainsKey(row.Key))
+                    throw new InvalidOperationException("Invalid local Collider property checkpoint.");
+                rows.Add(row.Key, row);
+            }
+            return rows;
+        }
         private static void Restore()
         {
+            string path = null;
             try
             {
-                var json = SessionState.GetString(StateKey + Path.GetFileName(LocalStatePath()), string.Empty);
-                var file = new FileInfo(LocalStatePath());
+                path = LocalStatePath();
+                var json = SessionState.GetString(StateKey + Path.GetFileName(path), string.Empty);
+                var file = new FileInfo(path);
                 if (string.IsNullOrEmpty(json) && file.Exists &&
                     SafeDirectory(file.Directory.Parent.FullName, false) && SafeDirectory(file.Directory.FullName, false) &&
                     (file.Attributes & FileAttributes.ReparsePoint) == 0)
@@ -1444,22 +1465,17 @@ namespace EunSung.TeamForge
                 }
                 if (string.IsNullOrEmpty(json) || json.Length > 2 * 1024 * 1024) return;
                 var saved = JsonUtility.FromJson<SavedState>(json);
-                if (saved == null || saved.properties == null || saved.recovery == null ||
-                    saved.properties.Length > MaximumRecovery || saved.recovery.Length > MaximumRecovery ||
-                    saved.projectId != TeamForgeConnectionService.Settings.ProjectId ||
+                if (saved == null || saved.projectId != TeamForgeConnectionService.Settings.ProjectId ||
                     saved.sessionId != TeamForgeConnectionService.Settings.SessionId) return;
-                var rows = new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
-                foreach (var rowJson in saved.properties)
-                {
-                    if (!TeamForgeColliderProperty.TryParseRow(rowJson, out var row, out _) || row.SceneId != saved.sceneId || rows.ContainsKey(row.Key)) return;
-                    rows.Add(row.Key, row);
-                }
-                foreach (var rowJson in saved.recovery)
-                {
-                    if (!TeamForgeColliderProperty.TryParseRow(rowJson, out var row, out _) || row.SceneId != saved.sceneId) return;
-                    Recovery[row.Key] = row;
-                }
+                if (saved.properties == null || saved.recovery == null ||
+                    saved.properties.Length > MaximumRecovery || saved.recovery.Length > MaximumRecovery)
+                    throw new InvalidOperationException("Incomplete local Collider property checkpoint.");
+                // A pending local edit and its confirmed value may share a key,
+                // but neither list can contain it twice. Stage both before use.
+                var rows = ReadCheckpointRows(saved.properties, saved.sceneId);
+                var recovery = ReadCheckpointRows(saved.recovery, saved.sceneId);
                 foreach (var pair in rows) Authoritative.Add(pair.Key, pair.Value);
+                foreach (var pair in recovery) Recovery.Add(pair.Key, pair.Value);
                 _manualRetryRequired = saved.manualRetryRequired;
                 _stateProjectId = saved.projectId; _stateSessionId = saved.sessionId;
                 _sceneId = saved.sceneId; _scenePath = saved.scenePath; _source = saved.source; _epoch = saved.epoch;
@@ -1476,7 +1492,8 @@ namespace EunSung.TeamForge
                 Authoritative.Clear(); Recovery.Clear(); RowOrder.Clear(); ClearStructureState();
                 _source = null; _sceneId = string.Empty; _scenePath = string.Empty; _epoch = string.Empty; _durableSessionId = string.Empty;
                 _ready = false; _manualRetryRequired = true;
-                Status = "Local Collider session could not be restored. Existing Scene values and the checkpoint file were preserved.";
+                _rejectedCheckpointPath = path;
+                Status = RestoreFailedStatus;
             }
         }
         private static void SetStatus(string status) { Status = status; RaiseChanged(); }
