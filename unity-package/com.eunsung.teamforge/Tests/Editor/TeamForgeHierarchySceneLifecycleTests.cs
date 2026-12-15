@@ -2046,6 +2046,18 @@ namespace EunSung.TeamForge.Tests
         [TestCase("correction")]
         [TestCase("localPose")]
         public void LiveTailReparentKeepsOnlyIndependentEditsOnMover(string edit)
+            => CheckLiveTailReparent(edit, null);
+
+        [TestCase("set_active_state", "settings")]
+        [TestCase("set_object_settings", "active")]
+        [TestCase("rename_object", "settings")]
+        [TestCase("set_object_settings", "name")]
+        [TestCase("set_active_state", "correction")]
+        [TestCase("rename_object", "localPose")]
+        public void PendingParentEditDoesNotConsumeIndependentEditsOnTailMover(string pendingKind, string edit)
+            => CheckLiveTailReparent(edit, pendingKind);
+
+        private static void CheckLiveTailReparent(string edit, string pendingKind)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -2072,6 +2084,24 @@ namespace EunSung.TeamForge.Tests
                     row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
                     row.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(row);
+                    var parent = scenario.FirstRoot;
+                    var originalName = parent.name;
+                    var service = typeof(TeamForgeHierarchySyncService);
+                    if (pendingKind != null)
+                    {
+                        Assert.That(scenario.Registry.TryGet(sceneId, scenario.FirstRootId, out var baseline), Is.True);
+                        baseline.ActiveState = TeamForgeHierarchyState.ActiveStateOf(parent);
+                        baseline.CaptureObjectSettings(parent);
+                        scenario.Registry.Upsert(baseline);
+                        if (pendingKind == "set_active_state") parent.SetActive(false);
+                        else if (pendingKind == "set_object_settings") parent.layer = 2;
+                        else parent.name = "Pending rename";
+                        Invoke(service, "OnHierarchyChanged");
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                        Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(scenario.FirstRootId));
+                        Assert.That(scenario.SentOperations[0].kind, Is.EqualTo(pendingKind));
+                    }
                     if (edit == "name") target.name = "Local name";
                     else if (edit == "active") target.SetActive(false);
                     else
@@ -2102,14 +2132,33 @@ namespace EunSung.TeamForge.Tests
                     Assert.That((int)GameObjectUtility.GetStaticEditorFlags(target),
                         Is.EqualTo(edit == "settings" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
 
+                    var priorSends = pendingKind == null ? 0 : 1;
+                    if (pendingKind != null)
+                    {
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "Wait for the parent reply.");
+                        var pending = scenario.SentOperations[0];
+                        Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(sceneId, pending.objectId), Is.True);
+                        var stale = new HierarchyConflictMessage
+                        {
+                            type = "hierarchy_conflict", requestId = pending.requestId, operationId = pending.operationId,
+                            sceneId = sceneId, objectId = pending.objectId, serverRevision = row.HierarchyRevision,
+                            reason = "stale_revision",
+                        };
+                        service.GetMethod("HandleHierarchyConflict", BindingFlags.NonPublic | BindingFlags.Static)
+                            .Invoke(null, new object[] { stale });
+                        Assert.That(parent.activeSelf, Is.True);
+                        Assert.That(parent.layer, Is.Zero);
+                        Assert.That(parent.name, Is.EqualTo(originalName));
+                    }
                     scenario.Update();
                     if (edit == "correction" || edit == "localPose")
                     {
-                        Assert.That(scenario.SentOperations, Is.Empty);
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends));
                         return;
                     }
-                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
-                    var sent = scenario.SentOperations[0];
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends + 1));
+                    var sent = scenario.SentOperations[priorSends];
                     Assert.That(sent.objectId, Is.EqualTo(id));
                     Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
                     Assert.That(sent.kind, Is.EqualTo(edit == "name" ? "rename_object" :

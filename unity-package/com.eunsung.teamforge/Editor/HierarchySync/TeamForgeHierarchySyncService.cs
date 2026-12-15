@@ -2474,7 +2474,9 @@ namespace EunSung.TeamForge
         {
             if (_pendingOperation == null) return true;
             return IndependentPendingObjectEdit(_pendingOperation, message) &&
-                (message.kind == "set_active_state" || message.kind == "set_object_settings" || message.kind == "rename_object") &&
+                // A one-row move must still prove the mover's exact pose and both tail indices in OnlyMovedTail.
+                (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
+                    message.kind == "rename_object" || message.kind == "reparent_object") &&
                 _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
                 AuthoritativeSceneIds.Contains(message.sceneId) && !ReopenedSceneIds.Contains(message.sceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(message.sceneId) &&
