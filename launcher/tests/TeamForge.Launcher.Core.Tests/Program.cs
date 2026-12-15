@@ -49,6 +49,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
     ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
     ("already verified Active still requires the exact Editor patch in both launch paths", TestExactEditorPatchCompatibilityAsync),
+    ("receive and reopen refuse ambiguous ProjectVersion editor markers", TestAmbiguousEditorMarkerAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
@@ -732,6 +733,39 @@ static async Task TestExactEditorPatchCompatibilityAsync()
     Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateUnityOpenStartInfo(otherPatch, received));
     Throws<InvalidDataException>(() => UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(otherPatch, reopened));
     True(File.Exists(received.HandoffPath));
+}
+
+static async Task TestAmbiguousEditorMarkerAsync()
+{
+    const string version = "6000.3.21f1";
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: "3-aaaaaaaaaaaa", unityVersion: version);
+    var marker = Path.Combine(fixture.ActivePath, "ProjectSettings", "ProjectVersion.txt");
+    var single = $"\uFEFFm_EditorVersion:\t{version} \r\n";
+    var revisionLine = $"m_EditorVersionWithRevision: {version} (fixture)\r\n";
+    await File.WriteAllTextAsync(marker, single + revisionLine);
+    var accepted = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(version, accepted.UnityVersion);
+    Equal(version, (await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, version, accepted.ProjectUuid, accepted.BaselineRevision,
+        accepted.ManifestSha256)).UnityVersion);
+
+    foreach (var duplicate in new[] { "m_EditorVersion: 6000.6.8f1", $"m_EditorVersion: {version}", "m_EditorVersion: unknown" })
+    {
+        foreach (var contents in new[] { single + duplicate + "\r\n", "\uFEFF" + duplicate + "\r\n" + single[1..] })
+        {
+            await File.WriteAllTextAsync(marker, contents + revisionLine);
+            var before = await File.ReadAllBytesAsync(marker);
+            await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateActiveResultAsync(
+                fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement));
+            await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateExistingActiveAsync(
+                fixture.ManagedRoot, fixture.ActivePath, version, accepted.ProjectUuid, accepted.BaselineRevision,
+                accepted.ManifestSha256));
+            var after = await File.ReadAllBytesAsync(marker);
+            True(before.SequenceEqual(after));
+        }
+    }
 }
 
 static async Task TestActiveRevisionCompatibilityAsync()
