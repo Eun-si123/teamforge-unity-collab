@@ -104,7 +104,7 @@ namespace EunSung.TeamForge
             {
                 return false;
             }
-            if (IsOperationPendingFor(sceneId, objectId) || IsPendingNativePosition(sceneId, objectId, target))
+            if (IsOperationPendingFor(sceneId, objectId) || IsPendingNativePose(sceneId, objectId, target))
             {
                 return true;
             }
@@ -691,13 +691,13 @@ namespace EunSung.TeamForge
 
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
-            if (_nativePrimitiveOrigin is { Accepted: true, ProjectedPendingPosition: true } nativePosition &&
-                nativePosition.OperationId == message.operationId)
+            if (_nativePrimitiveOrigin is { Accepted: true, ProjectedPendingPose: true } nativePose &&
+                nativePose.OperationId == message.operationId)
             {
-                nativePosition.AcceptedTransformBaseline = TeamForgeTransformSyncService.CaptureNativePositionBaseline(
-                    nativePosition.Owner, nativePosition.SceneId, nativePosition.ObjectId, nativePosition.Before.Transform);
-                if (nativePosition.AcceptedTransformBaseline == null)
-                    PauseHierarchyRecovery("The native position did not obtain its signed Transform baseline.");
+                nativePose.AcceptedTransformBaseline = TeamForgeTransformSyncService.CaptureNativePoseBaseline(
+                    nativePose.Owner, nativePose.SceneId, nativePose.ObjectId, nativePose.Before.Transform);
+                if (nativePose.AcceptedTransformBaseline == null)
+                    PauseHierarchyRecovery("The native pose did not obtain its signed Transform baseline.");
             }
             ConfirmPrimitiveDeletes();
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
