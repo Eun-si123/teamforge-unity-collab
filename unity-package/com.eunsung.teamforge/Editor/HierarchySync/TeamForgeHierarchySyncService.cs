@@ -2321,6 +2321,7 @@ namespace EunSung.TeamForge
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
                     var siblingShift = LiveSiblingShift(message, changed);
+                    var groupMove = IsolatedGroupMove(message, changed);
                     var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
                         deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
@@ -2339,7 +2340,8 @@ namespace EunSung.TeamForge
                             (liveRename || message.kind == "set_active_state" || message.kind == "set_object_settings")
                             ? message.kind : null;
                         var isolatedBefore = changed.Count == 1 &&
-                            (liveObjectEdit != null || (applyTransform && message.kind == "reparent_object"))
+                            (liveObjectEdit != null || (applyTransform && message.kind == "reparent_object")) &&
+                            !ParentLockedByOther(state.SceneId, state.ObjectId)
                             ? IsolatedObjectEditBaseline(message, state) : null;
                         // Only a fresh flag-only receipt may carry an unchanged name over an
                         // unsent local rename. Negotiated name recovery retains its review path.
@@ -2348,7 +2350,7 @@ namespace EunSung.TeamForge
                             !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore, allowUnsentRename, siblingShift))
+                                liveObjectEdit, isolatedBefore, allowUnsentRename, siblingShift, groupMove))
                         {
                             return false;
                         }
@@ -2474,7 +2476,7 @@ namespace EunSung.TeamForge
         {
             if (_pendingOperation == null) return true;
             return IndependentPendingObjectEdit(_pendingOperation, message) &&
-                // A one-row move must still prove the mover's exact pose and both tail indices in OnlyMovedTail.
+                // Moves still require an exact tail or complete shifted groups before keeping edits.
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
                     message.kind == "rename_object" || message.kind == "reparent_object") &&
                 _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
@@ -2490,7 +2492,6 @@ namespace EunSung.TeamForge
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
                 message.sceneId != state.SceneId || message.serverRevision <= _appliedHierarchyRevision ||
                 state.HierarchyRevision != message.serverRevision || !CanIsolateLiveEdit(message) ||
-                ParentLockedByOther(state.SceneId, state.ObjectId) ||
                 !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                 !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) ||
@@ -2518,6 +2519,66 @@ namespace EunSung.TeamForge
             if (message.kind == "set_active_state" && !sameActive && sameSettings) return prior;
             if (message.kind == "set_object_settings" && sameActive && !sameSettings) return prior;
             return null;
+        }
+
+        // A move through occupied indices carries the mover and both shifted
+        // suffixes, in parent order. Prove them before Unity changes any index.
+        // Do not change receipt order or the normal recovery/placement path.
+        private static bool IsolatedGroupMove(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.kind != "reparent_object" || changed.Count < 2 ||
+                (_pendingOperation != null && changed.Exists(row => row.ObjectId == _pendingOperation.ObjectId))) return false;
+            var primary = changed.FindIndex(row => row.ObjectId == message.objectId);
+            if (primary < 0) return false;
+            var move = changed[primary];
+            // A normal drag can arrive under the sender's mover lease.
+            // This only validates the shape. StillMatchesMovingGroup always
+            // rejects local edits on the leased object itself.
+            if (Authority.Locks.TryGet(move.SceneId, move.ObjectId, out var lease) &&
+                lease.ownerConnectionId != Authority.ConnectionId && lease.ownerUserId != message.userId) return false;
+            var before = IsolatedObjectEditBaseline(message, move);
+            if (before == null || !TryRenameTarget(before, out var moving) ||
+                !LocalObjectByKey.TryGetValue(Key(before.SceneId, before.ObjectId), out var known) || known != moving ||
+                ParentLockedByOther(before.SceneId, before.ParentObjectId) || ParentLockedByOther(move.SceneId, move.ParentObjectId) ||
+                !TryFindPlacementParent(before.SceneId, before.ParentObjectId, out _, out var source) ||
+                !TryFindPlacementParent(move.SceneId, move.ParentObjectId, out _, out var destination) ||
+                source == destination || moving.transform.parent != source || moving.transform.GetSiblingIndex() != before.SiblingIndex ||
+                (destination != null && (destination == moving.transform || destination.IsChildOf(moving.transform))) ||
+                TeamForgeTransformState.Capture(moving.transform)?.ApproximatelyEquals(before.Transform) != true) return false;
+
+            var leavingCount = (source == null ? moving.scene.rootCount : source.childCount) - before.SiblingIndex - 1;
+            var enteringCount = (destination == null ? moving.scene.rootCount : destination.childCount) - move.SiblingIndex;
+            if (enteringCount < 0 || leavingCount + enteringCount != changed.Count - 1 ||
+                (primary != 0 && primary != leavingCount)) return false;
+            var from = before.SiblingIndex + 1;
+            var into = move.SiblingIndex;
+            for (var i = 0; i < changed.Count; i++)
+            {
+                if (i == primary) continue;
+                var row = changed[i];
+                var leaving = primary == 0 ? i > enteringCount : i < primary;
+                var index = leaving ? from++ : into++;
+                if (row.SceneId != move.SceneId || row.ObjectId == move.ObjectId ||
+                    row.ParentObjectId != (leaving ? before.ParentObjectId : move.ParentObjectId) ||
+                    row.HierarchyRevision != message.serverRevision || row.SiblingIndex != index + (leaving ? -1 : 1) ||
+                    !TryRenameTarget(row, out var target) || target.transform.parent != (leaving ? source : destination) ||
+                    target.transform.GetSiblingIndex() != index || !OnlyShiftedSibling(row, target, leaving ? -1 : 1) ||
+                    TeamForgeTransformState.Capture(target.transform)?.ApproximatelyEquals(row.Transform) != true) return false;
+            }
+            return true;
+        }
+
+        // A prior SetParent may already have shifted this index. Recheck
+        // the object, parent, lease and original pose at the point of use.
+        private static bool StillMatchesMovingGroup(TeamForgeHierarchyState row, GameObject target, TeamForgeTransformState pose)
+        {
+            var key = Key(row.SceneId, row.ObjectId);
+            return LocalObjectByKey.TryGetValue(key, out var tracked) && tracked == target &&
+                Authoritative.TryPeekByKey(key, out var prior) && prior.CreatedRevision == row.CreatedRevision &&
+                TryRenameTarget(prior, out var exact) && exact == target && pose != null && pose.ApproximatelyEquals(prior.Transform) &&
+                TryFindPlacementParent(row.SceneId, prior.ParentObjectId, out _, out var parent) && target.transform.parent == parent &&
+                !ParentLockedByOther(row.SceneId, row.ObjectId) && !ParentLockedByOther(row.SceneId, prior.ParentObjectId) &&
+                !ParentLockedByOther(row.SceneId, row.ParentObjectId);
         }
 
         // A one-row reparent can only remove the last sibling and append it.
@@ -2616,7 +2677,8 @@ namespace EunSung.TeamForge
             string liveObjectEdit = null,
             TeamForgeHierarchyState isolatedBefore = null,
             bool allowUnsentRename = false,
-            int siblingShift = 0)
+            int siblingShift = 0,
+            bool groupMove = false)
         {
             target = null;
             error = string.Empty;
@@ -2705,7 +2767,8 @@ namespace EunSung.TeamForge
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
             if (exists && (nameChanged || activeChanged || settingsChanged) &&
-                ((siblingShift != 0 && !applyTransform && !parentChanged && !siblingChanged && capturedTransform != null &&
+                ((groupMove && StillMatchesMovingGroup(state, target, capturedTransform)) ||
+                 (siblingShift != 0 && !applyTransform && !parentChanged && !siblingChanged && capturedTransform != null &&
                   capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift)) ||
                  (applyTransform && parentChanged && isolatedBefore != null &&
                   OnlyMovedTail(isolatedBefore, state, target, capturedTransform))))
