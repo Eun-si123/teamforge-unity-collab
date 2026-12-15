@@ -228,6 +228,101 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        private static TransformAppliedMessage AcceptedTransform(TransformUpdateMessage request) =>
+            new TransformAppliedMessage
+            {
+                type = "transform_applied", protocolVersion = TeamForgeProtocol.Version,
+                userId = request.userId, sceneId = request.sceneId, objectId = request.objectId,
+                requestId = request.requestId, operationId = request.operationId,
+                baseRevision = request.baseRevision, serverRevision = request.baseRevision + 1,
+                localPosition = request.localPosition, localRotation = request.localRotation, localScale = request.localScale,
+            };
+
+        [TestCase("unchanged")]
+        [TestCase("matching")]
+        [TestCase("move")]
+        [TestCase("tiny")]
+        [TestCase("rotate")]
+        [TestCase("scale")]
+        public void SelectedReviewedTransformReceiptKeepsNewerNativeEditAndUndo(string action)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
+            using (var scenario = new ReadinessScenario(includeOther: true))
+            {
+                var desired = new Vector3(11, 12, 13);
+                var request = scenario.SubmitReviewedTransform(desired);
+                var receipt = AcceptedTransform(request);
+                var live = scenario.Box.transform;
+                var edited = action != "unchanged";
+                var review = edited && action != "matching";
+                scenario.Transport.Messages.Clear();
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                try
+                {
+                    if (edited)
+                    {
+                        // A separate target keeps this Undo group identifiable even on a regression.
+                        Undo.RecordObjects(new UnityEngine.Object[] { live, scenario.Other.transform }, "Edit while waiting");
+                        scenario.Other.transform.localPosition = Vector3.up;
+                        if (action == "rotate") live.localRotation = Quaternion.Euler(0, 90, 0);
+                        else if (action == "scale") live.localScale = new Vector3(1, 2, 3);
+                        else live.localPosition = action == "matching" ? desired :
+                            action == "tiny" ? new Vector3(0.00001f, 0, 0) : new Vector3(31, 32, 33);
+                        Undo.FlushUndoRecordObjects();
+                    }
+                    var expected = TeamForgeTransformState.Capture(live);
+                    scenario.ReceiveLock(receipt);
+                    scenario.ReceiveLock(receipt);
+                    Assert.That(scenario.HasPendingTransform(request.requestId), Is.False);
+                    Assert.That(scenario.ReadTransform<TeamForgeTransformState>("_lastConfirmedState").LocalPosition,
+                        Is.EqualTo(desired), "The shared pose advanced even if the local edit survived.");
+                    Assert.That(live.localPosition, Is.EqualTo(edited ? expected.LocalPosition : desired));
+                    Assert.That(live.localRotation, Is.EqualTo(expected.LocalRotation));
+                    Assert.That(live.localScale, Is.EqualTo(expected.LocalScale));
+                    var rows = TeamForgeTransformSyncService.RecoveryRows();
+                    Assert.That(rows, Has.Count.EqualTo(review ? 1 : 0));
+                    scenario.UpdateTransform();
+                    if (review)
+                    {
+                        Assert.That(rows[0].needsReview, Is.True);
+                        Assert.That(rows[0].desired.LocalPosition, Is.EqualTo(expected.LocalPosition));
+                        Assert.That(rows[0].desired.LocalRotation, Is.EqualTo(expected.LocalRotation));
+                        Assert.That(rows[0].desired.LocalScale, Is.EqualTo(expected.LocalScale));
+                        Assert.That(TeamForgeTransformSyncService.TryRecoveryShared(rows[0].Key, out var shared, out var revision), Is.True);
+                        Assert.That(revision, Is.EqualTo(receipt.serverRevision));
+                        Assert.That(shared.LocalPosition, Is.EqualTo(desired));
+                        Assert.That(TeamForgeTransformSyncService.DiscardRecovery(rows[0].Key, out var error), Is.True, error);
+                        scenario.NotifySceneSaved();
+                        Assert.That(TeamForgeTransformSyncService.RecoveryRows(), Is.Empty,
+                            "A passive save must not recreate the explicitly discarded edit.");
+                        scenario.UpdateTransform();
+                    }
+                    Assert.That(scenario.Transport.Messages, Is.Empty, "Neither a receipt nor discarding review publishes a pose.");
+                    if (edited)
+                    {
+                        Undo.PerformUndo();
+                        Assert.That(scenario.Other.transform.localPosition, Is.EqualTo(Vector3.zero));
+                        Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+                        Assert.That(live.localRotation, Is.EqualTo(Quaternion.identity));
+                        Assert.That(live.localScale, Is.EqualTo(Vector3.one));
+                    }
+                    live.localPosition = new Vector3(41, 42, 43);
+                    scenario.TransformField("_nextTransformSendAt", 0d);
+                    scenario.UpdateTransform();
+                    Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1));
+                    var next = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(scenario.Transport.Messages[0]);
+                    Assert.That(next.type, Is.EqualTo("transform_update"));
+                    Assert.That(next.localPosition.x, Is.EqualTo(41f));
+                }
+                finally
+                {
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
+                }
+            }
+        }
+
         [TestCase("switch")]
         [TestCase("clear")]
         [TestCase("newer")]
@@ -248,14 +343,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(target.transform.localPosition, Is.EqualTo(Vector3.zero),
                     "The explicit request waits for acceptance; there is no optimistic move.");
                 Assert.That(scenario.HasPendingTransform(request.requestId), Is.True);
-                var receipt = new TransformAppliedMessage
-                {
-                    type = "transform_applied", protocolVersion = TeamForgeProtocol.Version,
-                    userId = request.userId, sceneId = request.sceneId, objectId = request.objectId,
-                    requestId = request.requestId, operationId = request.operationId,
-                    baseRevision = request.baseRevision, serverRevision = request.baseRevision + 1,
-                    localPosition = request.localPosition, localRotation = request.localRotation, localScale = request.localScale,
-                };
+                var receipt = AcceptedTransform(request);
 
                 var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
                 var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
@@ -1772,6 +1860,7 @@ namespace EunSung.TeamForge.Tests
             internal bool SendLock() => (bool)Invoke(typeof(TeamForgeTransformSyncService), "SendLockRequest", false);
             internal bool SendTransform() => (bool)Invoke(typeof(TeamForgeTransformSyncService), "TrySendCurrentTransform", true);
             internal void UpdateTransform() => Invoke(typeof(TeamForgeTransformSyncService), "Update");
+            internal void NotifySceneSaved() => Invoke(typeof(TeamForgeTransformSyncService), "OnTransformSceneSaved", Box.gameObject.scene);
             internal void RejectTransformRequest(ProtocolErrorMessage message) =>
                 Invoke(typeof(TeamForgeTransformSyncService), "OnProtocolErrorReceived", message);
             internal void ReleaseReceipt(LockReleasedMessage message) =>
