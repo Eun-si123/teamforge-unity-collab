@@ -237,12 +237,18 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase("redo")]
-        [TestCase("typed-back")]
-        [TestCase("undo-only")]
-        [TestCase("independent")]
-        [TestCase("peer-match")]
-        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action)
+        [TestCase("redo", 0)]
+        [TestCase("typed-back", 0)]
+        [TestCase("undo-only", 0)]
+        [TestCase("independent", 0)]
+        [TestCase("peer-match", 0)]
+        [TestCase("redo", 1)]
+        [TestCase("typed-back", 1)]
+        [TestCase("undo-only", 1)]
+        [TestCase("independent", 1)]
+        [TestCase("same-as-reply", 1)]
+        [TestCase("redo", 2)] // Another operation already advanced the server.
+        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int retryRevision)
         {
             using (var scenario = new RequestScenario())
             {
@@ -269,9 +275,16 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.Get<object>("_pending"), Is.SameAs(pending));
                     // The same numeric value in an unrelated recovery row is not ours to discard.
                     if (action == "independent") scenario.Recovery[desired.Key] = scenario.Before;
-
+                    if (action == "same-as-reply") scenario.Recovery[desired.Key] = desired;
+                    var retry = retryRevision != 0;
+                    if (retry)
+                    {
+                        scenario.Tick(14);
+                        Assert.That(RequestScenario.PendingField(pending, "SendAttempts"), Is.EqualTo(2));
+                    }
                     var peer = action == "peer-match";
-                    scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current", broadcast: peer);
+                    scenario.Accept(desired.WithRevision(1), peer ? "peer" : "operation-current",
+                        replay: retry, broadcast: peer, currentServerRevision: retryRevision);
                     if (peer)
                     {
                         Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
@@ -285,18 +298,21 @@ namespace EunSung.TeamForge.Tests
                         });
                     }
 
-                    var keep = action == "independent" || action == "undo-only";
+                    var keep = action == "independent" || action == "undo-only" || action == "same-as-reply" || retryRevision > 1;
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
                     Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
                     Assert.That(scenario.Authoritative[desired.Key].Vector, Is.EqualTo(desired.Vector));
-                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer ? 0 : 1));
+                    Assert.That(scenario.Get<IList>("Undoable").Count, Is.EqualTo(keep || peer || retry ? 0 : 1));
+                    Assert.That(scenario.Get<IList>("Redoable").Count, Is.Zero);
                     Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(keep));
                     Assert.That(scenario.Recovery[trigger.Key], Is.SameAs(trigger));
                     var checkpoint = ReadRecoveryCheckpoint(scenario);
                     Assert.That(checkpoint[trigger.Key].Boolean, Is.True);
                     Assert.That(checkpoint.ContainsKey(desired.Key), Is.EqualTo(keep));
-                    if (keep) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(scenario.Before.Vector));
-                    Assert.That(scenario.Transport.Messages.Exists(json => json.Contains("component_property_set")), Is.False);
+                    if (keep) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(
+                        action == "same-as-reply" ? desired.Vector : scenario.Before.Vector));
+                    Assert.That(scenario.Transport.Messages.FindAll(json => json.Contains("component_property_set")),
+                        Has.Count.EqualTo(retry ? 1 : 0), "Only the explicit retry may send a property request.");
                 }
                 finally { Undo.ClearUndo(scenario.Box); }
             }
@@ -1210,7 +1226,7 @@ namespace EunSung.TeamForge.Tests
                 Set("_pending", pending); return pending;
             }
             internal void Accept(TeamForgeColliderProperty row, string operation = "operation-current",
-                string compensates = "", bool replay = false, bool broadcast = false)
+                string compensates = "", bool replay = false, bool broadcast = false, long currentServerRevision = 0)
             {
                 var source = new TeamForgeComponentSource { scenePath = scenePath };
                 var message = new TeamForgeComponentMessage
@@ -1218,6 +1234,7 @@ namespace EunSung.TeamForge.Tests
                     sceneId = row.SceneId, epoch = "11111111-1111-4111-8111-111111111111",
                     requestId = broadcast ? "" : "property-current", operationId = operation,
                     baseRevision = row.Revision - 1, compensatesOperationId = compensates, replayed = replay,
+                    currentServerRevision = currentServerRevision,
                     userId = TeamForgeConnectionService.Settings.UserId.Trim(), serverRevision = row.Revision,
                 };
                 Set("_source", source); Set("_epoch", message.epoch); Set("_structureVersion", 0);

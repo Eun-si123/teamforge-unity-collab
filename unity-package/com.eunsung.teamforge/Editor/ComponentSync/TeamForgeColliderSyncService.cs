@@ -1296,14 +1296,20 @@ namespace EunSung.TeamForge
                 // A confirmed fresh edit ends the old Redo branch even when
                 // a newer local value prevents recording this receipt.
                 if (ownPending.HistoryDirection == 0 && !message.replayed) Redoable.Clear();
-                if (applied && !localConflict && !message.replayed &&
+                // A lost acknowledgement can leave a transient native Undo in
+                // recovery after Redo restored the submitted Inspector value.
+                // An exact retry at the current revision may retire only that
+                // request's own draft; it never creates new shared history.
+                var currentRetry = ownPending.SendAttempts > 1 && message.currentServerRevision == row.Revision;
+                if (applied && !localConflict && (!message.replayed || currentRetry) &&
                     before.SameTarget(ownPending.Before) && before.SameValue(ownPending.Before) &&
                     before.Revision == ownPending.Before.Revision)
                 {
                     if (Recovery.TryGetValue(row.Key, out var recovered) &&
-                        (recovered.SameValue(row) || (recovered == ownPending.HeldNativeUndo && local.SameValue(row))))
+                        ((!message.replayed && recovered.SameValue(row)) ||
+                         (recovered == ownPending.HeldNativeUndo && local.SameValue(row))))
                         Recovery.Remove(row.Key);
-                    if (!Recovery.ContainsKey(row.Key)) RecordPropertyReceipt(ownPending, row);
+                    if (!message.replayed && !Recovery.ContainsKey(row.Key)) RecordPropertyReceipt(ownPending, row);
                 }
             }
             if (ReceivedOperations.Count >= 4096) ReceivedOperations.Clear();
