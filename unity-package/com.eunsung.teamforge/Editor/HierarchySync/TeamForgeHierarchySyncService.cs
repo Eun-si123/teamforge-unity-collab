@@ -2743,7 +2743,8 @@ namespace EunSung.TeamForge
         }
 
         // A settings receipt always carries Tag, Layer and Static together.
-        // Project only disjoint edits onto the native object. Never change the
+        // Equal choices agree; any divergent choice keeps the full peer tuple.
+        // Project only independent edits onto the native object. Never change the
         // shared row; the next normal scan must submit the combined settings.
         private static TeamForgeHierarchyState ProjectIndependentInspectorEdits(
             TeamForgeHierarchyState before, TeamForgeHierarchyState shared, GameObject target)
@@ -2752,9 +2753,9 @@ namespace EunSung.TeamForge
             var layer = target.layer;
             var flags = TeamForgeHierarchyState.StaticFlagsOf(target);
             if ((tag == before.Tag && layer == before.Layer && flags == before.StaticFlags) ||
-                (tag != before.Tag && shared.Tag != before.Tag) ||
-                (layer != before.Layer && shared.Layer != before.Layer) ||
-                (flags != before.StaticFlags && shared.StaticFlags != before.StaticFlags) ||
+                (tag != before.Tag && shared.Tag != before.Tag && tag != shared.Tag) ||
+                (layer != before.Layer && shared.Layer != before.Layer && layer != shared.Layer) ||
+                (flags != before.StaticFlags && shared.StaticFlags != before.StaticFlags && flags != shared.StaticFlags) ||
                 !TeamForgeHierarchyState.IsObjectSettings(tag, layer, flags)) return shared;
 
             var projected = shared.Clone();

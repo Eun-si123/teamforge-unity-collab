@@ -2187,6 +2187,23 @@ namespace EunSung.TeamForge.Tests
         [TestCase("tag", "layer", true)]
         public void LiveSettingsKeepOnlyDisjointUnsentInspectorEdits(string local, string peer, bool locked)
         {
+            CheckLiveSettings(local, peer, locked, !locked && !local.Contains(peer));
+        }
+
+        [TestCase("tag+layer", "same-layer", false, true)]
+        [TestCase("tag+layer", "same-tag", false, true)]
+        [TestCase("layer+static", "static", false, true)]
+        [TestCase("tag+layer", "same-layer+static", false, true)]
+        [TestCase("tag+layer", "same-layer", true, false)]
+        [TestCase("layer", "same-layer", false, false)]
+        [TestCase("tag+layer+static", "same-layer+different-tag", false, false)]
+        public void MatchingInspectorChoicesDoNotEraseAnotherEdit(string local, string peer, bool locked, bool submit)
+        {
+            CheckLiveSettings(local, peer, locked, submit);
+        }
+
+        private static void CheckLiveSettings(string local, string peer, bool locked, bool submit)
+        {
             using (var scenario = new SceneLifecycleScenario())
             {
                 var connection = typeof(TeamForgeConnectionService);
@@ -2222,10 +2239,12 @@ namespace EunSung.TeamForge.Tests
 
                     if (local.Contains("tag")) target.tag = "EditorOnly";
                     if (local.Contains("layer")) target.layer = 2;
-                    if (local == "static") GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
-                    if (peer == "tag") row.Tag = "Player";
+                    if (local.Contains("static")) GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
+                    if (peer == "tag" || peer.Contains("different-tag")) row.Tag = "Player";
+                    if (peer == "same-tag") row.Tag = "EditorOnly";
+                    if (peer.Contains("same-layer")) row.Layer = 2;
                     if (peer == "layer") row.Layer = 4;
-                    if (peer == "static") row.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+                    if (peer.Contains("static")) row.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
 
                     scenario.ReceiveTeammateChange("set_object_settings", row.ObjectId, row);
                     Assert.That(scenario.SentOperations, Is.Empty, "Applying a receipt must not submit an edit.");
@@ -2235,9 +2254,9 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
                     if (locked) Assert.That(locks.Remove(row.SceneId, row.ObjectId), Is.True);
                     scenario.Update();
-                    if (locked || local.Contains(peer))
+                    if (!submit)
                     {
-                        Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "A conflict takes the full shared tuple.");
+                        Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "No independent edit should remain.");
                         Assert.That(scenario.SentOperations, Is.Empty);
                         return;
                     }
@@ -2245,7 +2264,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(target.tag, Is.EqualTo(local.Contains("tag") ? "EditorOnly" : row.Tag));
                     Assert.That(target.layer, Is.EqualTo(local.Contains("layer") ? 2 : row.Layer));
                     Assert.That(TeamForgeHierarchyState.StaticFlagsOf(target), Is.EqualTo(
-                        local == "static" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
+                        local.Contains("static") ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                     var sent = scenario.SentOperations[0];
                     Assert.That(sent.kind, Is.EqualTo("set_object_settings"));
