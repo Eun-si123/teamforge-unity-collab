@@ -301,14 +301,15 @@ function lockReleasedMessage(lockState, reason, requestId, timestamp) {
   };
 }
 
-function transformSnapshotMessage(session, requestId, timestamp, transforms = Array.from(session.transforms.values())) {
+function transformSnapshotMessage(session, requestId, timestamp,
+  transforms = Array.from(session.transforms.values()), locks = Array.from(session.locks.values())) {
   return {
     type: "transform_snapshot",
     protocolVersion: PROTOCOL_VERSION,
     requestId,
     serverRevision: session.revision,
     transforms,
-    locks: Array.from(session.locks.values()),
+    locks,
     serverTimestampUnixMs: timestamp,
   };
 }
@@ -333,8 +334,12 @@ function retainedTransformRowByteLength(row) {
   return bytes;
 }
 
+// Only the authority's immutable grants are measured once. A renewal replaces
+// the whole row; a release or a refused grant leaves no total to invalidate.
+const grantedLockBytes = new WeakMap();
+
 // Equals snapshotAdmissionByteLength(transformSnapshotMessage(session, ...)):
-// the rows replace the empty array "[]" in the envelope, joined by commas.
+// each array replaces its own empty "[]" in the envelope, joined by commas.
 export function transformSnapshotAdmissionByteLength(session) {
   let rows = 0;
   let rowBytes = 0;
@@ -342,8 +347,18 @@ export function transformSnapshotAdmissionByteLength(session) {
     rows += 1;
     rowBytes += retainedTransformRowByteLength(row);
   }
-  const envelopeBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, []));
-  return envelopeBytes + rowBytes + Math.max(0, rows - 1);
+  const transformBytes = rowBytes + Math.max(0, rows - 1);
+  let lockBytes = 0;
+  for (const lock of session.locks.values()) {
+    const bytes = grantedLockBytes.get(lock);
+    // Unknown rows retain native array serialization, including the array
+    // index passed to a row's toJSON and any changes since the last check.
+    if (bytes === undefined)
+      return snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, [])) + transformBytes;
+    lockBytes += bytes;
+  }
+  const envelopeBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, [], []));
+  return envelopeBytes + transformBytes + lockBytes + Math.max(0, session.locks.size - 1);
 }
 
 function snapshotByteLength(session, timestamp) {
@@ -1264,7 +1279,7 @@ export class SessionAuthority {
       )));
       return { effects };
     }
-    const lockState = {
+    const lockState = Object.freeze({
       sceneId,
       objectId,
       ownerUserId: connection.userId,
@@ -1272,7 +1287,8 @@ export class SessionAuthority {
       ownerDisplayName: connection.userName,
       ownerColor: connection.userColor,
       expiresAtUnixMs: timestamp + this.config.lockLeaseMilliseconds,
-    };
+    });
+    grantedLockBytes.set(lockState, Buffer.byteLength(JSON.stringify(lockState)));
     session.locks.set(objectKey, lockState);
     // Locks are part of the Transform snapshot every late joiner receives.
     const lockSnapshotBytes = transformSnapshotAdmissionByteLength(session);
