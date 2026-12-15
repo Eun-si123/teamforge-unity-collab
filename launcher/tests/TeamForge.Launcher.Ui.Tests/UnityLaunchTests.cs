@@ -163,6 +163,8 @@ internal static class UnityLaunchTests
             (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
             (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
             (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
+            (new IOException("public automatic Editor probe could not confirm exit"), new FileNotFoundException("public manual Editor disappeared"), "unity_executable_unavailable"),
+            (new InvalidOperationException("public automatic Editor probe did not start"), new InvalidOperationException("public manual Editor probe did not start"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);
