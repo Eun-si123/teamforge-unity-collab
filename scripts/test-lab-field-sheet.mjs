@@ -232,14 +232,17 @@ const emptyEditComparison = [
 const foldedEmptyEditComparison = emptyEditComparison.join(" ");
 
 // Unity's Test Lab and Compare Edits display these before any observation
-// exists. Match known labels, not arbitrary notes that begin with NOT RUN.
+// exists. Exclude only known prompts, not actual comparison failures or notes.
 const unrunUnityLabels = [
   "NOT RUN — Start Host on PC A, then join from PC B.",
   "NOT RUN — select the same Scene object on each PC to compare Inspector components.",
+  "NOT RUN — select a loaded Scene GameObject (not a Project asset).",
   "NOT RUN — connect to a verified Host session first.",
   "NOT RUN — the connection changed after the last check. Run checks on the current session.",
   "NOT RUN — capture or compare the current selection again.",
   "NOT RUN — choose the same shared Scene object in both Editors.",
+  "NOT COMPARABLE — paste a fresh code from the other Editor.",
+  "NOT COMPARABLE — paste the other Editor’s observation code.",
 ].flatMap(label => [label, ...["`", "``", "*", "**", "***", "_", "__", "___"]
   .map(mark => mark + label + mark)]);
 
