@@ -1282,6 +1282,8 @@ namespace EunSung.TeamForge.Tests
                 yield return DeleteSharedPrimitive(copy, copyRow, 2, "Copied native Cube");
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId);
 
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
@@ -1468,7 +1470,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExerciseNativePair(GameObject parent, string parentId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, string suffixId)
+            List<HierarchyAppliedMessage> accepted, string suffixId, string pendingSceneId = null)
         {
             // Two native copies before Unity can deliver one hierarchyChanged scan.
             var priorOrder = parent.transform.Cast<Transform>().ToArray();
@@ -1495,10 +1497,39 @@ namespace EunSung.TeamForge.Tests
             var boxes = new[] { first.GetComponent<BoxCollider>(), second.GetComponent<BoxCollider>() };
             var prior = accepted.Count;
             EditorSceneManager.MarkSceneDirty(parent.scene);
-            yield return Wait(() => CatalogReady(4), 20, label + ": both copies receive signed admission");
+            string submitted = null;
+            string reserved = null;
+            var editedName = label + " B edited";
+            var editedPosition = new Vector3(18, 9, -1);
+            void EditSecondCopy()
+            {
+                if (submitted != null ||
+                    !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(first, out var firstId) ||
+                    !TeamForgeHierarchySyncService.IsOperationPendingFor(pendingSceneId, firstId) ||
+                    !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(second, out var secondId) ||
+                    TeamForgeHierarchySyncService.IsOperationPendingFor(pendingSceneId, secondId)) return;
+                submitted = firstId;
+                reserved = secondId;
+                second.name = editedName;
+                second.transform.localPosition = editedPosition;
+                EditorSceneManager.MarkSceneDirty(parent.scene);
+            }
+            if (pendingSceneId != null) TeamForgeHierarchySyncService.Changed += EditSecondCopy;
+            try
+            {
+                yield return Wait(() => CatalogReady(4), 20, label + ": both copies receive signed admission");
+            }
+            finally { TeamForgeHierarchySyncService.Changed -= EditSecondCopy; }
 
             var creates = accepted.Skip(prior).Where(row => row.kind == "create_object").ToArray();
             Assert.That(creates, Has.Length.EqualTo(2));
+            if (pendingSceneId != null)
+            {
+                Assert.That(submitted, Is.EqualTo(creates[0].objectId));
+                Assert.That(reserved, Is.EqualTo(creates[1].objectId));
+                Assert.That(creates[0].changedObjects.Any(row => row.objectId == reserved), Is.False);
+                Assert.That(accepted.Skip(prior).Count(receipt => receipt.objectId == reserved), Is.EqualTo(1));
+            }
             Assert.That(creates[0].operationId, Is.Not.EqualTo(creates[1].operationId));
             Assert.That(creates[0].serverRevision, Is.LessThan(creates[1].serverRevision));
             Assert.That(parent.transform.Cast<Transform>().ToArray(),
@@ -1520,13 +1551,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(record.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
                 Assert.That(record.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(record.siblingIndex, Is.EqualTo(start + i));
-                Assert.That(record.name, Is.EqualTo(label + (i == 0 ? " A" : " B")));
+                var edited = pendingSceneId != null && i == 1;
+                var expectedPosition = edited ? editedPosition : new Vector3(10 + i, 1, -2);
+                Assert.That(record.name, Is.EqualTo(edited ? editedName : label + (i == 0 ? " A" : " B")));
+                Assert.That(native.name, Is.EqualTo(record.name));
                 Assert.That(record.activeState, Is.EqualTo(i == 0 ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
                 Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z),
-                    Is.EqualTo(new Vector3(10 + i, 1, -2)));
+                    Is.EqualTo(expectedPosition));
                 rows[i] = TeamForgeColliderSyncService.CatalogRows().Single(row => row.objectId == record.objectId);
                 Assert.That(ResolvePrimitiveOwner(rows[i]), Is.SameAs(native));
-                Assert.That(native.transform.localPosition, Is.EqualTo(new Vector3(10 + i, 1, -2)));
+                Assert.That(native.transform.localPosition, Is.EqualTo(expectedPosition));
                 Assert.That(native.activeSelf, Is.EqualTo(i == 0));
                 Assert.That(Resolve<BoxCollider>(rows[i]), Is.SameAs(boxes[i]));
             }
@@ -1534,7 +1568,9 @@ namespace EunSung.TeamForge.Tests
             yield return DeleteSharedPrimitive(second, rows[1], 3, "Second simultaneous native copy");
             yield return DeleteSharedPrimitive(first, rows[0], 2, "First simultaneous native copy");
             Assert.That(parent.transform.Cast<Transform>().ToArray(), Is.EqualTo(priorOrder));
-            if (interior) Debug.Log("TeamForge verified two signed native copies inserted before the same shared sibling.");
+            if (pendingSceneId != null)
+                Debug.Log("TeamForge verified an unsent copy moved and renamed during first admission: " + label);
+            else if (interior) Debug.Log("TeamForge verified two signed native copies inserted before the same shared sibling.");
         }
 
         private IEnumerator ExerciseHeldInsertion(string fixtureRoot, string sceneId, GameObject mover, GameObject other,
