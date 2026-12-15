@@ -1286,6 +1286,47 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
   }
 });
 
+test("Host planning reports a path collision privately and invalidates the earlier approval", async t => {
+  const root = await temporaryRoot("teamforge-case-host-");
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const prior = await plan();
+    assert.equal(prior.state, "awaiting_publish_confirmation");
+    const names = ["PrivateName.txt", "privatename.txt"];
+    const asset = name => path.join(f.projectRoot, "Assets", name);
+    await writeFile(asset(names[0]), "first");
+    try {
+      await writeFile(asset(names[1]), "second", { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") return t.skip("This volume folds file casing.");
+      throw error;
+    }
+
+    const refusal = await plan();
+    assert.equal(refusal.state, "needs_action");
+    assert.equal(refusal.failure.rawCode, "case_collision");
+    assert.match(refusal.failure.message, /Windows/);
+    assert.match(refusal.failure.message, /rename/i);
+    assert.doesNotMatch(JSON.stringify(refusal), /PrivateName/i);
+    assert.ok(!JSON.stringify(refusal).includes(root));
+    const stale = await runner.commitHost({ planId: prior.planId,
+      reviewFingerprint: prior.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(stale.failure?.rawCode, "publish_cancelled");
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+
+    await fs.rename(asset(names[1]), asset("Distinct.txt"));
+    const corrected = await plan();
+    assert.equal(corrected.state, "awaiting_publish_confirmation");
+    assert.notEqual(corrected.reviewFingerprint, prior.reviewFingerprint);
+  } finally {
+    await runner.stop();
+    await cleanup(root);
+  }
+});
+
 test("a Host budget refusal retires an older approval before a corrected publication", async () => {
   const root = await temporaryRoot("teamforge-meta-host-");
   const originalLstat = fs.lstat, originalOpen = fs.open;

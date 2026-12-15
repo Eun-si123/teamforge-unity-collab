@@ -1,5 +1,6 @@
 import process from "node:process";
 import { fail } from "./errors.mjs";
+import { CASE_COLLISION_GUIDANCE } from "./orchestrator-contract.mjs";
 import { packageMetadataBomMessage } from "./path-policy.mjs";
 import { previewHostCheckpoint } from "./host-checkpoint-preview.mjs";
 
@@ -8,6 +9,7 @@ const optionNames = new Set([
   "--launch-settings", "--launch-digest", "--project-uuid", "--baseline-revision", "--manifest-hash", "--descriptor-hash",
 ]);
 const failureMessages = new Map([
+  ["case_collision", CASE_COLLISION_GUIDANCE],
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
   ["host_preview_baseline_changed", "The current approved Project changed. Check Host status and review again."],
   ["metadata_too_large", "The saved Project file list is too large to publish. Remove unnecessary included files and review again."],
