@@ -2455,7 +2455,13 @@ namespace EunSung.TeamForge
         {
             var pending = _pendingOperation;
             if (pending == null) return true;
-            return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
+            // A normal rename also changes only its own target. Keep reviewed
+            // recovery submissions and mismatched tracking on the original path.
+            var ordinaryRename = pending.Kind == "rename_object" &&
+                (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable
+                    ? _renamePending != null && !_renamePending.Reviewed && _renamePending.OperationId == pending.OperationId
+                    : _renamePending == null);
+            return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename) &&
                 !pending.AuthorityBeforeLocalMutation && pending.SceneId == message.sceneId &&
                 pending.ObjectId != message.objectId && pending.OperationId != message.operationId &&
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" || message.kind == "rename_object") &&
