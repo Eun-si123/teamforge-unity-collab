@@ -1947,6 +1947,100 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("layer")]
+        [TestCase("static")]
+        [TestCase("tag")]
+        [TestCase("active")]
+        public void UnsentNameDoesNotHideIndependentInspectorEdits(string peer)
+        {
+            using var scenario = new SceneLifecycleScenario();
+            var connection = typeof(TeamForgeConnectionService);
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var fields = new[]
+            {
+                Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
+                Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                Field(hierarchy, "_appliedHierarchyRevision"),
+            };
+            var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+            try
+            {
+                fields[0].SetValue(null, true);
+                fields[1].SetValue(null, true);
+                fields[2].SetValue(null, false); // The normal scan sends this name; no durable rename review here.
+                fields[3].SetValue(null, false);
+                fields[4].SetValue(null, 0L);
+                var target = scenario.FirstRoot;
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                row.CaptureObjectSettings(target);
+                scenario.Registry.Upsert(row);
+
+                target.name = "새 이름";
+                target.tag = "EditorOnly";
+                if (peer != "active") target.SetActive(false);
+                if (peer == "active") row.ActiveState = TeamForgeHierarchyState.Inactive;
+                if (peer == "tag") row.Tag = "Player"; // Exact local conflict: retain the peer tuple.
+                if (peer == "layer") row.Layer = 2;
+                if (peer == "static") row.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+                scenario.ReceiveTeammateChange(peer == "active" ? "set_active_state" : "set_object_settings", row.ObjectId, row);
+                Assert.That(scenario.SentOperations, Is.Empty);
+                Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var shared), Is.True);
+                Assert.That(shared.Name, Is.EqualTo(row.Name));
+                Assert.That(shared.Tag, Is.EqualTo(row.Tag));
+                Assert.That(shared.Layer, Is.EqualTo(row.Layer));
+                Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
+                Assert.That(shared.ActiveState, Is.EqualTo(row.ActiveState));
+                Assert.That(target.name, Is.EqualTo("새 이름"));
+                Assert.That(target.activeSelf, Is.False);
+                Assert.That(target.tag, Is.EqualTo(peer == "tag" ? "Player" : "EditorOnly"));
+                Assert.That(target.layer, Is.EqualTo(row.Layer));
+                Assert.That(TeamForgeHierarchyState.StaticFlagsOf(target), Is.EqualTo(row.StaticFlags));
+
+                var count = 0;
+                void Approve(string kind)
+                {
+                    scenario.Update();
+                    count++;
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(count));
+                    var sent = scenario.SentOperations[count - 1];
+                    Assert.That(sent.kind, Is.EqualTo(kind));
+                    Assert.That(sent.objectId, Is.EqualTo(row.ObjectId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    if (kind == "rename_object") row.Name = sent.name;
+                    else if (kind == "set_active_state") row.ActiveState = sent.activeState;
+                    else { row.Tag = sent.tag; row.Layer = sent.layer; row.StaticFlags = sent.staticFlags; }
+                    row.HierarchyRevision++;
+                    hierarchy.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", kind = sent.kind, operationId = sent.operationId, requestId = sent.requestId,
+                            userId = sent.userId, sceneId = row.SceneId, objectId = row.ObjectId, baseRevision = sent.baseRevision,
+                            serverRevision = row.HierarchyRevision, changedObjects = new[] { row.ToRecord() },
+                            deletedObjectIds = Array.Empty<string>(),
+                        } });
+                }
+                Approve("rename_object");
+                if (peer != "active") Approve("set_active_state");
+                if (peer != "tag") Approve("set_object_settings");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "No echo after the last ACK.");
+                Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
+                Assert.That(confirmed.Name, Is.EqualTo("새 이름"));
+                Assert.That(confirmed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(confirmed.Tag, Is.EqualTo(peer == "tag" ? "Player" : "EditorOnly"));
+                Assert.That(confirmed.Layer, Is.EqualTo(peer == "layer" ? 2 : 0));
+                Assert.That(confirmed.StaticFlags, Is.EqualTo(peer == "static" ? (int)StaticEditorFlags.BatchingStatic : 0));
+                Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
+            }
+            finally
+            {
+                for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
+            }
+        }
+
         [TestCase("tag", "layer", false)]
         [TestCase("layer", "tag", false)]
         [TestCase("static", "layer", false)]
