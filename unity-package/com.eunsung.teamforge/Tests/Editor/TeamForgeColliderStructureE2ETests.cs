@@ -507,6 +507,57 @@ namespace EunSung.TeamForge.Tests
             finally { _cleanup = null; }
         }
 
+        private IEnumerator ExerciseUnpolledCenter(string root, GameObject otherOwner,
+            TeamForgeColliderComponentCatalogRow cube, BoxCollider box, List<string> properties, string peerPath)
+        {
+            Selection.activeGameObject = box.gameObject;
+            yield return Wait(OwnsSelectedLock, 15, "Cube lease before an unrelated peer structure edit");
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(otherOwner, out var otherId), Is.True);
+            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+            Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+            Assert.That(box.center, Is.EqualTo(Vector3.zero));
+            var previous = CatalogIds();
+            var count = properties.Count;
+            var desired = Vector3.right * 73f;
+            // Keep the real transport, leases and topology apply running. Defer
+            // only the ordinary Inspector poll until the peer's addition applies.
+            var poll = typeof(TeamForgeColliderSyncService).GetField("_nextObservation",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            var resume = poll.GetValue(null);
+            TeamForgeColliderComponentCatalogRow addition;
+            try
+            {
+                box.center = desired;
+                EditorSceneManager.MarkSceneDirty(box.gameObject.scene);
+                poll.SetValue(null, double.MaxValue);
+                WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = "center-armed", sceneId = cube.sceneId, objectId = cube.objectId, componentId = cube.componentId }));
+                var until = EditorApplication.timeSinceStartup + 15;
+                while (!CatalogReady(4) && EditorApplication.timeSinceStartup < until) yield return null;
+                Assert.That(CatalogReady(4), Is.True, TeamForgeColliderSyncService.Status);
+                addition = NewlyAdded(previous, BoxType, otherId);
+                Assert.That(Resolve<BoxCollider>(addition).gameObject, Is.SameAs(otherOwner));
+                Assert.That(Resolve<BoxCollider>(cube), Is.SameAs(box));
+                Assert.That(box.center, Is.EqualTo(desired), "Peer topology must not overwrite a different leased Inspector edit.");
+                Assert.That(FindRecovery(cube.componentId, "m_Center"), Is.Null);
+                Assert.That(properties.Count, Is.EqualTo(count));
+            }
+            finally { poll.SetValue(null, resume); }
+
+            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count > count,
+                30, "Ordinary Cube center ACK, peer receipt and removal of its temporary Box");
+            Assert.That(properties.Count, Is.EqualTo(count + 1));
+            Assert.That(FindRow(addition.componentId), Is.Null);
+            Assert.That(box.center, Is.EqualTo(desired));
+            var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(properties[count]);
+            Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
+            Assert.That(ack.replayed, Is.False);
+            Assert.That(ack.baseRevision, Is.EqualTo(addition.serverRevision));
+            Assert.That(ack.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath)).centerOperationId));
+            Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
+            Selection.activeObject = null;
+        }
+
         private IEnumerator ExerciseSharedPrimitives(string sceneId, Scene scene, GameObject originalOwner,
             string originalColliderId, string fixtureRoot, List<string> appliedProperties, List<string> appliedTransforms,
             List<HierarchyAppliedMessage> appliedRenames, List<HierarchyAppliedMessage> appliedPlacements)
@@ -544,27 +595,28 @@ namespace EunSung.TeamForge.Tests
                 20, "Shared primitive Transform commit");
             Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
             Selection.activeObject = null;
+            var beforeSphere = CatalogIds();
             WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
             { phase = "primitive", sceneId = sceneId, objectId = cubeId, componentId = cubeColliderId }));
-            var peerPath = Path.Combine(fixtureRoot, "primitive-peer-result.json");
-            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3), 30,
-                "Node verifies the Cube and creates a remote shared Sphere");
-            var remote = JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath));
-            Assert.That(remote.primitiveVerified, Is.True);
-            Assert.That(remote.cubeObjectId, Is.EqualTo(cubeId));
-            Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
-            _primitiveColliderEdit = true;
-            var sphereRow = FindRow(remote.sphereComponentId);
-            Assert.That(sphereRow, Is.Not.Null);
-            Assert.That(sphereRow.objectId, Is.EqualTo(remote.sphereObjectId));
-            Assert.That(sphereRow.typeName, Is.EqualTo(SphereType));
+            yield return Wait(() => CatalogReady(3), 30, "Node creates a remote shared Sphere");
+            var sphereRow = NewlyCreatedPrimitive(beforeSphere, SphereType);
             var sphere = ResolvePrimitiveOwner(sphereRow);
             AssertPrimitive(sphere, sphereRow, "Sphere");
-            yield return Wait(() => Resolve<SphereCollider>(FindRow(remote.sphereComponentId)).radius == 1.25f &&
+            yield return Wait(() => Resolve<SphereCollider>(sphereRow).radius == 1.25f &&
                 sphere.transform.localPosition == new Vector3(-3f, 2f, 1f), 15,
                 "Remote primitive Sphere geometry, transform and Collider property apply");
             Assert.That(cubeBox.size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
             _primitiveRemoteApply = true;
+
+            var peerPath = Path.Combine(fixtureRoot, "primitive-peer-result.json");
+            yield return ExerciseUnpolledCenter(fixtureRoot, originalOwner, cubeRow, cubeBox, appliedProperties, peerPath);
+            var remote = JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath));
+            Assert.That(remote.primitiveVerified, Is.True);
+            Assert.That(remote.cubeObjectId, Is.EqualTo(cubeId));
+            Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
+            Assert.That(remote.sphereComponentId, Is.EqualTo(sphereRow.componentId));
+            Assert.That(remote.sphereObjectId, Is.EqualTo(sphereRow.objectId));
+            _primitiveColliderEdit = true;
 
             // The fixture's Node peer closes before publishing its result.
             // This disconnect therefore tests retained templates and topology
@@ -719,6 +771,7 @@ namespace EunSung.TeamForge.Tests
             cube = ResolvePrimitiveOwner(cubeRow); sphere = ResolvePrimitiveOwner(sphereRow);
             AssertPrimitive(cube, cubeRow, "Cube"); AssertPrimitive(sphere, sphereRow, "Sphere");
             Assert.That(Resolve<BoxCollider>(cubeRow).size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+            Assert.That(Resolve<BoxCollider>(cubeRow).center, Is.EqualTo(Vector3.right * 73f));
             Assert.That(Resolve<SphereCollider>(sphereRow).radius, Is.EqualTo(1.25f));
             if (_durableTransformEnabled)
             {
@@ -2476,6 +2529,7 @@ namespace EunSung.TeamForge.Tests
         {
             public bool primitiveVerified; public string cubeObjectId; public string cubeComponentId;
             public string sphereObjectId; public string sphereComponentId; public long serverRevision;
+            public string centerOperationId;
         }
         [Serializable] private sealed class PrimitiveTransformCommit
         {
