@@ -1465,10 +1465,11 @@ namespace EunSung.TeamForge
                 }
                 if (string.IsNullOrEmpty(json) || json.Length > 2 * 1024 * 1024) return;
                 var saved = JsonUtility.FromJson<SavedState>(json);
-                if (saved == null || saved.properties == null || saved.recovery == null ||
-                    saved.properties.Length > MaximumRecovery || saved.recovery.Length > MaximumRecovery ||
-                    saved.projectId != TeamForgeConnectionService.Settings.ProjectId ||
+                if (saved == null || saved.projectId != TeamForgeConnectionService.Settings.ProjectId ||
                     saved.sessionId != TeamForgeConnectionService.Settings.SessionId) return;
+                if (saved.properties == null || saved.recovery == null ||
+                    saved.properties.Length > MaximumRecovery || saved.recovery.Length > MaximumRecovery)
+                    throw new InvalidOperationException("Incomplete local Collider property checkpoint.");
                 // A pending local edit and its confirmed value may share a key,
                 // but neither list can contain it twice. Stage both before use.
                 var rows = ReadCheckpointRows(saved.properties, saved.sceneId);
