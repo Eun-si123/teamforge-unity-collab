@@ -389,9 +389,9 @@ namespace EunSung.TeamForge
             TeamForgeDiagnostics.Warning(message);
         }
 
-        // Keep one ordinary edit (name, Active or the Tag/Layer/Static group)
-        // across a fresh native create and its paired Collider adoption.
-        // Mixed operations and replay still require reconciliation.
+        // Name, Active and settings can all change before Collider adoption.
+        // Keep their native values only for this fresh create. After adoption
+        // each group still needs its own ordinary scan and acknowledgement.
         private static bool CanKeepPendingNativeEdit(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt)
         {
             if (!_wasConnected || !SnapshotReady || EditorApplication.isPlayingOrWillChangePlaymode ||
@@ -400,14 +400,12 @@ namespace EunSung.TeamForge
             var checkbox = NativeCheckboxChanged(origin);
             var settings = origin.Before.ObjectSettingsDiffer(origin.Owner);
             var inspector = checkbox || settings;
-            if (checkbox && (!TeamForgeConnectionService.HierarchyActiveStateAvailable || settings)) return false;
+            if (checkbox && !TeamForgeConnectionService.HierarchyActiveStateAvailable) return false;
             if (settings && (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                 !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Before.Tag, origin.Before.Layer) ||
                 !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Owner.tag, origin.Owner.layer))) return false;
-            if (inspector &&
-                (origin.Owner.name != origin.Before.Name ||
-                 ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
-                 ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId))) return false;
+            if (inspector && (ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
+                ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId))) return false;
             if (receipt != null)
                 return !receipt.replayed && IsOperationPendingFor(origin.SceneId, origin.ObjectId) &&
                     _pendingOperation.AuthorityBeforeLocalMutation && _pendingOperation.OperationId == origin.OperationId &&
