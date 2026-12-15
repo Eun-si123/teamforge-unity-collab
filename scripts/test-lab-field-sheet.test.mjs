@@ -107,6 +107,13 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     for (const form of [
       row => row.steps,
       () => "PASS",
+      () => "<!-- record observations here -->",
+      () => "> - <!-- first placeholder --> <!-- second placeholder -->",
+      () => "<!-- hidden placeholder\nGuest connected\n-->",
+      row => "<!-- placeholder --> " + row.steps,
+      () => "PASS <!-- fill this in -->",
+      row => row.steps + " <!-- fill this in -->",
+      () => "PASS <!-- first --> <!-- second -->",
       () => "> **PASS**",
       () => "- [x] PASS.\n- BLOCKED",
       () => "~~~text\nPASS\n~~~",
@@ -140,6 +147,12 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal(inspect(paste(row => "> ~~~\n> " + row.evidence + "\n> -3.50 → -4.25 (Host/Guest).\n> ~~~")).filled, true);
     assert.equal(inspect(paste(row => row.steps + "\nActual follow-up detail: the Guest opened the saved Scene.")).filled, true);
     assert.equal(inspect(paste(() => "PASS. Guest reopened the Scene; X remained 3.5.")).filled, true);
+    assert.equal(inspect(paste(() => "<!-- placeholder --> 관찰: 다시 열어도 X=3.5.")).filled, true);
+    assert.equal(inspect(paste(() => "관찰: 다시 열어도 X=3.5. <!-- placeholder -->")).filled, true);
+    assert.equal(inspect(paste(() => "`<!-- exact literal evidence -->`")).filled, true);
+    assert.equal(inspect(paste(() => "`` <!-- exact literal with ` --> `` <!-- placeholder -->")).filled, true);
+    assert.equal(inspect(paste(() => "관찰: 이전 `PASS` 그대로. <!-- placeholder -->")).filled, true);
+    assert.equal(inspect(paste(() => "~~~html\n<!-- observed exact output -->\n~~~")).filled, true);
     assert.equal(inspect(paste(row => row.steps + " PASS: Guest observed X=3.5.")).filled, true);
     assert.equal(inspect(paste(() => "PASS\n관찰: 다시 참가한 뒤에도 X가 3.5였다.")).filled, true);
     assert.equal(inspect(paste(row => "> " + row.steps + "\n> Guest opened.")).filled, true);
@@ -152,6 +165,14 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.throws(() => inspect(noObservations + "An unrelated note.\n"), /footer/u);
     const filled = noObservations.replaceAll("Actual observation / sanitized evidence:\n", "Actual observation / sanitized evidence:\nSynthetic observation non-public marker.\n");
     assert.equal(inspect(filled.replaceAll("\n", "\r\n")).filled, true);
+    const commentedSetup = filled.replaceAll("synthetic setup", "<!-- fill this field -->");
+    assert.equal(inspect(commentedSetup).missingSetup, 3);
+    assert.equal(inspect(commentedSetup).filled, false);
+    assert.equal(inspect(commentedSetup.replaceAll("-->", "--> Windows 11 / Unity 6000.3")).filled, true);
+    await writeFile(worksheet, commentedSetup);
+    const incomplete = review();
+    assert.equal(incomplete.status, 2);
+    assert.match(incomplete.stdout, /Unfilled setup fields: 3/u);
     assert.equal(inspect(filled.replace("Status: PASS", "Status: FAIL")).filled, false);
     assert.equal(inspect(filled.replace("Status: PASS", "Status: BLOCKED")).filled, false);
     assert.throws(() => inspect(filled.replace(candidate.sha256, "0".repeat(64))), /identity does not match/u);
