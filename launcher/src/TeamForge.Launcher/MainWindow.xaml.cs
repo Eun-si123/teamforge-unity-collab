@@ -123,7 +123,19 @@ public partial class MainWindow : Window
         if (_closing) return;
         var runtime = await verifyRuntime();
         if (_closing) return;
-        _bridge = startBridge(runtime);
+        try
+        {
+            _bridge = startBridge(runtime);
+        }
+        catch (Win32Exception exception)
+        {
+            // A verified executable can still be moved or refused by Windows.
+            // The OS message may contain the user's full extraction path.
+            if (!_closing)
+                SetFailure("Windows could not start the bundled TeamForge Runtime.", "runtime_start_failed",
+                    $"Bundled Runtime process start failed (Windows error {exception.NativeErrorCode}).");
+            return;
+        }
         _bridge.EventReceived += Bridge_EventReceived;
         _bridge.DiagnosticReceived += Bridge_DiagnosticReceived;
         JsonElement health;
