@@ -445,6 +445,12 @@ Developer checks include `TeamForgeHostLanDiagnosticsTests`, the Home view/repor
 
 ### Compare selected edits between Editors
 
+**Check the candidate first.** The published r11 ZIP does not include this
+comparison tool. To include comparisons in a packaged field round, wait for a
+newer exact-validated candidate that contains it and use that same candidate on
+both PCs. Use the [candidate-specific field checklist](#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate);
+a connection smoke pass or an automated source run cannot fill these observations.
+
 In **Window → TeamForge → Test Lab**, choose **Compare edits between Editors**.
 Use the same candidate label on both Editors and keep both connected. Perform the
 ordinary edit, select the same shared object on both, and wait for synchronization.
