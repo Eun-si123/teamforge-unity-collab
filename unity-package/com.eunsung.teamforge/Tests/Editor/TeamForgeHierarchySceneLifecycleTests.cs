@@ -1838,13 +1838,18 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(true, "set_active_state", "set_object_settings")]
-        [TestCase(false, "set_object_settings", "set_active_state")]
-        [TestCase(false, "rename_object", "set_object_settings")]
-        [TestCase(true, "set_object_settings", "rename_object")]
-        [TestCase(true, "set_object_settings", "set_object_settings")]
+        [TestCase("set_active_state", "set_active_state", "set_object_settings")]
+        [TestCase("set_object_settings", "set_object_settings", "set_active_state")]
+        [TestCase("set_object_settings", "rename_object", "set_object_settings")]
+        [TestCase("set_active_state", "set_object_settings", "rename_object")]
+        [TestCase("set_active_state", "set_object_settings", "set_object_settings")]
+        [TestCase("rename_object", "set_active_state", "set_object_settings")]
+        [TestCase("rename_object", "set_object_settings", "set_active_state")]
+        [TestCase("rename_object", "rename_object", "set_active_state")]
+        [TestCase("rename_object", "set_object_settings", "rename_object")]
+        [TestCase("rename_object", "set_object_settings", "set_object_settings")]
         public void UnrelatedPendingInspectorEditDoesNotConsumeTheNextLocalEdit(
-            bool pendingActive, string remoteKind, string localKind)
+            string pendingKind, string remoteKind, string localKind)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1875,14 +1880,15 @@ namespace EunSung.TeamForge.Tests
                     }
                     var remote = Track(scenario.FirstRootId, target);
                     var originalChild = Track(scenario.FirstChildId, child);
-                    if (pendingActive) child.SetActive(false);
+                    if (pendingKind == "set_active_state") child.SetActive(false);
+                    else if (pendingKind == "rename_object") child.name = "Pending child";
                     else child.layer = 2;
                     Invoke(hierarchy, "OnHierarchyChanged");
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                     var pending = scenario.SentOperations[0];
                     Assert.That(pending.objectId, Is.EqualTo(scenario.FirstChildId));
-                    Assert.That(pending.kind, Is.EqualTo(pendingActive ? "set_active_state" : "set_object_settings"));
+                    Assert.That(pending.kind, Is.EqualTo(pendingKind));
 
                     if (localKind == "set_active_state") target.SetActive(false);
                     else if (localKind == "rename_object") target.name = "새 이름";
@@ -1894,8 +1900,9 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "No concurrent submission.");
                     Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(pending.sceneId, pending.objectId), Is.True);
-                    Assert.That(child.activeSelf, Is.EqualTo(!pendingActive));
-                    Assert.That(child.layer, Is.EqualTo(pendingActive ? 0 : 2));
+                    Assert.That(child.activeSelf, Is.EqualTo(pendingKind != "set_active_state"));
+                    Assert.That(child.layer, Is.EqualTo(pendingKind == "set_object_settings" ? 2 : 0));
+                    Assert.That(child.name, Is.EqualTo(pendingKind == "rename_object" ? "Pending child" : originalChild.Name));
                     Assert.That(scenario.Registry.TryGet(remote.SceneId, remote.ObjectId, out var shared), Is.True);
                     Assert.That(shared.Name, Is.EqualTo(remote.Name));
                     Assert.That(shared.ActiveState, Is.EqualTo(remote.ActiveState));
@@ -1913,6 +1920,7 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     Assert.That(child.activeSelf, Is.True);
                     Assert.That(child.layer, Is.Zero);
+                    Assert.That(child.name, Is.EqualTo(originalChild.Name));
                     Assert.That(target.activeSelf, Is.EqualTo(remoteKind != "set_active_state" && localKind != "set_active_state"));
                     Assert.That(target.name, Is.EqualTo(localKind == "rename_object" ? "새 이름" : remote.Name));
                     Assert.That(target.layer, Is.EqualTo(remoteKind == "set_object_settings" ? 4 :
