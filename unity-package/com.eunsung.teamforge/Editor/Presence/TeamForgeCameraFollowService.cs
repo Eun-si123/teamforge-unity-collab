@@ -98,10 +98,41 @@ namespace EunSung.TeamForge
         private static string _sceneGuid = string.Empty;
         private static string _displayName = string.Empty;
         private static SceneView _targetView;
-        private static double _nextApplyAt;
-        private static double _lastObservedAt;
-        private static long _lastHeartbeat;
-        private static long _lastAppliedHeartbeat;
+        private static FollowCursor _cursor;
+
+        // Server wall-clock milliseconds can repeat or step backwards. Each
+        // accepted Presence message replaces its member record; changes from
+        // other members leave that reference alone.
+        internal struct FollowCursor
+        {
+            private PresenceRecord _observed;
+            private PresenceRecord _applied;
+            private double _nextApplyAt;
+            public double LastObservedAt { get; private set; }
+
+            public FollowCursor(PresenceRecord initial, double now)
+            {
+                _observed = _applied = initial;
+                LastObservedAt = now;
+                _nextApplyAt = 0;
+            }
+
+            public void Observe(PresenceRecord member, double now)
+            {
+                if (ReferenceEquals(member, _observed)) return;
+                _observed = member;
+                LastObservedAt = now;
+            }
+
+            public bool TryAdvance(double now)
+            {
+                if (now < _nextApplyAt || ReferenceEquals(_observed, _applied)) return false;
+                _nextApplyAt = now + ApplyIntervalSeconds;
+                _applied = _observed;
+                return true;
+            }
+        }
+
         private static string _message = "Select Follow Camera beside a teammate to start.";
 
         static TeamForgeCameraFollowService()
@@ -182,10 +213,7 @@ namespace EunSung.TeamForge
             _sceneGuid = sceneGuid;
             _displayName = member.displayName;
             _targetView = view;
-            _lastHeartbeat = member.lastHeartbeatUnixMs;
-            _lastAppliedHeartbeat = member.lastHeartbeatUnixMs;
-            _lastObservedAt = EditorApplication.timeSinceStartup;
-            _nextApplyAt = 0;
+            _cursor = new FollowCursor(member, EditorApplication.timeSinceStartup);
             _message = string.Empty;
             Version++;
             Changed?.Invoke();
@@ -211,10 +239,7 @@ namespace EunSung.TeamForge
             _sceneGuid = string.Empty;
             _displayName = string.Empty;
             _targetView = null;
-            _lastHeartbeat = 0;
-            _lastAppliedHeartbeat = 0;
-            _nextApplyAt = 0;
-            _lastObservedAt = 0;
+            _cursor = default;
             _message = reason;
             Version++;
             Changed?.Invoke();
@@ -246,11 +271,7 @@ namespace EunSung.TeamForge
                 Stop("Camera follow stopped. " + reason);
                 return;
             }
-            if (member.lastHeartbeatUnixMs > _lastHeartbeat)
-            {
-                _lastHeartbeat = member.lastHeartbeatUnixMs;
-                _lastObservedAt = EditorApplication.timeSinceStartup;
-            }
+            _cursor.Observe(member, EditorApplication.timeSinceStartup);
         }
 
         private static void Update()
@@ -275,16 +296,12 @@ namespace EunSung.TeamForge
             }
 
             var now = EditorApplication.timeSinceStartup;
-            if (!TeamForgeCameraFollowPolicy.IsFresh(
-                    now, _lastObservedAt))
+            if (!TeamForgeCameraFollowPolicy.IsFresh(now, _cursor.LastObservedAt))
             {
                 Stop("Teammate Presence updates went stale; camera follow stopped.");
                 return;
             }
-            if (now < _nextApplyAt || member.lastHeartbeatUnixMs == _lastAppliedHeartbeat) return;
-            _nextApplyAt = now + ApplyIntervalSeconds;
-            _lastAppliedHeartbeat = member.lastHeartbeatUnixMs;
-            Apply(member);
+            if (_cursor.TryAdvance(now)) Apply(member);
         }
 
         private static void Apply(PresenceRecord member)

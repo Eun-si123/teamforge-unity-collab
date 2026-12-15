@@ -81,6 +81,48 @@ namespace EunSung.TeamForge.Tests
                 peer, peer.userId, peer.connectionId, peer.sceneId, out var error), Is.True, error);
         }
 
+        [TestCase(0)]
+        [TestCase(-500000)]
+        [TestCase(1)]
+        public void LiveCameraFollowUsesTargetArrivalsNotServerClockOrder(int clockStep)
+        {
+            var registry = new TeamForgePresenceRegistry();
+            var initial = ValidPresence("editor-a", "Editor A");
+            Assert.That(registry.ReplaceAll(new[] { initial }, out var error), Is.True, error);
+            var cursor = new TeamForgeCameraFollowService.FollowCursor(initial, 10);
+            var now = 100d;
+            registry.Changed += () =>
+            {
+                Assert.That(registry.TryGet(initial.userId, out var current), Is.True);
+                cursor.Observe(current, now);
+            };
+
+            var moved = ValidPresence(initial.userId, initial.displayName);
+            moved.lastHeartbeatUnixMs += clockStep;
+            moved.cameraPivot.x = 5;
+            Assert.That(registry.Upsert(moved, out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(now));
+
+            // Changing the view once more inside the throttle window must
+            // remain pending even if both poses have the same timestamp.
+            now = 100.1;
+            var final = ValidPresence(initial.userId, initial.displayName);
+            final.lastHeartbeatUnixMs = moved.lastHeartbeatUnixMs;
+            final.cameraPivot.x = 7;
+            Assert.That(registry.Upsert(final, out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.False);
+            Assert.That(cursor.TryAdvance(100.3), Is.True);
+            Assert.That(registry.TryGet(initial.userId, out var currentTarget), Is.True);
+            Assert.That(currentTarget.cameraPivot.x, Is.EqualTo(7));
+
+            now = 251;
+            Assert.That(registry.Upsert(ValidPresence("editor-b", "Editor B"), out error), Is.True, error);
+            Assert.That(cursor.TryAdvance(now), Is.False);
+            Assert.That(TeamForgeCameraFollowPolicy.IsFresh(now, cursor.LastObservedAt), Is.False,
+                "Other teammates must not keep a silent camera alive.");
+        }
+
         [Test]
         public void InvalidSnapshotDoesNotReplaceLastKnownGoodState()
         {
