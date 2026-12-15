@@ -2344,7 +2344,16 @@ namespace EunSung.TeamForge.Tests
             bool children, bool removal, string pendingKind, string edit)
             => CheckLiveSiblingShift(children, edit, removal, pendingKind);
 
-        private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null)
+        [TestCase(false, "settings", null)]
+        [TestCase(true, "active", null)]
+        [TestCase(false, "name", "set_active_state")]
+        [TestCase(true, "settings", "rename_object")]
+        [TestCase(false, "correction", null)]
+        [TestCase(true, "locked", null)]
+        public void SubtreeRemovalKeepsIndependentEditsOnSurvivingSiblings(bool children, string edit, string pendingKind)
+            => CheckLiveSiblingShift(children, edit, true, pendingKind, subtree: true);
+
+        private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null, bool subtree = false)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -2379,8 +2388,31 @@ namespace EunSung.TeamForge.Tests
                         if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
                         if (children) item.transform.SetParent(parent, false);
                     }
+                    var deleted = new List<string>();
+                    GameObject child = null, grandchild = null;
+                    if (subtree)
+                    {
+                        child = new GameObject("Removed child");
+                        grandchild = new GameObject("Removed grandchild");
+                        foreach (var item in new[] { child, grandchild })
+                            if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
+                        child.transform.SetParent(removed.transform, false);
+                        grandchild.transform.SetParent(child.transform, false);
+                        child.SetActive(false);
+                        group = new[] { removed, child, grandchild, pair[0], pair[1] };
+                    }
                     scenario.SaveSecondGroup(group);
-                    if (removal) Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out changedId), Is.True);
+                    if (removal)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out changedId), Is.True);
+                        deleted.Add(changedId);
+                        if (subtree)
+                            foreach (var member in new[] { child, grandchild })
+                            {
+                                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(member, out var memberId), Is.True);
+                                deleted.Add(memberId);
+                            }
+                    }
                     var root = scenario.SecondRoot;
                     var originalName = root.name;
                     if (pendingKind != null)
@@ -2451,7 +2483,7 @@ namespace EunSung.TeamForge.Tests
                         type = "hierarchy_applied", kind = removal ? "delete_object" : "create_object",
                         operationId = Guid.NewGuid().ToString("N"),
                         userId = "peer", sceneId = sceneId, objectId = changedId, baseRevision = next - 1, serverRevision = next,
-                        changedObjects = rows, deletedObjectIds = removal ? new[] { changedId } : Array.Empty<string>(),
+                        changedObjects = rows, deletedObjectIds = deleted.ToArray(),
                     });
                     if (pendingKind != null)
                     {
@@ -2474,7 +2506,9 @@ namespace EunSung.TeamForge.Tests
                     if (removal)
                     {
                         Assert.That(removed == null, Is.True);
-                        Assert.That(scenario.Registry.IsTombstoned(sceneId, changedId), Is.True);
+                        if (subtree) Assert.That(child == null && grandchild == null, Is.True);
+                        foreach (var deletedId in deleted)
+                            Assert.That(scenario.Registry.IsTombstoned(sceneId, deletedId), Is.True);
                     }
                     else
                     {
