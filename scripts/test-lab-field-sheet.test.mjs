@@ -182,6 +182,17 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     const incomplete = review();
     assert.equal(incomplete.status, 2);
     assert.match(incomplete.stdout, /Unfilled setup fields: 3/u);
+    for (const placeholder of ["NOT RUN", "**PASS** <!-- template placeholder -->", "> - [x] BLOCKED", "1)"]) {
+      const missingDetails = filled.replaceAll("synthetic setup", placeholder);
+      const result = inspect(missingDetails);
+      assert.equal(result.missingSetup, 3, "Setup fields need more than an outcome or formatting");
+      assert.equal(result.filled, false);
+      await writeFile(worksheet, missingDetails);
+      assert.equal(review().status, 2);
+    }
+    assert.equal(inspect(filled.replace("synthetic setup", "PASS: Windows 11 / Unity 6000.3")).filled, true);
+    assert.equal(inspect(filled.replace("synthetic setup", "`Windows 11` / Unity 6000.3")).filled, true);
+    assert.equal(inspect(filled.replace("synthetic setup", "관찰: 호스트와 게스트는 유선 LAN 사용")).filled, true);
     assert.equal(inspect(filled.replace("Status: PASS", "Status: FAIL")).filled, false);
     assert.equal(inspect(filled.replace("Status: PASS", "Status: BLOCKED")).filled, false);
     assert.throws(() => inspect(filled.replace(candidate.sha256, "0".repeat(64))), /identity does not match/u);
