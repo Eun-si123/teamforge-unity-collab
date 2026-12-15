@@ -357,20 +357,30 @@ namespace EunSung.TeamForge
             row.TracksObjectSettings && !row.ObjectSettingsDiffer(target) &&
             row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
 
-        private static bool MatchesLocalCopy(GameObject item, LocalCopy next, out string template)
+        private static bool MatchesLocalCopy(GameObject item, LocalCopy next, out string template,
+            NativePrimitiveOrigin origin = null, HierarchyAppliedMessage receipt = null)
         {
             template = null;
             var before = next.Before;
-            return item != null && item == next.Owner && item.name == before.Name &&
-                TeamForgeHierarchyRenameRecoveryRow.ValidName(before.Name) &&
-                next.Collider != null && item.GetComponent<Collider>() == next.Collider &&
+            if (item == null || item != next.Owner || before.Transform == null ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(before.Name)) return false;
+            // This later copy has no submitted create yet. Only a fresh ACK
+            // for the first copy can reserve its unchanged slot while the user
+            // moves or renames it. The next scan submits its actual values.
+            var pose = TeamForgeTransformState.Capture(item.transform);
+            if ((item.name != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
+                (origin == null || receipt == null || !CanKeepPendingNativeEdit(origin, receipt) ||
+                 ParentLockedByOther(before.SceneId, before.ObjectId) ||
+                 ParentLockedByOther(before.SceneId, origin.Before.ParentObjectId) ||
+                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(item.name) ||
+                 !TeamForgeTransformRecoveryRow.ValidPose(pose))) return false;
+            return next.Collider != null && item.GetComponent<Collider>() == next.Collider &&
                 TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(item, out var id) && id == before.ObjectId &&
                 !Authoritative.Contains(before.SceneId, id) && !Authoritative.IsTombstoned(before.SceneId, id) &&
                 !(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var savedId) &&
                     (Authoritative.Contains(before.SceneId, savedId) || Authoritative.IsTombstoned(before.SceneId, savedId))) &&
                 !_nativePrimitiveShares.TryGetRefusal(before.SceneId, id, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == item &&
-                before.Transform != null && before.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(item.transform)) &&
                 TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, before.ActiveState, before) &&
                 (TeamForgeConnectionService.ExtendedColliderAvailable ||
                     (template != TeamForgePrimitiveTemplateRuntime.Capsule && template != TeamForgePrimitiveTemplateRuntime.Cylinder));
@@ -522,7 +532,7 @@ namespace EunSung.TeamForge
                 for (var i = 0; i < origin.Following.Length; i++)
                 {
                     var next = origin.Following[i];
-                    if (!MatchesLocalCopy(NativeAt(inserted + 1 + i), next, out var template) ||
+                    if (!MatchesLocalCopy(NativeAt(inserted + 1 + i), next, out var template, origin, message) ||
                         template != next.Template) return false;
                 }
             }
