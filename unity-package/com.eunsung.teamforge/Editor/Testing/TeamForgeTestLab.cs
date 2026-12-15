@@ -418,6 +418,17 @@ namespace EunSung.TeamForge
                         sceneBaseline);
                 }
             }
+            catch (CloneCopyStopException)
+            {
+                error = "Test Lab could not confirm that the copy stopped. No clone Editors were launched. " +
+                        "Wait for the copy process to exit before opening or deleting the partial lab folders.";
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                error = "Test Lab copy was cancelled. Existing and partially created lab folders were kept; no clone Editors were launched.";
+                return false;
+            }
             catch (Exception exception)
             {
                 error = $"Test Lab clone creation failed ({exception.GetType().Name}). " +
@@ -474,11 +485,17 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            CopyProjectManaged(sourceRoot, targetRoot);
+            CopyProjectManaged(sourceRoot, targetRoot, ShowCopyProgress);
         }
+
+        private static bool ShowCopyProgress(string detail, float progress) =>
+            !Application.isBatchMode && EditorUtility.DisplayCancelableProgressBar("TeamForge Test Lab", detail, progress);
 
         private static bool TryRobocopyProject(string sourceRoot, string targetRoot, out string error)
         {
+            const string copying = "Copying Project files…";
+            if (ShowCopyProgress(copying, 0f)) throw new OperationCanceledException();
+            Process process;
             try
             {
                 var args = new StringBuilder();
@@ -497,31 +514,69 @@ namespace EunSung.TeamForge
                     CreateNoWindow = true,
                     WorkingDirectory = sourceRoot,
                 };
-                using (var process = Process.Start(startInfo))
-                {
-                    if (process == null)
-                    {
-                        error = "robocopy could not be started.";
-                        return false;
-                    }
-                    process.WaitForExit();
-                    if (process.ExitCode < 8)
-                    {
-                        error = string.Empty;
-                        return true;
-                    }
-                    error = $"robocopy returned exit code {process.ExitCode}.";
-                    return false;
-                }
+                process = Process.Start(startInfo);
             }
             catch (Exception exception)
             {
                 error = $"robocopy unavailable ({exception.GetType().Name}).";
                 return false;
             }
+
+            if (process == null)
+            {
+                error = "robocopy could not be started.";
+                return false;
+            }
+            using (process)
+            {
+                // Only an exited copy can permit a fallback. Cancellation and
+                // uncertain shutdown both propagate without starting a second writer.
+                WaitForCloneCopy(process, () => ShowCopyProgress(copying, 0f));
+                if (process.ExitCode < 8)
+                {
+                    error = string.Empty;
+                    return true;
+                }
+                error = $"robocopy returned exit code {process.ExitCode}.";
+                return false;
+            }
         }
 
-        private static void CopyProjectManaged(string sourceRoot, string targetRoot)
+        private sealed class CloneCopyStopException : IOException { }
+
+        internal static void WaitForCloneCopy(Process process, Func<bool> cancelRequested)
+        {
+            while (true)
+            {
+                bool cancelled;
+                try
+                {
+                    if (process.WaitForExit(125)) return;
+                    cancelled = cancelRequested();
+                }
+                catch
+                {
+                    StopCloneCopy(process);
+                    throw;
+                }
+                if (!cancelled) continue;
+                StopCloneCopy(process);
+                throw new OperationCanceledException();
+            }
+        }
+
+        private static void StopCloneCopy(Process process)
+        {
+            // A Windows process can exit just before Kill reports an error.
+            // Confirm the outcome on this owned process handle, not its PID.
+            try { if (!process.HasExited) process.Kill(); }
+            catch (Exception e) when (e is InvalidOperationException || e is System.ComponentModel.Win32Exception) { }
+            try { if (process.WaitForExit(5000)) return; }
+            catch (Exception e) when (e is InvalidOperationException || e is System.ComponentModel.Win32Exception) { }
+            throw new CloneCopyStopException();
+        }
+
+        internal static void CopyProjectManaged(string sourceRoot, string targetRoot, Func<string, float, bool> cancelRequested)
         {
             var sourceInfo = new DirectoryInfo(sourceRoot);
             var files = new List<FileInfo>();
@@ -543,10 +598,8 @@ namespace EunSung.TeamForge
                 var destinationFile = Path.Combine(targetRoot, relative);
                 var parent = Path.GetDirectoryName(destinationFile);
                 if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                EditorUtility.DisplayProgressBar(
-                    "TeamForge Test Lab",
-                    $"Copying baseline · {relative}",
-                    (float)index / total);
+                if (cancelRequested($"Copying baseline · {relative}", (float)index / total))
+                    throw new OperationCanceledException();
                 sourceFile.CopyTo(destinationFile, true);
             }
         }
