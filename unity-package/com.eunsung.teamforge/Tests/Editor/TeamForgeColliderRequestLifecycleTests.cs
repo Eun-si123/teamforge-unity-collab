@@ -893,6 +893,72 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("valid")]
+        [TestCase("malformed-recovery")]
+        [TestCase("foreign-recovery")]
+        [TestCase("duplicate-recovery")]
+        [TestCase("duplicate-confirmed")]
+        public void ReloadRestoresOnlyCompleteColliderPropertyCheckpoints(string kind)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var before = scenario.Before;
+                var held = before.WithValue(Vector3.right * 11);
+                var properties = new List<string> { before.ToWireJson() };
+                var recovery = new List<string> { held.ToWireJson() };
+                if (kind == "malformed-recovery") recovery.Add("{}");
+                if (kind == "foreign-recovery")
+                {
+                    var foreign = held.ToWireJson().Replace(before.SceneId, Guid.NewGuid().ToString("N"));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(foreign, out _, out _), Is.True);
+                    recovery.Add(foreign);
+                }
+                if (kind == "duplicate-recovery") recovery.Add(held.WithValue(Vector3.right * 55).ToWireJson());
+                if (kind == "duplicate-confirmed") properties.Add(before.ToWireJson());
+                var json = JsonUtility.ToJson(new RecoveryCheckpoint
+                {
+                    sceneId = before.SceneId, scenePath = scenario.ScenePath,
+                    projectId = TeamForgeConnectionService.Settings.ProjectId,
+                    sessionId = TeamForgeConnectionService.Settings.SessionId,
+                    properties = properties.ToArray(), recovery = recovery.ToArray(),
+                });
+                scenario.RestoreCheckpoint(json);
+
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                Assert.That(scenario.Box.center, Is.EqualTo(before.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.False);
+                if (kind == "valid")
+                {
+                    Assert.That(scenario.Authoritative[before.Key].Vector, Is.EqualTo(before.Vector));
+                    Assert.That(scenario.Recovery[held.Key].Vector, Is.EqualTo(held.Vector));
+                    Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.False);
+                    return;
+                }
+                Assert.That(scenario.Recovery, Is.Empty);
+                Assert.That(scenario.Authoritative, Is.Empty);
+                Assert.That(scenario.Get<string>("_sceneId"), Is.Empty);
+                Assert.That(scenario.Get<bool>("_manualRetryRequired"), Is.True);
+                StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
+
+                scenario.ObserveUndo();
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                scenario.PreserveDisconnect(); // Also used on reload and quit.
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json));
+                StringAssert.Contains("could not be restored", TeamForgeColliderSyncService.Status);
+                scenario.FirstJoinInFlight();
+                scenario.Set("_sceneId", before.SceneId);
+                scenario.SaveCheckpoint();
+                Assert.That(scenario.CheckpointJson, Is.EqualTo(json), "A request alone is not an accepted snapshot.");
+                var fresh = held.WithValue(Vector3.right * 33);
+                scenario.Recovery.Add(fresh.Key, fresh);
+                scenario.SaveCheckpoint();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector),
+                    "The guard must not suppress a fresh local recovery value.");
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
         private static Dictionary<string, TeamForgeColliderProperty> ReadRecoveryCheckpoint(RequestScenario scenario)
         {
             var json = scenario.CheckpointJson;
@@ -909,7 +975,11 @@ namespace EunSung.TeamForge.Tests
             }
             return result;
         }
-        [Serializable] private sealed class RecoveryCheckpoint { public string[] recovery; }
+        [Serializable] private sealed class RecoveryCheckpoint
+        {
+            public string sceneId, scenePath, projectId, sessionId;
+            public string[] properties, recovery;
+        }
 
         private sealed class RequestScenario : IDisposable
         {
@@ -1017,6 +1087,18 @@ namespace EunSung.TeamForge.Tests
             }
             internal void ObserveUndo() => Invoke("OnUndoRedo", default(UndoRedoInfo));
             internal void SaveCheckpoint() => Invoke("Save");
+            internal void RestoreCheckpoint(string json)
+            {
+                // Read only the fixture's SessionState. Restore adopts the payload's
+                // project/session on success; never let cleanup write to those paths.
+                var project = Get<string>("_stateProjectId");
+                var session = Get<string>("_stateSessionId");
+                SessionState.SetString(sessionStateKey, json);
+                Authoritative.Clear(); Recovery.Clear();
+                Set("_sceneId", string.Empty); Set("_source", null);
+                try { Invoke("Restore"); }
+                finally { Set("_stateProjectId", project); Set("_stateSessionId", session); }
+            }
             internal string CheckpointJson => SessionState.GetString(sessionStateKey, string.Empty);
             internal object Pending(TeamForgeColliderProperty desired)
             {
