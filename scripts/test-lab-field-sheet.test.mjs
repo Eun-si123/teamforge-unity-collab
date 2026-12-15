@@ -104,7 +104,17 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
       let row = 0;
       return noObservations.replaceAll(label + "\n", () => label + "\n" + makeText(instructions[row++]) + "\n");
     };
+    // Check the current visual probe as well as the initial and reset
+    // prompts. A paste containing only these labels is still incomplete.
+    const unrun = [];
+    for (const source of ["TeamForgeTestLabWindow", "TeamForgeEditComparisonWindow", "TeamForgeTwoPcSmokeCheck"]) {
+      const file = new URL("../unity-package/com.eunsung.teamforge/Editor/Testing/" + source + ".cs", import.meta.url);
+      const labels = [...(await readFile(file, "utf8")).matchAll(/"((?:NOT RUN — |NOT COMPARABLE — paste )[^"\r\n]+)"/gu)];
+      assert.ok(labels.length, source);
+      for (const [, label] of labels) unrun.push(label);
+    }
     for (const form of [
+      () => unrun.join("\n"),
       row => row.steps,
       () => "PASS",
       () => "<!-- record observations here -->",
@@ -328,6 +338,9 @@ test("copied unrun Unity Test Lab labels are not direct field observations", asy
       "NOT RUN — the connection changed after the last check. Run checks on the current session.",
       "NOT RUN — capture or compare the current selection again.",
       "NOT RUN — choose the same shared Scene object in both Editors.",
+      "NOT COMPARABLE — paste a fresh code from the other Editor.",
+      "NOT COMPARABLE — paste the other Editor’s observation code.",
+      "NOT RUN — select a loaded Scene GameObject (not a Project asset).",
     ];
     function review(note, setup) {
       let index = 0;
@@ -336,7 +349,8 @@ test("copied unrun Unity Test Lab labels are not direct field observations", asy
       return reviewFieldWorksheet({ sheet: form, candidate, guide });
     }
     for (const status of statuses) {
-      for (const form of [status, "> " + status, status.replace("RUN — ", "RUN —\n"), status + " <!-- not evidence -->"]) {
+      for (const form of [status, "> " + status, "- [x] **" + status + "**",
+        status.replace(" — ", " —\n"), status + " <!-- not evidence -->"]) {
         const result = review(form);
         assert.equal(result.results[0].missingObservation, true, form);
         assert.equal(result.filled, false);
@@ -351,6 +365,7 @@ test("copied unrun Unity Test Lab labels are not direct field observations", asy
     }
     assert.equal(review(statuses.join("\n")).results[0].missingObservation, true);
     assert.equal(review("NOT RUN — Guest disconnected before reconnect could finish.").filled, true);
+    assert.equal(review("NOT COMPARABLE — shared revision changed. Wait for the edit to settle and copy a fresh code.").filled, true);
     const setup = review("Connected from both machines.", statuses[2]);
     assert.equal(setup.missingSetup, 1);
     assert.equal(setup.filled, false);
