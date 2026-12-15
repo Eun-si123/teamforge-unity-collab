@@ -162,8 +162,14 @@ function visibleEvidenceLines(lines) {
   // Compare the remaining text, not its formatting; free-form observations
   // are still self-reported, not semantically verified here.
   let fence;
-  const normalizedLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
-    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""));
+  const thematicBreak = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
+  const normalizedLines = lines.map(line => {
+    const unquoted = line.replace(/^\s*(?:>\s*)+/u, "");
+    // A spaced thematic break is not a list item. Preserve it until we
+    // know whether it is formatting or literal output inside a code block.
+    return thematicBreak.test(unquoted) ? unquoted :
+      unquoted.replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, "");
+  });
   const state = { commentOpen: false, codeTicks: null };
   const plainLines = [];
   const fenceDelimiter = line => /^(`{3,}|~~~+)(.*)$/u.exec(line.trim());
@@ -210,6 +216,7 @@ function visibleEvidenceLines(lines) {
         continue;
       }
     }
+    if (!fence && !state.codeTicks && thematicBreak.test(line)) line = "";
     plainLines.push(line);
     canStartIndentedLiteral = !line.trim();
   }

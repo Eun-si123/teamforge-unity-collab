@@ -182,6 +182,17 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal(inspect(paste(row => "1. " + row.evidence + "\n2. 관찰: 장면을 다시 열어도 값이 그대로였다.")).filled, true);
     assert.equal(inspect(paste(row => "- " + row.steps + "\n-3.50 → -4.25 (Host/Guest).")).filled, true);
 
+    for (const separator of ["---", "***", "___", "- - -", "> * * *", "_ _ _"]) {
+      const prepared = paste(() => "PASS\n" + separator);
+      assert.equal(inspect(prepared).filled, false, separator);
+      await writeFile(worksheet, prepared);
+      assert.equal(review().status, 2, separator);
+      assert.equal(inspect(paste(() => separator + "\n관찰: Guest가 새로 참가했다.")).filled, true);
+    }
+
+    assert.equal(inspect(paste(row => row.steps + "\n---\n" + row.evidence)).filled, false);
+    assert.equal(inspect(paste(() => "~~~text\n---\n~~~")).filled, true, "Literal output is preserved");
+
     const observed = paste(() => "> **" + expiredPeers + "**\n관찰: 게스트가 다시 참가한 뒤 새 Ping 응답을 받음.");
     assert.equal(inspect(observed).filled, true);
     await writeFile(worksheet, observed);
