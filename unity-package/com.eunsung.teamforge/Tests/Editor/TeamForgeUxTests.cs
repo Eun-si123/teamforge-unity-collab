@@ -994,6 +994,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("needs_action", "case_collision", "CaseCollision")]
+        [TestCase("preview_ready", "case_collision", "Failed")]
         [TestCase("needs_action", "source_changed", "SourceChanged")]
         [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
         [TestCase("needs_action", "unknown", "Failed")]

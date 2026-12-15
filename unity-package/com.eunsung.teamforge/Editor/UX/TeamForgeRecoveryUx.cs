@@ -84,6 +84,12 @@ namespace EunSung.TeamForge
                         "TeamForge stopped before publishing a new Baseline. Keep the existing Session files. " +
                         "Verify that the TeamForge Projects folder is writable and that the previous Coordinator has stopped, then start collaboration again.",
                         "Copy Diagnostics");
+                case "case_collision":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Project paths conflict on Windows",
+                        "Check for file or folder names that differ only by case. Rename one and review the project again.",
+                        "Copy Diagnostics");
                 case "metadata_too_large":
                     return new TeamForgeRecoveryPresentation(
                         code,
