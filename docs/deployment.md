@@ -143,6 +143,8 @@ Do not clear `Library` while there are unconfirmed edits you may still need to r
 
 If a cache rebuild is necessary, close Unity first and keep a private backup of the original workspace, including the actual `Library/TeamForge` recovery folder. Its location is relative to Unity's working directory, which can differ from the Project folder. If you cannot find it where you expect, do not treat the backup as complete or clear the cache. Keep it separate from shared Assets and do not apply it to a different Project or Session. This backup is not a supported migration or a substitute for Server persistence of confirmed edits. For the open storage and migration work, see [#656](https://github.com/Eun-si123/teamforge-unity-collab/issues/656).
 
+The local hierarchy alias snapshot (hierarchy-ids-v1.json) is limited to 16 MiB on disk. An existing larger file is not loaded or overwritten; a new snapshot that exceeds the limit is not written. Keep the original private file and diagnostics for recovery. Restarting Unity will not reduce the file, and deleting it is not a migration. Aliases accumulate across Scenes, so this byte limit is independent of the server's live object count.
+
 ## Release evidence boundary
 
 Source CI, Unity automation, package validation and physical field testing are separate evidence classes.

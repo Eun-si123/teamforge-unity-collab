@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
@@ -31,7 +32,9 @@ namespace EunSung.TeamForge
             LogicalByGlobal = AliasFile.LogicalByGlobal;
             if (!loaded)
             {
-                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be loaded. TeamForge will not overwrite it before Unity reloads the cache.");
+                TeamForgeDiagnostics.Warning(AliasFile.SizeLimitExceeded
+                    ? "Hierarchy identity cache exceeds the 16 MiB limit and was left untouched. Keep a backup of the original before attempting recovery."
+                    : "Hierarchy identity cache could not be loaded. TeamForge will not overwrite it before Unity reloads the cache.");
             }
             AssemblyReloadEvents.beforeAssemblyReload += Persist;
             EditorApplication.quitting += Persist;
@@ -352,7 +355,9 @@ namespace EunSung.TeamForge
         {
             if (AliasFile.CanPersist && !AliasFile.TryPersist())
             {
-                TeamForgeDiagnostics.Warning("Hierarchy identity cache could not be saved.");
+                TeamForgeDiagnostics.Warning(AliasFile.SizeLimitExceeded
+                    ? "Hierarchy identity cache was not saved because the new snapshot exceeds the 16 MiB limit. The existing file was left untouched."
+                    : "Hierarchy identity cache could not be saved.");
             }
         }
 
@@ -363,17 +368,52 @@ namespace EunSung.TeamForge
             // the wire type before accepting a genuinely empty cache.
             private static readonly Regex EntryArrayStart = new Regex(
                 @"\A[ \t\r\n]*\{[ \t\r\n]*""entries""[ \t\r\n]*:[ \t\r\n]*\[", RegexOptions.CultureInvariant);
+            // Aliases accumulate across Scenes, not just the current live object set.
+            // Keep room for large existing projects while bounding disk reads and avoiding
+            // writing a snapshot that a later Editor could not load.
+            private const int MaximumSnapshotBytes = 16 * 1024 * 1024;
             private readonly string _path;
+            private readonly int _maximumBytes;
             private readonly Action<string, string> _commit;
             private bool _preserveOriginal;
             internal bool CanPersist => !_preserveOriginal;
+            internal bool SizeLimitExceeded { get; private set; }
             internal Dictionary<string, string> GlobalByLogical { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
             internal Dictionary<string, string> LogicalByGlobal { get; private set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            internal SavedAliasFile(string path, Action<string, string> commit = null)
+            internal SavedAliasFile(string path, Action<string, string> commit = null,
+                int maximumBytes = MaximumSnapshotBytes)
             {
+                if (maximumBytes <= 0 || maximumBytes > MaximumSnapshotBytes)
+                    throw new ArgumentOutOfRangeException(nameof(maximumBytes));
                 _path = path;
+                _maximumBytes = maximumBytes;
                 _commit = commit ?? CommitSnapshot;
+            }
+
+            private string ReadSnapshot()
+            {
+                using (var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var length = stream.Length;
+                    if (length > _maximumBytes)
+                    {
+                        SizeLimitExceeded = true;
+                        throw new InvalidDataException();
+                    }
+                    var bytes = new byte[(int)length];
+                    var count = 0;
+                    while (count < bytes.Length)
+                    {
+                        var read = stream.Read(bytes, count, bytes.Length - count);
+                        if (read == 0) throw new InvalidDataException();
+                        count += read;
+                    }
+                    // Preserve the original if the file changes size during the read.
+                    if (stream.ReadByte() != -1) throw new InvalidDataException();
+                    using (var reader = new StreamReader(new MemoryStream(bytes, false), Encoding.UTF8, true))
+                        return reader.ReadToEnd();
+                }
             }
 
             private static void CommitSnapshot(string temporary, string destination)
@@ -384,10 +424,11 @@ namespace EunSung.TeamForge
 
             internal bool TryLoad()
             {
+                SizeLimitExceeded = false;
                 try
                 {
                     string json;
-                    try { json = File.ReadAllText(_path); }
+                    try { json = ReadSnapshot(); }
                     catch (FileNotFoundException) { return true; }
                     catch (DirectoryNotFoundException) { return true; }
 
@@ -430,6 +471,7 @@ namespace EunSung.TeamForge
                 // replacement at reconnect, assembly reload, or Editor exit.
                 // The load warning already explains why this save is skipped.
                 if (!CanPersist) return false;
+                SizeLimitExceeded = false;
 
                 var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 var ownsTemporary = false;
@@ -444,10 +486,15 @@ namespace EunSung.TeamForge
                     }
                     entries.Sort((left, right) => string.CompareOrdinal(left.logicalId, right.logicalId));
                     var json = JsonUtility.ToJson(new PersistedSnapshot { entries = entries.ToArray() }, true);
+                    if (Encoding.UTF8.GetByteCount(json) > _maximumBytes)
+                    {
+                        SizeLimitExceeded = true;
+                        return false;
+                    }
+                    var bytes = Encoding.UTF8.GetBytes(json);
                     using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
                         ownsTemporary = true;
-                        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
                         stream.Write(bytes, 0, bytes.Length);
                         stream.Flush(true);
                     }
