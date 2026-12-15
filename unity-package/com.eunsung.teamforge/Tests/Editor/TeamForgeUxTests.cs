@@ -1896,6 +1896,33 @@ namespace EunSung.TeamForge.Tests
                 member, member.userId, member.connectionId, scene, out _), Is.False);
         }
 
+        [TestCase(EventType.MouseDown, true)]
+        [TestCase(EventType.MouseDrag, true)]
+        [TestCase(EventType.ScrollWheel, true)]
+        [TestCase(EventType.MouseMove, false)]
+        [TestCase(EventType.MouseUp, false)]
+        [TestCase(EventType.KeyDown, false)]
+        public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
+            EventType original, bool stopsFollow)
+        {
+            var canvas = new Vector2(450, 190);
+            var overlay = new Vector2(335, 76);
+            foreach (var reported in new[] { original, EventType.Used })
+            {
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, canvas),
+                    Is.EqualTo(stopsFollow));
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, overlay),
+                    Is.False, "The Follow overlay handles its own input.");
+            }
+        }
+
+        [Test]
+        public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
+        {
+            Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(
+                EventType.Layout, EventType.MouseDrag, new Vector2(450, 190)), Is.False);
+        }
+
         [Test]
         public void LiveCameraFollowExpiresLocalObservationsWithoutRemoteClockAssumptions()
         {
