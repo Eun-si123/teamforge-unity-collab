@@ -472,9 +472,98 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("accepted")]
+        [TestCase("rejected")]
+        [TestCase("drop")]
+        [TestCase("drop-after-switch")]
+        [TestCase("drop-logical-family")]
+        public void RevertedTransformCheckpointFollowsReviewOutcome(string outcome)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
+            var logical = outcome == "drop-logical-family";
+            using var scenario = new ReadinessScenario(includeOther: true, logicalFamily: logical);
+            var desired = new Vector3(11, 12, 13);
+            var request = scenario.SubmitReviewedTransform(desired);
+            var live = scenario.Box.transform;
+            live.localPosition = new Vector3(0.00005f, 0, 0);
+            scenario.NotifySceneSaved();
+            var saved = scenario.ReadPoseCheckpoint();
+            Assert.That(saved, Has.Count.EqualTo(1));
+            Assert.That(saved[0].desired.LocalPosition, Is.EqualTo(live.localPosition));
+
+            if (logical)
+            {
+                Assert.That(TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(saved[0].objectId), Is.True);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(saved[0].parentObjectId), Is.True);
+            }
+            if (outcome == "drop-after-switch" || logical)
+            {
+                // EditMode can deliver Selection.selectionChanged on a later
+                // tick. Dispatch the real listener exactly once before the drop.
+                var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+                var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+                Selection.selectionChanged -= dispatch;
+                try
+                {
+                    using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                    {
+                        TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Other);
+                        Assert.That(Selection.activeGameObject, Is.SameAs(scenario.Other));
+                        dispatch();
+                    }
+                }
+                finally { Selection.selectionChanged += dispatch; }
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(scenario.Other));
+                Assert.That(scenario.HasPendingTransform(request.requestId), Is.True);
+            }
+            live.localPosition = Vector3.zero;
+            if (outcome == "drop" || outcome == "drop-after-switch" || logical)
+            {
+                scenario.Transport.Messages.Clear();
+                var dropped = scenario.DropAndReadPoseCheckpoint();
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+                Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+                Assert.That(dropped, Has.Count.EqualTo(1));
+                Assert.That(dropped[0].desired.LocalPosition, Is.EqualTo(desired));
+                Assert.That(dropped[0].needsReview, Is.True);
+                if (logical)
+                {
+                    Assert.That(dropped[0].objectId, Is.EqualTo(saved[0].objectId));
+                    Assert.That(dropped[0].parentObjectId, Is.EqualTo(saved[0].parentObjectId));
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(dropped[0].objectId), Is.False);
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(dropped[0].parentObjectId), Is.False);
+                }
+            }
+            else if (outcome == "rejected")
+            {
+                scenario.RejectTransformRequest(new ProtocolErrorMessage
+                {
+                    type = "error", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = request.requestId, code = "transform_recovery_conflict", message = "The shared Transform changed after review.",
+                });
+                var remaining = scenario.ReadPoseCheckpoint();
+                Assert.That(remaining, Has.Count.EqualTo(1));
+                Assert.That(remaining[0].desired.LocalPosition, Is.EqualTo(desired));
+                Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+            }
+            else
+            {
+                scenario.ReceiveLock(AcceptedTransform(request));
+                Assert.That(scenario.ReadPoseCheckpoint(), Is.Empty);
+                Assert.That(live.localPosition, Is.EqualTo(desired));
+            }
+            Assert.That(scenario.HasPendingTransform(request.requestId), Is.False);
+        }
+
         [TestCase("switch")]
         [TestCase("clear")]
         [TestCase("newer")]
+        [TestCase("tiny")]
+        [TestCase("tiny-save")]
+        [TestCase("tiny-save-revert")]
+        [TestCase("tiny-return-after-switch")]
+        [TestCase("save-revert")]
         [TestCase("matching")]
         [TestCase("after-deselect")]
         [TestCase("reparent")]
@@ -486,7 +575,10 @@ namespace EunSung.TeamForge.Tests
             {
                 var target = scenario.Box.gameObject;
                 var desired = new Vector3(11, 12, 13);
-                var newer = new Vector3(31, 32, 33);
+                var afterSwitch = action == "tiny-return-after-switch";
+                var reverted = action == "tiny-save-revert" || action == "save-revert" || afterSwitch;
+                var tiny = action == "tiny" || action == "tiny-save" || action == "tiny-save-revert" || afterSwitch;
+                var newer = tiny ? new Vector3(0.00005f, 0, 0) : new Vector3(31, 32, 33);
                 var otherPose = new Vector3(21, 22, 23);
                 var request = scenario.SubmitReviewedTransform(desired);
                 Assert.That(target.transform.localPosition, Is.EqualTo(Vector3.zero),
@@ -501,7 +593,8 @@ namespace EunSung.TeamForge.Tests
                 var group = Undo.GetCurrentGroup();
                 try
                 {
-                    var changed = action == "newer" || action == "matching" || action == "after-deselect";
+                    var checkpointed = action == "newer" || (tiny && !reverted);
+                    var changed = checkpointed || action == "matching" || action == "after-deselect";
                     void MoveAgain()
                     {
                         Undo.RecordObject(target.transform, "Edit before receipt");
@@ -509,12 +602,22 @@ namespace EunSung.TeamForge.Tests
                         Undo.FlushUndoRecordObjects();
                     }
                     if (changed && action != "after-deselect") MoveAgain();
+                    if (reverted) target.transform.localPosition = newer;
+                    if (action == "tiny-save" || reverted)
+                    {
+                        scenario.NotifySceneSaved();
+                        var intermediate = scenario.ReadPoseCheckpoint();
+                        Assert.That(intermediate, Has.Count.EqualTo(1));
+                        Assert.That(intermediate[0].desired.LocalPosition, Is.EqualTo(newer));
+                        if (reverted && !afterSwitch) target.transform.localPosition = Vector3.zero;
+                    }
                     var active = action == "clear" ? null : scenario.Other;
                     TeamForgeSharedEditorStateScope.SetSingleSelection(active);
                     dispatch();
                     // A script or locked Inspector can still change the unselected Transform.
                     // It has no tracked draft, but its local value and Undo must survive.
                     if (action == "after-deselect") MoveAgain();
+                    if (afterSwitch) target.transform.localPosition = Vector3.zero;
                     if (active != null)
                     {
                         Undo.IncrementCurrentGroup();
@@ -530,12 +633,20 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.Transport.Messages, Is.Empty, "Neither receipt may resend or change the new lock.");
                     Assert.That(scenario.HasPendingTransform(request.requestId), Is.False);
                     Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(active));
-                    var expected = action == "newer" || action == "after-deselect" ? newer :
+                    var expected = checkpointed || action == "after-deselect" ? newer :
                         action == "reparent" ? Vector3.zero : desired;
                     Assert.That(target.transform.localPosition, Is.EqualTo(expected));
                     var rows = TeamForgeTransformSyncService.RecoveryRows();
-                    Assert.That(rows, Has.Count.EqualTo(action == "newer" ? 1 : 0));
-                    if (action == "newer") Assert.That(rows[0].desired.LocalPosition, Is.EqualTo(newer));
+                    Assert.That(rows, Has.Count.EqualTo(checkpointed ? 1 : 0));
+                    if (reverted) Assert.That(scenario.ReadPoseCheckpoint(), Is.Empty);
+                    if (checkpointed)
+                    {
+                        Assert.That(rows[0].needsReview, Is.True);
+                        Assert.That(rows[0].desired.LocalPosition, Is.EqualTo(newer));
+                        var saved = scenario.ReadPoseCheckpoint();
+                        Assert.That(saved, Has.Count.EqualTo(1));
+                        Assert.That(saved[0].desired.LocalPosition, Is.EqualTo(newer));
+                    }
                     if (active != null)
                     {
                         Assert.That(active.transform.localPosition, Is.EqualTo(otherPose));
@@ -1842,7 +1953,7 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private bool disposed;
 
-            internal ReadinessScenario(bool includeOther = false, bool includeThird = false)
+            internal ReadinessScenario(bool includeOther = false, bool includeThird = false, bool logicalFamily = false)
             {
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                     if (SceneManager.GetSceneAt(index).isDirty)
@@ -1872,11 +1983,14 @@ namespace EunSung.TeamForge.Tests
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     Box = new GameObject("Collider readiness target").AddComponent<BoxCollider>();
                     if (includeOther) Other = new GameObject("Selection companion");
-                    if (includeThird) Third = new GameObject("Changed selection");
+                    if (includeThird || logicalFamily) Third = new GameObject("Changed selection");
+                    if (logicalFamily) Box.transform.SetParent(Third.transform, false);
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     SceneId = AssetDatabase.AssetPathToGUID(scenePath);
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Box.gameObject, out var objectId), Is.True);
-                    TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, objectId, string.Empty);
+                    var parentId = string.Empty;
+                    if (logicalFamily) Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Third, out parentId), Is.True);
+                    TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, objectId, parentId);
                     if (includeOther)
                     {
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Other, out var otherId), Is.True);
@@ -1897,6 +2011,19 @@ namespace EunSung.TeamForge.Tests
                     ConnectionField("<HierarchySyncAvailable>k__BackingField", false);
                     ConnectionField("<ProjectTransferAvailable>k__BackingField", false);
                     Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
+                    if (logicalFamily)
+                    {
+                        foreach (var map in new[] { "LogicalByEntityId", "EntityIdByLogical", "GlobalByLogical", "LogicalByGlobal" })
+                            collections.Add(new CollectionSnapshot(Field(typeof(TeamForgeHierarchyIdentityRegistry), map).GetValue(null)));
+                        TeamForgeHierarchyIdentityRegistry.BeginConnectionIdentityEpoch(TeamForgeConnectionService.ConnectionId);
+                        TeamForgeHierarchyIdentityRegistry.AllowIdentityBinding();
+                        var logicalParent = "tf:" + Guid.NewGuid().ToString("N");
+                        var logicalChild = "tf:" + Guid.NewGuid().ToString("N");
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(logicalParent, Third), Is.True);
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(logicalChild, Box.gameObject), Is.True);
+                        TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, logicalParent, string.Empty);
+                        TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, logicalChild, logicalParent);
+                    }
                     Invoke(typeof(TeamForgeTransformSyncService), "BeginTrackingSelection", false);
                     TransformField("_wasConnected", true);
                     TransformField("_awaitingColliderScene", false);
@@ -1965,6 +2092,11 @@ namespace EunSung.TeamForge.Tests
                 ConnectionField("<DurableSessionId>k__BackingField", string.Empty);
                 Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
                 Invoke(typeof(TeamForgeTransformSyncService), "OnConnectionChanged");
+                return ReadPoseCheckpoint();
+            }
+
+            internal IReadOnlyList<TeamForgeTransformRecoveryRow> ReadPoseCheckpoint()
+            {
                 var checkpoint = new TeamForgeTransformRecoveryStore(Path.Combine(recoveryDirectory, "pose.json"));
                 Assert.That(checkpoint.Load(out var error), Is.True, error);
                 return checkpoint.Rows();
