@@ -9,7 +9,7 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         // With domain reload off, the same socket can outlive the Play Scene.
-        // Retain confirmed Inspector groups or a standalone name per saved
+        // Retain confirmed Inspector groups and names per saved
         // target, never runtime values, native references or local commands.
         [Flags]
         private enum PlayFields { None = 0, Name = 1, Active = 2, Settings = 4 }
@@ -33,12 +33,10 @@ namespace EunSung.TeamForge
             a.Tag == b.Tag && a.Layer == b.Layer && a.StaticFlags == b.StaticFlags;
 
         // Validate the exact delta for every receipt, not the union of
-        // earlier receipts. Only the final before/latest check uses both.
+        // earlier receipts. Only the final before/latest check uses their union.
         private static bool IsPlayEditGroup(PlayFields fields, TeamForgeHierarchyState prior, TeamForgeHierarchyState row)
         {
-            if (fields == PlayFields.Name)
-                return prior.ActiveState == row.ActiveState && SameSettings(prior, row);
-            if (fields == PlayFields.None || prior.Name != row.Name) return false;
+            if (fields == PlayFields.None || ((fields & PlayFields.Name) == 0 && prior.Name != row.Name)) return false;
             var activeOk = (fields & PlayFields.Active) != 0
                 ? TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                     !string.IsNullOrEmpty(prior.ActiveState) && !string.IsNullOrEmpty(row.ActiveState)
@@ -96,8 +94,7 @@ namespace EunSung.TeamForge
                 };
                 PlayEdits.Add(key, held);
             }
-            else if (!held.Matches(prior) ||
-                     (held.Fields == PlayFields.Name) != (fields == PlayFields.Name)) return false;
+            else if (!held.Matches(prior)) return false;
 
             held.Fields |= fields;
             held.Latest = row;
@@ -109,10 +106,11 @@ namespace EunSung.TeamForge
         private static bool IsPlayRenameBaseline(TeamForgeTransformRecoveryScope scope,
             TeamForgeHierarchyState shared, GameObject target) =>
             PlayEdits.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
-            held.Fields == PlayFields.Name && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
+            (held.Fields & PlayFields.Name) != 0 && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
             held.Path == target.scene.path && held.Before.Name == target.name;
 
-        private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target, bool requireLatest = false)
+        private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target,
+            PlayFields requireLatest = PlayFields.None)
         {
             target = null;
             if (!_wasConnected || !SnapshotReady || EditorApplication.isPlaying ||
@@ -126,15 +124,16 @@ namespace EunSung.TeamForge
                 !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
                 !IsPlayEditGroup(held.Fields, held.Before, row)) return false;
             // A pre-Play change outside the accepted group remains local.
-            if (held.Fields == PlayFields.Name) return target.name == row.Name || (!requireLatest && target.name == held.Before.Name);
+            if ((held.Fields & PlayFields.Name) != 0 && target.name != row.Name &&
+                ((requireLatest & PlayFields.Name) != 0 || target.name != held.Before.Name)) return false;
             if ((held.Fields & PlayFields.Active) != 0)
             {
                 var active = TeamForgeHierarchyState.ActiveStateOf(target);
-                if (active != row.ActiveState && (requireLatest || active != held.Before.ActiveState)) return false;
+                if (active != row.ActiveState && ((requireLatest & PlayFields.Active) != 0 || active != held.Before.ActiveState)) return false;
             }
             return (held.Fields & PlayFields.Settings) == 0 ||
                 (row.CanApplyObjectSettings(out _) &&
-                 (!row.ObjectSettingsDiffer(target) || (!requireLatest && !held.Before.ObjectSettingsDiffer(target))));
+                 (!row.ObjectSettingsDiffer(target) || ((requireLatest & PlayFields.Settings) == 0 && !held.Before.ObjectSettingsDiffer(target))));
         }
 
         private static void RestorePlayEdits()
@@ -154,10 +153,10 @@ namespace EunSung.TeamForge
             // SetActive can run Editor callbacks. Recheck each remaining
             // target before replacing a value and all accepted fields before
             // rearming the scan, including targets changed by later callbacks.
-            var inspectorWrite = false;
+            var wrote = false;
             foreach (var item in ready)
             {
-                if (inspectorWrite && (!CanRestorePlayEdit(item.Key, item.Edit, out var live) || live != item.Target))
+                if (wrote && (!CanRestorePlayEdit(item.Key, item.Edit, out var live) || live != item.Target))
                 {
                     PauseHierarchyRecovery(problem);
                     return;
@@ -165,44 +164,55 @@ namespace EunSung.TeamForge
                 var target = item.Target;
                 LocalObjectByKey[item.Key] = target;
                 var row = item.Edit.Latest;
-                if (item.Edit.Fields == PlayFields.Name)
-                {
-                    ApplyRecoveryName(target, row.Name);
-                    continue;
-                }
+                var rename = (item.Edit.Fields & PlayFields.Name) != 0 && target.name != row.Name;
                 var activation = (item.Edit.Fields & PlayFields.Active) != 0 &&
                     TeamForgeHierarchyState.ActiveStateOf(target) != row.ActiveState;
                 var settings = (item.Edit.Fields & PlayFields.Settings) != 0 && row.ObjectSettingsDiffer(target);
-                if (!activation && !settings) continue;
-                inspectorWrite = true;
+                if (!rename && !activation && !settings) continue;
+                wrote = true;
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
                     var editedScene = target.scene;
                     Undo.ClearUndo(target);
-                    // SetActive can run scripts that edit Inspector settings.
-                    // Never overwrite those edits with a later settings write.
-                    if (settings) row.ApplyObjectSettings(target);
-                    if (activation)
+                    // Finish the name and settings before SetActive can run scripts.
+                    // Between writes, already-applied groups must still match exactly.
+                    bool StillReady(PlayFields applied) =>
+                        CanRestorePlayEdit(item.Key, item.Edit, out var same, applied) && same == target;
+                    try
                     {
-                        if (settings && (!CanRestorePlayEdit(item.Key, item.Edit, out var same) ||
-                                         same != target || row.ObjectSettingsDiffer(target)))
+                        if (rename) target.name = row.Name;
+                        if (settings)
                         {
-                            // The settings write already happened, even if a callback interrupted us.
-                            if (editedScene.IsValid() && editedScene.isLoaded) EditorSceneManager.MarkSceneDirty(editedScene);
-                            PauseHierarchyRecovery(problem);
-                            return;
+                            if (rename && !StillReady(PlayFields.Name))
+                            {
+                                PauseHierarchyRecovery(problem);
+                                return;
+                            }
+                            if (row.ObjectSettingsDiffer(target)) row.ApplyObjectSettings(target);
                         }
-                        if (TeamForgeHierarchyState.ActiveStateOf(target) != row.ActiveState)
-                            target.SetActive(row.ActiveState == TeamForgeHierarchyState.Active);
+                        if (activation)
+                        {
+                            if ((rename || settings) && !StillReady(PlayFields.Name | PlayFields.Settings))
+                            {
+                                PauseHierarchyRecovery(problem);
+                                return;
+                            }
+                            if (TeamForgeHierarchyState.ActiveStateOf(target) != row.ActiveState)
+                                target.SetActive(row.ActiveState == TeamForgeHierarchyState.Active);
+                        }
                     }
-                    if (target != null && target.scene.isLoaded) EditorSceneManager.MarkSceneDirty(target.scene);
+                    finally
+                    {
+                        // A callback may interrupt us after a write or even move the target.
+                        if (editedScene.IsValid() && editedScene.isLoaded) EditorSceneManager.MarkSceneDirty(editedScene);
+                    }
                 }
             }
-            if (inspectorWrite)
+            if (wrote)
             {
                 foreach (var item in ready)
                 {
-                    if (!CanRestorePlayEdit(item.Key, item.Edit, out var live, requireLatest: true) || live != item.Target)
+                    if (!CanRestorePlayEdit(item.Key, item.Edit, out var live, requireLatest: item.Edit.Fields) || live != item.Target)
                     {
                         PauseHierarchyRecovery(problem);
                         return;
