@@ -13,6 +13,7 @@ namespace EunSung.TeamForge
     internal enum TeamForgeCheckpointPreviewState
     {
         Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged, FileListTooLarge,
+        MissingPackageManifest, MissingPackageLock, InvalidPackageManifest, InvalidPackageLock, PackageManifestBom, PackageLockBom,
     }
 
     public static partial class TeamForgeHostFlow
@@ -239,11 +240,16 @@ namespace EunSung.TeamForge
                 if (!fields.TryGetValue("failure", out var failureJson) ||
                     !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(failureJson, CheckpointReplyBytes, out var failure) ||
                     !TeamForgeColliderPropertyWire.TryReadStringField(failure, "rawCode", out var code)) return null;
+                var hasBom = TeamForgeColliderPropertyWire.TryReadStringField(failure, "reason", out var reason) && reason == "utf8_bom";
                 previewState = code switch
                 {
                     "metadata_too_large" => TeamForgeCheckpointPreviewState.FileListTooLarge,
                     "source_changed" => TeamForgeCheckpointPreviewState.SourceChanged,
                     "host_preview_baseline_changed" => TeamForgeCheckpointPreviewState.BaselineChanged,
+                    "required_packages_manifest_missing" => TeamForgeCheckpointPreviewState.MissingPackageManifest,
+                    "required_packages_lock_missing" => TeamForgeCheckpointPreviewState.MissingPackageLock,
+                    "invalid_packages_manifest" => hasBom ? TeamForgeCheckpointPreviewState.PackageManifestBom : TeamForgeCheckpointPreviewState.InvalidPackageManifest,
+                    "invalid_packages_lock" => hasBom ? TeamForgeCheckpointPreviewState.PackageLockBom : TeamForgeCheckpointPreviewState.InvalidPackageLock,
                     _ => TeamForgeCheckpointPreviewState.Failed,
                 };
                 return null;

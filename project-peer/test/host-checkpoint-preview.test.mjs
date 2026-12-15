@@ -123,6 +123,40 @@ test("Host previews saved changes and exact no-op without credentials, listeners
   assert.deepEqual(await treeSnapshot(d.root), saved);
 });
 
+test("Host preview identifies missing, malformed and BOM-prefixed package JSON without modifying it", async t => {
+  const d = await fixture(t);
+  for (const [file, invalid, missing] of [
+    ["manifest.json", "invalid_packages_manifest", "required_packages_manifest_missing"],
+    ["packages-lock.json", "invalid_packages_lock", "required_packages_lock_missing"],
+  ]) {
+    const target = path.join(d.source, "Packages", file);
+    const original = await readFile(target);
+    for (const [bytes, code, bom] of [
+      [null, missing, false],
+      ['{"PRIVATE_LOCAL_FIXTURE":', invalid, false],
+      ["\uFEFF[]", invalid, false],
+      ["\uFEFF" + original, invalid, true],
+    ]) {
+      if (bytes === null) await unlink(target);
+      else await writeFile(target, bytes);
+      const before = await treeSnapshot(d.root);
+      const result = await runCli(cliOptions(d.input));
+      assert.equal(result.state, "needs_action");
+      assert.equal(result.failure.rawCode, code);
+      assert.ok(result.failure.message.includes("Packages/" + file));
+      assert.equal(result.failure.message.includes("UTF-8 without BOM"), bom);
+      assert.equal(result.failure.reason, bom ? "utf8_bom" : undefined);
+      assert.equal(result.review, undefined);
+      assert.deepEqual(await treeSnapshot(d.root), before);
+    }
+    await writeFile(target, original);
+    const retry = await runCli(cliOptions(d.input));
+    assert.equal(retry.state, "preview_ready");
+    assert.deepEqual(retry.baseline, d.baseline);
+    assert.equal(retry.review.reuseExistingBaseline, true);
+  }
+});
+
 test("Host checkpoint preview refuses a saved file list that cannot be published", { timeout: 30_000 }, async t => {
   const d = await fixture(t);
   const managedBefore = await treeSnapshot(d.managedRoot);
