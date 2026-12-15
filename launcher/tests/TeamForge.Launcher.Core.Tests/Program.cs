@@ -792,11 +792,17 @@ static async Task TestActiveRevisionCompatibilityAsync()
     Equal("9007199254740991", refreshedJson.RootElement.GetProperty("baselineRevision").GetRawText());
     UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
 
-    // Exercise out-of-contract scalar metadata only, without making an invalid signed publication.
-    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(1));
-    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision));
-    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(0));
-    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision + 1));
+    // The decimal strings travel unchanged between Node and C# in the shared fixture.
+    // Launcher only tests the numeric gate here; it does not sign the fixture or admit a publication.
+    var fixturePath = Path.Combine(AppContext.BaseDirectory, "teamforge-compatibility-v1.json");
+    using var golden = JsonDocument.Parse(await File.ReadAllTextAsync(fixturePath));
+    var revisionCases = golden.RootElement.GetProperty("publishedBaselineRevisionCases");
+    Equal(6, revisionCases.GetArrayLength());
+    foreach (var row in revisionCases.EnumerateArray())
+    {
+        var revision = long.Parse(row.GetProperty("revision").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+        Equal(row.GetProperty("accepted").GetBoolean(), UnityLaunchPolicy.IsSupportedActiveBaselineRevision(revision));
+    }
     False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
 }
 
