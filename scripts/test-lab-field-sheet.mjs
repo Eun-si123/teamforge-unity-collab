@@ -3,6 +3,9 @@ import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 
 const worksheetFooter = "Replace NOT RUN with PASS, FAIL or BLOCKED only from direct observation; preserve failed attempts and leave dependent steps NOT RUN.";
+const setupFields = ["Test date/time + timezone", "Windows / Unity versions (Host and Guest)",
+  "Launcher/runtime and network setup"];
+const setupPrefix = label => "- " + label + ":";
 const observationLabel = "Actual observation / sanitized evidence:";
 const sectionStart = "<!-- testlab:field-worksheet:start -->";
 const sectionEnd = "<!-- testlab:field-worksheet:end -->";
@@ -63,9 +66,7 @@ export async function renderFieldWorksheet({ archive, candidate, guide }) {
     `- Source commit: \`${candidate.sourceCommit}\``,
     `- Expected asset: \`${candidate.filename}\``,
     `- Local bytes match checked-in SHA-256: \`${actual}\``,
-    "- Test date/time + timezone:",
-    "- Windows / Unity versions (Host and Guest):",
-    "- Launcher/runtime and network setup:",
+    ...setupFields.map(setupPrefix),
     "",
     "**No field tests ran.** This checks archive identity against this checkout only; it does not validate extraction, release readiness or the latest remote candidate.",
     "Use the Test Lab field guide before touching either PC. Do not put access codes, addresses or private paths in shared evidence.",
@@ -243,11 +244,12 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   if (!identity.every((line, index) => lines[index] === line)) {
     throw new Error("Worksheet identity does not match this checkout’s published candidate.");
   }
-  const metadataPrefixes = ["- Test date/time + timezone:", "- Windows / Unity versions (Host and Guest):", "- Launcher/runtime and network setup:"];
-  const missingSetup = metadataPrefixes.filter((prefix, index) => {
+  const missingSetupFields = setupFields.filter((label, index) => {
+    const prefix = setupPrefix(label);
     const field = lines[identity.length + index];
     return !field?.startsWith(prefix) || !hasObservation([field.slice(prefix.length)], []);
-  }).length;
+  });
+  const missingSetup = missingSetupFields.length;
   const rows = fieldWorksheetRows(guide);
   const guidePrompts = rows.flatMap(({ steps, evidence }) => [steps, evidence, `Required evidence: ${evidence}`])
     .map(normalizePrompt).filter(Boolean).sort((left, right) => right.length - left.length);
@@ -274,7 +276,7 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
     }
     return { title, status, missingObservation: status !== "NOT RUN" && !hasObservation(observationLines, guidePrompts) };
   });
-  return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
+  return { missingSetup, missingSetupFields, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
 }
 
 // Windows PowerShell redirection emits UTF-16LE with a BOM. Accept explicit
