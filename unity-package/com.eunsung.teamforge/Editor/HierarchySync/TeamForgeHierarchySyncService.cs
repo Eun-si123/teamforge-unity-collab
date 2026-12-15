@@ -2445,14 +2445,21 @@ namespace EunSung.TeamForge
 
         // Reopen preflight remains limited to a single saved leaf.
         private static bool IsLiveLeafRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed) =>
-            message.deletedObjectIds.Length == 1 && IsLiveRemoval(message, changed);
+            !message.componentTopologyChanged && message.deletedObjectIds.Length == 1 && IsLiveRemoval(message, changed);
+
+        // Retiring one shared primitive also retires its Collider. In the
+        // hierarchy it still occupies just one slot. Never infer a simple
+        // displacement from an arbitrary component topology transaction.
+        private static bool IsPrimitiveLeafRemoval(HierarchyAppliedMessage message, TeamForgeHierarchyState removed) =>
+            message.deletedObjectIds.Length == 1 && TeamForgeHierarchyIdentityRegistry.IsLogicalId(removed.ObjectId) &&
+            TeamForgePrimitiveTemplateRuntime.IsTemplate(removed.PrimitiveTemplate) && ValidatePrimitiveRecord(removed, out _);
 
         private static bool IsLiveRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
-            if (message.componentTopologyChanged || message.deletedObjectIds.Length == 0 ||
-                message.deletedObjectIds[0] != message.objectId) return false;
+            if (message.deletedObjectIds.Length == 0 || message.deletedObjectIds[0] != message.objectId) return false;
             var key = Key(message.sceneId, message.objectId);
-            if (!Authoritative.TryPeekByKey(key, out var removed) || !string.IsNullOrEmpty(removed.PrimitiveTemplate) ||
+            if (!Authoritative.TryPeekByKey(key, out var removed) ||
+                (message.componentTopologyChanged ? !IsPrimitiveLeafRemoval(message, removed) : !string.IsNullOrEmpty(removed.PrimitiveTemplate)) ||
                 !TryRenameTarget(removed, out var target) || !LocalObjectByKey.TryGetValue(key, out var known) ||
                 known != target || !MatchesRemovedTree(message, target) ||
                 ParentLockedByOther(message.sceneId, removed.ParentObjectId) ||
