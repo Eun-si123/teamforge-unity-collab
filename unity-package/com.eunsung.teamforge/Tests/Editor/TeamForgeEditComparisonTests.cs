@@ -349,6 +349,62 @@ namespace EunSung.TeamForge
             }
         }
 
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, true)]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorInvalid, true)]
+        [TestCase(TeamForgeProjectBootstrapState.DescriptorMissing, true)]
+        [TestCase(TeamForgeProjectBootstrapState.SyncRequired, false)]
+        public void LocalProjectReadinessExpiresOnlyAnObservationOfTheSamePublishedProject(
+            TeamForgeProjectBootstrapState nextState, bool published)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve a live Project registry.");
+
+            var service = typeof(TeamForgeProjectService);
+            const System.Reflection.BindingFlags staticPrivate = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic;
+            var snapshot = service.GetField("_receivedRegistrySnapshot", staticPrivate);
+            var state = service.GetField("<State>k__BackingField", staticPrivate);
+            var changed = service.GetField("Changed", staticPrivate);
+            var registry = TeamForgeProjectService.Registry;
+            var baseline = typeof(TeamForgeProjectRegistry).GetField("_baseline",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var savedSnapshot = snapshot.GetValue(null);
+            var savedState = state.GetValue(null);
+            var savedBaseline = baseline.GetValue(registry);
+            var selected = new GameObject("local descriptor observation");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                snapshot.SetValue(null, true);
+                baseline.SetValue(registry, published ? Tests.TestProjectData.ValidBaseline() : null);
+                state.SetValue(null, TeamForgeProjectBootstrapState.Ready);
+                window.CreateGUI();
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                state.SetValue(null, TeamForgeProjectBootstrapState.BaselineAvailableNoSeed);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Losing a Seed alone does not change which Project is open.");
+
+                state.SetValue(null, nextState);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                if (published) Assert.That(result.text, Does.StartWith("NOT RUN"));
+                else Assert.That(result.text, Is.EqualTo("MATCH"), "An unpublished comparison has no Project pin.");
+                result.text = "Observation recorded.";
+                state.SetValue(null, TeamForgeProjectBootstrapState.Ready);
+                ((System.Action)changed.GetValue(null)).Invoke();
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                baseline.SetValue(registry, savedBaseline);
+                snapshot.SetValue(null, savedSnapshot);
+                state.SetValue(null, savedState);
+                Object.DestroyImmediate(selected);
+            }
+        }
+
         [UnityTest]
         public IEnumerator NativeSiblingInsertionExpiresCopiedSelectionWithoutARevision()
         {

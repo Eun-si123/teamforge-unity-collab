@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
         private Label _result;
         private TeamForgeEditComparison.DisplayStamp _displayStamp;
         private (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? _displayPublication;
+        private bool _displayRequiresReadyPublication;
         private (Transform Target, Scene Scene, Transform Parent, int Index)[] _displayPlacements;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
@@ -182,9 +183,14 @@ namespace EunSung.TeamForge
                 (baseline.projectUuid, baseline.baselineRevision, baseline.manifestHash, baseline.descriptorHash);
         }
 
+        private static bool IsLocalPublicationReady =>
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.Ready ||
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.BaselineAvailableNoSeed;
+
         private void OnProjectPublicationChanged()
         {
-            if (_displayStamp != null && _displayPublication != CurrentPublication())
+            if (_displayStamp != null && (_displayPublication != CurrentPublication() ||
+                (_displayRequiresReadyPublication && !IsLocalPublicationReady)))
                 InvalidateResult();
         }
 
@@ -192,6 +198,7 @@ namespace EunSung.TeamForge
         {
             _displayStamp = null;
             _displayPublication = null;
+            _displayRequiresReadyPublication = false;
             _displayPlacements = null;
         }
 
@@ -239,6 +246,7 @@ namespace EunSung.TeamForge
             _displayPlacements = selected.Select(item =>
                 (item.transform, item.scene, item.transform.parent, item.transform.GetSiblingIndex())).ToArray();
             _displayPublication = CurrentPublication();
+            _displayRequiresReadyPublication = _displayPublication.HasValue && IsLocalPublicationReady;
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
                 TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
                 scenes, ReadyCatalogScene);
