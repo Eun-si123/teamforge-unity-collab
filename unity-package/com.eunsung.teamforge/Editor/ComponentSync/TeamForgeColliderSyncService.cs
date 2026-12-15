@@ -706,18 +706,38 @@ namespace EunSung.TeamForge
             }
             if (now < _nextObservation) return;
             _nextObservation = now + 0.25;
+            if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0);
+        }
+
+        private static bool TryFindColliderEdit(out TeamForgeColliderProperty before, out TeamForgeColliderProperty desired)
+        {
+            const string outside = "A Collider value is outside the shared bounds. Correct it in the Inspector to resume sharing that field.";
+            before = desired = null;
+            var skipped = false;
             foreach (var pair in Authoritative)
             {
-                if (!TeamForgeColliderProperty.TryRead(pair.Value, out var actual, out var error))
+                if (!TeamForgeColliderProperty.TryObserve(pair.Value, out var actual, out var error, out var failure))
                 {
-                    if (_structureVersion == 1) ObserveMissingStructureTarget(pair.Value, error);
+                    if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.OutsideBounds)
+                    {
+                        // Only this exact field is unshareable. Recheck on the next
+                        // poll, without inventing a removal or blocking other edits.
+                        skipped = true;
+                        continue;
+                    }
+                    if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.Unreadable)
+                        PauseRequests("The Collider is still present. " + error);
+                    else if (_structureVersion == 1) ObserveMissingStructureTarget(pair.Value, error);
                     else { _ready = false; SetStatus("Collider identity changed: " + error + " Use shared Component controls or repair the local target before rejoining."); }
-                    return;
+                    return false;
                 }
                 if (actual.SameValue(pair.Value) || Recovery.ContainsKey(pair.Key)) continue;
-                Send(pair.Value, actual, string.Empty, 0);
-                return;
+                before = pair.Value; desired = actual;
+                return true;
             }
+            if (skipped && Status != outside) SetStatus(outside);
+            else if (!skipped && Status == outside) SetStatus("Collider values are within shared bounds again.");
+            return false;
         }
 
         private static void OnPresenceForColliderAdmission(string type, string json)
