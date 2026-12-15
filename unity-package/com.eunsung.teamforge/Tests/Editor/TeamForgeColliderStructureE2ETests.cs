@@ -256,10 +256,23 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(beforeEdit, Is.Not.EqualTo("-").And.Not.EqualTo(singleBox));
 
                 var propertyCount = appliedProperties.Count;
+                firstBox.center = Vector3.right * 100001f;
+                yield return Wait(() => TeamForgeColliderSyncService.Status.Contains("outside"),
+                    15, "Observe the unshareable center on the still-present logical Collider");
+                Assert.That(CatalogReady(3) && OwnsSelectedLock(), Is.True);
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(appliedProperties.Count, Is.EqualTo(propertyCount));
+                Assert.That(firstBox.center.x, Is.EqualTo(100001f));
+
                 firstBox.center = new Vector3(1f, 2f, 3f);
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => appliedProperties.Count > propertyCount && !TeamForgeColliderSyncService.Pending,
                     15, "Property commit on the first logical Component");
+                Assert.That(TeamForgeColliderProperty.TryParseRow(appliedProperties[propertyCount], out var correctedCenter, out _), Is.True);
+                Assert.That(correctedCenter.ComponentId, Is.EqualTo(firstId));
+                Assert.That(correctedCenter.Path, Is.EqualTo("m_Center"));
+                Assert.That(correctedCenter.Vector, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                 var centerOnly = TeamForgeEditComparisonWindow.ColliderFingerprint(owner, sceneId, objectId);
                 Assert.That(centerOnly, Is.Not.EqualTo("-").And.Not.EqualTo(beforeEdit));
                 propertyCount = appliedProperties.Count;
