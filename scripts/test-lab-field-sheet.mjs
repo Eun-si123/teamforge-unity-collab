@@ -246,7 +246,7 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   const metadataPrefixes = ["- Test date/time + timezone:", "- Windows / Unity versions (Host and Guest):", "- Launcher/runtime and network setup:"];
   const missingSetup = metadataPrefixes.filter((prefix, index) => {
     const field = lines[identity.length + index];
-    return !field?.startsWith(prefix) || !visibleEvidenceLines([field.slice(prefix.length)]).some(line => line.trim());
+    return !field?.startsWith(prefix) || !hasObservation([field.slice(prefix.length)], []);
   }).length;
   const rows = fieldWorksheetRows(guide);
   const guidePrompts = rows.flatMap(({ steps, evidence }) => [steps, evidence, `Required evidence: ${evidence}`])
