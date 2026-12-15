@@ -1353,6 +1353,7 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log("TeamForge verified native copy Tag, Layer and Static flags on creation.");
                 yield return ExercisePendingNativeSettings(sceneId, nativeChild, accepted, false);
                 yield return ExercisePendingNativeSettings(sceneId, nativeChild, accepted, true);
+                yield return ExercisePendingNativePosition(sceneId, nativeChild, accepted);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1467,6 +1468,88 @@ namespace EunSung.TeamForge.Tests
             Debug.Log(renameAndDisable
                 ? "TeamForge verified pending native Cube rename, checkbox and settings after Collider adoption."
                 : "TeamForge verified pending native Cube settings after signed creation and Collider adoption.");
+        }
+
+        private IEnumerator ExercisePendingNativePosition(string sceneId, GameObject source,
+            List<HierarchyAppliedMessage> accepted)
+        {
+            var prior = CatalogIds();
+            var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var collider = copy.GetComponent<BoxCollider>();
+            var original = copy.transform.localPosition;
+            var desired = original + new Vector3(5f, 2f, -3f);
+            Selection.objects = new UnityEngine.Object[] { copy };
+            string pendingId = null;
+            var adoptedAtGrant = false;
+            var ownedAtGrant = false;
+            var ordered = new List<string>();
+            var moved = new List<TransformAppliedMessage>();
+            void MoveWhileCreating()
+            {
+                if (pendingId != null ||
+                    !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(copy, out var id) ||
+                    !TeamForgeHierarchySyncService.IsOperationPendingFor(sceneId, id)) return;
+                pendingId = id;
+                Assert.That(Selection.activeGameObject, Is.SameAs(copy));
+                Assert.That(Selection.gameObjects, Has.Length.EqualTo(1));
+                Undo.RecordObject(copy.transform, "Move native copy");
+                copy.transform.localPosition = desired;
+                EditorSceneManager.MarkSceneDirty(copy.scene);
+            }
+            void RecordFrames(string type, string json)
+            {
+                if (pendingId == null) return;
+                if (type == "lock_granted")
+                {
+                    var lease = JsonUtility.FromJson<LockStateMessage>(json).lockState;
+                    if (lease.sceneId != sceneId || lease.objectId != pendingId) return;
+                    adoptedAtGrant = CatalogReady(3);
+                    ownedAtGrant = lease.ownerConnectionId == TeamForgeConnectionService.ConnectionId;
+                    ordered.Add(type);
+                }
+                else if (type == "transform_applied")
+                {
+                    var apply = JsonUtility.FromJson<TransformAppliedMessage>(json);
+                    if (apply.sceneId != sceneId || apply.objectId != pendingId) return;
+                    moved.Add(apply);
+                    ordered.Add(type);
+                }
+            }
+            EditorSceneManager.MarkSceneDirty(copy.scene);
+            TeamForgeHierarchySyncService.Changed += MoveWhileCreating;
+            TeamForgeConnectionService.TransformMessageReceived += RecordFrames;
+            try
+            {
+                yield return Wait(() =>
+                {
+                    if (pendingId != null) Assert.That(copy.transform.localPosition, Is.EqualTo(desired),
+                        "The signed first pose must not overwrite the pending native move.");
+                    return CatalogReady(3) && moved.Count > 0;
+                }, 20, "The selected native copy keeps its first ordinary move through creation and lease approval");
+                yield return null;
+                Assert.That(ordered, Is.EqualTo(new[] { "lock_granted", "transform_applied" }));
+                Assert.That(adoptedAtGrant, Is.True, "The exact native Collider is adopted by the time of the Transform lease.");
+                Assert.That(ownedAtGrant, Is.True);
+                var row = NewlyCreatedPrimitive(prior, BoxType);
+                Assert.That(pendingId, Is.EqualTo(row.objectId));
+                var creation = accepted.Single(item => item.kind == "create_object" && item.objectId == row.objectId);
+                var record = creation.changedObjects.Single(item => item.objectId == row.objectId);
+                var sent = moved.Single();
+                Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z), Is.EqualTo(original));
+                Assert.That(new Vector3(sent.localPosition.x, sent.localPosition.y, sent.localPosition.z), Is.EqualTo(desired));
+                Assert.That(sent.operationId, Is.Not.EqualTo(creation.operationId));
+                Assert.That(sent.serverRevision, Is.GreaterThan(creation.serverRevision));
+                Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(copy));
+                Assert.That(Resolve<BoxCollider>(row), Is.SameAs(collider));
+                Assert.That(copy.transform.localPosition, Is.EqualTo(desired));
+                yield return DeleteSharedPrimitive(copy, row, 2, "Selected native copy moved during creation");
+                Debug.Log("TeamForge verified the selected native copy's first in-flight position, exact Collider adoption and separate leased Transform.");
+            }
+            finally
+            {
+                TeamForgeConnectionService.TransformMessageReceived -= RecordFrames;
+                TeamForgeHierarchySyncService.Changed -= MoveWhileCreating;
+            }
         }
 
         private IEnumerator ExerciseNativePair(GameObject parent, string parentId, GameObject source,
