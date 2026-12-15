@@ -98,32 +98,86 @@ export async function createFieldWorksheet(repoRoot, archive) {
 const normalizePrompt = text => text.trim().replace(/\s+/gu, " ");
 const bareOutcome = /^(?:\*{1,3}|_{1,3}|`)?(?:NOT RUN|PASS|FAIL|BLOCKED)[.!]?(?:\*{1,3}|_{1,3}|`)?[.!]?$/iu;
 
-function hasObservation(lines, guidePrompts) {
+// Strip complete same-line comments in ordinary Markdown, not comments
+// shown literally in a same-line code span. Match the exact backtick run.
+function stripInlineComments(line) {
+  if (!line.includes("<!--") || !line.includes("-->")) return line;
+  const markers = [...line.matchAll(/`+|<!--/gu)];
+  const nextBackticks = new Map();
+  const next = markers.map(() => null);
+  for (let i = markers.length - 1; i >= 0; i--) {
+    const mark = markers[i][0];
+    if (mark === "<!--") continue;
+    next[i] = nextBackticks.get(mark) ?? null;
+    nextBackticks.set(mark, i);
+  }
+
+  const parts = [];
+  let cursor = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const { 0: mark, index } = markers[i];
+    if (index < cursor) continue;
+    let start = index;
+    while (start > 0 && line[start - 1] === "\\") start--;
+    if ((index - start) % 2) continue;
+    if (mark !== "<!--") {
+      if (next[i] !== null) i = next[i];
+      continue;
+    }
+    const end = line.indexOf("-->", index + mark.length);
+    if (end < 0) break;
+    parts.push(line.slice(cursor, index));
+    cursor = end + 3;
+  }
+  parts.push(line.slice(cursor));
+  return parts.join("");
+}
+
+function visibleEvidenceLines(lines) {
   // Pasting the worksheet's own directions is not a field observation,
   // even if a Markdown editor turns them into a quote, list or checklist.
   // Compare the remaining text, not its formatting; free-form observations
   // are still self-reported, not semantically verified here.
   let fence;
-  const plainLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
-    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""))
-    // Markdown wrappers carry no observation on their own. Keep each
-    // enclosed line so pasted guidance is recognized but actual notes remain.
-    .filter(line => {
-      const delimiter = /^(```+|~~~+)(.*)$/u.exec(line.trim());
-      if (!delimiter) return true;
-      const [, marker, info] = delimiter;
-      if (fence) {
-        if (marker[0] !== fence[0] || marker.length < fence.length || info.trim()) return true;
-        fence = undefined;
-        return false;
+  const normalizedLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
+    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""));
+  const lastCommentEnd = normalizedLines.findLastIndex(line => line.includes("-->"));
+  const plainLines = [];
+  for (let index = 0; index < normalizedLines.length; index++) {
+    let line = normalizedLines[index];
+    // Strip leading HTML comment blocks only outside literal fences. Preserve
+    // what follows a closing marker, including real notes on the same line.
+    while (!fence && index <= lastCommentEnd && line.trimStart().startsWith("<!--")) {
+      let endLine = index;
+      let end = line.indexOf("-->", line.indexOf("<!--") + 4);
+      while (end < 0 && ++endLine < normalizedLines.length) {
+        end = normalizedLines[endLine].indexOf("-->");
       }
-      if (marker[0] === "`" && info.includes("`")) return true;
-      fence = marker;
-      return false;
-    });
+      if (end < 0) break;
+      line = (endLine === index ? line : normalizedLines[endLine]).slice(end + 3);
+      index = endLine;
+    }
+    const delimiter = /^(```+|~~~+)(.*)$/u.exec(line.trim());
+    if (delimiter) {
+      const [, marker, info] = delimiter;
+      if (fence && marker[0] === fence[0] && marker.length >= fence.length && !info.trim()) {
+        fence = undefined;
+        continue;
+      }
+      if (!fence && (marker[0] !== "`" || !info.includes("`"))) {
+        fence = marker;
+        continue;
+      }
+    }
+    plainLines.push(fence ? line : stripInlineComments(line));
+  }
+  return plainLines;
+}
+
+function hasObservation(lines, guidePrompts) {
   // The outcome is already recorded in Status. A bare restatement is not
   // an observation, but an outcome on a line with concrete details may be.
-  const observations = plainLines.filter(line => !bareOutcome.test(line.trim()));
+  const observations = visibleEvidenceLines(lines).filter(line => !bareOutcome.test(line.trim()));
   return observations.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
@@ -149,8 +203,10 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
     throw new Error("Worksheet identity does not match this checkout’s published candidate.");
   }
   const metadataPrefixes = ["- Test date/time + timezone:", "- Windows / Unity versions (Host and Guest):", "- Launcher/runtime and network setup:"];
-  const missingSetup = metadataPrefixes.filter((prefix, index) =>
-    !lines[identity.length + index]?.startsWith(prefix) || !lines[identity.length + index].slice(prefix.length).trim()).length;
+  const missingSetup = metadataPrefixes.filter((prefix, index) => {
+    const field = lines[identity.length + index];
+    return !field?.startsWith(prefix) || !visibleEvidenceLines([field.slice(prefix.length)]).some(line => line.trim());
+  }).length;
   const rows = fieldWorksheetRows(guide);
   const guidePrompts = rows.flatMap(({ steps, evidence }) => [steps, evidence, `Required evidence: ${evidence}`])
     .map(normalizePrompt).filter(Boolean).sort((left, right) => right.length - left.length);

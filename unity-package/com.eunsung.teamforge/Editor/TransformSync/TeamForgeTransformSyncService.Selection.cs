@@ -93,14 +93,16 @@ namespace EunSung.TeamForge
                 TeamForgeLockRecord held = null;
                 if (prior.LockGranted)
                 {
-                    if (prior.AwaitingColliderScene || !string.IsNullOrEmpty(prior.PendingLockRequestId) ||
+                    if (prior.AwaitingColliderScene ||
                         prior.LastConfirmed == null || !prior.LastConfirmed.ApproximatelyEquals(prior.LastObserved) ||
                         prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform)) ||
                         !(prior.LockExpiresAt > EditorApplication.timeSinceStartup) ||
                         !Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out held) ||
                         held.ownerConnectionId != Authority.ConnectionId ||
                         held.ownerUserId != TeamForgeConnectionService.Settings.UserId ||
-                        SelectionReleases.TryGetValue(held, out _))
+                        SelectionReleases.TryGetValue(held, out _) ||
+                        (!string.IsNullOrEmpty(prior.PendingLockRequestId) &&
+                            (!SelectionRenewals.TryGetValue(held, out var renewal) || renewal != prior.PendingLockRequestId)))
                         continue;
                 }
                 else if (prior.AwaitingColliderScene)
