@@ -123,6 +123,52 @@ namespace EunSung.TeamForge.Tests
                 "Other teammates must not keep a silent camera alive.");
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LiveCameraFollowCannotReviveASilentTargetByStartingAgain(bool fromSnapshot)
+        {
+            var now = 10d;
+            var registry = new TeamForgePresenceRegistry(() => now);
+            var peer = ValidPresence("editor-a", "Editor A");
+            string error;
+            var accepted = fromSnapshot
+                ? registry.ReplaceAll(new[] { peer }, out error)
+                : registry.Upsert(peer, out error);
+            Assert.That(accepted, Is.True, error);
+
+            now = 160;
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out var cursor), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(10d));
+            now += 0.001;
+            Assert.That(TeamForgeCameraFollowPolicy.IsFresh(now, cursor.LastObservedAt), Is.False);
+
+            var other = ValidPresence("editor-b", "Editor B");
+            Assert.That(registry.Upsert(other, out error), Is.True, error);
+            Assert.That(registry.ReplaceAll(new[] { peer, other }, out error), Is.True, error);
+            var invalid = ValidPresence(peer.userId, peer.displayName);
+            invalid.cameraSize = float.NaN;
+            Assert.That(registry.Upsert(invalid, out _), Is.False);
+            var fresh = ValidPresence(peer.userId, peer.displayName);
+            Assert.That(registry.ReplaceAll(new[] { fresh, invalid }, out _), Is.False);
+            Assert.That(registry.TryGetObservedAt(peer, out var unchanged), Is.True);
+            Assert.That(unchanged, Is.EqualTo(10d));
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out _), Is.False);
+
+            // A newly received identical pose is fresh even if the server clock stayed still.
+            Assert.That(registry.Upsert(fresh, out error), Is.True, error);
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, fresh, now, out cursor), Is.True);
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(now));
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, peer, now, out _), Is.False);
+            Assert.That(registry.Remove(fresh.userId), Is.True);
+            Assert.That(registry.TryGetObservedAt(fresh, out _), Is.False);
+            registry.Clear();
+            Assert.That(registry.TryGetObservedAt(other, out _), Is.False);
+        }
+
         [Test]
         public void InvalidSnapshotDoesNotReplaceLastKnownGoodState()
         {
