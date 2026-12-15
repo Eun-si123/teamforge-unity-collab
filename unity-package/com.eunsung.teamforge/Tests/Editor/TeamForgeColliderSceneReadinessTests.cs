@@ -103,6 +103,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("passive")]
         [TestCase("newer")]
         [TestCase("after-newer")]
+        [TestCase("from-multi")]
         public void FramedSelectionKeepsTheMoveBeforeItsFirstLock(string action)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
@@ -126,10 +127,20 @@ namespace EunSung.TeamForge.Tests
             };
             var messages = scenario.Transport.Messages;
             TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+            if (action == "from-multi")
+            {
+                using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                    Selection.objects = new UnityEngine.Object[] { box, scenario.Other };
+                Assert.That(Selection.gameObjects, Has.Length.EqualTo(2));
+            }
             Assert.That(TeamForgePresenceService.Registry.Upsert(peer, out var error), Is.True, error);
             try { Assert.That(TeamForgePresenceService.TryFrameRemoteSelection(peer.userId), Is.True); }
             finally { TeamForgePresenceService.Registry.Remove(peer.userId); }
+            Assert.That(Selection.gameObjects, Is.EqualTo(new[] { box }),
+                "Framing must produce the exact live one-object selection.");
             Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(box));
+            Assert.That(scenario.HasNavigationBaseline(), Is.True,
+                "Framing must arm the lease-free target after Unity finishes setting selection.");
             scenario.UpdateTransform();
             Assert.That(messages, Is.Empty, "Framing must not ask for a lease.");
 
@@ -159,6 +170,8 @@ namespace EunSung.TeamForge.Tests
                 // The multi-selection callback beats the first Update that would request a lock.
                 Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
                 dispatch();
+                Assert.That(scenario.TrackedConfirmedPosition(box).x, Is.EqualTo(updated ? 43f : 0f),
+                    "Expanding the selection must neither adopt the unsent move nor use an older peer pose.");
                 Assert.That(messages, Has.Count.EqualTo(2));
                 var requests = new Dictionary<string, string>();
                 foreach (var json in messages)
@@ -168,7 +181,11 @@ namespace EunSung.TeamForge.Tests
                     requests.Add(request.objectId, request.requestId);
                 }
                 messages.Clear();
-                if (action == "undo") Undo.PerformUndo();
+                if (action == "undo")
+                {
+                    Undo.PerformUndo();
+                    Assert.That(box.transform.localPosition, Is.EqualTo(Vector3.zero));
+                }
                 scenario.GrantSelectedLock(requests[otherId], otherId);
                 scenario.GrantSelectedLock("stale", id);
                 scenario.UpdateTransform();
@@ -200,9 +217,14 @@ namespace EunSung.TeamForge.Tests
                     sent.Add(move.objectId, move.localPosition.x);
                 }
                 Assert.That(sent[otherId], Is.EqualTo(21f));
-                var moved = action == "move" || action == "durable" || action == "after-newer";
+                var moved = action == "move" || action == "durable" || action == "after-newer" || action == "from-multi";
                 Assert.That(box.transform.localPosition.x, Is.EqualTo(moved ? 11f : updated ? 43f : 0f));
-                if (moved) Assert.That(sent[id], Is.EqualTo(11f));
+                if (moved)
+                {
+                    Assert.That(sent.TryGetValue(id, out var published), Is.True,
+                        "The real grant must publish this still-local move.");
+                    Assert.That(published, Is.EqualTo(11f));
+                }
                 else Assert.That(sent.ContainsKey(id), Is.False);
             }
             finally
@@ -1992,6 +2014,21 @@ namespace EunSung.TeamForge.Tests
                 Invoke(typeof(TeamForgeTransformSyncService), "OnProtocolErrorReceived", message);
             internal void ReleaseReceipt(LockReleasedMessage message) =>
                 Invoke(typeof(TeamForgeTransformSyncService), "HandleLockReleased", message);
+            internal bool HasNavigationBaseline()
+            {
+                var target = ReadTransform<object>("_focus");
+                var start = ((TeamForgeTransformState, string, string, string))
+                    target.GetType().GetField("Navigation").GetValue(target);
+                return start.Item1 != null && ReferenceEquals(start.Item1, ReadTransform<TeamForgeTransformState>("_stateAtLockRequest"));
+            }
+            internal Vector3 TrackedConfirmedPosition(GameObject gameObject)
+            {
+                var target = typeof(TeamForgeTransformSyncService)
+                    .GetMethod("TargetFor", PrivateStatic, null, new[] { typeof(GameObject) }, null)
+                    .Invoke(null, new object[] { gameObject });
+                Assert.That(target, Is.Not.Null);
+                return ((TeamForgeTransformState)target.GetType().GetField("LastConfirmed").GetValue(target)).LocalPosition;
+            }
             internal bool HasPendingTransform(string requestId) =>
                 ((IDictionary)Field(typeof(TeamForgeTransformSyncService), "PendingOperationByRequestId").GetValue(null)).Contains(requestId);
             internal bool HasProtectedSelectedConflict() =>

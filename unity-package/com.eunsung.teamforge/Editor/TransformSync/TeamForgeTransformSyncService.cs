@@ -776,7 +776,6 @@ namespace EunSung.TeamForge
             }
             else
             {
-                RememberNavigationStart();
                 SetStatus("Navigation selection; lock will be requested on edit.");
             }
         }

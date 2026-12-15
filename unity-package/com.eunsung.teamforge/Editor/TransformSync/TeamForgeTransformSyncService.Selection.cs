@@ -74,13 +74,29 @@ namespace EunSung.TeamForge
         // Framing a teammate's selection does not request a lock. If a native
         // move and Ctrl-selection happen before Update, the normal selection
         // requests are still needed, but the moved pose is not a new baseline.
-        private static void RememberNavigationStart()
+        internal static void SelectForRemoteFrame(GameObject selected)
         {
-            if (_selectionLockSuppressionDepth == 0 || Selection.gameObjects is not { Length: 1 } ||
+            if (selected == null) return;
+            using var navigation = SuppressSelectionLock();
+            if (!IsExactSingleSelection(selected)) Selection.objects = new UnityEngine.Object[] { selected };
+            if (!ReferenceEquals(_focus, PrimaryTarget) || !IsExactSingleSelection(selected)) return;
+
+            // Active-object callbacks alone can run before Unity's selection
+            // array agrees. Complete an unsettled bind under the same no-lock
+            // scope, then arm only the settled, actually tracked target.
+            if (_selectedObject != selected || SecondaryTargets.Count != 0) OnSelectionChanged();
+            if (!ReferenceEquals(_focus, PrimaryTarget) || _selectedObject != selected ||
+                SecondaryTargets.Count != 0 || !IsExactSingleSelection(selected) ||
+                _stateAtLockRequest == null || _selectedLockGranted || _awaitingColliderScene ||
+                !_wasConnected || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) || _syncBlocked || _lockLimitRefused ||
                 TeamForgeRemoteApplyScope.IsActive || IsHierarchyReconciliationInProgress() ||
                 TeamForgeHierarchyIdentityRegistry.IsLogicalId(_selectedObjectId) ||
                 Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _) ||
-                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId)) return;
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                _lastConfirmedState == null || !_lastConfirmedState.ApproximatelyEquals(_lastObservedState) ||
+                !_lastConfirmedState.ApproximatelyEquals(TeamForgeTransformState.Capture(selected.transform))) return;
             string key = null;
             if (TeamForgeConnectionService.DurableSessionRecoveryAvailable)
             {
@@ -90,6 +106,10 @@ namespace EunSung.TeamForge
             }
             _focus.Navigation = (_stateAtLockRequest, Authority.ConnectionId, TeamForgeConnectionService.AuthorityEpoch, key);
         }
+
+        private static bool IsExactSingleSelection(GameObject selected) =>
+            Selection.activeGameObject == selected &&
+            Selection.gameObjects is { Length: 1 } single && single[0] == selected;
 
         private static bool CanCarryNavigationDrag(TrackedTransformTarget prior)
         {
