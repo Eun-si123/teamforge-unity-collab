@@ -77,6 +77,11 @@ internal static class PreviewTests
         Require(fixture.Visible && fixture.Summary.Contains("public-project-A", StringComparison.Ordinal), "Healthy preview was not published.");
         Require(fixture.PreviewButton.IsEnabled, "Completed preview did not restore its input.");
         Require(fixture.PendingCount == 0, "Healthy preview retained a request.");
+        Require(fixture.Status.Text.StartsWith("Invite verified.", StringComparison.Ordinal),
+            "The current preview must report successful verification.");
+        fixture.UseInviteB();
+        Require(!fixture.Visible && fixture.Status.Text.StartsWith("Invite not yet verified.", StringComparison.Ordinal),
+            "The replacement invite must not inherit the previous invite's verification message.");
     }
 
     public static void CurrentValidation(Action pump)
