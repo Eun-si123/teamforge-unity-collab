@@ -2343,14 +2343,13 @@ namespace EunSung.TeamForge
                             (liveObjectEdit != null || (applyTransform && message.kind == "reparent_object")) &&
                             !ParentLockedByOther(state.SceneId, state.ObjectId)
                             ? IsolatedObjectEditBaseline(message, state) : null;
-                        // Only a fresh flag-only receipt may carry an unchanged name over an
-                        // unsent local rename. Negotiated name recovery retains its review path.
-                        var allowUnsentRename = liveObjectEdit != null && isolatedBefore != null && isolatedBefore.Name == state.Name &&
+                        // Only a fresh flag-only receipt can safely distinguish unchanged
+                        // values in the full row from an independent, still-unsent edit.
+                        var freshInspectorEdit = liveObjectEdit != null && isolatedBefore != null && isolatedBefore.Name == state.Name &&
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
-                            !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore, allowUnsentRename, siblingShift, groupMove))
+                                liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove))
                         {
                             return false;
                         }
@@ -2690,6 +2689,28 @@ namespace EunSung.TeamForge
             return ordered;
         }
 
+        // A settings receipt always carries Tag, Layer and Static together.
+        // Project only disjoint edits onto the native object. Never change the
+        // shared row; the next normal scan must submit the combined settings.
+        private static TeamForgeHierarchyState ProjectIndependentInspectorEdits(
+            TeamForgeHierarchyState before, TeamForgeHierarchyState shared, GameObject target)
+        {
+            var tag = target.tag;
+            var layer = target.layer;
+            var flags = TeamForgeHierarchyState.StaticFlagsOf(target);
+            if ((tag == before.Tag && layer == before.Layer && flags == before.StaticFlags) ||
+                (tag != before.Tag && shared.Tag != before.Tag) ||
+                (layer != before.Layer && shared.Layer != before.Layer) ||
+                (flags != before.StaticFlags && shared.StaticFlags != before.StaticFlags) ||
+                !TeamForgeHierarchyState.IsObjectSettings(tag, layer, flags)) return shared;
+
+            var projected = shared.Clone();
+            if (tag != before.Tag) projected.Tag = tag;
+            if (layer != before.Layer) projected.Layer = layer;
+            if (flags != before.StaticFlags) projected.StaticFlags = flags;
+            return projected.CanApplyObjectSettings(out _) ? projected : shared;
+        }
+
         private static bool EnsureAndApplyObject(
             TeamForgeHierarchyState state,
             out GameObject target,
@@ -2705,7 +2726,7 @@ namespace EunSung.TeamForge
             bool reopenedScene,
             string liveObjectEdit = null,
             TeamForgeHierarchyState isolatedBefore = null,
-            bool allowUnsentRename = false,
+            bool freshInspectorEdit = false,
             int siblingShift = 0,
             bool groupMove = false)
         {
@@ -2808,6 +2829,9 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name)) nameChanged = false;
                 activeChanged = settingsChanged = false;
             }
+            // Negotiated rename recovery retains its own review path.
+            var allowUnsentRename = freshInspectorEdit && !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable;
+            var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
                 (!nameChanged || target.name == isolatedBefore.Name ||
                  (allowUnsentRename && capturedTransform != null && capturedTransform.ApproximatelyEquals(transformState) &&
@@ -2817,6 +2841,11 @@ namespace EunSung.TeamForge
             {
                 // Do not replace an unsent local value with the unchanged
                 // before-image accompanying a teammate's independent edit.
+                if (freshInspectorEdit && liveObjectEdit == "set_object_settings" && settingsChanged && !nameChanged &&
+                    _wasConnected && SnapshotReady && AuthoritativeSceneIds.Contains(state.SceneId) &&
+                    !ReopenedSceneIds.Contains(state.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId) &&
+                    capturedTransform != null && capturedTransform.ApproximatelyEquals(transformState))
+                    settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
                 if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
@@ -2900,7 +2929,7 @@ namespace EunSung.TeamForge
             if (settingsChanged)
             {
                 if (reopening != null) reopening.ApplySettings(state, target);
-                else state.ApplyObjectSettings(target);
+                else settingsToApply.ApplyObjectSettings(target);
             }
             if ((activeChanged || settingsChanged) && PrefabUtility.IsPartOfPrefabInstance(target))
             {
