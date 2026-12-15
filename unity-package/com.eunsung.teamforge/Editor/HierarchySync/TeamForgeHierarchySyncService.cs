@@ -2321,7 +2321,7 @@ namespace EunSung.TeamForge
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
                     var siblingShift = LiveSiblingShift(message, changed);
-                    var groupMove = IsolatedGroupMove(message, changed);
+                    var groupMove = IsolatedGroupMove(message, changed) || IsolatedSiblingReorder(message, changed);
                     var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
                         deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
@@ -2372,22 +2372,60 @@ namespace EunSung.TeamForge
         private static int LiveSiblingShift(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if ((message.kind != "create_object" && message.kind != "delete_object") ||
-                changed.Count == 0 || message.replayed || !SnapshotReady ||
+                !CanKeepSiblingEdits(message, changed)) return 0;
+            if (message.kind == "delete_object") return IsLiveRemoval(message, changed) ? -1 : 0;
+            return IsLiveInsertion(message, changed) ? 1 : 0;
+        }
+
+        private static bool CanKeepSiblingEdits(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (changed.Count == 0 || message.replayed || !SnapshotReady ||
                 !_wasConnected || EditorApplication.isPlayingOrWillChangePlaymode ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
                 !TeamForgeColliderSyncService.IsSceneEditReady(message.sceneId) ||
                 message.serverRevision <= _appliedHierarchyRevision || message.baseRevision != message.serverRevision - 1 ||
                 Authority.SessionRevision != message.baseRevision || !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable) return 0;
+                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable) return false;
 
-            // A pending edit may be independent of the entire shifted suffix.
+            // A pending edit may be independent of the entire changed range.
             // Keep its own reply path and never merge pending placement or topology.
             var pending = _pendingOperation;
             if (pending != null && (message.componentTopologyChanged || !IndependentPendingObjectEdit(pending, message) ||
-                changed.Exists(row => row.ObjectId == pending.ObjectId))) return 0;
+                changed.Exists(row => row.ObjectId == pending.ObjectId))) return false;
+            return true;
+        }
 
-            if (message.kind == "delete_object") return IsLiveRemoval(message, changed) ? -1 : 0;
-            return IsLiveInsertion(message, changed) ? 1 : 0;
+        // With negotiated recovery, ApplySiblingReceipt already moves only the
+        // Transform. Otherwise a fresh reorder sends full rows for one contiguous
+        // range. Prove that only indices changed before moving the first object.
+        private static bool IsolatedSiblingReorder(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.kind != "reorder_sibling" || TeamForgeConnectionService.HierarchySiblingRecoveryAvailable ||
+                changed.Count < 2 || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
+                !CanKeepSiblingEdits(message, changed)) return false;
+            var first = changed[0];
+            if (ParentLockedByOther(message.sceneId, first.ParentObjectId) ||
+                !TryFindPlacementParent(message.sceneId, first.ParentObjectId, out _, out var parent)) return false;
+
+            // The mover lands at one end; every other row shifts one slot in
+            // the opposite direction. Rows arrive sorted by the final index.
+            // Leave the whole range on its ordinary path on any peer lease,
+            // even if the sender and lease holder have the same public user ID.
+            var forward = first.ObjectId != message.objectId;
+            var mover = forward ? changed.Count - 1 : 0;
+            var step = forward ? -1 : 1;
+            for (var i = 0; i < changed.Count; i++)
+            {
+                var row = changed[i];
+                var shift = i == mover ? -step * (changed.Count - 1) : step;
+                if ((row.ObjectId == message.objectId) != (i == mover) || row.SceneId != message.sceneId ||
+                    row.ParentObjectId != first.ParentObjectId || row.SiblingIndex != first.SiblingIndex + i ||
+                    row.HierarchyRevision != message.serverRevision || !TryRenameTarget(row, out var target) ||
+                    target.transform.parent != parent || target.transform.GetSiblingIndex() != row.SiblingIndex - shift ||
+                    !OnlyShiftedSibling(row, target, shift) ||
+                    TeamForgeTransformState.Capture(target.transform)?.ApproximatelyEquals(row.Transform) != true) return false;
+            }
+            return true;
         }
 
         // Reopen preflight remains limited to a single saved leaf.
