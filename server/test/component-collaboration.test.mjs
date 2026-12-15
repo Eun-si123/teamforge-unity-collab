@@ -335,6 +335,59 @@ test("M1 real WebSocket repeats unsaved Box/Sphere edits, shares revisions and r
   assert.equal(finalA.snapshotHash, finalB.snapshotHash);
 });
 
+for (const mode of ["own", "peer", "same-value", "history-evicted"]) {
+  test("M1 repeated personal Collider inverse: " + mode, async t => {
+    const f = await fixture(t, mode === "history-evicted" ? { maximumOperations: 2 } : {});
+    const a = await f.connect();
+    await f.bootstrap(a);
+    const initial = await f.join(a);
+    const b = await f.connect("editor-b");
+    await f.join(b);
+    await f.lock(a);
+    const snapshot = () => f.snapshot(a, initial);
+    const center = state => state.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_Center");
+    const move = async (client, x, inverse = "") => {
+      const current = await snapshot();
+      const row = center(current);
+      return client.request(f.set(current, {
+        propertyPath: row.propertyPath, valueKind: row.valueKind, value: { x, y: 0, z: 0 },
+        expectedValue: row.value, expectedRevision: row.serverRevision, compensatesOperationId: inverse,
+      }));
+    };
+    const first = await move(a, 1);
+    assert.equal(first.type, "component_property_applied");
+    if (mode === "peer" || mode === "own") {
+      await f.release(a);
+      await f.lock(b);
+      // A fresh edit on another field must not invalidate this user's history.
+      assert.equal((await b.request(f.set(await snapshot()))).type, "component_property_applied");
+      if (mode === "own") { await f.release(b); await f.lock(a); }
+    }
+    const writer = mode === "peer" ? b : a;
+    const second = await move(writer, 2);
+    assert.equal(second.type, "component_property_applied");
+    const back = await move(writer, 1, mode === "same-value" ? "" : second.operationId);
+    assert.equal(back.type, "component_property_applied");
+    if (mode === "peer") { await f.release(b); await f.lock(a); }
+    const beforeUndo = await snapshot();
+    assert.equal(center(beforeUndo).value.x, 1);
+    const undo = await move(a, 0, first.operationId);
+    if (mode === "own") {
+      assert.equal(undo.type, "component_property_applied");
+      const redoFirst = await move(a, 1, undo.operationId);
+      assert.equal(redoFirst.type, "component_property_applied");
+      assert.equal((await move(a, 2, back.operationId)).type, "component_property_applied");
+      const after = await snapshot();
+      assert.equal(center(after).value.x, 2);
+      assert.equal(after.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_IsTrigger").value, true);
+    } else {
+      assertRejected(undo, /compensation_conflict/);
+      assert.equal((await snapshot()).snapshotHash, beforeUndo.snapshotHash);
+    }
+    assert.equal((await f.snapshot(b, initial)).snapshotHash, (await snapshot()).snapshotHash);
+  });
+}
+
 test("M1 rejects stale epoch, revision and foreign lock; conditional Undo cannot overwrite a newer peer edit", async t => {
   const f = await fixture(t);
   const a = await f.connect();
@@ -512,13 +565,23 @@ test("M1 conditional Undo preserves unrelated peer edits; malformed numeric and 
     { propertyPath: "m_Size", valueKind: "vector3", value: null, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { propertyPath: "m_Size", valueKind: "vector3", value: { x: -1, y: 1, z: 1 }, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { propertyPath: "m_Center", valueKind: "vector3", value: { x: 1, y: 2, z: 3, w: 4 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
-    { propertyPath: "m_Center", valueKind: "vector3", value: { x: 101, y: 0, z: 0 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
+    { propertyPath: "m_Center", valueKind: "vector3", value: { x: 100_001, y: 0, z: 0 }, expectedRevision: 0, expectedValue: { x: 0, y: 0, z: 0 } },
+    { propertyPath: "m_Size", valueKind: "vector3", value: { x: 1, y: 100_000.5, z: 1 }, expectedRevision: 0, expectedValue: { x: 1, y: 2, z: 3 } },
     { componentId: gid(999) },
     { propertyPath: "m_Script" },
   ]) assertRejected(await a.request(f.set(afterUndo, invalid)));
   const finalState = await f.snapshot(a, initial);
   assert.equal(finalState.serverRevision, undo.serverRevision);
   assert.deepEqual(finalState.properties, afterUndo.properties);
+  // An ordinary large level Collider (a 500-unit floor) is a normal edit.
+  const sizeRow = finalState.properties.find(row => row.componentId === gid(20) && row.propertyPath === "m_Size");
+  const floor = await a.request(f.set(finalState, {
+    propertyPath: "m_Size", valueKind: "vector3", value: { x: 500, y: 1, z: 100_000 },
+    expectedRevision: sizeRow.serverRevision, expectedValue: sizeRow.value,
+  }));
+  assert.equal(floor.type, "component_property_applied", JSON.stringify(floor));
+  assert.deepEqual((await f.snapshot(a, initial)).properties.find(row =>
+    row.componentId === gid(20) && row.propertyPath === "m_Size").value, { x: 500, y: 1, z: 100_000 });
 });
 
 test("M1 Unity float32 values survive differently formatted numeric before-images and replay", async t => {
@@ -632,7 +695,8 @@ test("M1 refuses Collider owner deletion and raw values that float32 rounding wo
   assert.equal(deletion.type,"hierarchy_conflict");
   assert.equal(deletion.reason,"component_structure_sync_required");
   for (const [propertyPath,value,valueKind,expectedValue] of [
-    ["m_Center",{x:100.000001,y:0,z:0},"vector3",{x:0,y:0,z:0}],
+    // float32 rounds 100000.001 to exactly 100000; the raw value must still fail.
+    ["m_Center",{x:100_000.001,y:0,z:0},"vector3",{x:0,y:0,z:0}],
     ["m_Size",{x:-1e-50,y:2,z:3},"vector3",{x:1,y:2,z:3}],
   ]) {
     assertRejected(await a.request(f.set(initial,{propertyPath,value,valueKind,expectedValue})),/range/);

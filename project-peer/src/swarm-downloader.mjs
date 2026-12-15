@@ -61,8 +61,10 @@ function validateInventory(inventory, projectUuid, manifestHash, allowed) {
 
 // Inventory is untrusted advertisement, not proof of retrievable or verified
 // content. This read-only summary is for operator diagnosis, not scheduling
-// authority or a guarantee that a download will complete.
-function summarizeAdvertisedInventory(uniqueChunks, peers) {
+// authority or a guarantee that a download will complete. When
+// skippedBecauseCached is true, all inventories are unknown: zero advertised
+// coverage means no observation, not that the Seeds lack the content.
+function summarizeAdvertisedInventory(uniqueChunks, peers, skippedBecauseCached) {
   const known = peers.filter(peer => peer.inventory instanceof Set);
   let advertisedChunks = 0;
   let singleAdvertiserChunks = 0;
@@ -106,6 +108,7 @@ function summarizeAdvertisedInventory(uniqueChunks, peers) {
   return Object.freeze({
     totalUniqueChunks: uniqueChunks.length,
     totalUniqueBytes,
+    ...(skippedBecauseCached ? { skippedBecauseCached: true } : {}),
     validatedInventories: known.length,
     unknownInventories: peers.length - known.length,
     advertisedChunks,
@@ -281,6 +284,7 @@ export class SwarmDownloader {
       client,
       inventory: null,
       inventoryFailure: null,
+      inventoryRefresh: null,
       permanentFailure: false,
       successes: 0,
       chunkAttempts: 0,
@@ -563,20 +567,7 @@ export class SwarmDownloader {
     }
   }
 
-  async download({ manifest, seeds, sessionId, signal = undefined }) {
-    throwIfDownloadCancelled(signal);
-    validateManifest(manifest);
-    if (!Array.isArray(seeds) || seeds.length === 0) {
-      throw new TeamForgePeerError("baseline_unavailable", "No direct Project Peer is available.");
-    }
-    const uniqueChunks = uniqueManifestChunks(manifest);
-    const chunkMap = new Map(uniqueChunks.map((chunk) => [chunk.hash, chunk]));
-    const peers = seeds.map((seed, index) => this.#peer(seed, index, {
-      projectUuid: manifest.projectUuid,
-      manifestHash: manifest.manifestHash,
-      sessionId,
-      timeoutMilliseconds: this.timeoutMilliseconds,
-    }));
+  async #readInventories(peers, manifest, chunkMap, signal) {
     let inventoryCancellation = null;
     await Promise.all(peers.map(async (peer) => {
       try {
@@ -593,21 +584,45 @@ export class SwarmDownloader {
         peer.inventory = null;
       }
     }));
+    return inventoryCancellation;
+  }
+
+  async download({ manifest, seeds, sessionId, signal = undefined }) {
     throwIfDownloadCancelled(signal);
-    if (inventoryCancellation) throw inventoryCancellation;
-
-    const peerInventoryHealth = summarizeAdvertisedInventory(uniqueChunks, peers);
-
+    validateManifest(manifest);
+    if (!Array.isArray(seeds) || seeds.length === 0) {
+      throw new TeamForgePeerError("baseline_unavailable", "No direct Project Peer is available.");
+    }
+    const uniqueChunks = uniqueManifestChunks(manifest);
+    const chunkMap = new Map(uniqueChunks.map((chunk) => [chunk.hash, chunk]));
+    const peers = seeds.map((seed, index) => this.#peer(seed, index, {
+      projectUuid: manifest.projectUuid,
+      manifestHash: manifest.manifestHash,
+      sessionId,
+      timeoutMilliseconds: this.timeoutMilliseconds,
+    }));
     let completedBytes = 0;
     let completedChunks = 0;
     let resumedChunks = 0;
     let resumedBytes = 0;
     const totalBytes = uniqueChunks.reduce((sum, chunk) => sum + chunk.size, 0);
+    let inventoriesRequested = false;
     const pending = [];
     for (const chunk of uniqueChunks) {
       throwIfDownloadCancelled(signal);
-      const cached = await this.store.has(chunk.hash, chunk.size, true);
+      let cached = await this.store.has(chunk.hash, chunk.size, true);
       throwIfDownloadCancelled(signal);
+      // This scan is serial and precedes all workers. Only a miss needs
+      // inventory hints. Probe all Seeds together once, then recheck that
+      // hash in case another receive published it while we were waiting.
+      if (!cached && !inventoriesRequested) {
+        inventoriesRequested = true;
+        const cancelled = await this.#readInventories(peers, manifest, chunkMap, signal);
+        throwIfDownloadCancelled(signal);
+        if (cancelled) throw cancelled;
+        cached = await this.store.has(chunk.hash, chunk.size, true);
+        throwIfDownloadCancelled(signal);
+      }
       if (cached) {
         completedBytes += chunk.size;
         completedChunks += 1;
@@ -620,6 +635,8 @@ export class SwarmDownloader {
         pending.push(chunk);
       }
     }
+
+    const peerInventoryHealth = summarizeAdvertisedInventory(uniqueChunks, peers, !inventoriesRequested);
 
     // Only reorders the missing unique chunks. Existing manifest, source
     // authorization, chunk verification and activation remain authoritative.
@@ -698,32 +715,30 @@ export class SwarmDownloader {
         wakeWaiters();
       }
     };
-    // A partial Seed can exchange one available chunk for another without
-    // changing its advertised count. One shared refresh on missing coverage
-    // can recover that change without polling once per worker or chunk.
-    let inventoryRefresh;
-    const canRefreshInventory = peer => !peer.permanentFailure &&
-      peer.inventory instanceof Set && peer.inventory.size < chunkMap.size &&
-      peer.cooldownUntil <= Date.now();
-    const refreshInventories = () => {
-      inventoryRefresh ??= Promise.allSettled(peers.filter(canRefreshInventory).map(async peer => {
-        try {
-          await this.#reservePeer(peer, workerSignal);
-          throwIfDownloadCancelled(workerSignal);
-          const inventory = await peer.client.inventory(workerSignal);
-          throwIfDownloadCancelled(workerSignal);
-          peer.inventory = validateInventory(inventory, manifest.projectUuid, manifest.manifestHash, chunkMap);
-        } catch (error) {
-          throwIfDownloadCancelled(workerSignal);
-          if (error?.code === "download_cancelled") throw error;
-          // Refresh is optional. Do not replace validated hints on failure.
-        }
-      })).then(results => {
+    // Each partial Seed may replace a chunk without changing its count.
+    // Share one paced refresh per Seed, not one worker's exhausted set:
+    // concurrent missing chunks may need different fallback Seeds.
+    const refreshInventory = async peer => {
+      try {
+        await this.#reservePeer(peer, workerSignal);
         throwIfDownloadCancelled(workerSignal);
-        const cancelled = results.find(result => result.status === "rejected");
-        if (cancelled) throw cancelled.reason;
-      });
-      return inventoryRefresh;
+        const inventory = await peer.client.inventory(workerSignal);
+        throwIfDownloadCancelled(workerSignal);
+        peer.inventory = validateInventory(inventory, manifest.projectUuid, manifest.manifestHash, chunkMap);
+      } catch (error) {
+        throwIfDownloadCancelled(workerSignal);
+        if (error?.code === "download_cancelled") throw error;
+        // Refresh is optional. Do not replace validated hints on failure.
+      }
+    };
+    const refreshInventories = async eligible => {
+      const results = await Promise.allSettled(eligible.map(peer => {
+        peer.inventoryRefresh ??= refreshInventory(peer);
+        return peer.inventoryRefresh;
+      }));
+      throwIfDownloadCancelled(workerSignal);
+      const cancelled = results.find(result => result.status === "rejected");
+      if (cancelled) throw cancelled.reason;
     };
     const failedAttempt = () => {
       if (!adaptive) return;
@@ -773,13 +788,14 @@ export class SwarmDownloader {
           const baseCandidates = peers.filter((peer) => !peer.permanentFailure &&
             !unavailable.has(peer) && (peer.inventory === null || peer.inventory.has(chunk.hash)));
           if (baseCandidates.length === 0) {
-            if (!refreshedCoverage && unavailable.size === 0 &&
-                (inventoryRefresh || peers.some(canRefreshInventory))) {
-              refreshedCoverage = true;
-              await refreshInventories();
-              continue;
-            }
-            break;
+            if (refreshedCoverage) break;
+            const eligible = peers.filter(peer => !unavailable.has(peer) && !peer.permanentFailure &&
+              peer.inventory instanceof Set && peer.inventory.size < chunkMap.size &&
+              (peer.inventoryRefresh || peer.cooldownUntil <= Date.now()));
+            if (!eligible.length) break;
+            refreshedCoverage = true;
+            await refreshInventories(eligible);
+            continue;
           }
           const rotation = itemIndex % peers.length;
           const candidates = orderedPeers(baseCandidates, rotation, peers.length, this.peerSelectionMode, itemIndex);

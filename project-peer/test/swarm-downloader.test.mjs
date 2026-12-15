@@ -358,12 +358,12 @@ test("an initial cache miss preserves verified content published by another oper
     const otherWriter = new ChunkStore(store.root);
     for (const chunk of chunks.slice(1)) await store.put(bytes.get(chunk.hash), chunk.hash);
     const has = store.has.bind(store);
-    let publishedConcurrently = false, requests = 0;
+    let inventoryRead = false, publishedConcurrently = false, requests = 0;
     store.has = async (hash, ...args) => {
       const cached = await has(hash, ...args);
-      if (hash === target.hash && !cached && !publishedConcurrently) {
+      if (inventoryRead && hash === target.hash && !cached && !publishedConcurrently) {
         publishedConcurrently = true;
-        // Another real ChunkStore publishes after the inspection reads a miss,
+        // As before, publish after the post-inventory inspection reads a miss,
         // before this downloader receives the now-stale inspection result.
         await otherWriter.put(bytes.get(hash), hash);
       }
@@ -375,6 +375,8 @@ test("an initial cache miss preserves verified content published by another oper
         return Buffer.alloc(bytes.get(hash).length, 0xff);
       },
     });
+    const inventory = client.inventory;
+    client.inventory = async () => { inventoryRead = true; return inventory(); };
     const downloader = new SwarmDownloader({ store, retryRounds: 0, minimumPeerIntervalMilliseconds: 0 });
     const input = { manifest: fixture.manifest, seeds: [{ id: "bad-source", client }], sessionId: "editors" };
     await assert.rejects(downloader.download(input), { code: "direct_transfer_unavailable" });
@@ -386,6 +388,41 @@ test("an initial cache miss preserves verified content published by another oper
     assert.equal(requests, 1, "Resume must use the concurrent writer's verified chunk without contacting the failed source again.");
     assert.equal(resumed.transferredChunks, 0);
     assert.equal(resumed.resumedChunks, chunks.length);
+  } finally { await cleanup(root); }
+});
+
+test("the first miss can be filled during inventory without probing twice or skipping a later miss", async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root);
+    const bytes = await bytesByHash(fixture);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    const first = chunks[0], last = chunks.at(-1);
+    for (const missingLast of [false, true]) {
+      const store = new ChunkStore(path.join(root, `concurrent-${missingLast}`));
+      const writer = new ChunkStore(store.root);
+      for (const chunk of chunks.slice(1)) {
+        if (!missingLast || chunk !== last) await store.put(bytes.get(chunk.hash), chunk.hash);
+      }
+      const requests = [];
+      let probes = 0;
+      const client = fakeClient(fixture, bytes, {
+        inventory: async () => {
+          probes += 1;
+          await writer.put(bytes.get(first.hash), first.hash);
+          return { projectUuid: fixture.projectUuid, manifestHash: fixture.manifest.manifestHash, chunks: [last.hash] };
+        },
+        chunk: async hash => { requests.push(hash); return bytes.get(hash); },
+      });
+      const result = await new SwarmDownloader({ store, minimumPeerIntervalMilliseconds: 0 }).download({
+        manifest: fixture.manifest, sessionId: "editors", seeds: [{ id: "partial", client }],
+      });
+      assert.equal(probes, 1);
+      assert.deepEqual(requests, missingLast ? [last.hash] : []);
+      assert.equal(result.resumedChunks, chunks.length - requests.length);
+      assert.equal(result.peerInventoryHealth.validatedInventories, 1);
+      assert.equal("skippedBecauseCached" in result.peerInventoryHealth, false);
+    }
   } finally { await cleanup(root); }
 });
 
@@ -416,6 +453,50 @@ test("a corrupt regular cached chunk is hash-checked and replaced by a verified 
     assert.equal(result.transferredChunks, 1);
     assert.equal(await store.has(target.hash, target.size, true), true);
     assert.deepEqual(await store.read(target.hash, target.size), bytes.get(target.hash));
+  } finally { await cleanup(root); }
+});
+
+test("full resume rechecks every chunk and a late cache miss fetches inventory once per source", async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root);
+    const bytes = await bytesByHash(fixture);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    const target = chunks.at(-1);
+    const store = new ChunkStore(path.join(root, "resume"));
+    for (const chunk of chunks) await store.put(bytes.get(chunk.hash), chunk.hash);
+    const has = store.has.bind(store);
+    let changed = false;
+    store.has = async (...args) => {
+      const cached = await has(...args);
+      if (!changed && args[0] === target.hash) {
+        changed = true;
+        await writeFile(store.pathForHash(target.hash), Buffer.alloc(target.size, 0xff));
+      }
+      return cached;
+    };
+
+    const inventories = [], requests = [];
+    const seeds = ["a", "b"].map(id => {
+      const client = fakeClient(fixture, bytes, {
+        chunk: async hash => { requests.push(hash); return bytes.get(hash); },
+      });
+      const read = client.inventory;
+      client.inventory = async () => { inventories.push(id); return read(); };
+      return { id, client };
+    });
+    const downloader = new SwarmDownloader({ store, minimumPeerIntervalMilliseconds: 0 });
+    const input = { manifest: fixture.manifest, seeds, sessionId: "editors" };
+    await assert.rejects(downloader.download(input), { code: "download_verification_failed" });
+    assert.deepEqual(inventories, []);
+    assert.deepEqual(requests, []);
+
+    const result = await downloader.download(input);
+    assert.deepEqual(inventories.sort(), ["a", "b"]);
+    assert.deepEqual(requests, [target.hash]);
+    assert.equal(result.resumedChunks, chunks.length - 1);
+    assert.equal(result.peerInventoryHealth.validatedInventories, 2);
+    assert.equal(await store.has(target.hash, target.size, true), true);
   } finally { await cleanup(root); }
 });
 

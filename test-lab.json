@@ -243,8 +243,8 @@
         {
           "id": "physical-field-run",
           "kind": "manual",
-          "reference": "docs/STATUS.md",
-          "reason": "Run the release-specific physical Host/Guest scenarios required by the current field gate and record exact evidence separately."
+          "reference": "docs/TEST_LAB.md",
+          "reason": "Use Suggested one-batch physical validation for the next exact Windows candidate. Check the current candidate and blockers in docs/STATUS.md, then follow the ordered Host/Guest checklist using that same candidate and record PASS, FAIL, BLOCKED, or NOT RUN per row."
         }
       ]
     },

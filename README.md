@@ -39,7 +39,7 @@ Want to understand what happens behind the UI when a Host starts, a fresh Guest 
 | Windows path resilience / managed short execution path | 🟡 Implemented / stabilizing |
 | Collider property collaboration (M1) | 🟡 Bounded collaboration implemented, on by default in the Unity Host flow; see STATUS for package and field evidence |
 | Collider add/remove (M2) | 🟡 Bounded component lifecycle implemented, on by default in the Unity Host flow; see STATUS for evidence |
-| Built-in shared Cube/Sphere primitives (M3) | 🟡 Bounded built-in primitive collaboration implemented; see STATUS for evidence |
+| Shared Unity primitives (M3) | 🟡 Cube, Sphere, Capsule and Cylinder in Built-in, URP and HDRP Projects, at the Scene root or under a shared non-Prefab parent; Plane and Quad not yet; see STATUS for evidence |
 | Durable confirmed Session recovery (M4) | 🟡 SQLite-backed recovery implemented, on by default in the Unity Host flow; a changed Baseline archives the previous Session; see STATUS for evidence |
 | Project checkpoint / refresh (M5) | 🟡 Partial implementation; see STATUS for integration boundaries |
 | General Component / Inspector / Prefab / Asset collaboration | ⏳ Arbitrary Components, Inspector, Prefabs and Assets not supported outside M1–M3 |
@@ -129,6 +129,8 @@ npm run testlab -- run source core --keep-going
 ```
 
 `doctor` only checks readiness. `run` executes the batch and writes a `summary.json` with the observed checkout and each result. A local batch does not replace required PR checks, Unity, or field validation. Use `npm run testlab -- plan all-local` to preview broader local checks.
+
+To check edits in the Editor, open **Window → TeamForge → Test Lab → Compare edits between Editors** in both Editors using a package built from the same source. Select the same 1–16 shared objects in one saved Scene, then copy an observation from one Editor into the other. The [four-step batch guide](docs/TEST_LAB.md#compare-selected-edits-between-editors) covers edits, save/reopen and reconnect. This comparison is available in the current source, not the published r11 ZIP. It records observations, not a complete [two-PC field result](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate).
 
 ### Automated checks
 

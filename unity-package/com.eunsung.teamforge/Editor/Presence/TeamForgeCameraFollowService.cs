@@ -41,6 +41,13 @@ namespace EunSung.TeamForge
                 error = "Camera follow requires the same saved Scene identity; it will not switch Scenes.";
                 return false;
             }
+            // With domain reload disabled, a teammate can enter Play without
+            // changing the connection, saved Scene or advertised Scene View.
+            if (string.Equals(member.activity, "Play Mode", StringComparison.Ordinal))
+            {
+                error = "The teammate is in Play Mode. Choose Follow again after they return to Edit Mode.";
+                return false;
+            }
             if (!member.hasSceneView)
             {
                 error = "The teammate is not sharing a Scene View camera right now.";
@@ -228,11 +235,15 @@ namespace EunSung.TeamForge
         private static void OnPresenceChanged()
         {
             if (!IsFollowing) return;
-            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member) ||
-                !TeamForgeCameraFollowPolicy.TryValidateTarget(
-                    member, _userId, _remoteConnectionId, _sceneGuid, out _))
+            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member))
             {
-                Stop("Teammate unavailable or changed Scene; camera follow stopped.");
+                Stop("Teammate unavailable; camera follow stopped.");
+                return;
+            }
+            if (!TeamForgeCameraFollowPolicy.TryValidateTarget(
+                    member, _userId, _remoteConnectionId, _sceneGuid, out var reason))
+            {
+                Stop("Camera follow stopped. " + reason);
                 return;
             }
             if (member.lastHeartbeatUnixMs > _lastHeartbeat)
@@ -290,6 +301,15 @@ namespace EunSung.TeamForge
                 : string.Empty;
         }
 
+        internal static bool IsManualPointerInput(EventType type, EventType rawType, Vector2 position)
+        {
+            // Editor handles can consume a drag before duringSceneGui. Observe the
+            // original gesture without taking it away from the tool or the overlay.
+            if (type == EventType.Used) type = rawType;
+            return (type == EventType.MouseDown || type == EventType.MouseDrag ||
+                    type == EventType.ScrollWheel) && !OverlayArea.Contains(position);
+        }
+
         private static void DuringSceneGui(SceneView view)
         {
             if (!IsFollowing || view == null || view != _targetView) return;
@@ -302,12 +322,9 @@ namespace EunSung.TeamForge
                 current.Use();
                 return;
             }
-            if ((current.type == EventType.MouseDown ||
-                 current.type == EventType.MouseDrag ||
-                 current.type == EventType.ScrollWheel) &&
-                !OverlayArea.Contains(current.mousePosition))
+            if (IsManualPointerInput(current.type, current.rawType, current.mousePosition))
             {
-                Stop("Manual Scene View navigation; camera follow stopped.");
+                Stop("Local Scene View input; camera follow stopped.");
                 return;
             }
 

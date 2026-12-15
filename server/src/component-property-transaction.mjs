@@ -1,3 +1,4 @@
+import { primitiveRequiresExtendedCollider, requiresExtendedColliderRows } from "./component-collider-compatibility.mjs";
 // Atomic property ledger shared by the original offline WP6 experiments and
 // signed production Collider admission. Seed inputs MUST be trusted prepared
 // observations; client JSON alone is not a trusted seed. Runtime activation
@@ -12,12 +13,19 @@ import {
   validateComponentPropertyCandidate,
 } from "./component-property-foundation.mjs";
 import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
+import { COLLIDER_TYPE_NAMES, COLLIDER_TYPES, MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderValueInRange } from "./component-collider-contract.mjs";
 import { validateText } from "./protocol.mjs";
 import { classifyComponentPropertyReplay } from "./component-operation-preflight.mjs";
 
 const transactions = new WeakMap();
 const MAX_HISTORY = 4096;
-const MAX_LEDGER_BYTES = 256 * 1024;
+// Sized so the count limits (512 Colliders / 1536 rows) bind first. The
+// largest row the validated grammar allows (GUID Scene, two 94-character
+// GlobalObjectIds, allowlisted type/path, float vector, safe-integer revision)
+// serializes to under 512 bytes, so 1536 rows fit in 768 KiB. 256 KiB refused
+// real Scenes with about 250 Box Colliders (#1143). Outbound frames stay
+// separately bounded by maxSnapshotBytes and the Unity receive limit.
+const MAX_LEDGER_BYTES = 768 * 1024;
 
 function validSeedPolicy(policy) {
   // Even offline/locally prepared policies must not execute accessors or proxy
@@ -144,7 +152,7 @@ export function seedComponentPropertyTransaction(session, identityBaseline, snap
     pinSeededPropertyPolicy(policy, candidate, pinnedPolicy);
   }
   if (snapshotSize(snapshotRows(ledger)) > MAX_LEDGER_BYTES) {
-    return rejected("component_transaction_seed_size_limit", "The initial ledger exceeds 256 KiB.", session);
+    return rejected("component_transaction_seed_size_limit", `The initial ledger exceeds the ${MAX_LEDGER_BYTES / 1024} KiB limit.`, session);
   }
   // All writes below are private until the entire seed is validated.
   transactions.set(session, {
@@ -208,6 +216,19 @@ export function readComponentPropertyTransaction(session) {
   });
 }
 
+export function sessionRequiresExtendedCollider(session) {
+  if (!session) return false;
+  const tx = transactions.get(session);
+  if (tx?.continuous && requiresExtendedColliderRows({
+    components: tx.catalog?.values(), tombstones: tx.tombstones?.values(), properties: tx.ledger.values(),
+  })) return true;
+  // Explicit retirement of a non-durable Collider ledger leaves native
+  // Hierarchy objects intact. Their template types must still be negotiated.
+  for (const row of session.hierarchyObjects.values())
+    if (primitiveRequiresExtendedCollider(row.primitiveTemplate)) return true;
+  return false;
+}
+
 export function captureColliderCheckpoint(session) {
   const tx = transactions.get(session);
   if (!tx?.continuous) return null;
@@ -246,7 +267,7 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
 
   if (structure) {
     if (!Number.isSafeInteger(stored.structureRevision) || stored.structureRevision < 0 || stored.structureRevision > revision ||
-        !Array.isArray(stored.components) || stored.components.length > 512 ||
+        !Array.isArray(stored.components) || stored.components.length > MAX_COLLIDERS ||
         !Array.isArray(stored.tombstones) || stored.tombstones.length > 4096 ||
         stored.components.length + stored.tombstones.length > 4096 ||
         !Array.isArray(stored.savedOwnerIds) || stored.savedOwnerIds.length > 10000 ||
@@ -284,12 +305,12 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
           componentId: row.componentId, typeName: row.typeName, serverRevision: row.serverRevision}));
       }
     }
-    Object.assign(tx, {structure: true, structureRevision: stored.structureRevision, maxComponents: 512,
+    Object.assign(tx, {structure: true, structureRevision: stored.structureRevision, maxComponents: MAX_COLLIDERS,
       catalog, tombstones, seenIds, savedOwnerIds, primitiveOwners, structureReceipts: new Map(), identities: []});
   } else {
     const baseline = prepareComponentIdentityBaseline(session, {
       sceneId, baseRevision: revision, components: stored.identities,
-    }, {maxComponents: 512, supportedTypes: RUNTIME_TYPES});
+    }, {maxComponents: MAX_COLLIDERS, supportedTypes: RUNTIME_TYPES});
     if (baseline.error) throw new Error("The stored Collider checkpoint has invalid baseline identities: " + baseline.reason);
     for (const row of baseline.records) catalog.set(row.componentId, row);
     tx.identities = baseline.records.map(({objectId, componentId, typeName}) => ({objectId, componentId, typeName}));
@@ -306,15 +327,14 @@ export function restoreColliderCheckpoint(session, stored, policy, maxOperations
         validateComponentPropertyCandidate({...property, baseRevision: revision}, {allowLogicalComponentId: structure}) ||
         tx.ledger.has(keyFor(property)))
       throw new Error("The stored Collider checkpoint has an invalid or duplicate property record.");
-    const value = property.value;
-    if ((property.valueKind === "float" && (value < descriptor.minimum || value > descriptor.maximum)) ||
-        (property.valueKind === "vector3" && (Object.values(value).some(axis => Math.abs(axis) > descriptor.maximumAbsolute) ||
-          (property.propertyPath === "m_Size" && Object.values(value).some(axis => axis < 0)))))
+    if (!colliderValueInRange(property.typeName, property.propertyPath, property.valueKind, property.value))
       throw new Error("The stored Collider checkpoint contains an out-of-range property value.");
     tx.ledger.set(keyFor(property), ledgerRecord(property, serverRevision));
     pinSeededPropertyPolicy(policy, property, tx.policy);
   }
-  if (tx.ledger.size !== catalog.size * 3 || snapshotSize(snapshotRows(tx.ledger)) > MAX_LEDGER_BYTES)
+  let expectedRows = 0;
+  for (const {typeName} of catalog.values()) expectedRows += COLLIDER_TYPES[typeName].length;
+  if (tx.ledger.size !== expectedRows || snapshotSize(snapshotRows(tx.ledger)) > MAX_LEDGER_BYTES)
     throw new Error("The stored Collider checkpoint has incomplete or oversized property coverage.");
   transactions.set(session, tx);
 }
@@ -381,7 +401,7 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
       "The shared operation history is full; refuse rather than evict another operation.", session);
   }
   if (snapshotSize(snapshotRows(next)) > MAX_LEDGER_BYTES) {
-    return rejected("component_transaction_snapshot_size_limit", "Commit would exceed the 256 KiB ledger ceiling.", session);
+    return rejected("component_transaction_snapshot_size_limit", `Commit would exceed the ${MAX_LEDGER_BYTES / 1024} KiB ledger ceiling.`, session);
   }
   const applied = Object.freeze({
     type: "component_property_applied",
@@ -414,7 +434,7 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
 
 // Structure mode is activated only after the production caller verified the
 // exact signed Scene. Initial saved-source validators remain unchanged.
-const RUNTIME_TYPES = new Set(["UnityEngine.BoxCollider", "UnityEngine.SphereCollider"]);
+const RUNTIME_TYPES = new Set(COLLIDER_TYPE_NAMES);
 const STRUCTURE_FIELDS = ["sceneId","objectId","componentId","typeName","baseRevision","kind","expectedComponentRevision","compensatesOperationId"];
 function inertExact(value, fields) {
   if (!value || typeof value !== "object" || nodeTypes.isProxy(value) || Array.isArray(value)) return false;
@@ -434,7 +454,7 @@ export function activateComponentStructureRuntime(session, savedOwnerIds) {
   if (!tx?.continuous || tx.structure || !Array.isArray(savedOwnerIds) || savedOwnerIds.length > 10000 ||
       savedOwnerIds.some(id=>!isSavedComponentId(id) || !id.startsWith(`GlobalObjectId_V1-2-${tx.sceneId}-`))) return false;
   tx.structure = true;
-  tx.maxComponents = 512;
+  tx.maxComponents = MAX_COLLIDERS;
   tx.savedOwnerIds = new Set(savedOwnerIds);
   tx.catalog = new Map(tx.identities.map(row=>[row.componentId,Object.freeze({...row,sceneId:tx.sceneId,serverRevision:session.revision})]));
   tx.seenIds = new Set(tx.catalog.keys());
@@ -496,9 +516,8 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
   const authority = runtimeAuthority(session,tx,intent,operationId,connection,now,fp);
   if (authority) return authority;
   if (!row || row.valueKind !== intent.valueKind) return rejected("component_property_target_missing","The exact property must exist in the runtime catalog.",session);
-  const minimum = ["m_Size","m_Radius"].includes(intent.propertyPath) ? 0 : -100;
-  const values = intent.valueKind === "boolean" ? [] : intent.valueKind === "vector3" ? [intent.value.x,intent.value.y,intent.value.z] : [intent.value];
-  if (!RUNTIME_TYPES.has(intent.typeName) || values.some(n=>n<minimum || n>100))
+  if (!RUNTIME_TYPES.has(intent.typeName) ||
+      !colliderValueInRange(intent.typeName, intent.propertyPath, intent.valueKind, intent.value))
     return rejected("component_property_range_exceeded","Collider value is outside its exact runtime range.",session);
   const applied = Object.freeze({type:"component_property_applied",operationId,userId:connection.userId,...intent,
     value:safeValue(intent.valueKind,intent.value),serverRevision:session.revision+1});
@@ -508,9 +527,8 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
   return Object.freeze({status:"committed_locally",applied,serverRevision:session.revision});
 }
 function initialRows(intent, revision) {
-  return [["m_IsTrigger","boolean",false],["m_Center","vector3",{x:0,y:0,z:0}],
-    intent.typeName === "UnityEngine.BoxCollider" ? ["m_Size","vector3",{x:1,y:1,z:1}] : ["m_Radius","float",0.5]]
-    .map(([propertyPath,valueKind,value])=>ledgerRecord({...intent,propertyPath,valueKind,value},revision));
+  return COLLIDER_TYPES[intent.typeName].map(({path,kind,initial})=>
+    ledgerRecord({...intent,propertyPath:path,valueKind:kind,value:initial},revision));
 }
 export function commitComponentStructureTransaction(session, intent, operationId, connection, now,
   inspectProjection = () => null, inspectDurableOperation) {
@@ -541,7 +559,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
     if (!tx.savedOwnerIds.has(intent.objectId) && !(isLogicalHierarchyObjectId(intent.objectId) &&
         Number.isSafeInteger(hierarchy.createdRevision) && hierarchy.createdRevision>0 && hierarchy.createdRevision<=session.revision))
       return rejected("component_structure_owner_unverified","Addition requires a signed saved owner or an authoritative newly-created logical GameObject.",session);
-    if (existing || catalog.size>=512) return rejected("component_structure_limit_or_collision","Component count or identity collision.",session);
+    if (existing || catalog.size>=MAX_COLLIDERS) return rejected("component_structure_limit_or_collision","Component count or identity collision.",session);
     if (prior) {
       if (!tombstone || tombstone.serverRevision!==prior.applied.serverRevision || intent.expectedComponentRevision!==tombstone.serverRevision)
         return rejected("component_compensation_conflict","The removed Component tombstone changed or is no longer available.",session);
@@ -565,7 +583,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
     for (const [key,row] of ledger) if (row.componentId===intent.componentId) ledger.delete(key);
   }
   const properties = snapshotRows(ledger);
-  if (properties.length>1536 || snapshotSize(properties)>MAX_LEDGER_BYTES)
+  if (properties.length>MAX_COLLIDER_PROPERTIES || snapshotSize(properties)>MAX_LEDGER_BYTES)
     return rejected("component_snapshot_size_limit","Structural commit would exceed the runtime property budget.",session);
   const projected = Object.freeze({sceneId:tx.sceneId,serverRevision:revision,properties:Object.freeze(properties),
     structureVersion:1,structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});
@@ -612,7 +630,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
         nextOwner.primitiveTemplate !== message.primitiveTemplate || nextOwner.createdRevision !== revision ||
         !isLogicalComponentId(componentId) || seenIds.has(componentId))
       return rejected("primitive_identity_reused","Primitive owner and Collider IDs must be new authoritative identities.",session);
-    if (catalog.size >= 512 || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
+    if (catalog.size >= MAX_COLLIDERS || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
       return rejected("primitive_identity_limit","The bounded primitive/Collider identity budget is full.",session);
     const typeName = PRIMITIVE_TEMPLATE_TYPES[message.primitiveTemplate];
     const target = {sceneId,objectId,componentId,typeName};
@@ -637,7 +655,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
     for (const [key,row] of ledger) if (deleted.has(row.objectId)) ledger.delete(key);
   }
   const properties = snapshotRows(ledger);
-  if (catalog.size > 512 || tombstones.size > 4096 || properties.length > 1536 || snapshotSize(properties) > MAX_LEDGER_BYTES)
+  if (catalog.size > MAX_COLLIDERS || tombstones.size > 4096 || properties.length > MAX_COLLIDER_PROPERTIES || snapshotSize(properties) > MAX_LEDGER_BYTES)
     return rejected("component_snapshot_size_limit","Primitive topology exceeds the bounded recovery state budget.",session);
   const view = Object.freeze({sceneId,serverRevision:revision,properties:Object.freeze(properties),structureVersion:1,
     structureRevision:revision,components:Object.freeze(catalogRows(catalog)),tombstones:Object.freeze(catalogRows(tombstones))});

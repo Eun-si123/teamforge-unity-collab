@@ -25,7 +25,8 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
         </ScrollViewer>
-        <TextBlock Margin="0,15,0,15" TextWrapping="Wrap"
+        <TextBlock x:Name="SavedWorkText" Margin="0,12,0,0" TextWrapping="Wrap" />
+        <TextBlock Margin="0,8,0,15" TextWrapping="Wrap"
                    Text="Your current project folder stays in place. Save any unsaved work in Unity before switching. Bring your local edits into the new revision manually." />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Keep current revision" IsCancel="True" IsDefault="True" Click="KeepCurrent_Click" />

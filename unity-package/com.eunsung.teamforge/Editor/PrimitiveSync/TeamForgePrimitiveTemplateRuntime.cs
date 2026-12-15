@@ -11,12 +11,63 @@ namespace EunSung.TeamForge
     {
         internal const string Cube = "cube-v1";
         internal const string Sphere = "sphere-v1";
-        internal static bool IsTemplate(string value) => value == Cube || value == Sphere;
+        internal const string Capsule = "capsule-v1";
+        internal const string Cylinder = "cylinder-v1";
+        internal static bool IsTemplate(string value) =>
+            value == Cube || value == Sphere || value == Capsule || value == Cylinder;
+
+        // Unity's own Collider for each built-in shape. Cylinder has no
+        // cylinder Collider in Unity; its primitive gets a CapsuleCollider.
+        internal static string ColliderTypeName(string template) =>
+            template == Cube ? TeamForgeColliderContract.Box :
+            template == Sphere ? TeamForgeColliderContract.Sphere :
+            template == Capsule || template == Cylinder ? TeamForgeColliderContract.Capsule : null;
+
+        internal static string DisplayName(string template) =>
+            template == Cube ? "Cube" : template == Sphere ? "Sphere" :
+            template == Capsule ? "Capsule" : template == Cylinder ? "Cylinder" : "Primitive";
+
+        private static PrimitiveType PrimitiveFor(string template) =>
+            template == Cube ? PrimitiveType.Cube : template == Sphere ? PrimitiveType.Sphere :
+            template == Capsule ? PrimitiveType.Capsule : PrimitiveType.Cylinder;
+
+        // Unity's built-in mesh resource names for each primitive.
+        private static string MeshResource(string template) =>
+            template == Cube ? "Cube.fbx" : template == Sphere ? "New-Sphere.fbx" :
+            template == Capsule ? "New-Capsule.fbx" : "New-Cylinder.fbx";
+
+        // Identity only, not template admission: never instantiate MeshFilter.mesh
+        // or infer the shared mesh from a mutable name or the Collider type.
+        private static readonly string[] MeshTemplates = { Cube, Sphere, Capsule, Cylinder };
+        internal static string BuiltInMeshTemplate(Mesh mesh)
+        {
+            if (mesh == null) return null;
+            try
+            {
+                foreach (var template in MeshTemplates)
+                    if (Resources.GetBuiltinResource<Mesh>(MeshResource(template)) == mesh) return template;
+            }
+            catch (Exception) { /* A missing engine resource is not proof of identity. */ }
+            return null;
+        }
+
         internal static bool IsTemplateOrEmpty(string value) => string.IsNullOrEmpty(value) || IsTemplate(value);
 
         // A Project property: every Editor of the same Project agrees on it, so a
         // default-on Editor can omit the capability instead of failing to connect.
-        internal static bool SupportsRenderPipeline => GraphicsSettings.currentRenderPipeline == null;
+        // The template carries no material. Each Editor uses the default 3D
+        // material of the active pipeline, exactly as Unity's own GameObject >
+        // 3D Object menu does. Built-in, URP and HDRP all define one. A custom
+        // scriptable pipeline that defines none cannot reproduce a native
+        // primitive, so it omits the capability.
+        internal static bool SupportsRenderPipeline
+        {
+            get
+            {
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                return pipeline == null || pipeline.defaultMaterial != null;
+            }
+        }
 
         internal static bool IsSupportedEditor(out string error)
         {
@@ -24,8 +75,22 @@ namespace EunSung.TeamForge
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             { error = "Shared primitives are available in Edit Mode only."; return false; }
             if (!SupportsRenderPipeline)
-            { error = "Shared Cube/Sphere templates currently require the built-in render pipeline."; return false; }
+            { error = "Shared primitives need a render pipeline with a default 3D material. The active custom pipeline defines none."; return false; }
             return true;
+        }
+
+        // The material Unity itself gives a new 3D object in this Project. The
+        // Built-in default is an internal asset whose public lookup returns null
+        // on 6000.3.21f1, so it is matched by its internal location instead.
+        internal static bool IsPipelineDefaultMaterial(Material material)
+        {
+            if (material == null) return false;
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            if (pipeline == null)
+                return material.name == "Default-Material" &&
+                    AssetDatabase.GetAssetPath(material) == "Resources/unity_builtin_extra";
+            var expected = pipeline.defaultMaterial;
+            return expected != null && material == expected;
         }
 
         internal static bool TryCreate(string template, out GameObject target, out string error)
@@ -36,14 +101,25 @@ namespace EunSung.TeamForge
             GameObject created = null;
             try
             {
-                created = GameObject.CreatePrimitive(template == Cube ? PrimitiveType.Cube : PrimitiveType.Sphere);
+                created = GameObject.CreatePrimitive(PrimitiveFor(template));
                 var generated = created.GetComponents<Collider>();
-                var expectedCollider = template == Cube ? typeof(BoxCollider) : typeof(SphereCollider);
+                var expectedCollider = TeamForgeColliderContract.ComponentType(ColliderTypeName(template));
                 if (generated.Length != 1 || generated[0] == null || generated[0].GetType() != expectedCollider)
                     throw new InvalidOperationException("Unexpected built-in Collider topology.");
                 // M2's subsequent authoritative catalog owns the Collider. The
                 // engine-generated instance has no approved logical identity.
                 UnityEngine.Object.DestroyImmediate(generated[0]);
+                // Match the local native menu result in a scriptable pipeline
+                // even if CreatePrimitive itself left another material.
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                if (pipeline != null)
+                {
+                    var renderer = created.GetComponent<MeshRenderer>();
+                    var expectedMaterial = pipeline.defaultMaterial;
+                    if (renderer == null || expectedMaterial == null)
+                        throw new InvalidOperationException("The active pipeline has no default 3D material.");
+                    if (renderer.sharedMaterial != expectedMaterial) renderer.sharedMaterial = expectedMaterial;
+                }
                 if (!ValidateExisting(template, created, out error))
                     throw new InvalidOperationException(error);
                 target = created; error = string.Empty; return true;
@@ -59,14 +135,25 @@ namespace EunSung.TeamForge
         // A native Unity GameObject menu creation may use the authenticated M3
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
-        internal static bool TryIdentifyNativeDefault(GameObject target, out string template)
+        internal static bool TryIdentifyNativeDefault(GameObject target, out string template,
+            string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
+            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
+
+        private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
                 target.transform.childCount != 0 || !IsSupportedEditor(out _) ||
-                !target.activeSelf || target.isStatic || target.layer != 0 ||
-                target.tag != "Untagged")
+                // The active checkbox belongs to the negotiated Hierarchy record,
+                // not the mesh template. Without it only an active copy is safe.
+                (string.IsNullOrEmpty(capturedActiveState) ? !target.activeSelf :
+                    capturedActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
+                !MatchesObjectSettings(target, capturedSettings))
                 return false;
+            // Like a generic Hierarchy create, a fixed primitive rebuilds a
+            // plain Transform. Do not drop UI layout through this fallback.
+            if (forNewShare && target.transform.GetType() != typeof(Transform)) return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
             var parts = target.GetComponents<Component>();
@@ -77,26 +164,75 @@ namespace EunSung.TeamForge
                 colliders.Length != 1 || filters[0] == null || renderers[0] == null ||
                 colliders[0] == null || target.GetComponents<Transform>().Length != 1)
                 return false;
-            var candidate = colliders[0].GetType() == typeof(BoxCollider) ? Cube :
-                colliders[0].GetType() == typeof(SphereCollider) ? Sphere : string.Empty;
+            // A CapsuleCollider belongs to both Capsule and Cylinder; the
+            // built-in mesh tells them apart.
+            var colliderType = TeamForgeColliderContract.TypeNameOf(colliders[0]);
+            var candidate = colliderType == TeamForgeColliderContract.Box ? Cube :
+                colliderType == TeamForgeColliderContract.Sphere ? Sphere :
+                colliderType == TeamForgeColliderContract.Capsule
+                    ? (ValidateExisting(Capsule, target, out _) ? Capsule : Cylinder) : string.Empty;
             if (string.IsNullOrEmpty(candidate) ||
                 !ValidateExisting(candidate, target, out _) ||
                 !DefaultNativeCollider(colliders[0], candidate))
                 return false;
-            // The Unity 6000 default material is an internal built-in asset at
-            // Resources/unity_builtin_extra; GetBuiltinResource("Default-Material.mat")
-            // returns null on 6000.3.21f1. Reject imported/renamed materials
-            // rather than comparing against that unavailable API result.
+            // Duplicate retains contact reporting and filtering, but a fixed
+            // template cannot carry them. Do not block adoption of the original
+            // Collider if a local override appeared after submission.
+            if (forNewShare && (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
+                colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0))
+                return false;
+            // Only the material Unity's own menu gives a new 3D object in this
+            // pipeline. An imported, renamed or edited material stays local.
             var renderer = renderers[0];
             var materials = renderer.sharedMaterials;
             var material = renderer.sharedMaterial;
-            if (materials.Length != 1 || material == null || !renderer.enabled ||
-                material.name != "Default-Material" ||
-                AssetDatabase.GetAssetPath(material) != "Resources/unity_builtin_extra")
+            if (materials.Length != 1 || !renderer.enabled || !IsPipelineDefaultMaterial(material))
+                return false;
+            // Duplicate copies these Inspector overrides; the fixed template
+            // does not. Do not start a new share that would lose them. After
+            // submission a local shadow edit must not strand the already
+            // submitted object's native Collider during receipt/adoption.
+            if (forNewShare && (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows))
+                return false;
+            // Anchor Override references a local Transform. A duplicate retains
+            // it, but the remote template would sample lighting at the Renderer
+            // instead. Keep the copy local without blocking a pending receipt.
+            if (forNewShare && renderer.probeAnchor != null)
+                return false;
+            // Extra vertex streams can override the visible geometry without
+            // changing the built-in MeshFilter. The template cannot carry them.
+            if (forNewShare && renderer.additionalVertexStreams != null)
                 return false;
             template = candidate;
             return true;
         }
+
+        // Duplicate preserves GameObject settings independently of the mesh
+        // template. Only negotiated, exact values can travel on the create.
+        private static bool MatchesObjectSettings(GameObject target, TeamForgeHierarchyState captured)
+        {
+            var originalDefaults = !target.isStatic && TeamForgeHierarchyState.StaticFlagsOf(target) == 0 &&
+                target.layer == CreationLayer(target.transform.parent) && target.tag == TeamForgeHierarchyState.DefaultTag;
+            if (captured == null || !captured.TracksObjectSettings) return originalDefaults;
+            if (!TeamForgeHierarchyState.IsObjectSettings(captured.Tag, captured.Layer, captured.StaticFlags) ||
+                captured.ObjectSettingsDiffer(target)) return false;
+            // Preserve the original inherited-layer path. Do not widen it to
+            // custom settings: different TagManagers can assign different
+            // meanings to one slot or lack the same tag altogether.
+            return originalDefaults || IsBuiltInObjectSetting(captured.Tag, captured.Layer);
+        }
+
+        // Unity's built-in tags and Default, TransparentFX, Ignore Raycast,
+        // Water and UI layers. Unassigned slots are not portable.
+        internal static bool IsBuiltInObjectSetting(string tag, int layer) =>
+            (layer == 0 || layer == 1 || layer == 2 || layer == 4 || layer == 5) &&
+            (tag == TeamForgeHierarchyState.DefaultTag || tag == "Respawn" || tag == "Finish" ||
+                tag == "EditorOnly" || tag == "MainCamera" || tag == "Player" || tag == "GameController");
+
+        // Unity's own creation under a parent gives the child that parent's
+        // layer (GameObjectUtility.SetParentAndAlign); at the root it is Default.
+        // A shared primitive is materialized the same way in every Editor.
+        internal static int CreationLayer(Transform parent) => parent == null ? 0 : parent.gameObject.layer;
 
         private static bool DefaultNativeCollider(Component component, string template)
         {
@@ -114,12 +250,21 @@ namespace EunSung.TeamForge
                 var sphere = (SphereCollider)component;
                 return sphere.center == Vector3.zero && Mathf.Approximately(sphere.radius, 0.5f);
             }
+            // Capsule and Cylinder meshes are both 2 units tall with radius 0.5
+            // along Y, so Unity fits the same capsule to each.
+            if ((template == Capsule || template == Cylinder) && component.GetType() == typeof(CapsuleCollider))
+            {
+                var capsule = (CapsuleCollider)component;
+                return capsule.center == Vector3.zero && Mathf.Approximately(capsule.radius, 0.5f) &&
+                    Mathf.Approximately(capsule.height, 2f) && capsule.direction == 1;
+            }
             return false;
         }
 
-        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template, Component candidate) =>
+        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template,
+            Component candidate, string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
             target != null && candidate != null && candidate.gameObject == target &&
-            TryIdentifyNativeDefault(target, out var actual) && actual == template &&
+            TryIdentifyNativePrimitive(target, out var actual, capturedActiveState, capturedSettings, forNewShare: false) && actual == template &&
             target.GetComponents<Collider>().Length == 1 &&
             target.GetComponent<Collider>() == candidate;
 
@@ -133,7 +278,7 @@ namespace EunSung.TeamForge
             {
                 var filters = target.GetComponents<MeshFilter>();
                 var renderers = target.GetComponents<MeshRenderer>();
-                var expected = Resources.GetBuiltinResource<Mesh>(template == Cube ? "Cube.fbx" : "New-Sphere.fbx");
+                var expected = Resources.GetBuiltinResource<Mesh>(MeshResource(template));
                 if (expected == null || filters.Length != 1 || renderers.Length != 1 ||
                     filters[0] == null || renderers[0] == null || filters[0].sharedMesh != expected)
                 {

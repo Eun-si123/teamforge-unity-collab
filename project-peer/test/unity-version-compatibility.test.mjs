@@ -106,3 +106,31 @@ test("preflight and source publication accept a UTF-8 BOM and padded version lin
   assert.doesNotThrow(() => validateDescriptor(publication.descriptor));
   assert.deepEqual(await readFile(marker), bytes);
 });
+
+test("source preflight and publication refuse ambiguous Editor version markers", async (t) => {
+  const version = "6000.3.21f1";
+  const f = await fixture(version);
+  t.after(() => cleanup(f.root));
+  const marker = path.join(f.source, "ProjectSettings", "ProjectVersion.txt");
+  const cases = [
+    ["different duplicates", "m_EditorVersion: 6000.6.8f1"],
+    ["identical duplicates", "m_EditorVersion: 6000.3.21f1"],
+    ["malformed duplicate", "m_EditorVersion: unknown"],
+  ];
+  for (const [label, duplicate] of cases) {
+    const field = "m_EditorVersion: " + version;
+    for (const order of [[field, duplicate], [duplicate, field]]) {
+      const bytes = Buffer.from("\uFEFF" + order.join("\r\n") +
+        "\r\nm_EditorVersionWithRevision: " + version + " (fixture)\r\n");
+      await writeFile(marker, bytes);
+      const check = await versionCheck(f);
+      assert.equal(check.status, "fail", label);
+      assert.equal(check.failure.rawCode, "unsupported_unity_version", label);
+      assert.match(check.message, /one m_EditorVersion field/u, label);
+      await assert.rejects(f.engine.preparePublication({
+        projectRoot: f.source, projectId: "ambiguous-editor-marker", baselineRevision: 1, chunkSize: 65536,
+      }), { code: "unsupported_unity_version", message: /one m_EditorVersion field/u }, label);
+      assert.deepEqual(await readFile(marker), bytes, label);
+    }
+  }
+});

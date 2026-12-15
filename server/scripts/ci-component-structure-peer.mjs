@@ -34,6 +34,7 @@ const deadline = Date.now() + 20 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
+let placementProbe;
 const relaySockets = new Set();
 const envelope = (type, fields = {}) => ({
   type, protocolVersion: 1, requestId: "ci-structure-" + ++sequence, ...fields,
@@ -125,9 +126,10 @@ async function connectPeer(url) {
   const acknowledgement = await connected.request(envelope("hello", {
     projectId, sessionId, userId, userName: "CI M2 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     supportsComponentStructureSync: true,
-    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true } : {}),
+    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true, supportsExtendedCollider: true } : {}),
     ...(durableEnabled ? { supportsDurableSessionRecovery: true } : {}),
     ...(durableHierarchyEnabled ? { supportsHierarchyRenameRecovery: true } : {}),
     ...(durableReparentEnabled ? { supportsHierarchyReparentRecovery: true } : {}),
@@ -135,7 +137,10 @@ async function connectPeer(url) {
   }));
   assert.equal(acknowledgement.componentPropertySyncEnabled, true);
   assert.equal(acknowledgement.componentStructureSyncEnabled, true);
-  if (primitiveEnabled) assert.equal(acknowledgement.primitiveTemplateSyncEnabled, true);
+  if (primitiveEnabled) {
+    assert.equal(acknowledgement.primitiveTemplateSyncEnabled, true);
+    assert.equal(acknowledgement.extendedColliderEnabled, true);
+  }
   if (durableEnabled) {
     assert.equal(acknowledgement.durableSessionRecoveryEnabled, true);
     assert(uuid.test(acknowledgement.authorityEpoch));
@@ -158,6 +163,17 @@ async function startOwnedRelay(upstreamUrl) {
     let withheldDelete;
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (placementProbe) {
+        const command = JSON.parse(data.toString("utf8"));
+        if (command.type === "hierarchy_operation") {
+          placementProbe.sent.push(command);
+          if (placementProbe.capture && command.kind === "reparent_object" && command.objectId === placementProbe.objectId) {
+            placementProbe.capture(() => upstream.send(data.toString("utf8")));
+            placementProbe.capture = undefined;
+            return;
+          }
+        }
+      }
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
       else queued.push(data.toString("utf8"));
     });
@@ -167,6 +183,8 @@ async function startOwnedRelay(upstreamUrl) {
     });
     upstream.on("message", data => {
       const message = JSON.parse(data.toString("utf8"));
+      if (placementProbe && message.type === "hierarchy_conflict")
+        placementProbe.conflicts.push({ ...message, sentBeforeConflict: placementProbe.sent.length });
       if (message.type === "hierarchy_applied" && message.kind === "delete_object" && message.componentTopologyChanged &&
           (message.objectId === holdPrimitiveDeleteTarget || message.operationId === withheldDelete?.operationId)) {
         if (!withheldDelete) {
@@ -789,6 +807,118 @@ try {
       }
     }
   }
+  if (durableReparentEnabled) for (const inFlight of [false, true]) {
+    const phaseName = inFlight ? "durable-inflight-insertion" : "durable-held-insertion";
+    const hold = await waitJson("phase.json", value => value.phase === phaseName);
+    assert.equal(hold.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const moving = rows.find(row => row.objectId === hold.objectId);
+    const other = rows.find(row => row.objectId === hold.otherObjectId);
+    assert.equal(moving?.parentObjectId, request.objectId);
+    assert.equal(other?.parentObjectId, request.objectId);
+    assert.notEqual(moving.objectId, other.objectId);
+    const lock = { userId, sceneId: request.sceneId, objectId: moving.objectId };
+    placementProbe = { objectId: moving.objectId, sent: [], conflicts: [] };
+    let resume;
+    if (inFlight) {
+      // Pause exactly the first outbound reparent. The normal peer then
+      // acquires its lease before the original frame reaches the Coordinator.
+      const held = new Promise(resolve => { placementProbe.capture = resolve; });
+      await output(phaseName + "-ready.json", { objectId: moving.objectId });
+      let timer;
+      try {
+        resume = await Promise.race([held, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Expected an in-flight reparent.")), 15_000);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    if (resume) resume();
+    // Both the known and the racing lease must allow one independent
+    // rename, not a move, an insertion, an incidental shift or a retry.
+    const renamed = await peer.next(value => value.type === "hierarchy_applied");
+    assert.equal(renamed.kind, "rename_object");
+    assert.equal(renamed.objectId, other.objectId);
+    assert.equal(renamed.userId, "ci-m2-unity");
+    assert.equal(renamed.serverRevision, before.serverRevision + 1);
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    const after = await currentSnapshot();
+    assert.equal(after.serverRevision, renamed.serverRevision);
+    assert.deepEqual(after.components, before.components);
+    const name = inFlight ? "Renamed after refusal" : "Renamed while placement held";
+    assert.deepEqual(latestHierarchy.objects, rows.map(row => row.objectId === other.objectId
+      ? { ...row, name, hierarchyRevision: renamed.serverRevision } : row));
+    const { sent, conflicts } = placementProbe;
+    const expected = inFlight ? ["reparent_object", "rename_object"] : ["rename_object"];
+    assert.deepEqual(sent.map(row => row.kind), expected);
+    assert.equal(sent.at(-1).operationId, renamed.operationId);
+    if (inFlight) {
+      const [refused] = conflicts;
+      assert.equal(refused?.reason, "locked_by_other_user");
+      assert.equal(refused.sentBeforeConflict, 1, "The rename must follow the refusal.");
+      assert.equal(sent[0].sceneId, request.sceneId);
+      assert.equal(sent[0].parentObjectId, "");
+      assert.equal(sent[0].siblingIndex, 0);
+      assert.deepEqual(sent[0].localPosition, { x: 8, y: 9, z: -2 });
+      assert.equal(refused.requestId, sent[0].requestId);
+      assert.equal(refused.operationId, sent[0].operationId);
+      assert.equal(refused.objectId, moving.objectId);
+      assert.equal(refused.serverRevision, before.serverRevision);
+    }
+    await output(phaseName + "-result.json", { sourceSha, authorityEpoch: peer.authorityEpoch,
+      durableSessionId: peer.durableSessionId, objectId: other.objectId, name,
+      refusedOperationId: conflicts[0]?.operationId ?? "", refusedReason: conflicts[0]?.reason ?? "",
+      hierarchyCommands: sent.map(row => row.kind),
+      operationId: renamed.operationId, serverRevision: renamed.serverRevision });
+    await waitJson(phaseName + "-restored.json", value => value.operationId === renamed.operationId);
+    assert.equal(sent.length, expected.length, "No automatic retry after the lease was released.");
+    assert.equal(conflicts.length, inFlight ? 1 : 0);
+    placementProbe = undefined;
+    // Let Unity restore the parent layer only after the wire audit is closed.
+    await output(phaseName + "-observed.json", { operationId: renamed.operationId });
+  }
+  if (durableReparentEnabled) {
+    const phaseName = "durable-dirty-reopen";
+    const phase = await waitJson("phase.json", value => value.phase === phaseName);
+    assert.equal(phase.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const child = rows.find(row => row.objectId === phase.objectId);
+    assert.equal(child?.parentObjectId, request.objectId);
+    assert.equal(child.name, "Renamed after refusal");
+    const lock = { userId, sceneId: request.sceneId, objectId: child.objectId };
+    placementProbe = { objectId: child.objectId, sent: [], conflicts: [] };
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    await waitJson(phaseName + "-restored.json", value => value.objectId === child.objectId);
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    await waitJson(phaseName + "-closed.json", value => value.objectId === child.objectId);
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    const name = "Peer renamed while closed";
+    const operationId = "ci-m3-rename-closed-child";
+    const committed = await peer.request(envelope("hierarchy_operation", {
+      ...lock, kind: "rename_object", name, operationId,
+      baseRevision: before.serverRevision, expectedHierarchyRevision: child.hierarchyRevision,
+    }));
+    assert.equal(committed.type, "hierarchy_applied");
+    assert.equal(committed.operationId, operationId);
+    assert.equal(committed.serverRevision, before.serverRevision + 1);
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    const result = { sourceSha, authorityEpoch: peer.authorityEpoch, durableSessionId: peer.durableSessionId,
+      objectId: child.objectId, name, operationId, serverRevision: committed.serverRevision };
+    await output(phaseName + "-result.json", result);
+    await waitJson(phaseName + "-observed.json", value => value.operationId === operationId);
+    const after = await currentSnapshot();
+    assert.equal(after.serverRevision, committed.serverRevision);
+    assert.deepEqual(after.components, before.components);
+    assert.deepEqual(after.properties, before.properties);
+    assert.deepEqual(latestHierarchy.objects, rows.map(row => row.objectId === child.objectId
+      ? { ...row, name, hierarchyRevision: committed.serverRevision } : row));
+    assert.equal(placementProbe.sent.length, 0, "Restoring and reopening a draft must not submit it.");
+    assert.equal(placementProbe.conflicts.length, 0);
+    placementProbe = undefined;
+    await output(phaseName + "-verified.json", { ...result, editorHierarchyCommands: 0 });
+  }
   const result = await waitJson("result.json", value => value.passed === true);
   assert.equal(result.sourceSha, sourceSha);
   for (const field of [
@@ -818,6 +948,17 @@ try {
   assert(snapshot.tombstones.length >= 4, "Removed Component identities must remain tombstoned.");
   assert(!snapshot.tombstones.some(row => row.componentId === snapshot.components[0].componentId));
   if (primitiveEnabled) {
+    // The two native shapes share a Collider type, not a logical owner.
+    // Verify the retained typed rows over this fresh connection, not just the
+    // Editor's local disappearance or the peer's earlier operation stream.
+    const typed = snapshot.tombstones.filter(row => row.typeName === "UnityEngine.CapsuleCollider");
+    assert.equal(typed.length, 2);
+    assert.equal(new Set(typed.map(row => row.objectId)).size, 2);
+    for (const row of typed) {
+      assert(latestHierarchy.tombstones.some(owner => owner.objectId === row.objectId &&
+        owner.deletedRevision === row.serverRevision));
+      assert(!latestHierarchy.objects.some(owner => owner.objectId === row.objectId));
+    }
     for (const ownerId of [cubeOwnerId, sphereOwnerId]) {
       assert(!latestHierarchy.objects.some(row => row.objectId === ownerId),
         "A fresh late join must observe both primitive deletions.");

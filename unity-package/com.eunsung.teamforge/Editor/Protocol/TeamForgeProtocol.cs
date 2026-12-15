@@ -74,6 +74,12 @@ namespace EunSung.TeamForge
         public bool supportsHierarchyRenameRecovery = true;
         public bool supportsHierarchyReparentRecovery = true;
         public bool supportsHierarchySiblingRecovery = true;
+        public bool supportsHierarchyActiveState = true;
+        public bool supportsHierarchyObjectSettings = true;
+        // Receive a Hierarchy snapshot larger than one message in parts (#1143).
+        public bool supportsMessageParts = true;
+        // Send many objects' lock and Transform messages in one frame (#1143).
+        public bool supportsRealtimeBatch = true;
         public string userName;
         public string projectId;
         public string sessionId;
@@ -98,6 +104,7 @@ namespace EunSung.TeamForge
     public sealed class ComponentPropertyHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = false;
         public bool supportsComponentRecoveryPreview;
     }
@@ -107,6 +114,7 @@ namespace EunSung.TeamForge
     public sealed class PrimitiveTemplateHelloMessage : HelloMessage
     {
         public bool supportsComponentPropertySync = true;
+        public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = true;
         public bool supportsPrimitiveTemplateSync = true;
         public bool supportsComponentRecoveryPreview;
@@ -119,6 +127,8 @@ namespace EunSung.TeamForge
         public bool hierarchyRenameRecoveryEnabled;
         public bool hierarchyReparentRecoveryEnabled;
         public bool hierarchySiblingRecoveryEnabled;
+        public bool hierarchyActiveStateEnabled;
+        public bool hierarchyObjectSettingsEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -133,10 +143,32 @@ namespace EunSung.TeamForge
         public string componentPropertySceneId;
         public bool componentStructureSyncEnabled;
         public bool primitiveTemplateSyncEnabled;
+        public bool extendedColliderEnabled;
         public string componentStructureSceneId;
         public bool projectTransferEnabled;
         public string userId;
         public string userColor;
+        // Largest single frame the server reads; 0 from older servers.
+        public long maxInboundMessageBytes;
+        // Missing on older servers. maxAssembledMessageBytes is sent only with
+        // messagePartsEnabled: the largest Hierarchy message sent in parts.
+        public bool messagePartsEnabled;
+        public long maxAssembledMessageBytes;
+        // Missing on older servers. The two limits are sent only with
+        // realtimeBatchEnabled, which needs Transform Sync.
+        public bool realtimeBatchEnabled;
+        public int maxRealtimeBatchItems;
+        public int maxLocksPerConnection;
+    }
+
+    // One slice of a larger message's exact JSON text (#1143).
+    [Serializable]
+    public sealed class MessagePartMessage : ProtocolEnvelope
+    {
+        public string transferId;
+        public int partIndex;
+        public int partCount;
+        public string text;
     }
 
     // Server-owned metadata: this Scene requires Collider admission before
@@ -408,6 +440,13 @@ namespace EunSung.TeamForge
     public sealed class TeamForgeHierarchyObjectRecord
     {
         public string primitiveTemplate;
+        // "active", "inactive", or empty when the shared state does not track it.
+        public string activeState;
+        // GameObject tag, layer and StaticEditorFlags. An empty tag means the
+        // shared state does not track them; layer and staticFlags are then ignored.
+        public string tag;
+        public int layer;
+        public int staticFlags;
         public string sceneId;
         public string objectId;
         public string name;
@@ -462,6 +501,10 @@ namespace EunSung.TeamForge
     public sealed class HierarchyOperationMessage : ProtocolEnvelope
     {
         public string primitiveTemplate;
+        public string activeState;
+        public string tag;
+        public int layer;
+        public int staticFlags;
         public string componentEpoch;
         public string operationId;
         public string userId;

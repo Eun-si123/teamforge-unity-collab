@@ -4,6 +4,8 @@ import filesystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { buildManifest } from "../src/manifest.mjs";
+import { ChunkStore } from "../src/content-store.mjs";
+import { sha256 } from "../src/hash.mjs";
 import { discoverProjectContent } from "../src/path-policy.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -83,6 +85,67 @@ function driftDuringStore(f, change) {
   });
   return { attempt, state };
 }
+
+test("built-in and wrapped stores produce identical Manifest and cached bytes", async () => {
+  const bytes = Buffer.alloc(2_100_000, 0x61);
+  bytes[bytes.length - 1] = 0x62;
+  const f = await fixture({ "Assets/Target.bin": bytes });
+  try {
+    const direct = new ChunkStore(path.join(f.root, "direct"));
+    const wrapped = new ChunkStore(path.join(f.root, "wrapped"));
+    const put = wrapped.put.bind(wrapped);
+    const seen = [];
+    wrapped.put = async (buffer, expectedHash) => {
+      assert.equal(expectedHash, sha256(buffer));
+      seen.push(expectedHash);
+      await put(buffer, expectedHash);
+      // A custom store does not have to return a digest.
+    };
+    const primary = await publish(f, direct);
+    const fallback = await publish(f, wrapped);
+    assert.deepEqual(primary.manifest, fallback.manifest);
+    assert.equal(primary.manifestHash, fallback.manifestHash);
+    assert.equal(seen.length, primary.manifest.totalChunks);
+    const entry = primary.manifest.files.find(file => file.path === "Assets/Target.bin");
+    for (const store of [direct, wrapped]) {
+      const chunks = await Promise.all(entry.chunks.map(({ hash, size }) => store.read(hash, size)));
+      assert.deepEqual(Buffer.concat(chunks), bytes);
+    }
+    assert.deepEqual((await publish(f, direct)).manifest, primary.manifest, "Verified cache hits preserve hashes");
+  } finally {
+    await cleanup(f.root);
+  }
+});
+
+test("custom stores retain the expected digest and their original write failure", async () => {
+  const f = await fixture();
+  try {
+    const baseline = await publish(f);
+    const seen = [];
+    const custom = {
+      get put() {
+        return function (buffer, expectedHash) {
+          assert.equal(this, custom, "Continue to bind the native store receiver");
+          assert.equal(expectedHash, sha256(buffer));
+          seen.push(expectedHash);
+          return "unused custom result";
+        };
+      },
+    };
+    const result = await publish(f, custom);
+    assert.equal(seen.length, baseline.manifest.totalChunks);
+    assert.deepEqual(result.manifest, baseline.manifest);
+
+    const failure = new Error("synthetic chunk write failure");
+    let writes = 0;
+    await assert.rejects(publish(f, {
+      put() { writes += 1; throw failure; },
+    }), error => error === failure);
+    assert.equal(writes, 1, "Do not attempt a later chunk after a failed write");
+  } finally {
+    await cleanup(f.root);
+  }
+});
 
 test("capture keeps one discovery snapshot: two observations per file and one byte read (#659)", async () => {
   const f = await fixture({

@@ -39,7 +39,7 @@ Host를 시작했을 때 내부에서 무엇이 일어나고, Fresh Guest가 Pro
 | Windows Path resilience / Managed short execution path | 🟡 구현 / 안정화 중 |
 | Collider 속성 공동 편집 (M1) | 🟡 제한된 속성 공동 편집 구현, Unity Host 흐름에서 기본 켜짐; 배포·검증 범위는 STATUS 참고 |
 | Collider 공동 추가·삭제 (M2) | 🟡 제한된 Component 추가·삭제 구현, Unity Host 흐름에서 기본 켜짐; 검증 범위는 STATUS 참고 |
-| 기본 Cube·Sphere 공유 Primitive (M3) | 🟡 제한된 기본 Primitive 공동 작업 구현; 검증 범위는 STATUS 참고 |
+| Unity 공유 Primitive (M3) | 🟡 Built-in·URP·HDRP 프로젝트에서 Cube·Sphere·Capsule·Cylinder를 Scene 루트나 공유된 일반(Prefab이 아닌) 부모 아래에 생성 가능; Plane·Quad는 아직 미지원; 검증 범위는 STATUS 참고 |
 | 확정 Session 영속 복구 (M4) | 🟡 SQLite 복구 구현, Unity Host 흐름에서 기본 켜짐; 바뀐 Baseline을 게시하면 이전 Session은 보관됨; 검증 범위는 STATUS 참고 |
 | Project checkpoint / refresh (M5) | 🟡 부분 구현; 통합 범위는 STATUS 참고 |
 | 일반 Component / Inspector / Prefab / Asset 협업 | ⏳ M1–M3 명시 범위 밖의 임의 Component/Inspector/Prefab/Asset 동기화 미지원 |
@@ -131,6 +131,8 @@ npm run testlab -- run launcher
 ```
 
 Test Lab은 기존 Test의 Assertion을 복제하지 않고 실행 순서와 Evidence 경계를 묶어 주는 Orchestration layer입니다. Unity / Exact Release / 실제 두 PC Field처럼 별도 환경이 필요한 Scenario는 실행되지 않았는데 PASS로 표시하지 않습니다. 자세한 의미는 **[TEST_LAB.md](docs/TEST_LAB.md)** 를 확인해 주세요.
+
+Unity 안에서 편집 결과를 비교하려면 같은 소스의 TeamForge 패키지를 사용한 두 Editor에서 **Window → TeamForge → Test Lab → Compare edits between Editors**를 여세요. 저장된 같은 Scene에서 동일한 공유 오브젝트를 1~16개 선택하고, 한쪽의 비교 코드를 다른 쪽에 붙여넣으세요. [4단계 일괄 기록 안내](docs/TEST_LAB.md#compare-selected-edits-between-editors)에 편집, 저장·다시 열기, 재접속 순서가 있습니다. 이 기능은 최신 소스에 있고 기존 r11 ZIP에는 없습니다. 비교 결과는 관찰 기록이며 [실제 두 PC 검증](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)을 대체하지 않습니다.
 
 ### 자동 검사
 

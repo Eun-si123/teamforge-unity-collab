@@ -93,6 +93,9 @@ public static class RecoveryUx
                 title = "Host cannot be reached";
                 message = "Check that the Host collaboration is running and reachable, then retry.";
                 actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                if (actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject))
+                    message += " If Open existing verified project is available, it opens the local copy and does not join the session.";
                 break;
             case "baseline_unavailable":
                 title = "The Host Project is not ready to receive";
@@ -130,6 +133,12 @@ public static class RecoveryUx
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
+                actions.Add(RecoveryActionKind.UseLatestProject);
+                AddExistingAction(actions, state);
+                break;
+            case "guest_saved_work_changed":
+                title = "Saved work changed during review";
+                message = "Your existing project folder was kept. Review the current saved work before receiving the update.";
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
@@ -182,6 +191,10 @@ public static class RecoveryUx
                 message = "TeamForge could not establish a verified short Unity path on this PC. Choose another safe location or retry after checking Technical Details.";
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
                 break;
+            case "runtime_start_failed":
+                title = "TeamForge Runtime could not start";
+                message = "Close the Launcher, check that the entire package is extracted, and open it again. If Windows blocks the Runtime, check with your administrator.";
+                break;
             case "runtime_integrity_failed":
             case "runtime_missing":
                 title = "TeamForge Runtime is damaged";
@@ -194,6 +207,11 @@ public static class RecoveryUx
                 title = "TeamForge Runtime stopped responding";
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
+                break;
+            case "guest_handoff_write_failed":
+                title = "TeamForge kept the verified project but did not open it";
+                message = "Check that the Launcher state folder is writable and has enough free space. Retry with the same invite to reuse the verified project.";
+                actions.Add(RecoveryActionKind.Retry);
                 break;
             case "guest_activation_failed":
                 title = "TeamForge could not prepare the project on this PC";

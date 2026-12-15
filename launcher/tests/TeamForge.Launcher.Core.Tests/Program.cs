@@ -49,6 +49,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("shared golden Project identity survives verified local handoff and offline reopen", TestGoldenHandoffCompatibilityAsync),
     ("signed Active revision follows Project Peer safe integer bounds", TestActiveRevisionCompatibilityAsync),
     ("already verified Active still requires the exact Editor patch in both launch paths", TestExactEditorPatchCompatibilityAsync),
+    ("receive and reopen refuse ambiguous ProjectVersion editor markers", TestAmbiguousEditorMarkerAsync),
     ("Active and handoff accept Project Peer UUID versions with unchanged identity checks", ProjectUuidCompatibilityTests.PeerUuidVersionsAsync),
     ("Active path shape rejected", TestActiveShapeRejectedAsync),
     ("Active root escape rejected", TestActiveEscapeRejectedAsync),
@@ -93,6 +94,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("WP5.1 real owned execution junction lifecycle", TestExecutionAliasLifecycleAsync),
     ("failed junction staging preserves unrelated entries and permits healthy retry", TestExecutionAliasStagingFailureAsync),
     ("WP5.1 unrelated alias root and replaced junction fail closed", TestExecutionAliasAttackAsync),
+    ("Launcher SHA-256 identity callers share the same syntax check", JsonReadContractTests.Sha256IdentityContractAsync),
     ("WP5.1 risky verified Active launches through short alias", TestRiskyActiveLaunchPreparationAsync),
 };
 
@@ -330,6 +332,27 @@ static Task TestProjectUpdateReviewAsync()
     True(review.Changes[2].Path.EndsWith('…'));
     Equal("Path hidden", review.Changes[3].Path);
     Equal("Path hidden", review.Changes[4].Path);
+    True(review.SavedWork is null);
+    var withSavedWork = new Dictionary<string, object?>(data)
+    {
+        ["savedWork"] = new { state = "compared", localOnly = 4, sameAsHost = 1, differentOnBoth = 2 },
+    };
+    Equal(new GuestSavedWorkReview(4, 1, 2),
+        ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    withSavedWork["savedWork"] = new { state = "unavailable" };
+    True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
+    foreach (var invalidSavedWork in new object[]
+    {
+        new { state = "compared", localOnly = -1, sameAsHost = 0, differentOnBoth = 0 },
+        new { state = "compared", localOnly = 0, sameAsHost = 5, differentOnBoth = 1 },
+        new { state = "compared", localOnly = 1, sameAsHost = 0 },
+        new { state = "unavailable", localOnly = 0 },
+        new { state = "unknown" },
+    })
+    {
+        withSavedWork["savedWork"] = invalidSavedWork;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)));
+    }
 
     foreach (var (key, value) in new (string, object)[]
     {
@@ -343,7 +366,7 @@ static Task TestProjectUpdateReviewAsync()
     }
 
     var previous = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = @"C:\TF\active" };
-    foreach (var code in new[] { "project_update_declined", "project_update_stale" })
+    foreach (var code in new[] { "project_update_declined", "project_update_stale", "guest_saved_work_changed" })
     {
         var recovery = RecoveryUx.Resolve(code, previous);
         True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
@@ -712,6 +735,39 @@ static async Task TestExactEditorPatchCompatibilityAsync()
     True(File.Exists(received.HandoffPath));
 }
 
+static async Task TestAmbiguousEditorMarkerAsync()
+{
+    const string version = "6000.3.21f1";
+    await using var fixture = await ActiveFixture.CreateAsync(
+        activeName: "3-aaaaaaaaaaaa", unityVersion: version);
+    var marker = Path.Combine(fixture.ActivePath, "ProjectSettings", "ProjectVersion.txt");
+    var single = $"\uFEFFm_EditorVersion:\t{version} \r\n";
+    var revisionLine = $"m_EditorVersionWithRevision: {version} (fixture)\r\n";
+    await File.WriteAllTextAsync(marker, single + revisionLine);
+    var accepted = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    Equal(version, accepted.UnityVersion);
+    Equal(version, (await UnityLaunchPolicy.ValidateExistingActiveAsync(
+        fixture.ManagedRoot, fixture.ActivePath, version, accepted.ProjectUuid, accepted.BaselineRevision,
+        accepted.ManifestSha256)).UnityVersion);
+
+    foreach (var duplicate in new[] { "m_EditorVersion: 6000.6.8f1", $"m_EditorVersion: {version}", "m_EditorVersion: unknown" })
+    {
+        foreach (var contents in new[] { single + duplicate + "\r\n", "\uFEFF" + duplicate + "\r\n" + single[1..] })
+        {
+            await File.WriteAllTextAsync(marker, contents + revisionLine);
+            var before = await File.ReadAllBytesAsync(marker);
+            await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateActiveResultAsync(
+                fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement));
+            await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.ValidateExistingActiveAsync(
+                fixture.ManagedRoot, fixture.ActivePath, version, accepted.ProjectUuid, accepted.BaselineRevision,
+                accepted.ManifestSha256));
+            var after = await File.ReadAllBytesAsync(marker);
+            True(before.SequenceEqual(after));
+        }
+    }
+}
+
 static async Task TestActiveRevisionCompatibilityAsync()
 {
     const long peerMaximumRevision = 9_007_199_254_740_991L;
@@ -736,11 +792,17 @@ static async Task TestActiveRevisionCompatibilityAsync()
     Equal("9007199254740991", refreshedJson.RootElement.GetProperty("baselineRevision").GetRawText());
     UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
 
-    // Exercise out-of-contract scalar metadata only, without making an invalid signed publication.
-    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(1));
-    True(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision));
-    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(0));
-    False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(peerMaximumRevision + 1));
+    // The decimal strings travel unchanged between Node and C# in the shared fixture.
+    // Launcher only tests the numeric gate here; it does not sign the fixture or admit a publication.
+    var fixturePath = Path.Combine(AppContext.BaseDirectory, "teamforge-compatibility-v1.json");
+    using var golden = JsonDocument.Parse(await File.ReadAllTextAsync(fixturePath));
+    var revisionCases = golden.RootElement.GetProperty("publishedBaselineRevisionCases");
+    Equal(6, revisionCases.GetArrayLength());
+    foreach (var row in revisionCases.EnumerateArray())
+    {
+        var revision = long.Parse(row.GetProperty("revision").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+        Equal(row.GetProperty("accepted").GetBoolean(), UnityLaunchPolicy.IsSupportedActiveBaselineRevision(revision));
+    }
     False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
 }
 
@@ -1076,6 +1138,26 @@ static Task TestWp5RecoveryModelAsync()
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
 
+    foreach (var code in new[] { "coordinator_error", "coordinator_closed", "coordinator_timeout", "host_unreachable" })
+    {
+        foreach (var (available, path) in new[] {
+            (false, ""), (true, ""), (false, "fixture-verified-active"), (true, "fixture-verified-active"),
+        })
+        {
+            var recovery = RecoveryUx.Resolve(code, new DiagnosticContext
+            {
+                PreviousVerifiedActiveAvailable = available,
+                ActivePath = path,
+            });
+            var expectOpen = available && path.Length > 0;
+            Equal("Host cannot be reached", recovery.Title);
+            True(recovery.Actions.SequenceEqual(expectOpen
+                ? new[] { RecoveryActionKind.Retry, RecoveryActionKind.OpenExistingVerifiedProject, RecoveryActionKind.CopyDiagnostics }
+                : new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
+            Equal(expectOpen, recovery.Message.Contains("does not join the session", StringComparison.Ordinal));
+        }
+    }
+
     var port = RecoveryUx.Resolve("port_conflict", new DiagnosticContext { Role = "Host" });
     Equal("Collaboration service is already using this port", port.Title);
     True(port.Message.Contains("did not stop the unknown process", StringComparison.Ordinal));
@@ -1087,6 +1169,16 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true,
+        ActiveRevision = 2,
+        ActivePath = @"C:\TF\project\active\2-abcdefabcdef",
+    });
+    True(failedHandoff.Title.Contains("did not open", StringComparison.Ordinal));
+    True(failedHandoff.Message.Contains("same invite", StringComparison.Ordinal));
+    True(failedHandoff.Actions.SequenceEqual(new[] { RecoveryActionKind.Retry, RecoveryActionKind.CopyDiagnostics }));
 
     var failedActivation = RecoveryUx.Resolve("guest_activation_failed", new DiagnosticContext());
     Equal("TeamForge could not prepare the project on this PC", failedActivation.Title);
@@ -1115,6 +1207,10 @@ static Task TestWp5RecoveryModelAsync()
     Equal("TeamForge Runtime stopped responding", protocol.Title);
     True(protocol.Message.StartsWith("Restart TeamForge Launcher", StringComparison.Ordinal));
     True(protocol.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var refused = RecoveryUx.Resolve("runtime_start_failed", new DiagnosticContext());
+    Equal("TeamForge Runtime could not start", refused.Title);
+    True(refused.Message.Contains("entire package", StringComparison.Ordinal));
+    True(refused.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
     var integrity = RecoveryUx.Resolve("runtime_integrity_failed", new DiagnosticContext());
     Equal("TeamForge Runtime is damaged", integrity.Title);
     True(integrity.Message.Contains("Reinstall", StringComparison.Ordinal));

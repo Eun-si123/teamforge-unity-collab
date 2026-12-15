@@ -95,6 +95,9 @@ class Peer {
       supportsPresence: true,
       supportsTransformSync: true,
       supportsHierarchySync: true,
+      // A current Editor: it represents GameObject active state and Tag/Layer/Static.
+      supportsHierarchyActiveState: true,
+      supportsHierarchyObjectSettings: true,
       supportsProjectTransfer: false,
     });
     const ack = await this.waitFor(

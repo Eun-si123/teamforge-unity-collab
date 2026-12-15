@@ -15,6 +15,7 @@ namespace EunSung.TeamForge.Tests
         private BoxCollider box;
         private BoxCollider sibling;
         private SphereCollider sphere;
+        private CapsuleCollider capsule;
 
         [SetUp]
         public void SetUp()
@@ -27,6 +28,7 @@ namespace EunSung.TeamForge.Tests
             sibling = owner.AddComponent<BoxCollider>();
             sibling.center = new Vector3(9f, 8f, 7f);
             sphere = new GameObject("Sphere owner").AddComponent<SphereCollider>();
+            capsule = new GameObject("Capsule owner").AddComponent<CapsuleCollider>();
             Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
             AssetDatabase.ImportAsset(scenePath, ImportAssetOptions.ForceSynchronousImport);
         }
@@ -124,6 +126,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Read(box, "m_Size").WithValue(new Vector3(-1f, 1f, 1f)).IsValid, Is.False);
             Assert.That(Read(sphere, "m_Radius").WithValue(-1f).IsValid, Is.False);
             Assert.That(Read(sphere, "m_Radius").WithValue(float.PositiveInfinity).IsValid, Is.False);
+            Assert.That(Read(sphere, "m_Radius").WithValue(100001f).IsValid, Is.False);
+            Assert.That(center.WithValue(new Vector3(0f, 0f, -100001f)).IsValid, Is.False);
+            // A 500-unit floor is ordinary level geometry, not an invalid value.
+            Assert.That(Read(box, "m_Size").WithValue(new Vector3(500f, 1f, 100000f)).IsValid, Is.True);
+            Assert.That(center.WithValue(new Vector3(-250f, 0.5f, 0f)).IsValid, Is.True);
         }
 
         [Test]
@@ -141,6 +148,35 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeColliderProperty.TryParseRow(triggerJson.Replace("\"value\":false", "\"value\":0"), out _, out _), Is.False);
             Assert.That(TeamForgeColliderProperty.TryParseRow(triggerJson.Replace("\"value\":false", "\"value\":\"false\""), out _, out _), Is.False);
             Assert.That(TeamForgeColliderProperty.TryParseRow(triggerJson.Replace("\"value\":false", "\"value\":true,\"value\":false"), out _, out _), Is.False);
+        }
+
+        [Test]
+        public void CapsuleHeightAndAxisAreSharedExactlyAndTheAxisStaysOneOfUnitysThree()
+        {
+            var direction = Read(capsule, "m_Direction");
+            Assert.That(direction.Kind, Is.EqualTo("int32"));
+            Assert.That(direction.Number, Is.EqualTo(capsule.direction));
+            foreach (var invalid in new[] { -1f, 3f, 1.5f, float.NaN })
+                Assert.That(direction.WithValue(invalid).IsValid, Is.False, invalid.ToString());
+
+            Assert.That(TeamForgeColliderProperty.TryApply(direction, direction.WithValue(2f), out var error), Is.True, error);
+            var height = Read(capsule, "m_Height");
+            Assert.That(height.WithValue(-1f).IsValid, Is.False);
+            Assert.That(TeamForgeColliderProperty.TryApply(height, height.WithValue(3.5f), out error), Is.True, error);
+            Assert.That(capsule.direction, Is.EqualTo(2));
+            Assert.That(capsule.height, Is.EqualTo(3.5f));
+
+            foreach (var expected in new[] { Read(capsule, "m_Direction"), Read(capsule, "m_Height") })
+            {
+                var json = expected.ToWireJson();
+                Assert.That(TeamForgeColliderProperty.TryParseRow(json, out var parsed, out error), Is.True, error);
+                Assert.That(parsed.SameTarget(expected) && parsed.SameValue(expected), Is.True, json);
+            }
+            var axisJson = Read(capsule, "m_Direction").ToWireJson();
+            Assert.That(axisJson, Does.Contain("\"value\":2"), axisJson);
+            Assert.That(TeamForgeColliderProperty.TryParseRow(axisJson.Replace("\"value\":2", "\"value\":2.0"), out _, out _), Is.False,
+                "An axis is a whole number on the wire, as in the Scene file.");
+            Assert.That(TeamForgeColliderProperty.TryParseRow(axisJson.Replace("\"value\":2", "\"value\":3"), out _, out _), Is.False);
         }
 
         [Test]

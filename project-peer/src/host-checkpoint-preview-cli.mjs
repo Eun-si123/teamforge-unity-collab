@@ -1,5 +1,6 @@
 import process from "node:process";
 import { fail } from "./errors.mjs";
+import { packageMetadataBomMessage } from "./path-policy.mjs";
 import { previewHostCheckpoint } from "./host-checkpoint-preview.mjs";
 
 const maximumResponseBytes = 65_536;
@@ -9,6 +10,11 @@ const optionNames = new Set([
 const failureMessages = new Map([
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
   ["host_preview_baseline_changed", "The current approved Project changed. Check Host status and review again."],
+  ["metadata_too_large", "The saved Project file list is too large to publish. Remove unnecessary included files and review again."],
+  ["required_packages_manifest_missing", "Check that Packages/manifest.json exists as a regular file and retry."],
+  ["required_packages_lock_missing", "Check that Packages/packages-lock.json exists as a regular file and retry."],
+  ["invalid_packages_manifest", "Packages/manifest.json must be a readable JSON object."],
+  ["invalid_packages_lock", "Packages/packages-lock.json must be a readable JSON object."],
   ["source_changed", "A saved source file changed during the check. Wait for any saves to finish and try again."],
   ["invalid_launch_settings_file", "TeamForge could not safely read the active Host launch settings."],
   ["launch_settings_load_failed", "TeamForge could not safely read the active Host launch settings."],
@@ -49,6 +55,10 @@ try {
 } catch (error) {
   // Parser and filesystem error messages can contain source paths or bytes.
   const rawCode = failureMessages.has(error?.code) ? error.code : "host_preview_unavailable";
-  const message = failureMessages.get(rawCode) ?? "TeamForge could not verify the approved revision and saved source files.";
-  process.stdout.write(`${JSON.stringify({ state: "needs_action", failure: { rawCode, message } })}\n`);
+  const packageFile = rawCode === "invalid_packages_manifest" ? "Packages/manifest.json"
+    : rawCode === "invalid_packages_lock" ? "Packages/packages-lock.json" : null;
+  const failure = packageFile && error.details?.reason === "utf8_bom"
+    ? { rawCode, message: packageMetadataBomMessage(packageFile), reason: "utf8_bom" }
+    : { rawCode, message: failureMessages.get(rawCode) ?? "TeamForge could not verify the approved revision and saved source files." };
+  process.stdout.write(`${JSON.stringify({ state: "needs_action", failure })}\n`);
 }

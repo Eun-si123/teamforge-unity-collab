@@ -40,7 +40,9 @@ internal static class UnityLaunchTests
         f.ValidateActive = (_, _, _, _) => ++validations == 1 ? gate.Task : Task.FromResult(f.Project);
         f.Install();
         var receive = f.CompleteReceive();
-        Require(validations == 1 && !receive.IsCompleted, "Receive must wait for final Active validation.");
+        var stageCard = (Border)f.Window.FindName("ReadyBorder");
+        Require(validations == 1 && !receive.IsCompleted && stageCard.Visibility == Visibility.Collapsed,
+            "Receive must not present verified files until final Active validation completes.");
         if (cancel)
         {
             Set(f.Window, "_cancellingReceive", true); // Same intent set synchronously by the tested real-Bridge control owner.
@@ -49,16 +51,38 @@ internal static class UnityLaunchTests
         gate.SetResult(f.Project);
         f.Wait(receive);
         Require(f.Starts == (cancel ? 0 : 1), "Late cancellation must suppress automatic Unity start; healthy completion still starts once.");
+        var progress = (ProgressBar)f.Window.FindName("ReceiveProgress");
+        Require(progress.Value == 100 && !progress.IsIndeterminate,
+            "A committed and verified receive stays complete even when automatic opening is cancelled.");
+        if (!cancel)
+        {
+            Require(stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+                && f.Status.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Process start must replace the files card with loading and join guidance, not collaboration readiness.");
+        }
         if (cancel)
         {
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) && Get(f.Window, "_receiving") is false,
                 "Already committed and validated Active must remain available for manual opening.");
-            Require(((Border)f.Window.FindName("ReadyBorder")).Visibility == Visibility.Visible
+            Require(stageCard.Visibility == Visibility.Visible
                 && ((Button)f.Window.FindName("OpenUnityButton")).IsEnabled,
                 "Cancelled automatic opening must offer the normal manual verified-project action.");
+            var stageText = (TextBlock)f.Window.FindName("ReadyStageText");
+            var nextStep = (TextBlock)f.Window.FindName("ReadyNextStepText");
+            Require(stageText.Text == "Project files received and verified"
+                && ((TextBlock)f.Window.FindName("ReadySummaryText")).Text.Contains(Version, StringComparison.Ordinal)
+                && nextStep.Text.Contains("wait for loading", StringComparison.Ordinal)
+                && nextStep.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Manual opening distinguishes verified files, pending Unity loading and collaboration connection.");
             Require(f.Status.Text.Contains("Automatic Unity opening was cancelled", StringComparison.Ordinal), "Cancellation outcome must explain manual opening.");
             Require(f.Refreshed is null && File.Exists(f.Project.HandoffPath) && Directory.Exists(f.Project.ActivePath),
                 "Cancellation must not refresh a handoff or remove committed Active data.");
+            Set(f.Window, "_runtimeReady", true);
+            ((TextBox)f.Window.FindName("InviteTextBox")).Text = "public replacement invite";
+            Require(progress.Value == 0 && !progress.IsIndeterminate && stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.StartsWith("Invite not yet verified.", StringComparison.Ordinal),
+                "A new invite must retire the verified receive card, progress and status together.");
         }
     }
 
@@ -84,6 +108,8 @@ internal static class UnityLaunchTests
         f.ValidateActive = (_, _, _, _) => gate.Task;
         f.Install();
         var task = f.OpenActive();
+        Require(f.Status.Text == "Checking the received project before opening Unity…" && f.Starts == 0,
+            "While Active validation is pending, show the check rather than claiming Unity started.");
         f.ChangeContext();
         gate.SetResult(f.Project);
         f.Wait(task);
@@ -118,6 +144,8 @@ internal static class UnityLaunchTests
         f.FindEditor = (_, _) => gate.Task;
         f.Install();
         var task = f.OpenActive();
+        Require(f.Status.Text == $"Checking for Unity {Version}…" && f.Starts == 0,
+            "While the exact Editor probe is pending, identify its version without claiming Unity started.");
         f.ChangeContext();
         gate.SetResult(f.Editor);
         f.Wait(task);
@@ -127,12 +155,14 @@ internal static class UnityLaunchTests
 
     public static void AutomaticProbeFailureKeepsVerifiedReceive(Action pump)
     {
-        foreach (var failure in new Exception[]
+        foreach (var (failure, manualFailure, manualCode) in new (Exception, Exception, string)[]
         {
-            new TimeoutException("public slow probe"),
-            new InvalidDataException("public mismatched probe"),
-            new Win32Exception(5, "public OS Editor probe start refusal"),
-            new UnauthorizedAccessException("public Editor path access refusal"),
+            (new TimeoutException("public slow probe"), new TimeoutException("public manual probe timeout"), "unity_version_probe_timeout"),
+            (new InvalidDataException("public mismatched probe"), new InvalidDataException("public manual wrong version"), "unity_version_mismatch"),
+            (new Win32Exception(5, "public OS Editor probe start refusal"), new Win32Exception(193, "public invalid executable"), "unity_executable_unavailable"),
+            (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
+            (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
+            (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);
@@ -154,18 +184,20 @@ internal static class UnityLaunchTests
             var originalHandoff = File.ReadAllBytes(f.Project.HandoffPath);
             var verificationAttempts = 0;
             f.VerifyEditor = (_, _, _) => ++verificationAttempts == 1
-                ? Task.FromException<VerifiedUnityEditor>(new TimeoutException("public manual probe timeout"))
+                ? Task.FromException<VerifiedUnityEditor>(manualFailure)
                 : Task.FromResult(f.Editor);
             f.Install();
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 1 && f.Starts == 0 && f.Refreshed is null &&
                 Get(f.Window, "_explicitlyVerifiedEditor") is null && choose.IsEnabled,
-                "A timed-out manual check must leave another attempt available without opening Unity.");
+                "An unsuccessful manual check must leave another attempt available without opening Unity.");
+            Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == $"Code: {manualCode}",
+                "The manual check must not report a version mismatch when Windows could not inspect the executable.");
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) &&
                 Get(f.Window, "_pendingAccessCode") is string retryCode && retryCode == PublicCode &&
                 File.ReadAllBytes(f.Project.HandoffPath).SequenceEqual(originalHandoff),
-                "The manual timeout must preserve the same verified receive and untouched handoff.");
+                "The manual failure must preserve the same verified receive and untouched handoff.");
 
             f.Wait(f.VerifyChosenEditor());
             Require(verificationAttempts == 2 && ReferenceEquals(Get(f.Window, "_explicitlyVerifiedEditor"), f.Editor) &&
@@ -202,10 +234,13 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         var prepared = f.Prepare(f.Project).GetAwaiter().GetResult();
         var gate = f.Gate(prepared);
-        f.PrepareActive = (_, _) => gate.Task;
+        var preparing = false;
+        f.PrepareActive = (_, _) => { preparing = true; return gate.Task; };
         f.Install();
         var task = f.OpenActive();
-        WaitUntil(() => f.Refreshed is not null, pump, "Refresh did not reach path gate.");
+        WaitUntil(() => preparing, pump, "Refresh did not reach path gate.");
+        Require(f.Status.Text == "Preparing the received project for Unity…" && f.Starts == 0,
+            "A pending path preparation must not look like a started Unity process.");
         f.ChangeContext();
         gate.SetResult(prepared);
         f.Wait(task);
@@ -387,17 +422,25 @@ internal static class UnityLaunchTests
         using var f = new Fixture(pump);
         var prepared = f.Prepare(f.Existing).GetAwaiter().GetResult();
         var gate = f.Gate(prepared);
-        f.PrepareExisting = (_, _) => changeContext ? gate.Task : Task.FromResult(prepared);
+        var preparing = false;
+        f.PrepareExisting = (_, _) =>
+        {
+            preparing = true;
+            return changeContext ? gate.Task : Task.FromResult(prepared);
+        };
         f.Install();
         var task = f.OpenExisting();
         if (changeContext)
         {
-            WaitUntil(() => f.ExistingValidated, pump, "Existing Active did not reach validation.");
+            WaitUntil(() => preparing, pump, "Existing Active did not reach path preparation.");
+            Require(f.ExistingValidated && f.Status.Text == "Preparing the existing project without joining the session…"
+                && f.Starts == 0, "The existing-project path must explain that it does not join the failed session.");
             f.ChangeContext();
             gate.SetResult(prepared);
         }
         f.Wait(task);
         Require(f.Starts == (changeContext ? 0 : 1), "Existing Active did not respect its context.");
+        if (changeContext) Require(f.Status.Text == "new public context", "Stale existing preparation overwrote current UI.");
         if (!changeContext)
         {
             Require(!f.TokenSeen && !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
@@ -445,6 +488,42 @@ internal static class UnityLaunchTests
         }
     }
 
+    public static void OfflineHostRecovery(Action pump)
+    {
+        foreach (var (reported, verified) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            using var f = new Fixture(pump);
+            Set(f.Window, "_readyProject", null);
+            Set(f.Window, "_readyResult", null);
+            Set(f.Window, "_existingVerifiedProject", verified ? f.Existing : null);
+            using var diagnostics = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                previousVerifiedActiveAvailable = reported,
+                activePath = f.Existing.ActivePath,
+            }));
+            var error = new BridgeException("coordinator_error", "Host cannot be reached.", "",
+                "fixture: finished receive with Host offline", diagnostics.RootElement);
+            typeof(MainWindow).GetMethod("ShowBridgeFailure", Private)!.Invoke(f.Window, new object[] { error });
+
+            var retry = (Button)f.Window.FindName("RetryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var canOpen = reported && verified;
+            Require(retry.Visibility == Visibility.Visible && f.Starts == 0 && !f.ExistingValidated,
+                "A Host connection failure must still offer Retry and never open Unity automatically.");
+            Require(reopen.Visibility == (canOpen ? Visibility.Visible : Visibility.Collapsed) &&
+                reopen.IsEnabled == canOpen,
+                "Only a prior project locally verified for this invite should be available to open.");
+            if (!canOpen) continue;
+
+            reopen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => f.Starts == 1, pump, "Offline recovery button did not reach Unity start.");
+            Require(f.ExistingValidated && !f.TokenSeen && f.Refreshed is null &&
+                !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+                f.Status.Text.Contains("does not join the failed session", StringComparison.Ordinal),
+                "Offline recovery must reverify the local project and start without auth or session handoff.");
+        }
+    }
+
     public static void EditorSelection(Action pump, bool changeContext)
     {
         using var f = new Fixture(pump);
@@ -477,6 +556,8 @@ internal static class UnityLaunchTests
             new InvalidDataException("public mismatched probe"),
             new Win32Exception(5, "public OS Editor probe start refusal"),
             new UnauthorizedAccessException("public Editor path access refusal"),
+            new FileNotFoundException("public Editor disappeared after discovery"),
+            new DirectoryNotFoundException("public Editor directory disappeared during verification"),
         })
         {
             using var f = new Fixture(pump);

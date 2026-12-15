@@ -123,7 +123,7 @@ namespace EunSung.TeamForge
             var owner = Selection.activeGameObject;
             if (!StructureReady || Pending || !CurrentContext() || owner == null ||
                 !TeamForgeColliderComponentCatalogRow.IsTypeName(typeName))
-            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box/SphereCollider."; return false; }
+            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box, Sphere or Capsule Collider."; return false; }
             if (owner.scene.path != _scenePath || PrefabUtility.IsPartOfAnyPrefab(owner) ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(owner, out var objectId))
             { error = "Shared Collider creation requires an exact, non-Prefab GameObject in the admitted Scene."; return false; }
@@ -150,6 +150,8 @@ namespace EunSung.TeamForge
             if (!TeamForgeAuthorityView.Current.Locks.TryGet(row.sceneId, row.objectId, out var lease) ||
                 lease.ownerConnectionId != TeamForgeConnectionService.ConnectionId)
             { error = "Select the Component's GameObject and acquire its shared lock before adding or removing it."; SetStatus(error); return false; }
+            if (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "Update the Coordinator to share Capsule Collider changes."; return false; }
             var intent = new TeamForgeComponentStructureSet
             {
                 type = "component_structure_set", protocolVersion = TeamForgeProtocol.Version,
@@ -446,7 +448,7 @@ namespace EunSung.TeamForge
                 {
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
-                        !local.SameValue(previous) && !local.SameValue(incoming)) Keep(local);
+                        !local.SameValue(previous) && !local.SameValue(incoming)) KeepObservedChange(local);
                     if (local.SameValue(incoming)) continue;
                     if (!TeamForgeColliderProperty.TryApply(local, incoming, out error)) { applied = false; break; }
                     changed.Add(incoming); beforeValues.Add(local);
@@ -474,11 +476,12 @@ namespace EunSung.TeamForge
                 Authoritative.Add(row.Key, row); RowOrder.Add(row.Key);
                 if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
             }
+            _reopenedInbox = null;
             _source = message.source; _epoch = message.epoch; _structureVersion = 1;
             _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _structureRevision = message.structureRevision; _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
             _awaitingJoinSnapshot = false; _snapshotRequest = string.Empty; _requestDeadline = 0;
-            _manualRetryRequired = false; _rejoinRequested = false; _ready = true; _pending = null;
+            _manualRetryRequired = false; _rejoinRequested = false; _joinRetries = 0; _ready = true; _pending = null;
             if (requested) _structurePending = null;
             StructureRecovery.RemoveAll(intent => intent.sceneId == _sceneId &&
                 (intent.kind == "add_component" ? Catalog.ContainsKey(intent.componentId)
@@ -516,7 +519,10 @@ namespace EunSung.TeamForge
             List<TeamForgeColliderComponentCatalogRow> components, List<TeamForgeColliderComponentCatalogRow> tombstones,
             List<TeamForgeColliderProperty> rows)
         {
-            if (components.Count > 512 || tombstones.Count > 4096 || rows.Count != components.Count * 3) return false;
+            if (components.Count > TeamForgeColliderContract.MaximumColliders || tombstones.Count > 4096) return false;
+            var expectedProperties = 0;
+            foreach (var row in components) expectedProperties += TeamForgeColliderContract.PropertyCount(row?.typeName);
+            if (rows.Count != expectedProperties) return false;
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var active = new Dictionary<string, TeamForgeColliderComponentCatalogRow>(StringComparer.Ordinal);
             foreach (var list in new[] { components, tombstones })
@@ -525,6 +531,7 @@ namespace EunSung.TeamForge
                 foreach (var row in list)
                 {
                     if (row == null || !row.IsValid || row.sceneId != message.sceneId || row.serverRevision > message.structureRevision ||
+                        (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable) ||
                         !ids.Add(row.componentId) || (prior != null && string.CompareOrdinal(prior, row.componentId) >= 0)) return false;
                     prior = row.componentId;
                 }
@@ -562,7 +569,9 @@ namespace EunSung.TeamForge
                     row.Revision < target.serverRevision) return false;
                 counts[row.ComponentId] = counts.TryGetValue(row.ComponentId, out var count) ? count + 1 : 1;
             }
-            foreach (var component in components) if (!counts.TryGetValue(component.componentId, out var count) || count != 3) return false;
+            foreach (var component in components)
+                if (!counts.TryGetValue(component.componentId, out var count) ||
+                    count != TeamForgeColliderContract.PropertyCount(component.typeName)) return false;
             return true;
         }
 
@@ -574,6 +583,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
         {
+            _admissionEpoch++;
             if (scene.path != _scenePath || _source == null) { RaiseChanged(); return; }
             if (_structureVersion == 1 &&
                 !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var error))

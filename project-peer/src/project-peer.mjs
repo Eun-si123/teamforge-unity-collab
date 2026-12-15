@@ -196,7 +196,7 @@ async function readUnityVersion(projectRoot) {
   }
   const version = parseUnityProjectVersionMarker(source);
   if (!classifyUnityProjectVersion(version)) {
-    fail("unsupported_unity_version", "Project must record a stable Unity 6000.3 or experimental 6000.6 Editor version.");
+    fail("unsupported_unity_version", "ProjectVersion.txt must contain one m_EditorVersion field with a stable Unity 6000.3 or experimental 6000.6 Editor version.");
   }
   return version;
 }
@@ -290,6 +290,10 @@ export class ProjectPeerEngine {
       const record = await readPublicationMetadata(path.join(this.managedRoot, entry.name, "metadata", "project.json"))
         .catch((error) => {
           if (error.code === "ENOENT") return null;
+          // Without opening an oversized regular record, treat its identity
+          // as unknown. Keep non-regular files and racing reads fail-closed.
+          if (error instanceof TeamForgePeerError && error.code === "metadata_hash_collision" &&
+              error.details?.oversizedRegularFile === true) return { value: undefined };
           throw error;
         });
       if (!record) continue;
@@ -978,6 +982,7 @@ export class ProjectPeerEngine {
     snapshot,
     trustApproval,
     reviewProjectUpdate = undefined,
+    verifyReviewedSavedWork = undefined,
     requireLaunchableProject = false,
     host = LEGACY_TRANSFER_DEFAULTS.host,
     port = LEGACY_TRANSFER_DEFAULTS.port,
@@ -1290,6 +1295,7 @@ export class ProjectPeerEngine {
         } : trustApproval,
         expectedCurrent,
         requireLaunchableProject,
+        verifyReviewedSavedWork: verifyReviewedBaseline ? verifyReviewedSavedWork : undefined,
         verifyActivationPublication,
         onActivationCommitStart,
         onActivationProgress,

@@ -70,18 +70,22 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(Catalog("components", count),
                     "components", 512, out _, out _), Is.EqualTo(count <= 512));
             }
-            // The full wire budget is independent of the row-count budget.
-            foreach (var count in new[] { 4096, 4097 })
-            {
-                var json = Catalog("tombstones", count);
-                Assert.That(System.Text.Encoding.UTF8.GetByteCount(json), Is.GreaterThan(512 * 1024));
-                Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(json, "tombstones", 4096,
-                    out _, out _), Is.False);
-            }
+            // The 1 MiB frame budget is independent of the row-count budget.
+            var withinFrame = Catalog("tombstones", 4096);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(withinFrame), Is.InRange(512 * 1024, 1024 * 1024));
+            Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(withinFrame, "tombstones", 4096,
+                out var full, out var fullError), Is.True, fullError);
+            Assert.That(full, Has.Count.EqualTo(4096));
+            Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(Catalog("tombstones", 4097), "tombstones", 4096,
+                out _, out _), Is.False);
+            var overFrame = Catalog("tombstones", 7000);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(overFrame), Is.GreaterThan(1024 * 1024));
+            Assert.That(TeamForgeColliderPropertyWire.TryParseCatalog(overFrame, "tombstones", 8192,
+                out _, out _), Is.False);
         }
 
         [Test]
-        public void PropertyWireKeepsItsIndependent1536RowLimit()
+        public void PropertyWireUsesTypedContractRowLimitIndependentlyOfBytes()
         {
             const string scene = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             string Properties(int count)
@@ -99,11 +103,12 @@ namespace EunSung.TeamForge.Tests
                 return builder.Append("]}").ToString();
             }
 
-            var accepted = Properties(1536);
-            var refused = Properties(1537);
-            Assert.That(System.Text.Encoding.UTF8.GetByteCount(refused), Is.LessThan(512 * 1024));
+            var max = TeamForgeColliderContract.MaximumProperties;
+            var accepted = Properties(max);
+            var refused = Properties(max + 1);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(refused), Is.LessThan(1024 * 1024));
             Assert.That(TeamForgeColliderPropertyWire.TryParseRows(accepted, out var rows, out var error), Is.True, error);
-            Assert.That(rows, Has.Count.EqualTo(1536));
+            Assert.That(rows, Has.Count.EqualTo(max));
             Assert.That(TeamForgeColliderPropertyWire.TryParseRows(refused, out _, out _), Is.False);
         }
 

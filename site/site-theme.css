@@ -68,7 +68,7 @@
 }
 html {
   scroll-behavior:smooth;
-  scroll-padding-top:90px
+  scroll-padding-top:max(90px, calc(var(--teamforge-doc-header-height, 0px) + 8px))
 }
 body {
   margin:0;
