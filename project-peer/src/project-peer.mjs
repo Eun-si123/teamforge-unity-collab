@@ -196,7 +196,7 @@ async function readUnityVersion(projectRoot) {
   }
   const version = parseUnityProjectVersionMarker(source);
   if (!classifyUnityProjectVersion(version)) {
-    fail("unsupported_unity_version", "Project must record a stable Unity 6000.3 or experimental 6000.6 Editor version.");
+    fail("unsupported_unity_version", "ProjectVersion.txt must contain one m_EditorVersion field with a stable Unity 6000.3 or experimental 6000.6 Editor version.");
   }
   return version;
 }
