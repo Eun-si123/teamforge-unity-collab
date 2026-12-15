@@ -112,6 +112,10 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
       () => "<!-- hidden placeholder\nGuest connected\n-->",
       row => "<!-- placeholder --> " + row.steps,
       () => "PASS <!-- fill this in -->",
+      () => "PASS <!-- left an editor note\nthis is still an editor note\n-->",
+      row => row.steps + " <!-- copied instructions\nfill this in -->",
+      () => "PASS <!-- incomplete editor note\nstill not an observation",
+      () => "PASS <!-- editing note\n    not a literal block while comment is active\n -->",
       row => row.steps + " <!-- fill this in -->",
       () => "PASS <!-- first --> <!-- second -->",
       () => "> **PASS**",
@@ -151,6 +155,11 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal(inspect(paste(() => "관찰: 다시 열어도 X=3.5. <!-- placeholder -->")).filled, true);
     assert.equal(inspect(paste(() => "`<!-- exact literal evidence -->`")).filled, true);
     assert.equal(inspect(paste(() => "`` <!-- exact literal with ` --> `` <!-- placeholder -->")).filled, true);
+    assert.equal(inspect(paste(() => "PASS <!-- typed an editing note\nwith several lines --> 관찰: 다시 연 뒤 X=3.5.")).filled, true);
+    assert.equal(inspect(paste(() => "~~~html\noutput <!-- literal\nmore literal output\n~~~")).filled, true);
+    assert.equal(inspect(paste(() => "~~~text title=\"<!--\"\nPASS\n~~~\n관찰: 게스트가 다시 참가함.")).filled, true);
+    assert.equal(inspect(paste(() => "    <!-- actual truncated XML\n    last Unity output line")).filled, true);
+    assert.equal(inspect(paste(() => "\x60PASS <!--\nGuest rejoined; X=3.5. -->\nPASS\x60")).filled, true);
     assert.equal(inspect(paste(() => "관찰: 이전 `PASS` 그대로. <!-- placeholder -->")).filled, true);
     assert.equal(inspect(paste(() => "~~~html\n<!-- observed exact output -->\n~~~")).filled, true);
     assert.equal(inspect(paste(row => row.steps + " PASS: Guest observed X=3.5.")).filled, true);
