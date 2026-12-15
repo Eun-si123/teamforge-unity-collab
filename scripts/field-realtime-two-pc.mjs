@@ -40,15 +40,33 @@ export function parseConfig(env=process.env,ips=networkInterfaces()){
   if(!path.win32.isAbsolute(unity)||path.win32.basename(unity).toLowerCase()!=="unity.exe")fail("invalid_unity_editor");
   return {ssh,ipv4,script,unity};
 }
+// A passing Unity test can write ordinary editor messages as NUnit output
+// CDATA. Remove only complete literal output blocks, never search log text
+// for test-run or test-case elements.
+function discardNunitOutput(xml){
+  const open="<output><![CDATA[", cdata="<![CDATA[", close="</output>";
+  let cursor=0, start;
+  const chunks=[];
+  while((start=xml.indexOf(open,cursor))!==-1){
+    chunks.push(xml.slice(cursor,start),"<output/>");
+    let marker=start+"<output>".length;
+    do{
+      const end=xml.indexOf("]]>",marker+cdata.length);
+      if(end===-1)fail("unity_test_result_invalid");
+      marker=end+3;
+    }while(xml.startsWith(cdata,marker));
+    if(!xml.startsWith(close,marker))fail("unity_test_result_invalid");
+    cursor=marker+close.length;
+  }
+  chunks.push(xml.slice(cursor));
+  return chunks.join("");
+}
 export function readNunitResult(xml,expectedTest){
-  // NUnit evidence must not accept a forged test-case embedded in an XML comment
-  // or CDATA payload; these are text, not executable test result elements.
   if(typeof xml!=="string"||/<!DOCTYPE|<!ENTITY/iu.test(xml))fail("unity_test_result_invalid");
-  // Fail closed instead of trying to sanitize XML with regex: the field
-  // evidence format does not need comments or CDATA sections.
-  if(xml.includes("<!--")||xml.includes("-->")||xml.includes("<![CDATA[")||xml.includes("]]>")||xml.includes("--!>"))
-    fail("unity_test_result_invalid");
-  const visible=xml;
+  const visible=discardNunitOutput(xml);
+  // Other literal sections and comments are not NUnit assertion evidence.
+  if(visible.includes("<!--")||visible.includes("-->")||visible.includes("<![CDATA[")||
+    visible.includes("]]>")||visible.includes("--!>"))fail("unity_test_result_invalid");
   const match=visible.match(/<test-run\b([^>]*)>/u);
   if(!match)fail("unity_test_result_missing");
   const attrs=Object.fromEntries([...match[1].matchAll(/([a-zA-Z]+)="([^"]*)"/gu)].map(v=>[v[1],v[2]]));
