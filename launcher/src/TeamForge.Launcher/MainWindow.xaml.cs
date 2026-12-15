@@ -230,10 +230,22 @@ public partial class MainWindow : Window
 
         // An access code for one signed invite must never be reused after the invite changes.
         ClearPendingAccessCode(clearUserInput: true);
-        PreviewBorder.Visibility = Visibility.Collapsed;
         InvalidateReadyProject();
+        ResetInputFeedback();
         ClearFailure();
         UpdateButtons();
+    }
+
+    private void ResetInputFeedback()
+    {
+        // The previous invite or folder no longer owns the visible result.
+        // Startup, shutdown and an active receive have their own feedback.
+        if (!_runtimeReady || _closing || _receiving) return;
+        ReceiveProgress.Value = 0;
+        ReceiveProgress.IsIndeterminate = false;
+        StatusText.Text = string.IsNullOrWhiteSpace(InviteTextBox.Text)
+            ? "Ready. Paste the invite from your host."
+            : "Invite not yet verified. Preview it or receive the project.";
     }
 
     private void RememberCodeForRetries_Unchecked(object sender, RoutedEventArgs e)
@@ -834,7 +846,7 @@ public partial class MainWindow : Window
             };
             RememberProjectsRootForNextRun(DestinationTextBox.Text);
             InvalidateReadyProject();
-            _existingVerifiedProject = null;
+            ResetInputFeedback();
             ClearFailure();
             UpdateButtons();
         }
@@ -1095,7 +1107,12 @@ public partial class MainWindow : Window
 
     private void SetReceiving(bool receiving)
     {
-        if (receiving) RetirePreview();
+        if (receiving)
+        {
+            RetirePreview();
+            StatusText.Text = "Checking the invite and destination folder…";
+            _diagnosticContext = _diagnosticContext with { Operation = "invite_inspection", TransferState = "inspecting" };
+        }
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
         RetireTrustDialog();
@@ -1107,12 +1124,9 @@ public partial class MainWindow : Window
         _cancellingReceive = false;
         _invalidTrustChallenge = false;
         PauseButton.Content = "Pause";
+        // A full download or file count is not a completed activation.
+        ReceiveProgress.Value = !receiving && _readyProject is not null ? 100 : 0;
         ReceiveProgress.IsIndeterminate = receiving;
-        if (!receiving && _readyProject is not null)
-        {
-            ReceiveProgress.IsIndeterminate = false;
-            ReceiveProgress.Value = 100;
-        }
 
         UpdateButtons();
     }
