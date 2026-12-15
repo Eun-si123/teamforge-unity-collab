@@ -179,8 +179,12 @@ namespace EunSung.TeamForge.Tests
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
                 Assert.Ignore("Preserve an existing collaboration.");
-            if (change == "new-dirty-scene" && !UnityEngine.Application.isBatchMode)
-                Assert.Ignore("Only create a temporary additive Scene in a disposable test Editor.");
+            var createsScene = change == "new-dirty-scene";
+            var arguments = Environment.GetCommandLineArgs();
+            if (createsScene && (!UnityEngine.Application.isBatchMode ||
+                (Array.IndexOf(arguments, "-teamforgeCiE2E") < 0 &&
+                 Array.IndexOf(arguments, "-teamforgeCiLockContentionE2E") < 0)))
+                Assert.Ignore("Only replace Scenes in a disposable TeamForge test project.");
 
             var root = Path.Combine(Path.GetTempPath(), "teamforge-switch-" + Guid.NewGuid().ToString("N"));
             var manifest = Path.Combine(root, "Packages", "manifest.json");
@@ -189,6 +193,8 @@ namespace EunSung.TeamForge.Tests
             var desired = typeof(TeamForgeConnectionService).GetField("_connectionDesired",
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
             var extra = default(UnityEngine.SceneManagement.Scene);
+            var disposablePath = "Assets/__TeamForgeSwitch_" + Guid.NewGuid().ToString("N") + ".unity";
+            var ownsSceneSetup = false;
             const string other = "4f494d5a-8eb8-4d2d-9aa2-9f5f955a7b20";
             var saves = 0;
             var opens = 0;
@@ -224,6 +230,13 @@ namespace EunSung.TeamForge.Tests
                 File.WriteAllText(manifest, "{}");
                 File.WriteAllText(Path.Combine(root, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.3.21f1");
                 WriteDescriptor(change == "wrong-project" ? other : TestProjectData.ProjectUuid, 1);
+                if (createsScene)
+                {
+                    // Unity refuses additive creation while an untitled Scene is open.
+                    var initial = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    ownsSceneSetup = true;
+                    Assert.That(EditorSceneManager.SaveScene(initial, disposablePath), Is.True);
+                }
 
                 // Both effects share one commit boundary. Never change real EditorPrefs or launch another Editor.
                 var accepted = TeamForgeHomeWindow.TrySwitchToMatchingProject(
@@ -241,6 +254,11 @@ namespace EunSung.TeamForge.Tests
                 if (change == "reconnect") desired.SetValue(null, false);
                 if (change == "host-started") setHost.Invoke(null, new object[] { originalState });
                 if (extra.IsValid() && extra.isLoaded) EditorSceneManager.CloseScene(extra, true);
+                if (ownsSceneSetup)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    UnityEditor.AssetDatabase.DeleteAsset(disposablePath);
+                }
                 if (Directory.Exists(root)) Directory.Delete(root, true);
             }
         }
