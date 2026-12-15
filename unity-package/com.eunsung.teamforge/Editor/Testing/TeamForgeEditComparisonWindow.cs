@@ -16,6 +16,7 @@ namespace EunSung.TeamForge
         private TextField _peerCode;
         private Label _result;
         private TeamForgeEditComparison.DisplayStamp _displayStamp;
+        private (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? _displayPublication;
         private (Transform Target, Scene Scene, Transform Parent, int Index)[] _displayPlacements;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
@@ -94,6 +95,7 @@ namespace EunSung.TeamForge
             RestoreKeptReport();
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
+            TeamForgeProjectService.Changed += OnProjectPublicationChanged;
             TeamForgeColliderSyncService.Changed += OnColliderChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
@@ -107,6 +109,7 @@ namespace EunSung.TeamForge
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
+            TeamForgeProjectService.Changed -= OnProjectPublicationChanged;
             TeamForgeColliderSyncService.Changed -= OnColliderChanged;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
@@ -169,9 +172,26 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
+        // Project publication is a separate revision stream. Do not leave a
+        // live match on screen for a previous publication when hierarchy has
+        // not changed. Peer discovery and transfer progress are not new pins.
+        private static (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? CurrentPublication()
+        {
+            var baseline = TeamForgeProjectService.RegistrySnapshotReceived ? TeamForgeProjectService.Registry.Baseline : null;
+            return baseline == null ? null :
+                (baseline.projectUuid, baseline.baselineRevision, baseline.manifestHash, baseline.descriptorHash);
+        }
+
+        private void OnProjectPublicationChanged()
+        {
+            if (_displayStamp != null && _displayPublication != CurrentPublication())
+                InvalidateResult();
+        }
+
         private void ClearObservation()
         {
             _displayStamp = null;
+            _displayPublication = null;
             _displayPlacements = null;
         }
 
@@ -218,6 +238,7 @@ namespace EunSung.TeamForge
                 ? selected.Select(item => AssetDatabase.AssetPathToGUID(item.scene.path)).ToArray() : null;
             _displayPlacements = selected.Select(item =>
                 (item.transform, item.scene, item.transform.parent, item.transform.GetSiblingIndex())).ToArray();
+            _displayPublication = CurrentPublication();
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
                 TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
                 scenes, ReadyCatalogScene);

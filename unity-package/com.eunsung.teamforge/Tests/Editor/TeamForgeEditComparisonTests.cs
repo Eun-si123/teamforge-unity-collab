@@ -288,6 +288,67 @@ namespace EunSung.TeamForge
             }
         }
 
+        [TestCase("published")]
+        [TestCase("updated")]
+        [TestCase("removed")]
+        public void ProjectPublicationChangesExpireOnlyTheLiveObservation(string change)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve a live Project registry.");
+
+            var service = typeof(TeamForgeProjectService);
+            const System.Reflection.BindingFlags staticPrivate = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic;
+            var snapshotField = service.GetField("_receivedRegistrySnapshot", staticPrivate);
+            var stateField = service.GetField("<State>k__BackingField", staticPrivate);
+            var versionField = service.GetField("<Version>k__BackingField", staticPrivate);
+            var refresh = service.GetMethod("RefreshState", staticPrivate);
+            var registry = TeamForgeProjectService.Registry;
+            var baselineField = typeof(TeamForgeProjectRegistry).GetField("_baseline",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var savedSnapshot = snapshotField.GetValue(null);
+            var savedState = stateField.GetValue(null);
+            var savedVersion = versionField.GetValue(null);
+            var savedBaseline = baselineField.GetValue(registry);
+            var selection = Selection.objects;
+            var selected = new GameObject("publication observation");
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            try
+            {
+                snapshotField.SetValue(null, true);
+                var baseline = Tests.TestProjectData.ValidBaseline();
+                baselineField.SetValue(registry, change == "published" ? null : baseline);
+                Selection.activeGameObject = selected;
+                window.CreateGUI();
+                window.TrackObservation(new[] { selected });
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                result.text = "MATCH";
+                var revision = TeamForgeAuthorityView.Current.SessionRevision;
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(result.text, Is.EqualTo("MATCH"), "Project service notifications alone do not expire a result.");
+
+                if (change == "updated") baseline.baselineRevision++;
+                baselineField.SetValue(registry, change == "removed" ? null : baseline);
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(revision));
+                Assert.That(result.text, Does.StartWith("NOT RUN"));
+
+                result.text = "Observation recorded.";
+                refresh.Invoke(null, new object[] { true });
+                Assert.That(result.text, Is.EqualTo("Observation recorded."));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+                baselineField.SetValue(registry, savedBaseline);
+                snapshotField.SetValue(null, savedSnapshot);
+                stateField.SetValue(null, savedState);
+                versionField.SetValue(null, savedVersion);
+                Selection.objects = selection;
+                Object.DestroyImmediate(selected);
+            }
+        }
+
         [UnityTest]
         public IEnumerator NativeSiblingInsertionExpiresCopiedSelectionWithoutARevision()
         {
