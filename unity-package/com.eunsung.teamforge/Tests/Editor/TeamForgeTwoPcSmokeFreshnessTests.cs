@@ -385,7 +385,8 @@ namespace EunSung.TeamForge.Tests
                     PreserveAndClear(members);
                     SaveAndSet(typeof(TeamForgePresenceRegistry), registry, "Changed", null);
                     SaveAndSet(typeof(TeamForgePresenceRegistry), registry, "<Version>k__BackingField", registry.Version);
-                    members.Add("freshness-remote", Member("freshness-remote", "remote-connection"));
+                    Assert.That(registry.Upsert(Member("freshness-remote", "remote-connection"), out var error),
+                        Is.True, error);
                     _window = ScriptableObject.CreateInstance<TeamForgeTestLabWindow>();
                     _status = new Label("fixture");
                     SetWindow("_twoPcStatus", _status);

@@ -117,6 +117,16 @@ namespace EunSung.TeamForge
                 _nextApplyAt = 0;
             }
 
+            internal static bool TryStart(TeamForgePresenceRegistry registry, PresenceRecord member,
+                double now, out FollowCursor cursor)
+            {
+                cursor = default;
+                if (!registry.TryGetObservedAt(member, out var observedAt) ||
+                    !TeamForgeCameraFollowPolicy.IsFresh(now, observedAt)) return false;
+                cursor = new FollowCursor(member, observedAt);
+                return true;
+            }
+
             public void Observe(PresenceRecord member, double now)
             {
                 if (ReferenceEquals(member, _observed)) return;
@@ -165,6 +175,8 @@ namespace EunSung.TeamForge
                    !EditorApplication.isPlayingOrWillChangePlaymode &&
                    member != null &&
                    member.userId != TeamForgePresenceService.LocalUserId &&
+                   FollowCursor.TryStart(TeamForgePresenceService.Registry, member,
+                       EditorApplication.timeSinceStartup, out _) &&
                    TeamForgeCameraFollowPolicy.TryValidateTarget(
                        member, member.userId, member.connectionId, CurrentSceneGuid(), out _);
         }
@@ -186,6 +198,13 @@ namespace EunSung.TeamForge
             if (!TeamForgeCameraFollowPolicy.TryValidateTarget(
                     member, userId, member.connectionId, sceneGuid, out error))
             {
+                return false;
+            }
+
+            if (!FollowCursor.TryStart(TeamForgePresenceService.Registry, member,
+                    EditorApplication.timeSinceStartup, out var cursor))
+            {
+                error = "The teammate's camera is stale. Wait for a new Presence update.";
                 return false;
             }
 
@@ -213,7 +232,7 @@ namespace EunSung.TeamForge
             _sceneGuid = sceneGuid;
             _displayName = member.displayName;
             _targetView = view;
-            _cursor = new FollowCursor(member, EditorApplication.timeSinceStartup);
+            _cursor = cursor;
             _message = string.Empty;
             Version++;
             Changed?.Invoke();
@@ -260,7 +279,8 @@ namespace EunSung.TeamForge
         private static void OnPresenceChanged()
         {
             if (!IsFollowing) return;
-            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member))
+            if (!TeamForgePresenceService.Registry.TryGet(_userId, out var member) ||
+                !TeamForgePresenceService.Registry.TryGetObservedAt(member, out var observedAt))
             {
                 Stop("Teammate unavailable; camera follow stopped.");
                 return;
@@ -271,7 +291,7 @@ namespace EunSung.TeamForge
                 Stop("Camera follow stopped. " + reason);
                 return;
             }
-            _cursor.Observe(member, EditorApplication.timeSinceStartup);
+            _cursor.Observe(member, observedAt);
         }
 
         private static void Update()
