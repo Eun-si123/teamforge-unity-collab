@@ -615,9 +615,67 @@ namespace EunSung.TeamForge
         {
             if (!ImportedFolderNames.Contains(directory.Name) ||
                 !directory.FullName.StartsWith(assetsPrefix, PathComparison())) return false;
-            var marker = new FileInfo(directory.FullName + ".meta");
-            return marker.Exists && (marker.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0 &&
-                marker.Length > 0;
+            var marker = directory.FullName + ".meta";
+            try
+            {
+                const int maxBytes = 64 * 1024;
+                var attributes = File.GetAttributes(marker);
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                    return false;
+                using (var stream = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (stream.Length <= 0 || stream.Length > maxBytes) return false;
+                    var bytes = new byte[maxBytes + 1];
+                    var count = 0;
+                    while (count < bytes.Length)
+                    {
+                        var read = stream.Read(bytes, count, bytes.Length - count);
+                        if (read == 0) break;
+                        count += read;
+                    }
+                    return count <= maxBytes && IsUnityFolderMetadata(new UTF8Encoding(false, true).GetString(bytes, 0, count));
+                }
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (DecoderFallbackException) { return false; }
+            // Other access/read failures must abort copying rather than
+            // silently open a clone missing a potentially imported folder.
+        }
+
+        // Mirror the known Unity folder headers accepted by Project Peer's
+        // folder layout reader. A regular nonempty .meta might be for a file
+        // or a stale marker and does not establish imported folder identity.
+        private static bool IsUnityFolderMetadata(string text)
+        {
+            if (text.Length > 0 && text[0] == '\ufeff') text = text.Substring(1);
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            if (lines.Length < 3 || lines[0] != "fileFormatVersion: 2" ||
+                !lines[1].StartsWith("guid: ", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(lines[1].Substring(6), "N", out var guid) || guid == Guid.Empty ||
+                lines[1] != "guid: " + guid.ToString("N") || lines[2] != "folderAsset: yes") return false;
+            if (lines.Length < 4 || lines[3].Length == 0)
+            {
+                for (var i = 4; i < lines.Length; i++)
+                    foreach (var c in lines[i])
+                        if (c == '\u0085' || (!char.IsWhiteSpace(c) && c != '\ufeff')) return false;
+                return true;
+            }
+            var importer = 3;
+            if (lines[importer] != "DefaultImporter:")
+            {
+                const string timePrefix = "timeCreated: ";
+                if (lines.Length < 6 || !lines[3].StartsWith(timePrefix, StringComparison.Ordinal) ||
+                    (lines[4] != "licenseType: Free" && lines[4] != "licenseType: Pro") ||
+                    lines[5] != "DefaultImporter:") return false;
+                var time = lines[3].Substring(timePrefix.Length);
+                if (time.Length < 1 || time.Length > 13 || (time.Length > 1 && time[0] == '0')) return false;
+                foreach (var c in time) if (c < '0' || c > '9') return false;
+                importer = 5;
+            }
+            for (var i = importer + 1; i < lines.Length; i++)
+                if (lines[i].Length != 0 && !lines[i].StartsWith("  ", StringComparison.Ordinal)) return false;
+            return true;
         }
 
         private static void CollectFiles(DirectoryInfo directory, string assetsPrefix,

@@ -104,16 +104,78 @@ namespace EunSung.TeamForge.Tests
             Assert.That(File.Exists(Path.Combine(copied, "UserSettings.meta")), Is.False, "No orphaned folder marker.");
         }
 
+        private const string ImportedFolderMeta =
+            "fileFormatVersion: 2\nguid: 9f3c2091e83c4ef1984a4d84e34ec095\nfolderAsset: yes\n";
+
+        [TestCase("canonical", true)]
+        [TestCase("bom-crlf", true)]
+        [TestCase("legacy", true)]
+        [TestCase("blank-bom-tail", true)]
+        [TestCase("non-js-space-tail", false)]
+        [TestCase("not-a-folder", false)]
+        [TestCase("zero-guid", false)]
+        [TestCase("duplicate", false)]
+        [TestCase("invalid-utf8", false)]
+        [TestCase("too-large", false)]
+        public void ManagedCloneRecognizesBoundedUnityFolderMetadata(string layout, bool expected)
+        {
+            var relative = Path.Combine("Assets", "Library");
+            var folder = Directory.CreateDirectory(Path.Combine(_source, relative)).FullName;
+            var meta = folder + ".meta";
+            File.WriteAllText(Path.Combine(folder, "Shared.unity"), "sample scene");
+            switch (layout)
+            {
+                case "canonical":
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\n  externalObjects: {}\n");
+                    break;
+                case "bom-crlf":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("\n", "\r\n"), new System.Text.UTF8Encoding(true));
+                    break;
+                case "legacy":
+                    File.WriteAllText(meta, ImportedFolderMeta +
+                        "timeCreated: 1548964851\nlicenseType: Pro\nDefaultImporter:\n  userData: \n");
+                    break;
+                case "blank-bom-tail":
+                    File.WriteAllText(meta, ImportedFolderMeta + "\n\ufeff\n");
+                    break;
+                case "non-js-space-tail":
+                    File.WriteAllText(meta, ImportedFolderMeta + "\n\u0085\n");
+                    break;
+                case "not-a-folder":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("folderAsset: yes\n", "PrefabImporter:\n"));
+                    break;
+                case "zero-guid":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("9f3c2091e83c4ef1984a4d84e34ec095", new string('0', 32)));
+                    break;
+                case "duplicate":
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\nfolderAsset: no\n");
+                    break;
+                case "invalid-utf8":
+                    File.WriteAllBytes(meta, System.Text.Encoding.UTF8.GetBytes(ImportedFolderMeta +
+                        "DefaultImporter:\n  userData: ").Concat(new byte[] { 0xff, 0xfe }).ToArray());
+                    break;
+                default:
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\n  " + new string('x', 64 * 1024));
+                    break;
+            }
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, relative);
+            Assert.That(File.Exists(Path.Combine(copied, "Shared.unity")), Is.EqualTo(expected));
+            Assert.That(File.Exists(copied + ".meta"), Is.EqualTo(expected));
+        }
+
         [Test]
-        public void ManagedCloneRequiresEachAmbiguousAssetFolderToHaveItsOwnNonemptyFileMarker()
+        public void ManagedCloneRequiresEachAmbiguousAssetFolderToHaveItsOwnValidFileMarker()
         {
             var imported = Directory.CreateDirectory(Path.Combine(_source, "Assets", "Library")).FullName;
-            File.WriteAllText(imported + ".meta", "folderAsset: yes\n");
+            File.WriteAllText(imported + ".meta", ImportedFolderMeta);
             foreach (var name in new[] { "Library", "Temp", "Logs", "obj" })
                 Directory.CreateDirectory(Path.Combine(imported, name));
             File.WriteAllText(Path.Combine(imported, "Temp.meta"), "");
             Directory.CreateDirectory(Path.Combine(imported, "Logs.meta"));
-            File.WriteAllText(Path.Combine(imported, "obj.meta"), "folderAsset: yes\n");
+            File.WriteAllText(Path.Combine(imported, "obj.meta"), ImportedFolderMeta);
 
             TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
 
@@ -132,7 +194,7 @@ namespace EunSung.TeamForge.Tests
             var settings = Directory.CreateDirectory(Path.Combine(_source, "UserSettings")).FullName;
             File.WriteAllText(Path.Combine(settings, "local.txt"), "local settings");
             CreateDirectoryLink(linked, settings);
-            File.WriteAllText(linked + ".meta", "folderAsset: yes\n");
+            File.WriteAllText(linked + ".meta", ImportedFolderMeta);
 
             TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
 
