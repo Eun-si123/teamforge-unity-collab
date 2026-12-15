@@ -64,6 +64,83 @@ namespace EunSung.TeamForge.Tests
             if (Directory.Exists(_root)) Directory.Delete(_root, true);
         }
 
+        [TestCase("Library")]
+        [TestCase("Temp")]
+        [TestCase("Logs")]
+        [TestCase("obj")]
+        public void ManagedCloneKeepsImportedSceneAndMetadataButNotGeneratedDirectories(string name)
+        {
+            var relative = Path.Combine("Assets", "공유 폴더", name);
+            var imported = Directory.CreateDirectory(Path.Combine(_source, relative)).FullName;
+            var copied = Path.Combine(_destination, relative);
+            const string marker = "fileFormatVersion: 2\nguid: 9f3c2091e83c4ef1984a4d84e34ec095\nfolderAsset: yes\n";
+            File.WriteAllText(imported + ".meta", marker);
+            File.WriteAllText(Path.Combine(imported, "Main.unity"), "saved Scene bytes");
+            File.WriteAllText(Path.Combine(imported, "Main.unity.meta"), "guid: 3afde11202d4494592d78adf2a11602d\n");
+            Directory.CreateDirectory(Path.Combine(imported, "Empty"));
+            File.WriteAllText(Path.Combine(imported, ".hidden.txt"), "not part of the Scene");
+            foreach (var parent in new[] { "", "AssetsOther", Path.Combine("Samples", "Assets") })
+            {
+                var generated = Directory.CreateDirectory(Path.Combine(_source, parent, name));
+                File.WriteAllText(generated.FullName + ".meta", marker);
+                File.WriteAllText(Path.Combine(generated.FullName, "cache.txt"), "not part of the Scene");
+            }
+            foreach (var restricted in new[] { "UserSettings", ".git", ".vs", ".idea", ".hidden", "secrets", "node_modules" })
+            {
+                var local = Directory.CreateDirectory(Path.Combine(imported, restricted));
+                File.WriteAllText(local.FullName + ".meta", marker);
+                File.WriteAllText(Path.Combine(local.FullName, "local.txt"), "not part of the Scene");
+            }
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            Assert.That(File.ReadAllText(copied + ".meta"), Is.EqualTo(marker));
+            foreach (var file in new[] { "Main.unity", "Main.unity.meta" })
+                Assert.That(File.ReadAllBytes(Path.Combine(copied, file)), Is.EqualTo(File.ReadAllBytes(Path.Combine(imported, file))));
+            Assert.That(Directory.Exists(Path.Combine(copied, "Empty")), Is.True);
+            Assert.That(File.Exists(Path.Combine(copied, ".hidden.txt")), Is.False);
+            Assert.That(Directory.GetFiles(_destination, "cache.txt", SearchOption.AllDirectories), Is.Empty);
+            Assert.That(Directory.GetFiles(_destination, "local.txt", SearchOption.AllDirectories), Is.Empty);
+            Assert.That(File.Exists(Path.Combine(copied, "UserSettings.meta")), Is.False, "No orphaned folder marker.");
+        }
+
+        [Test]
+        public void ManagedCloneRequiresEachAmbiguousAssetFolderToHaveItsOwnNonemptyFileMarker()
+        {
+            var imported = Directory.CreateDirectory(Path.Combine(_source, "Assets", "Library")).FullName;
+            File.WriteAllText(imported + ".meta", "folderAsset: yes\n");
+            foreach (var name in new[] { "Library", "Temp", "Logs", "obj" })
+                Directory.CreateDirectory(Path.Combine(imported, name));
+            File.WriteAllText(Path.Combine(imported, "Temp.meta"), "");
+            Directory.CreateDirectory(Path.Combine(imported, "Logs.meta"));
+            File.WriteAllText(Path.Combine(imported, "obj.meta"), "folderAsset: yes\n");
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, "Assets", "Library");
+            foreach (var name in new[] { "Library", "Temp", "Logs" })
+                Assert.That(Directory.Exists(Path.Combine(copied, name)), Is.False, name);
+            Assert.That(Directory.Exists(Path.Combine(copied, "obj")), Is.True);
+            Assert.That(File.Exists(Path.Combine(copied, "Temp.meta")), Is.False);
+        }
+
+        [Test]
+        public void ManagedCloneDoesNotFollowMarkedDirectoryLinksOrLeaveTheirFolderMetadata()
+        {
+            var assets = Directory.CreateDirectory(Path.Combine(_source, "Assets")).FullName;
+            var linked = Path.Combine(assets, "Library");
+            var settings = Directory.CreateDirectory(Path.Combine(_source, "UserSettings")).FullName;
+            File.WriteAllText(Path.Combine(settings, "local.txt"), "local settings");
+            CreateDirectoryLink(linked, settings);
+            File.WriteAllText(linked + ".meta", "folderAsset: yes\n");
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, "Assets", "Library");
+            Assert.That(Directory.Exists(copied), Is.False);
+            Assert.That(File.Exists(copied + ".meta"), Is.False);
+        }
+
         [Test]
         public void CancellingManagedCloneCopyStopsBeforeTheNextFileAndKeepsPartialData()
         {

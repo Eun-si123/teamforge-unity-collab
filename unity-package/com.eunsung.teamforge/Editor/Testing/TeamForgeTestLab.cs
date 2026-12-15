@@ -20,6 +20,13 @@ namespace EunSung.TeamForge
             "Library", "Temp", "Logs", "obj", "UserSettings", ".vs", ".idea", ".git",
         };
 
+        // These cache names can also be real imported folders under Assets.
+        // Private settings and VCS/IDE metadata never get the exception.
+        private static readonly HashSet<string> ImportedFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Library", "Temp", "Logs", "obj",
+        };
+
         public static bool IsExcludedDirectoryName(string name)
         {
             return !string.IsNullOrWhiteSpace(name) && ExcludedDirectoryNames.Contains(name);
@@ -581,7 +588,7 @@ namespace EunSung.TeamForge
             var sourceInfo = new DirectoryInfo(sourceRoot);
             var files = new List<FileInfo>();
             var directories = new List<DirectoryInfo>();
-            CollectFiles(sourceInfo, files, directories);
+            CollectFiles(sourceInfo, DirectoryPrefix(Path.Combine(sourceInfo.FullName, "Assets")), files, directories);
             Directory.CreateDirectory(targetRoot);
             foreach (var directory in directories)
             {
@@ -604,21 +611,47 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void CollectFiles(DirectoryInfo directory, List<FileInfo> files, List<DirectoryInfo> directories)
+        private static bool IsImportedAssetFolder(DirectoryInfo directory, string assetsPrefix)
         {
+            if (!ImportedFolderNames.Contains(directory.Name) ||
+                !directory.FullName.StartsWith(assetsPrefix, PathComparison())) return false;
+            var marker = new FileInfo(directory.FullName + ".meta");
+            return marker.Exists && (marker.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0 &&
+                marker.Length > 0;
+        }
+
+        private static void CollectFiles(DirectoryInfo directory, string assetsPrefix,
+            List<FileInfo> files, List<DirectoryInfo> directories, bool insideImportedFolder = false)
+        {
+            HashSet<string> omittedFolderMarkers = null;
             foreach (var child in directory.EnumerateDirectories())
             {
-                if (IsExcludedDirectoryName(child.Name) ||
-                    (child.Attributes & FileAttributes.ReparsePoint) != 0)
+                var excluded = IsExcludedDirectoryName(child.Name);
+                if ((child.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    (excluded && !IsImportedAssetFolder(child, assetsPrefix)) ||
+                    (insideImportedFolder && (child.Name.StartsWith(".", StringComparison.Ordinal) ||
+                        child.Name.Equals("secrets", StringComparison.OrdinalIgnoreCase) ||
+                        child.Name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))))
                 {
+                    // Do not leave a folder .meta without its owner in Assets.
+                    if (child.FullName.StartsWith(assetsPrefix, PathComparison()))
+                    {
+                        omittedFolderMarkers ??= new HashSet<string>(Path.DirectorySeparatorChar == '\\'
+                            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                        omittedFolderMarkers.Add(child.Name + ".meta");
+                    }
                     continue;
                 }
                 directories.Add(child);
-                CollectFiles(child, files, directories);
+                CollectFiles(child, assetsPrefix, files, directories, insideImportedFolder || excluded);
             }
             foreach (var file in directory.EnumerateFiles())
             {
-                if (!string.Equals(file.Name, ".git", StringComparison.OrdinalIgnoreCase)) files.Add(file);
+                if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+                    (insideImportedFolder && file.Name.StartsWith(".", StringComparison.Ordinal)) ||
+                    string.Equals(file.Name, ".git", StringComparison.OrdinalIgnoreCase) ||
+                    omittedFolderMarkers?.Contains(file.Name) == true) continue;
+                files.Add(file);
             }
         }
 
