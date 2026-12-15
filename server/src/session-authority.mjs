@@ -625,7 +625,9 @@ export class SessionAuthority {
 
   #expireSessionLocks(session, timestamp) {
     const effects = [];
-    for (const [objectKey, lockState] of Array.from(session.locks.entries())) {
+    // This runs on every drag update. #releaseLock only deletes the current
+    // key and builds effects; delivery waits until after dispatch returns.
+    for (const [objectKey, lockState] of session.locks) {
       if (lockState.expiresAtUnixMs <= timestamp) {
         effects.push(...this.#releaseLock(session, objectKey, "lease_expired", "", timestamp));
       }
