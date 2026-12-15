@@ -171,6 +171,35 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
   },kill:()=>{child.kill();},child};
 }
 function failObject(code){return Object.assign(new Error(code),{code});}
+// Sending a termination signal does not confirm the Editor has exited.
+export function waitForFieldUnityProcess(child,{runTimeoutMs=420000,stopTimeoutMs=12000}={}){
+  return new Promise((resolve,reject)=>{
+    let spawned=false,timedOut=false,settled=false,stopTimer;
+    const finish=error=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(runTimer);
+      clearTimeout(stopTimer);
+      if(error)reject(failObject(error));else resolve();
+    };
+    const runTimer=setTimeout(()=>{
+      timedOut=true;
+      stopTimer=setTimeout(()=>{
+        // stdio is ignored; don't keep the runner alive for an Editor whose
+        // exit the OS has not confirmed. Retrying still needs an owner check.
+        child.unref();
+        finish("unity_stop_unconfirmed");
+      },stopTimeoutMs);
+      try{child.kill();}catch{/* Wait for close or explicitly report that exit is unconfirmed. */}
+    },runTimeoutMs);
+    child.once("spawn",()=>{spawned=true;});
+    child.on("error",error=>{
+      if(!timedOut)finish(error?.code??"unity_spawn_failed");
+    });
+    child.once("close",code=>finish(timedOut?"unity_timeout":
+      !spawned||code!==0?"unity_process_failed":null));
+  });
+}
 async function runUnity(editor,mode,httpPort,token,dir){
   if(!fs.existsSync(editor))fail("unity_editor_missing");
   const scene=scenarios[mode],testResults=path.join(dir,"unity-"+mode+".xml"),
@@ -184,14 +213,7 @@ async function runUnity(editor,mode,httpPort,token,dir){
       TEAMFORGE_FIELD_SERVER_HTTP:"http://127.0.0.1:"+httpPort,
       TEAMFORGE_FIELD_AUTH_TOKEN:token},
     stdio:"ignore"});
-  let spawned=false;
-  const exit=await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{child.kill();reject(failObject("unity_timeout"));},420000);
-    child.once("spawn",()=>{spawned=true;});
-    child.once("error",e=>{clearTimeout(timer);reject(failObject(e?.code??"unity_spawn_failed"));});
-    child.once("close",code=>{clearTimeout(timer);resolve(code);});
-  });
-  if(!spawned||exit!==0)fail("unity_process_failed");
+  await waitForFieldUnityProcess(child);
   if(!fs.existsSync(testResults))fail("unity_result_file_missing");
   return readNunitResult(fs.readFileSync(testResults,"utf8"),scene.test);
 }
