@@ -389,10 +389,30 @@ namespace EunSung.TeamForge
             TeamForgeDiagnostics.Warning(message);
         }
 
-        private static bool NativeOriginUnchanged(NativePrimitiveOrigin origin)
+        // Unity offers a name immediately after Create/Duplicate. A local
+        // name is not part of the mesh or Collider identity. Keep it only for
+        // the same fresh create and its paired topology frame, never a replay.
+        private static bool CanKeepNativeRename(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt)
+        {
+            if (!_wasConnected || !SnapshotReady || EditorApplication.isPlayingOrWillChangePlaymode ||
+                string.IsNullOrEmpty(origin.Epoch) || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(origin.Owner.name)) return false;
+            if (receipt != null)
+                return !receipt.replayed && IsOperationPendingFor(origin.SceneId, origin.ObjectId) &&
+                    _pendingOperation.AuthorityBeforeLocalMutation && _pendingOperation.OperationId == origin.OperationId &&
+                    origin.Before.HierarchyRevision == receipt.baseRevision &&
+                    receipt.baseRevision == Authority.SessionRevision && receipt.serverRevision == receipt.baseRevision + 1;
+            return origin.Accepted && !_appliedPrimitiveReplay && _appliedPrimitiveScene == origin.SceneId &&
+                origin.Before.HierarchyRevision + 1 == _appliedPrimitiveRevision &&
+                Authoritative.TryGet(origin.SceneId, origin.ObjectId, out var created) &&
+                created.Name == origin.Before.Name && created.CreatedRevision == _appliedPrimitiveRevision &&
+                created.HierarchyRevision == _appliedPrimitiveRevision;
+        }
+
+        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
         {
             if (origin?.Owner == null || origin.Before == null ||
-                origin.Owner.name != origin.Before.Name ||
+                (origin.Owner.name != origin.Before.Name && !CanKeepNativeRename(origin, receipt)) ||
                 !TryCaptureNativeParent(origin.Before, origin.Owner, out var parent, out var created, out var hierarchy) ||
                 parent != origin.Parent || created != origin.ParentCreatedRevision || hierarchy != origin.ParentHierarchyRevision ||
                 origin.Owner.transform.GetSiblingIndex() != origin.Before.SiblingIndex ||
@@ -415,7 +435,7 @@ namespace EunSung.TeamForge
                 return true;
             if (origin.Accepted || message.kind != "create_object" ||
                 !message.componentTopologyChanged || message.sceneId != origin.SceneId ||
-                message.objectId != origin.ObjectId || !NativeOriginUnchanged(origin))
+                message.objectId != origin.ObjectId || !NativeOriginMatches(origin, message))
             { error = "The native primitive changed while its server approval was pending. Preserve local work and reconcile before retrying."; return false; }
             foreach (var row in changed)
                 if (row.SceneId == origin.SceneId && row.ObjectId == origin.ObjectId &&
@@ -449,7 +469,7 @@ namespace EunSung.TeamForge
                 message.sceneId != origin.SceneId || message.objectId != origin.ObjectId ||
                 origin.Before == null ||
                 !TryFindLoadedScene(origin.SceneId, out var scene) ||
-                !NativeOriginUnchanged(origin)) return false;
+                !NativeOriginMatches(origin, message)) return false;
             var parentId = origin.Before.ParentObjectId ?? string.Empty;
             var siblings = SiblingGroup(Authoritative.SceneSnapshot(origin.SceneId), origin.SceneId, parentId);
             var parent = origin.Parent;
@@ -537,6 +557,15 @@ namespace EunSung.TeamForge
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
+            if (origin.Owner.name != origin.Before.Name)
+            {
+                // Project only the native apply. Authoritative still records the
+                // submitted name, so the next scan must send an ordinary rename.
+                var index = nativeChanges.FindIndex(row => row.ObjectId == origin.ObjectId);
+                if (!projected) nativeChanges = new List<TeamForgeHierarchyState>(changed);
+                nativeChanges[index] = nativeChanges[index].Clone();
+                nativeChanges[index].Name = origin.Owner.name;
+            }
             error = string.Empty;
             return true;
         }
@@ -575,7 +604,7 @@ namespace EunSung.TeamForge
                 row.objectId != origin.ObjectId || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
                 row.typeName != TeamForgePrimitiveTemplateRuntime.ColliderTypeName(origin.Template) ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
-                state.PrimitiveTemplate != origin.Template || !NativeOriginUnchanged(origin) ||
+                state.PrimitiveTemplate != origin.Template || !NativeOriginMatches(origin) ||
                 !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
                     owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState, origin.Before))
                 return false;
@@ -605,7 +634,8 @@ namespace EunSung.TeamForge
             {
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.
-                if (origin.Following != null) _scanScheduled = true;
+                if (origin.Following != null || (origin.Owner != null && origin.Owner.name != origin.Before.Name))
+                    _scanScheduled = true;
             }
         }
 
