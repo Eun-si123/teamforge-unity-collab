@@ -252,7 +252,7 @@ namespace EunSung.TeamForge
 
         // A non-final leaf deletion also carries complete rows for every
         // shifted sibling. Deleting now can discard a pose on the deleted
-        // root or overwrite an Inspector edit before reopen preflight.
+        // leaf or overwrite an Inspector edit before reopen preflight.
         // Do not defer just one shift:
         // the next receipt in the batch relies on the new native order.
         private static bool WouldLoseReopenedEdit(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
@@ -264,10 +264,20 @@ namespace EunSung.TeamForge
                 Authority.SessionRevision != message.baseRevision || !TryFindLoadedScene(message.sceneId, out var scene) ||
                 !scene.isDirty || !IsLiveLeafRemoval(message, changed) ||
                 !LocalObjectByKey.TryGetValue(Key(message.sceneId, message.objectId), out var target) ||
-                target == null || target.scene != scene || target.transform.parent != null ||
+                target == null || target.scene != scene ||
                 target.transform.GetType() != typeof(Transform) || target.GetComponents<Component>().Length != 1) return false;
 
-            // Require the complete saved before-order, including the prefix.
+            // IsLiveLeafRemoval verified the target and the complete shifted
+            // suffix have the same parent. Match the saved prefix in that
+            // same group, whether these are Scene roots or saved children.
+            var parent = target.transform.parent;
+            var parentId = changed[0].ParentObjectId;
+            if (parent != null && (TeamForgeHierarchyIdentityRegistry.IsLogicalId(parentId) ||
+                !LocalObjectByKey.TryGetValue(Key(message.sceneId, parentId), out var knownParent) ||
+                knownParent != parent.gameObject ||
+                !TeamForgeObjectIdentity.TryGetCanonicalObjectId(parent.gameObject, null, out var actualParent) ||
+                actualParent != parentId)) return false;
+
             // A prior remote write can itself mark the Scene dirty; only hold
             // for an affected edit, not for unrelated dirty objects.
             ClosedInspectorFlags.TryGetValue(message.sceneId, out var receipt);
@@ -278,23 +288,23 @@ namespace EunSung.TeamForge
             foreach (var row in Authoritative.SceneSnapshot(message.sceneId))
             {
                 if (row.ParentObjectId == message.objectId) return false;
-                if (!string.IsNullOrEmpty(row.ParentObjectId)) continue;
+                if (parent == null ? !string.IsNullOrEmpty(row.ParentObjectId) : row.ParentObjectId != parentId) continue;
                 if (row.SiblingIndex != index || row.HierarchyRevision > message.baseRevision ||
                     TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
-                    !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var root) ||
-                    root == null || root.scene != scene || root.transform.parent != null ||
-                    root.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(root) ||
-                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(root, null, out var id) || id != row.ObjectId) return false;
+                    !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var sibling) ||
+                    sibling == null || sibling.scene != scene || sibling.transform.parent != parent ||
+                    sibling.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(sibling) ||
+                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(sibling, null, out var id) || id != row.ObjectId) return false;
                 var shifted = index - removedIndex - 1;
                 if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
-                    !OnlyShiftedSibling(changed[shifted], root, -1))) return false;
+                    !OnlyShiftedSibling(changed[shifted], sibling, -1))) return false;
                 if (!different && index >= removedIndex)
-                    different = root.name != row.Name || InspectorConflict(row, root, saved) ||
+                    different = sibling.name != row.Name || InspectorConflict(row, sibling, saved) ||
                         (index == removedIndex && row.Transform != null &&
-                         !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(root.transform)));
+                         !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(sibling.transform)));
                 index++;
             }
-            return different && index == scene.rootCount;
+            return different && index == (parent == null ? scene.rootCount : parent.childCount);
         }
 
         private static void NoteReopenedScene(string sceneId)
