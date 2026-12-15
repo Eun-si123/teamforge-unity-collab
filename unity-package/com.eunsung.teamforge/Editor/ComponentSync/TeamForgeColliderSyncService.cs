@@ -123,6 +123,8 @@ namespace EunSung.TeamForge
             internal TeamForgeColliderProperty Desired;
             internal TeamForgeColliderProperty LiveAtSend;
             internal TeamForgeColliderProperty HeldNativeUndo;
+            internal bool ReviewedResubmission;
+            internal TeamForgeColliderProperty HeldResubmitUndo;
             // Never change the outgoing operation or its original before-image.
             internal (TeamForgeColliderProperty Display, TeamForgeColliderProperty Intent, TeamForgeColliderProperty Held) AfterPeer;
             internal string Compensates;
@@ -852,6 +854,15 @@ namespace EunSung.TeamForge
                         if (_pending.HistoryDirection != 0 && submitted &&
                             Recovery.TryGetValue(before.Key, out var held) &&
                             held != _pending.HeldNativeUndo) continue;
+                        // A reviewed resubmission still displays the shared value.
+                        // Track only this request's transient native gesture, never
+                        // an older draft, a peer write or UI Undo/Redo.
+                        if (_pending.ReviewedResubmission && _pending.AfterPeer.Display == null &&
+                            display != null && display.SameTarget(before) && display.SameValue(before))
+                        {
+                            if (Recovery.TryGetValue(before.Key, out var draft) && draft != _pending.HeldResubmitUndo) continue;
+                            _pending.HeldResubmitUndo = actual;
+                        }
                         Keep(actual);
                         if (submitted) _pending.HeldNativeUndo = actual;
                     }
@@ -888,7 +899,7 @@ namespace EunSung.TeamForge
                 lease.ownerConnectionId == TeamForgeConnectionService.ConnectionId;
         }
         private static bool Send(TeamForgeColliderProperty before, TeamForgeColliderProperty desired,
-            string compensates, int historyDirection)
+            string compensates, int historyDirection, bool reviewedResubmission = false)
         {
             if (!_ready || Pending || !CurrentContext()) return false;
             if (!OwnsLock(before))
@@ -924,6 +935,7 @@ namespace EunSung.TeamForge
             {
                 RequestId = metadata.requestId, OperationId = metadata.operationId,
                 Before = before, Desired = desired, LiveAtSend = liveAtSend, Compensates = compensates,
+                ReviewedResubmission = reviewedResubmission,
                 HistoryDirection = historyDirection, SentAt = EditorApplication.timeSinceStartup, SendAttempts = 1, Json = json,
             };
             if (!TeamForgeConnectionService.SendComponentJson(json, "Collider property edit"))
@@ -994,7 +1006,7 @@ namespace EunSung.TeamForge
                 if (!OwnsLock(current))
                 { SetStatus("Select the recovery item's GameObject and acquire its shared lock before resubmitting."); return false; }
                 Recovery.Remove(pair.Key);
-                var sent = Send(current, desired, string.Empty, 0);
+                var sent = Send(current, desired, string.Empty, 0, reviewedResubmission: true);
                 if (!sent) Keep(desired);
                 Save(); return sent;
             }
@@ -1307,7 +1319,8 @@ namespace EunSung.TeamForge
                     before.Revision == ownPending.Before.Revision)
                 {
                     if (Recovery.TryGetValue(row.Key, out var recovered) &&
-                        ((!message.replayed && recovered.SameValue(row)) ||
+                        ((!message.replayed && (recovered.SameValue(row) ||
+                            recovered == ownPending.HeldResubmitUndo && local.SameValue(before))) ||
                          (recovered == ownPending.HeldNativeUndo && local.SameValue(row))))
                         Recovery.Remove(row.Key);
                     if (!message.replayed && !Recovery.ContainsKey(row.Key)) RecordPropertyReceipt(ownPending, row);

@@ -432,9 +432,28 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(OwnsSelectedLock, 15, "Unity reconnect lock reacquisition");
                 count = messages.Count;
                 Assert.That(TeamForgeColliderSyncService.ResubmitRecovery(), Is.True);
+                // No yield: the reviewed value is pending and the Inspector
+                // still shows size A. Reverse a temporary edit before its ACK.
+                var transientSize = new Vector3(4f, 5f, 6f);
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(box, "Temporary size during Collider resubmission");
+                box.size = transientSize;
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Undo.PerformUndo();
+                Assert.That(box.size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                Undo.PerformRedo();
+                Assert.That(box.size, Is.EqualTo(transientSize));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                Undo.PerformUndo();
+                Assert.That(box.size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                Assert.That(messages.Count, Is.EqualTo(count));
                 yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending &&
                     TeamForgeColliderSyncService.RecoveryCount == 0 && box.size == new Vector3(3f, 4f, 5f),
                     20, "Explicit resubmission confirms newer local size B after lost size A acknowledgement");
+                Assert.That(messages.Count, Is.EqualTo(count + 1));
+                Undo.ClearUndo(box);
                 yield return Wait(() => TeamForgeColliderSyncService.ReportStatus.StartsWith("Server received Editor apply report", StringComparison.Ordinal),
                     15, "Distinct Editor apply report acknowledgement");
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
