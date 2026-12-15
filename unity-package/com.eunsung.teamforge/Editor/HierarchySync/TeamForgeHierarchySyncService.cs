@@ -2387,18 +2387,22 @@ namespace EunSung.TeamForge
             if (pending != null && (message.componentTopologyChanged || !IndependentPendingObjectEdit(pending, message) ||
                 changed.Exists(row => row.ObjectId == pending.ObjectId))) return 0;
 
-            if (message.kind == "delete_object") return IsLiveLeafRemoval(message, changed) ? -1 : 0;
+            if (message.kind == "delete_object") return IsLiveRemoval(message, changed) ? -1 : 0;
             return IsLiveInsertion(message, changed) ? 1 : 0;
         }
 
-        private static bool IsLiveLeafRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        // Reopen preflight remains limited to a single saved leaf.
+        private static bool IsLiveLeafRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed) =>
+            message.deletedObjectIds.Length == 1 && IsLiveRemoval(message, changed);
+
+        private static bool IsLiveRemoval(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
-            if (message.componentTopologyChanged || message.deletedObjectIds.Length != 1 ||
+            if (message.componentTopologyChanged || message.deletedObjectIds.Length == 0 ||
                 message.deletedObjectIds[0] != message.objectId) return false;
             var key = Key(message.sceneId, message.objectId);
             if (!Authoritative.TryPeekByKey(key, out var removed) || !string.IsNullOrEmpty(removed.PrimitiveTemplate) ||
                 !TryRenameTarget(removed, out var target) || !LocalObjectByKey.TryGetValue(key, out var known) ||
-                known != target || target.transform.childCount != 0 ||
+                known != target || !MatchesRemovedTree(message, target) ||
                 ParentLockedByOther(message.sceneId, removed.ParentObjectId) ||
                 !TryFindPlacementParent(message.sceneId, removed.ParentObjectId, out _, out var parent) ||
                 target.transform.parent != parent || target.transform.GetSiblingIndex() != removed.SiblingIndex) return false;
@@ -2417,6 +2421,31 @@ namespace EunSung.TeamForge
                     current.transform.parent != parent || current.transform.GetSiblingIndex() != priorIndex) return false;
             }
             return true;
+        }
+
+        // A whole saved branch occupies just one slot in its parent's list.
+        // Only infer that shift for an exact, parent-first Coordinator receipt.
+        // TryDestroyDeletedObjects still independently validates the deletion.
+        private static bool MatchesRemovedTree(HierarchyAppliedMessage message, GameObject root)
+        {
+            var ids = message.deletedObjectIds;
+            if (ids.Length == 1) return root.transform.childCount == 0;
+            var members = new Dictionary<string, Transform>(StringComparer.Ordinal) { [message.objectId] = root.transform };
+            var remaining = ids.Length - 1 - root.transform.childCount;
+            for (var i = 1; i < ids.Length; i++)
+            {
+                var id = ids[i];
+                if (remaining < 0 || string.IsNullOrEmpty(id) || members.ContainsKey(id) || id == _pendingOperation?.ObjectId)
+                    return false;
+                var key = Key(message.sceneId, id);
+                if (!Authoritative.TryPeekByKey(key, out var row) || !string.IsNullOrEmpty(row.PrimitiveTemplate) ||
+                    !members.TryGetValue(row.ParentObjectId, out var parent) || !TryRenameTarget(row, out var target) ||
+                    !LocalObjectByKey.TryGetValue(key, out var known) || known != target ||
+                    target.transform.parent != parent || target.transform.GetSiblingIndex() != row.SiblingIndex) return false;
+                remaining -= target.transform.childCount;
+                members.Add(id, target.transform);
+            }
+            return remaining == 0;
         }
 
         private static bool IsLiveInsertion(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
