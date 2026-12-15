@@ -1299,6 +1299,42 @@ internal static class ShutdownTests
         fixture.WaitForClosed();
     }
 
+    public static void RefusedStartup(Action pump)
+    {
+        foreach (var code in new[] { 2, 5, 193 })
+        {
+            var window = new MainWindow();
+            try
+            {
+                ((TextBox)window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
+                var starts = 0;
+                var initialization = Initialize(window, () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ =>
+                {
+                    starts++;
+                    throw new System.ComponentModel.Win32Exception(code, "private-extraction-path");
+                });
+                WaitUntil(() => initialization.IsCompleted, pump, "Refused startup did not settle.");
+                initialization.GetAwaiter().GetResult();
+                Require(starts == 1 && GetField(window, "_bridge") is null && GetField(window, "_runtimeReady") is false,
+                    "A start failure must not retry, fall back, or mark the Runtime ready.");
+                Require(!((Button)window.FindName("ReceiveButton")).IsEnabled &&
+                    !((ProgressBar)window.FindName("ReceiveProgress")).IsIndeterminate &&
+                    ((Border)window.FindName("FailureBorder")).Visibility == Visibility.Visible &&
+                    ((TextBlock)window.FindName("FailureCodeText")).Text == "Code: runtime_start_failed",
+                    "Windows refusal must stop startup and show a distinct failure.");
+                var diagnostics = ((TextBox)window.FindName("DiagnosticsTextBox")).Text;
+                Require(diagnostics.Contains($"Windows error {code}", StringComparison.Ordinal) &&
+                    !diagnostics.Contains("private-extraction-path", StringComparison.Ordinal),
+                    "Diagnostics must keep the OS error number, not its path-bearing message.");
+            }
+            finally
+            {
+                window.Close();
+                pump();
+            }
+        }
+    }
+
     public static void HealthyStartup(Action pump)
     {
         using var fixture = new Fixture(pump);

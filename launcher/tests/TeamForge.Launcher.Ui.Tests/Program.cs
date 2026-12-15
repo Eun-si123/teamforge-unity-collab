@@ -108,6 +108,7 @@ internal static class Program
             ("unresponsive bridge is terminated before the window closes", () => ShutdownTests.UnresponsiveChild(Pump)),
             ("late runtime verification cannot start a child after close", () => ShutdownTests.CloseDuringVerification(Pump)),
             ("close during startup health is handled without becoming ready", () => ShutdownTests.CloseDuringHealth(Pump)),
+            ("OS refusal after runtime verification leaves a usable error without exposing paths", () => ShutdownTests.RefusedStartup(Pump)),
             ("healthy startup still reaches the ready UI", () => ShutdownTests.HealthyStartup(Pump)),
             ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),

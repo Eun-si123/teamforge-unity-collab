@@ -1201,6 +1201,10 @@ static Task TestWp5RecoveryModelAsync()
     Equal("TeamForge Runtime stopped responding", protocol.Title);
     True(protocol.Message.StartsWith("Restart TeamForge Launcher", StringComparison.Ordinal));
     True(protocol.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var refused = RecoveryUx.Resolve("runtime_start_failed", new DiagnosticContext());
+    Equal("TeamForge Runtime could not start", refused.Title);
+    True(refused.Message.Contains("entire package", StringComparison.Ordinal));
+    True(refused.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
     var integrity = RecoveryUx.Resolve("runtime_integrity_failed", new DiagnosticContext());
     Equal("TeamForge Runtime is damaged", integrity.Title);
     True(integrity.Message.Contains("Reinstall", StringComparison.Ordinal));
