@@ -1500,6 +1500,9 @@ test("150+ unique small Chunks complete from one rate-limited HTTP Seed at high 
 test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async () => {
   const root = await temporaryRoot();
   let server;
+  const originalNow = Date.now;
+  let now = Date.UTC(2030, 0, 2);
+  Date.now = () => now;
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: Object.fromEntries(Array.from({ length: 5 }, (_, index) => [
@@ -1518,6 +1521,7 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
     });
     const bound = await server.start();
     const diagnostics = [];
+    const requestedSleeps = [];
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "destination")),
       maxConcurrency: 1,
@@ -1526,6 +1530,12 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
       retryMaximumMilliseconds: 2_000,
       retryJitterRatio: 0,
       minimumPeerIntervalMilliseconds: 0,
+      // Server, retry policy and client pacing see the same test clock.
+      // The separate 150+ Chunk test retains real wall-clock throttling.
+      sleep: async (milliseconds) => {
+        requestedSleeps.push(milliseconds);
+        now += milliseconds;
+      },
       onDiagnostic: (value) => diagnostics.push(value),
     }).download({
       manifest: fixture.manifest,
@@ -1533,8 +1543,15 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
       sessionId: "editors",
     });
     assert.equal(result.completedChunks, uniqueManifestChunks(fixture.manifest).length);
-    assert(diagnostics.some((value) => value.httpStatus === 429 && value.retryInMilliseconds > 0));
+    const cooldowns = diagnostics.filter(({ httpStatus }) => httpStatus === 429)
+      .map(({ retryInMilliseconds }) => retryInMilliseconds);
+    assert(cooldowns.length > 0, "The real HTTP Seed must have rejected at least one request.");
+    for (const cooldown of cooldowns) {
+      assert(cooldown >= 1_000, "A real Retry-After header must set the whole-second minimum.");
+      assert(requestedSleeps.includes(cooldown), "The client must honor the HTTP cooldown before retrying.");
+    }
   } finally {
+    Date.now = originalNow;
     await server?.stop();
     await cleanup(root);
   }
