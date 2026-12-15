@@ -2876,20 +2876,22 @@ namespace EunSung.TeamForge
             }
             // Negotiated rename recovery retains its own review path.
             var allowUnsentRename = freshInspectorEdit && !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable;
+            var sameInspectorPose = freshInspectorEdit && capturedTransform != null &&
+                capturedTransform.ApproximatelyEquals(transformState);
+            var canProjectSettings = sameInspectorPose && _wasConnected && SnapshotReady &&
+                AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
+                TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
                 (!nameChanged || target.name == isolatedBefore.Name ||
-                 (allowUnsentRename && capturedTransform != null && capturedTransform.ApproximatelyEquals(transformState) &&
-                  TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name))) &&
+                 (sameInspectorPose && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
+                  (allowUnsentRename || (canProjectSettings && TryRenameTarget(isolatedBefore, out var exact) && exact == target)))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
             {
-                // Do not replace an unsent local value with the unchanged
-                // before-image accompanying a teammate's independent edit.
-                if (freshInspectorEdit && liveObjectEdit == "set_object_settings" && settingsChanged && !nameChanged &&
-                    _wasConnected && SnapshotReady && AuthoritativeSceneIds.Contains(state.SceneId) &&
-                    !ReopenedSceneIds.Contains(state.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId) &&
-                    capturedTransform != null && capturedTransform.ApproximatelyEquals(transformState))
+                // A simultaneous local rename must not discard disjoint flags.
+                // Durable names still go through PreserveRenameBeforeApply below.
+                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged)
                     settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
                 if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;

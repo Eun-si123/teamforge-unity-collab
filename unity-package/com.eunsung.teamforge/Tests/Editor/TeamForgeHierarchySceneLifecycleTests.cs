@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1944,6 +1945,234 @@ namespace EunSung.TeamForge.Tests
                 {
                     for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
                 }
+            }
+        }
+
+        [TestCase("layer", false, false)]
+        [TestCase("static", false, false)]
+        [TestCase("tag", false, false)]
+        [TestCase("active", false, false)]
+        [TestCase("layer", true, false)]
+        [TestCase("static", true, false)]
+        [TestCase("layer", true, true)]
+        public void UnsentNameDoesNotHideIndependentInspectorEdits(string peer, bool durable, bool unavailableArchive)
+        {
+            using var scenario = new SceneLifecycleScenario();
+            var connection = typeof(TeamForgeConnectionService);
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var fields = new[]
+            {
+                Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
+                Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                Field(hierarchy, "_appliedHierarchyRevision"),
+            };
+            var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+            try
+            {
+                fields[0].SetValue(null, true);
+                fields[1].SetValue(null, true);
+                fields[2].SetValue(null, durable);
+                fields[3].SetValue(null, false);
+                fields[4].SetValue(null, 0L);
+                using var recovery = durable ? new InspectorRenameReviewScope(unavailableArchive) : null;
+                var target = scenario.FirstRoot;
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                row.CaptureObjectSettings(target);
+                scenario.Registry.Upsert(row);
+                var before = row.Clone();
+                var beforeRevision = TeamForgeAuthorityView.Current.SessionRevision;
+
+                target.name = "새 이름";
+                target.tag = "EditorOnly";
+                if (peer != "active") target.SetActive(false);
+                if (peer == "active") row.ActiveState = TeamForgeHierarchyState.Inactive;
+                if (peer == "tag") row.Tag = "Player"; // Exact local conflict: retain the peer tuple.
+                if (peer == "layer") row.Layer = 2;
+                if (peer == "static") row.StaticFlags = (int)StaticEditorFlags.BatchingStatic;
+                scenario.ReceiveTeammateChange(peer == "active" ? "set_active_state" : "set_object_settings", row.ObjectId, row);
+                Assert.That(scenario.SentOperations, Is.Empty);
+                Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var shared), Is.True);
+                if (unavailableArchive)
+                {
+                    // The single receipt did not partially advance the native object or
+                    // canonical baseline, and a failed checkpoint did not leave a draft.
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("rename recovery checkpoint could not be updated"));
+                    Assert.That(target.name, Is.EqualTo("새 이름"));
+                    Assert.That(target.activeSelf, Is.False);
+                    Assert.That(target.tag, Is.EqualTo("EditorOnly"));
+                    Assert.That(target.layer, Is.EqualTo(before.Layer));
+                    Assert.That(TeamForgeHierarchyState.StaticFlagsOf(target), Is.EqualTo(before.StaticFlags));
+                    Assert.That(shared.Name, Is.EqualTo(before.Name));
+                    Assert.That(shared.ActiveState, Is.EqualTo(before.ActiveState));
+                    Assert.That(shared.Tag, Is.EqualTo(before.Tag));
+                    Assert.That(shared.Layer, Is.EqualTo(before.Layer));
+                    Assert.That(shared.StaticFlags, Is.EqualTo(before.StaticFlags));
+                    Assert.That(shared.HierarchyRevision, Is.EqualTo(before.HierarchyRevision));
+                    Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(beforeRevision));
+                    Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows(), Is.Empty);
+                    Assert.That(Directory.GetFileSystemEntries(Path.GetDirectoryName(recovery.Path)), Is.EqualTo(new[] { recovery.Path }));
+                    return;
+                }
+                Assert.That(shared.Name, Is.EqualTo(row.Name));
+                Assert.That(shared.Tag, Is.EqualTo(row.Tag));
+                Assert.That(shared.Layer, Is.EqualTo(row.Layer));
+                Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
+                Assert.That(shared.ActiveState, Is.EqualTo(row.ActiveState));
+                Assert.That(target.name, Is.EqualTo(durable ? before.Name : "새 이름"));
+                Assert.That(target.activeSelf, Is.False);
+                Assert.That(target.tag, Is.EqualTo(peer == "tag" ? "Player" : "EditorOnly"));
+                Assert.That(target.layer, Is.EqualTo(row.Layer));
+                Assert.That(TeamForgeHierarchyState.StaticFlagsOf(target), Is.EqualTo(row.StaticFlags));
+
+                var count = 0;
+                void Approve(string kind)
+                {
+                    scenario.Update();
+                    count++;
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(count));
+                    var sent = scenario.SentOperations[count - 1];
+                    Assert.That(sent.kind, Is.EqualTo(kind));
+                    Assert.That(sent.objectId, Is.EqualTo(row.ObjectId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    if (kind == "rename_object") row.Name = sent.name;
+                    else if (kind == "set_active_state") row.ActiveState = sent.activeState;
+                    else { row.Tag = sent.tag; row.Layer = sent.layer; row.StaticFlags = sent.staticFlags; }
+                    row.HierarchyRevision++;
+                    hierarchy.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", kind = sent.kind, operationId = sent.operationId, requestId = sent.requestId,
+                            userId = sent.userId, sceneId = row.SceneId, objectId = row.ObjectId, baseRevision = sent.baseRevision,
+                            serverRevision = row.HierarchyRevision, changedObjects = new[] { row.ToRecord() },
+                            deletedObjectIds = Array.Empty<string>(),
+                        } });
+                }
+                if (!durable) Approve("rename_object");
+                if (peer != "active") Approve("set_active_state");
+                if (peer != "tag") Approve("set_object_settings");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "No echo after the last ACK.");
+                Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
+                Assert.That(confirmed.Name, Is.EqualTo(durable ? before.Name : "새 이름"));
+                Assert.That(confirmed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                Assert.That(confirmed.Tag, Is.EqualTo(peer == "tag" ? "Player" : "EditorOnly"));
+                Assert.That(confirmed.Layer, Is.EqualTo(peer == "layer" ? 2 : 0));
+                Assert.That(confirmed.StaticFlags, Is.EqualTo(peer == "static" ? (int)StaticEditorFlags.BatchingStatic : 0));
+                Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
+                if (durable)
+                {
+                    var rows = TeamForgeHierarchySyncService.RecoveryRenameRows();
+                    Assert.That(rows, Has.Count.EqualTo(1));
+                    var draft = rows[0];
+                    Assert.That(draft.scope.Key, Is.EqualTo(recovery.ScopeKey));
+                    Assert.That(draft.sceneId, Is.EqualTo(before.SceneId));
+                    Assert.That(draft.scenePath, Is.EqualTo(target.scene.path));
+                    Assert.That(draft.objectId, Is.EqualTo(before.ObjectId));
+                    Assert.That(draft.createdRevision, Is.EqualTo(before.CreatedRevision));
+                    Assert.That(draft.beforeName, Is.EqualTo(before.Name));
+                    Assert.That(draft.desiredName, Is.EqualTo("새 이름"));
+                    Assert.That(draft.needsReview, Is.True);
+                    Assert.That(draft.operationId, Is.Empty, "The normal scan must not send a protected name.");
+                    Assert.That(TeamForgeHierarchySyncService.TryRecoveryRenameShared(draft.Key, out var sharedName, out var revision), Is.True);
+                    Assert.That(sharedName, Is.EqualTo(before.Name));
+                    Assert.That(revision, Is.EqualTo(confirmed.HierarchyRevision));
+                    var reopened = new TeamForgeHierarchyRenameRecoveryStore(recovery.Path);
+                    Assert.That(reopened.Load(out var error), Is.True, error);
+                    Assert.That(reopened.TryGet(draft.Key, out var onDisk), Is.True);
+                    Assert.That(onDisk.desiredName, Is.EqualTo(draft.desiredName));
+                    Assert.That(onDisk.needsReview, Is.True);
+                }
+            }
+            finally
+            {
+                for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
+            }
+        }
+
+        // Real Unity saved Scenes and the production pin validation and recovery
+        // store, with only test-owned storage and a recording transport.
+        private sealed class InspectorRenameReviewScope : IDisposable
+        {
+            private readonly Stack<Action> _restore = new Stack<Action>();
+            private readonly string _directory = System.IO.Path.Combine(
+                Directory.GetCurrentDirectory(), "Library", "TeamForgeRenameFixture-" + Guid.NewGuid().ToString("N"));
+            internal string Path => System.IO.Path.Combine(_directory, "rename.json");
+            internal string ScopeKey { get; }
+
+            internal InspectorRenameReviewScope(bool unavailableArchive)
+            {
+                try
+                {
+                    var service = typeof(TeamForgeProjectService);
+                    var baseline = TestProjectData.ValidBaseline();
+                    Change(typeof(TeamForgeProjectRegistry), "_baseline", baseline, TeamForgeProjectService.Registry);
+                    Change(service, "_descriptor", new TeamForgeProjectDescriptor
+                    {
+                        projectUuid = baseline.projectUuid, baselineRevision = baseline.baselineRevision,
+                        manifestHash = baseline.manifestHash, descriptorHash = baseline.descriptorHash, unityVersion = baseline.unityVersion,
+                    });
+                    Change(service, "_receivedRegistrySnapshot", true);
+                    Change(service, "<State>k__BackingField", TeamForgeProjectBootstrapState.BaselineAvailableNoSeed);
+
+                    var settings = TeamForgeConnectionService.Settings;
+                    var oldProject = settings.ProjectId;
+                    var oldSession = settings.SessionId;
+                    _restore.Push(() => { settings.ProjectId = oldProject; settings.SessionId = oldSession; });
+                    settings.ProjectId = "inspector-rename-fixture";
+                    settings.SessionId = "inspector-rename-fixture";
+
+                    var connection = typeof(TeamForgeConnectionService);
+                    Change(connection, "<ProjectTransferAvailable>k__BackingField", true);
+                    Change(connection, "<DurableSessionRecoveryAvailable>k__BackingField", true);
+                    Change(connection, "<AuthorityEpoch>k__BackingField", Guid.NewGuid().ToString("D"));
+                    Change(connection, "<DurableSessionId>k__BackingField", Guid.NewGuid().ToString("D"));
+                    Change(connection, "<HierarchyReparentRecoveryAvailable>k__BackingField", false);
+                    Change(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField", false);
+                    var hierarchy = typeof(TeamForgeHierarchySyncService);
+                    Change(hierarchy, "_renameScope", null);
+                    Change(hierarchy, "_renameAuthorityEpoch", null);
+                    Change(hierarchy, "_renameScopeEnabled", false);
+                    Change(hierarchy, "_reparentScopeEnabled", false);
+                    Change(hierarchy, "_siblingScopeEnabled", false);
+
+                    var store = Field(hierarchy, "RenameRecovery").GetValue(null);
+                    var storeType = typeof(TeamForgeHierarchyRenameRecoveryStore);
+                    // Keep the production archive bytes and any in-memory drafts untouched.
+                    Change(storeType, "file", new TeamForgeHierarchyRecoveryFile(Path), store);
+                    Change(storeType, "readable", true, store);
+                    Change(storeType, "rows", new Dictionary<string, TeamForgeHierarchyRenameRecoveryRow>(StringComparer.Ordinal), store);
+                    if (unavailableArchive) Directory.CreateDirectory(Path);
+
+                    Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
+                    ScopeKey = new TeamForgeTransformRecoveryScope
+                    {
+                        projectId = pin.ProjectId, sessionId = pin.SessionId, projectUuid = pin.ProjectUuid,
+                        baselineRevision = pin.BaselineRevision, manifestHash = pin.ManifestHash,
+                        descriptorHash = pin.DescriptorHash, durableSessionId = TeamForgeConnectionService.DurableSessionId,
+                    }.Key;
+                }
+                catch
+                {
+                    Dispose();
+                    throw;
+                }
+            }
+
+            private void Change(Type type, string name, object value, object target = null)
+            {
+                var field = Field(type, name);
+                var original = field.GetValue(target);
+                field.SetValue(target, value);
+                _restore.Push(() => field.SetValue(target, original));
+            }
+
+            public void Dispose()
+            {
+                while (_restore.Count > 0) _restore.Pop()();
+                if (Directory.Exists(_directory)) Directory.Delete(_directory, true);
             }
         }
 
