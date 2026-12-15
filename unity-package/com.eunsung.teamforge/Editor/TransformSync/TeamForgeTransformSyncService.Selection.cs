@@ -422,14 +422,14 @@ namespace EunSung.TeamForge
             return untracked;
         }
 
-        internal static bool CanTrackFreshNativePosition(GameObject owner, string sceneId, string objectId) =>
+        internal static bool CanTrackFreshNativePose(GameObject owner, string sceneId, string objectId) =>
             owner != null && _wasConnected && Authority.IsConnected && Authority.TransformSyncAvailable &&
             !_awaitingInitialTransformSnapshot && !PlayModeActive && !TeamForgeRemoteApplyScope.IsActive &&
             IsExactSingleSelection(owner) && TargetFor(owner) == null && TargetFor(sceneId, objectId) == null &&
             !Baseline.Contains(sceneId, objectId) && !HasPendingTransformForObject(sceneId, objectId) &&
             !ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) && !HasRecoveryReview(sceneId, objectId);
 
-        internal static TeamForgeTransformState CaptureNativePositionBaseline(GameObject owner, string sceneId,
+        internal static TeamForgeTransformState CaptureNativePoseBaseline(GameObject owner, string sceneId,
             string objectId, TeamForgeTransformState signed)
         {
             if (owner == null || !IsExactSingleSelection(owner) || TargetFor(sceneId, objectId) is not { } target ||
@@ -444,9 +444,9 @@ namespace EunSung.TeamForge
 
         // A deselection or rebind cannot borrow confirmation from the prior
         // tracker or replace its signed cursor with the live displaced pose.
-        internal static bool HasNativePositionBaseline(GameObject owner, string sceneId, string objectId,
+        internal static bool HasNativePoseBaseline(GameObject owner, string sceneId, string objectId,
             TeamForgeTransformState baseline) =>
-            baseline != null && ReferenceEquals(baseline, CaptureNativePositionBaseline(owner, sceneId, objectId, baseline));
+            baseline != null && ReferenceEquals(baseline, CaptureNativePoseBaseline(owner, sceneId, objectId, baseline));
 
         // Tracks the selected objects that Hierarchy authority has just
         // accepted, without restarting objects that are already tracked, so
