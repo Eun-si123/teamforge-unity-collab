@@ -114,7 +114,8 @@ namespace EunSung.TeamForge
                     prior.PendingConnectionId != Authority.ConnectionId) continue;
 
                 if (Array.IndexOf(selection, prior.Object) < 0 ||
-                    (held == null && Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _)) ||
+                    (held == null && Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out var leaving) &&
+                        (prior.AwaitingColliderScene || !IsLeavingSelectionLease(leaving))) ||
                     HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
                     (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId))) continue;
                 var reconciling = TeamForgeHierarchySyncService.IsReconciliationPendingFor(

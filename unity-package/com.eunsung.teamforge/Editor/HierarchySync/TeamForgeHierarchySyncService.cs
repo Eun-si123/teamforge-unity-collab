@@ -2371,13 +2371,19 @@ namespace EunSung.TeamForge
         private static int LiveSiblingShift(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if ((message.kind != "create_object" && message.kind != "delete_object") ||
-                changed.Count == 0 || message.replayed || _pendingOperation != null || !SnapshotReady ||
+                changed.Count == 0 || message.replayed || !SnapshotReady ||
                 !_wasConnected || EditorApplication.isPlayingOrWillChangePlaymode ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
                 !TeamForgeColliderSyncService.IsSceneEditReady(message.sceneId) ||
                 message.serverRevision <= _appliedHierarchyRevision || message.baseRevision != message.serverRevision - 1 ||
                 Authority.SessionRevision != message.baseRevision || !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable) return 0;
+
+            // A pending edit may be independent of the entire shifted suffix.
+            // Keep its own reply path and never merge pending placement or topology.
+            var pending = _pendingOperation;
+            if (pending != null && (message.componentTopologyChanged || !IndependentPendingObjectEdit(pending, message) ||
+                changed.Exists(row => row.ObjectId == pending.ObjectId))) return 0;
 
             if (message.kind == "delete_object") return IsLiveLeafRemoval(message, changed) ? -1 : 0;
             return IsLiveInsertion(message, changed) ? 1 : 0;
@@ -2451,10 +2457,8 @@ namespace EunSung.TeamForge
         // An Inspector request changes only its target. While its reply is in flight,
         // a teammate can win the revision on another object. Do not let the unchanged
         // fields in that receipt erase independent native edits before the next scan.
-        private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
+        private static bool IndependentPendingObjectEdit(TeamForgePendingHierarchyOperation pending, HierarchyAppliedMessage message)
         {
-            var pending = _pendingOperation;
-            if (pending == null) return true;
             // A normal rename also changes only its own target. Keep reviewed
             // recovery submissions and mismatched tracking on the original path.
             var ordinaryRename = pending.Kind == "rename_object" &&
@@ -2463,7 +2467,13 @@ namespace EunSung.TeamForge
                     : _renamePending == null);
             return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename) &&
                 !pending.AuthorityBeforeLocalMutation && pending.SceneId == message.sceneId &&
-                pending.ObjectId != message.objectId && pending.OperationId != message.operationId &&
+                pending.ObjectId != message.objectId && pending.OperationId != message.operationId;
+        }
+
+        private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
+        {
+            if (_pendingOperation == null) return true;
+            return IndependentPendingObjectEdit(_pendingOperation, message) &&
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" || message.kind == "rename_object") &&
                 _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
                 AuthoritativeSceneIds.Contains(message.sceneId) && !ReopenedSceneIds.Contains(message.sceneId) &&

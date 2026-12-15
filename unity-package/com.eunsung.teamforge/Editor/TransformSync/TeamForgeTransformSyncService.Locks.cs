@@ -82,7 +82,10 @@ namespace EunSung.TeamForge
             };
             // A snapshot can omit a previously held lease without clearing
             // its pending renewal. Never carry that as a new acquisition.
-            var acquisitionConnectionId = renewal || _selectedLockGranted || knownLock != null
+            // A quick re-selection queues a new request behind the release of
+            // the exact lease still in the registry. It is not a renewal.
+            var acquisitionConnectionId = renewal || _selectedLockGranted ||
+                (knownLock != null && !IsLeavingSelectionLease(knownLock))
                 ? null : Authority.ConnectionId;
             if (!TeamForgeConnectionService.SendTransform(request, renewal ? "Lock renewal" : "Lock request"))
             {
@@ -100,6 +103,11 @@ namespace EunSung.TeamForge
         // key. A replacement grant or snapshot cannot inherit this receipt.
         private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
             new ConditionalWeakTable<TeamForgeLockRecord, string>();
+
+        private static bool IsLeavingSelectionLease(TeamForgeLockRecord lease) =>
+            lease.ownerConnectionId == Authority.ConnectionId &&
+            lease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
+            SelectionReleases.TryGetValue(lease, out _);
 
         private static bool SendLockReleaseFor(string sceneId, string objectId,
             bool colliderAdmissionRelease = false, bool leavingSelection = false)
