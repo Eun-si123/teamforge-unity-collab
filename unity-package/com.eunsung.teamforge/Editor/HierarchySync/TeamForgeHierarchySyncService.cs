@@ -104,7 +104,7 @@ namespace EunSung.TeamForge
             {
                 return false;
             }
-            if (IsOperationPendingFor(sceneId, objectId))
+            if (IsOperationPendingFor(sceneId, objectId) || IsPendingNativePosition(sceneId, objectId, target))
             {
                 return true;
             }
@@ -691,6 +691,14 @@ namespace EunSung.TeamForge
 
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
+            if (_nativePrimitiveOrigin is { Accepted: true, ProjectedPendingPosition: true } nativePosition &&
+                nativePosition.OperationId == message.operationId)
+            {
+                nativePosition.AcceptedTransformBaseline = TeamForgeTransformSyncService.CaptureNativePositionBaseline(
+                    nativePosition.Owner, nativePosition.SceneId, nativePosition.ObjectId, nativePosition.Before.Transform);
+                if (nativePosition.AcceptedTransformBaseline == null)
+                    PauseHierarchyRecovery("The native position did not obtain its signed Transform baseline.");
+            }
             ConfirmPrimitiveDeletes();
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
             if (message.componentTopologyChanged)
