@@ -2405,9 +2405,15 @@ namespace EunSung.TeamForge
             // A pending edit may be independent of the entire changed range.
             // Keep its own reply path and never merge pending placement or topology.
             var pending = _pendingOperation;
-            if (pending != null && (message.componentTopologyChanged || !IndependentPendingObjectEdit(pending, message) ||
-                changed.Exists(row => row.ObjectId == pending.ObjectId))) return false;
-            return true;
+            if (pending == null) return true;
+            if (!IndependentPendingObjectEdit(pending, message) ||
+                changed.Exists(row => row.ObjectId == pending.ObjectId)) return false;
+
+            // IsLiveInsertion still has to prove the new slot and template. Only
+            // allow a pending Inspector edit outside both the suffix and its parent.
+            return !message.componentTopologyChanged || (message.kind == "create_object" &&
+                (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
+                pending.ObjectId != changed[0].ParentObjectId);
         }
 
         // With negotiated recovery, ApplySiblingReceipt already moves only the
