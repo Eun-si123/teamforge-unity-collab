@@ -1795,6 +1795,13 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out var error), Is.True, error);
             yield return Wait(() => CatalogReady(remaining) && FindRow(row.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20, label + " exact shared deletion");
+            var retired = (Dictionary<string, TeamForgeColliderComponentCatalogRow>)typeof(TeamForgeColliderSyncService)
+                .GetField("Tombstones", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            Assert.That(retired.TryGetValue(row.componentId, out var deleted), Is.True, label);
+            Assert.That(deleted.sceneId, Is.EqualTo(row.sceneId));
+            Assert.That(deleted.objectId, Is.EqualTo(row.objectId));
+            Assert.That(deleted.typeName, Is.EqualTo(row.typeName));
+            Assert.That(deleted.serverRevision, Is.GreaterThan(row.serverRevision));
             Selection.activeObject = null;
         }
 

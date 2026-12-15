@@ -2825,7 +2825,16 @@ namespace EunSung.TeamForge.Tests
         public void SubtreeRemovalKeepsIndependentEditsOnSurvivingSiblings(bool children, string edit, string pendingKind)
             => CheckLiveSiblingShift(children, edit, true, pendingKind, subtree: true);
 
-        private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null, bool subtree = false)
+        [TestCase(false, "settings")]
+        [TestCase(true, "active")]
+        [TestCase(true, "name")]
+        [TestCase(false, "correction")]
+        [TestCase(true, "locked")]
+        public void LivePrimitiveLeafRemovalKeepsIndependentSiblingEditsAndUndo(bool children, string edit)
+            => CheckLiveSiblingShift(children, edit, true, primitive: true);
+
+        private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null,
+            bool subtree = false, bool primitive = false)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -2839,6 +2848,14 @@ namespace EunSung.TeamForge.Tests
                 var notice = Field(service, "_hierarchyOnlyCreationNoticeIssued");
                 var saved = new[] { active.GetValue(null), settings.GetValue(null), rename.GetValue(null),
                     sibling.GetValue(null), revision.GetValue(null), notice.GetValue(null) };
+                var primitiveFields = new[]
+                {
+                    Field(connection, "<PrimitiveTemplateSyncAvailable>k__BackingField"),
+                    Field(service, "_appliedPrimitiveScene"), Field(service, "_appliedPrimitiveRevision"),
+                    Field(service, "_appliedPrimitiveReplay"),
+                };
+                var oldPrimitive = Array.ConvertAll(primitiveFields, field => field.GetValue(null));
+                var undoGroup = -1;
                 var changedId = "tf:" + Guid.NewGuid().ToString("N");
                 try
                 {
@@ -2852,9 +2869,9 @@ namespace EunSung.TeamForge.Tests
                     var parent = children ? scenario.SecondRoot.transform : null;
                     var scene = scenario.SecondRoot.scene;
                     var sceneId = scenario.SecondSceneId;
-                    var removed = removal ? new GameObject("Peer removes") : null;
+                    var removed = removal && !primitive ? new GameObject("Peer removes") : null;
                     var pair = new[] { new GameObject("B"), new GameObject("C") };
-                    var group = removal ? new[] { removed, pair[0], pair[1] } : pair;
+                    var group = removed != null ? new[] { removed, pair[0], pair[1] } : pair;
                     foreach (var item in group)
                     {
                         if (item.scene != scene) SceneManager.MoveGameObjectToScene(item, scene);
@@ -2874,7 +2891,34 @@ namespace EunSung.TeamForge.Tests
                         group = new[] { removed, child, grandchild, pair[0], pair[1] };
                     }
                     scenario.SaveSecondGroup(group);
-                    if (removal)
+                    if (primitive)
+                    {
+                        primitiveFields[0].SetValue(null, true);
+                        // The peer has inserted a logical Cube before both saved siblings.
+                        // Reproduce its native Collider here; the real catalog is tested separately.
+                        removed = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                        if (removed.scene != scene) SceneManager.MoveGameObjectToScene(removed, scene);
+                        if (children) removed.transform.SetParent(parent, false);
+                        removed.transform.SetSiblingIndex(children ? 0 : 1);
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(changedId, removed), Is.True);
+                        var created = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                        TeamForgeAuthorityView.ObserveRevision(created);
+                        scenario.Registry.Upsert(new TeamForgeHierarchyState
+                        {
+                            SceneId = sceneId, ObjectId = changedId, Name = removed.name,
+                            ParentObjectId = children ? scenario.SecondRootId : string.Empty,
+                            SiblingIndex = removed.transform.GetSiblingIndex(), PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube,
+                            ActiveState = TeamForgeHierarchyState.Active, Tag = removed.tag,
+                            CreatedRevision = created, HierarchyRevision = created,
+                        });
+                        ((Dictionary<string, GameObject>)Field(service, "LocalObjectByKey").GetValue(null))
+                            [sceneId + "\n" + changedId] = removed;
+                        deleted.Add(changedId);
+                        Undo.IncrementCurrentGroup();
+                        undoGroup = Undo.GetCurrentGroup();
+                        Undo.RegisterCompleteObjectUndo(pair[1], "Only the second sibling");
+                    }
+                    else if (removal)
                     {
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out changedId), Is.True);
                         deleted.Add(changedId);
@@ -2922,6 +2966,11 @@ namespace EunSung.TeamForge.Tests
                         var item = pair[i];
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var id), Is.True);
                         Assert.That(scenario.Registry.TryGet(sceneId, id, out var before), Is.True);
+                        if (primitive)
+                        {
+                            before.SiblingIndex = item.transform.GetSiblingIndex();
+                            before.HierarchyRevision = next - 1;
+                        }
                         before.ActiveState = TeamForgeHierarchyState.ActiveStateOf(item);
                         before.CaptureObjectSettings(item);
                         scenario.Registry.Upsert(before);
@@ -2955,7 +3004,7 @@ namespace EunSung.TeamForge.Tests
                         type = "hierarchy_applied", kind = removal ? "delete_object" : "create_object",
                         operationId = Guid.NewGuid().ToString("N"),
                         userId = "peer", sceneId = sceneId, objectId = changedId, baseRevision = next - 1, serverRevision = next,
-                        changedObjects = rows, deletedObjectIds = deleted.ToArray(),
+                        changedObjects = rows, deletedObjectIds = deleted.ToArray(), componentTopologyChanged = primitive,
                     });
                     if (pendingKind != null)
                     {
@@ -3034,10 +3083,26 @@ namespace EunSung.TeamForge.Tests
                     }
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends + 2 - skip), "No echo of the teammate's order.");
+                    if (primitive)
+                    {
+                        using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undoGroup);
+                        undoGroup = -1;
+                        Assert.That(pair[1].name, Is.EqualTo("C"));
+                        Assert.That(pair[1].activeSelf, Is.True);
+                        Assert.That(pair[1].layer, Is.Zero);
+                        Assert.That(pair[1].tag, Is.EqualTo("Untagged"));
+                        Assert.That((int)GameObjectUtility.GetStaticEditorFlags(pair[1]), Is.Zero);
+                        Assert.That(pair[1].transform.GetSiblingIndex(), Is.EqualTo(first + 1));
+                        Assert.That(pair[0].layer, Is.EqualTo(rows[0].layer));
+                        Assert.That(removed == null && scenario.Registry.IsTombstoned(sceneId, changedId), Is.True);
+                    }
                 }
                 finally
                 {
-                    if (!removal) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(changedId);
+                    if (undoGroup >= 0)
+                        using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undoGroup);
+                    if (!removal || primitive) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(changedId);
+                    for (var i = 0; i < primitiveFields.Length; i++) primitiveFields[i].SetValue(null, oldPrimitive[i]);
                     active.SetValue(null, saved[0]);
                     settings.SetValue(null, saved[1]);
                     rename.SetValue(null, saved[2]);
