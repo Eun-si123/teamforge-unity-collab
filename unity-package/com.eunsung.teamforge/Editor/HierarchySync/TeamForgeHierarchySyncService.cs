@@ -1253,7 +1253,10 @@ namespace EunSung.TeamForge
                         !TryGetSameParentState(currentState, out var previousState) ||
                         string.IsNullOrEmpty(previousState.ActiveState) ||
                         string.IsNullOrEmpty(currentState.ActiveState) ||
-                        currentState.ActiveState == previousState.ActiveState)
+                        currentState.ActiveState == previousState.ActiveState ||
+                        // A scan between creation and Collider adoption is too early.
+                        (_nativePrimitiveOrigin is { Accepted: true } creating &&
+                         creating.SceneId == sceneId && creating.ObjectId == currentState.ObjectId))
                     {
                         continue;
                     }
