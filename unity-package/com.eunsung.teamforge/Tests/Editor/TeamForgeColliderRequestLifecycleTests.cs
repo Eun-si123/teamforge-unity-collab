@@ -715,6 +715,41 @@ namespace EunSung.TeamForge.Tests
             _actualPlayScenario = null;
         }
 
+        [TestCase("round-trip", 0)]
+        [TestCase("independent", 35)]
+        [TestCase("newer", 42)]
+        [TestCase("replay", 35)]
+        [TestCase("ui-undo", 35)]
+        public void ReviewedColliderResubmissionRetiresOnlyItsOwnTransientGesture(string action, int retained)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.right * 55);
+                var pending = scenario.Pending(desired);
+                if (action == "ui-undo") RequestScenario.SetPendingField(pending, "HistoryDirection", -1);
+                else RequestScenario.SetPendingField(pending, "ReviewedResubmission", true);
+                scenario.Set("_ready", true);
+                scenario.Box.center = Vector3.right * 35;
+                scenario.ObserveUndo();
+                Assert.That(scenario.Recovery[desired.Key].Vector, Is.EqualTo(Vector3.right * 35));
+                scenario.Box.center = scenario.Before.Vector;
+                scenario.ObserveUndo();
+                Assert.That(ReadRecoveryCheckpoint(scenario)[desired.Key].Vector, Is.EqualTo(desired.Vector));
+                if (action == "independent") scenario.Recovery[desired.Key] = desired.WithValue(Vector3.right * 35);
+                if (action == "newer") scenario.Box.center = Vector3.right * 42;
+                if (action == "replay") scenario.Tick(14);
+                scenario.Accept(desired.WithRevision(1), replay: action == "replay", currentServerRevision: 1);
+
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(scenario.Box.center, Is.EqualTo(desired.Vector));
+                Assert.That(TeamForgeColliderSyncService.CanUndo, Is.EqualTo(retained == 0));
+                var checkpoint = ReadRecoveryCheckpoint(scenario);
+                Assert.That(checkpoint.Count, Is.EqualTo(retained == 0 ? 0 : 1));
+                Assert.That(scenario.Recovery.Count, Is.EqualTo(checkpoint.Count));
+                if (retained != 0) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(Vector3.right * retained));
+            }
+        }
+
         [TestCase("timeout")]
         [TestCase("reject")]
         [TestCase("disconnect")]
