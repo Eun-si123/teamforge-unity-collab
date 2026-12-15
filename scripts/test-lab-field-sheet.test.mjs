@@ -251,3 +251,61 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an unrun Compare Edits summary is not a field observation", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tf-compare-field-"));
+  try {
+    const archive = path.join(dir, "fixture.zip");
+    const bytes = Buffer.from("synthetic candidate for comparison evidence");
+    await writeFile(archive, bytes);
+    const candidate = { ...current, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const sheet = (await renderFieldWorksheet({ archive, candidate, guide }))
+      .replace(/^(- (?:Test date|Windows \/ Unity|Launcher\/runtime).+:)$/gmu, "$1 supplied")
+      .replaceAll("Status: NOT RUN", "Status: PASS");
+    const label = "Actual observation / sanitized evidence:\n";
+    const compareSummary = [
+      "Selected edit comparison — observations only",
+      "Visual scope: renderer/mesh presence, renderer enabled and recognized built-in mesh references, not geometry.",
+      "Before edit: NOT RUN",
+      "After edit: NOT RUN",
+      "After local save/reopen: NOT RUN",
+      "After local reconnect: NOT RUN",
+      "This is not signed or full release verification.",
+    ].join("\n");
+    function review(note) {
+      let index = 0;
+      const filled = sheet.replaceAll(label, () => label + (index++ === 5 ? note : "Recorded direct test observation.") + "\n");
+      return reviewFieldWorksheet({ sheet: filled, candidate, guide });
+    }
+    for (const form of [
+      compareSummary,
+      compareSummary.split("\n").map(line => "> " + line).join("\n"),
+      "~~~text\n" + compareSummary + "\n~~~",
+      compareSummary.replaceAll("\n", "\r\n"),
+      compareSummary.replaceAll("\n", " "),
+      compareSummary.replace("renderer enabled", "renderer\nenabled"),
+      compareSummary + "\n\n**PASS**",
+      compareSummary + "\n<!-- editing note, not evidence -->",
+    ]) {
+      const result = review(form);
+      assert.equal(result.results[5].missingObservation, true);
+      assert.equal(result.filled, false);
+    }
+    for (const form of [
+      compareSummary + "\n호스트 재시작 후 위치 X=21 확인.",
+      "호스트 재시작 후 위치 X=21 확인.\n" + compareSummary,
+      compareSummary.replaceAll("\n", " ") + " 호스트 재시작 후 위치 X=21 확인.",
+      compareSummary.replace("Before edit: NOT RUN", "Before edit: MATCH OBSERVED"),
+      compareSummary.replace("Before edit: NOT RUN", "Before edit: Transform differs"),
+      "TeamForge Test Lab — selected edit batches (observations only)\n\nBatch 1\n" +
+        compareSummary.replace("Before edit: NOT RUN", "Before edit: MATCH OBSERVED"),
+      "Before edit: NOT RUN\nFailed to finish: Guest disconnected while saving.",
+    ]) {
+      const result = review(form);
+      assert.equal(result.results[5].missingObservation, false);
+      assert.equal(result.filled, true);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
