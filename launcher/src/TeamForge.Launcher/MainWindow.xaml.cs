@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private string? _pendingAccessCode;
     private bool _runtimeReady;
     private bool _receiving;
+    private bool _receiveInspecting;
     private bool _paused;
     private long _receiveEpoch;
     private bool _pauseCommandPending;
@@ -513,6 +514,7 @@ public partial class MainWindow : Window
             AccessCodeBox.Clear();
         }
         ClearFailure();
+        _receiveInspecting = true;
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -548,6 +550,8 @@ public partial class MainWindow : Window
             values.Remove("authenticationToken");
             StatusText.Text = "Receiving the approved project…";
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
+            _receiveInspecting = false;
+            UpdateButtons();
             var result = await receiveTask;
             await CompleteReceiveAsync(managedRoot, result, epoch);
         }
@@ -676,7 +680,8 @@ public partial class MainWindow : Window
 
     private bool IsCurrentReceive(long epoch) => !_closing && _receiving && _receiveEpoch == epoch;
 
-    private bool PauseControlPending => _pauseCommandPending || _awaitingReceiveControlPhase is not null;
+    // Until inspection finishes there is no runtime receive to pause.
+    private bool PauseControlPending => _receiveInspecting || _pauseCommandPending || _awaitingReceiveControlPhase is not null;
 
     // Retire only a transition the runtime has not already confirmed by event.
     private bool RetireUnconfirmedControlPhase(string phase)
@@ -1115,6 +1120,7 @@ public partial class MainWindow : Window
         }
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
+        if (!receiving) _receiveInspecting = false;
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
