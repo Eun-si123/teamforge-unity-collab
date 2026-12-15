@@ -18,8 +18,6 @@ For exact product/runtime/protocol selections, use [`../release-contract.json`](
 **Source and package update (2026-11-21 UTC):** M1 Collider collaborative properties, M2 bounded Collider structure changes, M3 Cube/Sphere creation and optional M4 durable confirmed Session recovery are merged and now included in the immutable r11 Windows test ZIP. This is new packaged evidence, **not** new physical two-Editor acceptance. The earlier r9/r10 two-Windows-PC tests were actually performed and their reported PASS results remain valid for their original packages/scenarios. Source, CI, published ZIP and physical field evidence must remain separate.
 
 
-**Test Lab and the next field round (source only):** Current source can compare a selection of up to 16 shared objects across two Editors and record observations before and after an edit, after save/reopen, and after reconnect. The published r11 package does not contain this comparison tool. For a single field round covering the new tool, use the same newer identified candidate on both PCs when one is available and follow the [Test Lab field guide](TEST_LAB.md#compare-selected-edits-between-editors). A connection check or automated result does not fill the physical observations. Release readiness remains **FIELD BLOCKED**.
-
 ### Mainline source progress and unmerged work
 
 **2026-12-12 UTC source checkpoint (not part of r11):**

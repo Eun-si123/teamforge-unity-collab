@@ -1,7 +1,5 @@
 # TeamForge 当前状态
 
-**Test Lab 与下一轮实机验证（仅当前源码）：** 目前可在两个 Editor 间对比最多 16 个共享对象，并分别记录编辑前、编辑后、保存并重新打开后及重新连接后的观察结果。已发布的 r11 不包含此对比工具。如需将新工具纳入同一轮实机验证，请在有更新的候选版本时，在两台电脑上使用同一个可识别的候选版本，并遵循 [Test Lab 实机指南](TEST_LAB.md#compare-selected-edits-between-editors)。连接检查或自动化结果不能替代实机观察。发布就绪状态仍为 **FIELD BLOCKED**。
-
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：
 
 | 常规 Unity 操作 | 当前支持范围 | 已验证范围 |
