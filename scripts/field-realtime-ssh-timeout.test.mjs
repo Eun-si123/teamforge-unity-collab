@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {once} from 'node:events';
+import {EventEmitter,once} from 'node:events';
+import {PassThrough} from 'node:stream';
+import {spawn} from 'node:child_process';
 import {session} from './field-realtime-two-pc.mjs';
 
 test('SSH guest readiness timeout kills the child and rejects both waiters',
@@ -151,3 +153,65 @@ test('SSH Guest final evidence must be a complete receipt for the requested scen
       fs.rmSync(dir,{recursive:true,force:true});
     }
   });
+
+for (const finish of ["default-termination","late-close","unconfirmed-stop"]) {
+  test("Guest finish deadline cannot pass with an earlier valid final receipt: "+finish,
+    {skip:process.platform==="win32"&&finish!=="default-termination"?"POSIX signal behavior":false},async()=>{
+      const head="a".repeat(40), mode="authority", hostName="host";
+      const files=["peer-ready.json","peer-saw-unity.json","peer-target.json",
+        "peer-saw-unity-transform-before-takeover.json","peer-applied-transform.json","peer-saw-unity-transform-after-takeover.json"];
+      const setup=finish==="default-termination"?"":finish==="late-close"
+        ?"process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),12));"
+        :"process.on('SIGTERM',()=>{});";
+      const code=`${setup}
+console.log("TF_FIELD_MACHINE "+JSON.stringify(${JSON.stringify({name:"guest",head,mode})}));
+for(const name of ${JSON.stringify(files)})console.log("TF_FIELD_EVENT "+name);
+console.log("TF_FIELD_FINAL "+JSON.stringify(${JSON.stringify({complete:true,mode,evidenceFiles:files})}));
+setTimeout(()=>process.exit(0),6000);`;
+      const observedClose=finish!=="unconfirmed-stop";
+      const guest=session({ssh:"test@localhost",script:"unused"},mode,{head,hostName},3000,{
+        finishTimeoutMs:25,stopTimeoutMs:observedClose?1000:70,
+        spawnGuest:()=>spawn(process.execPath,["-e",code],{stdio:["pipe","pipe","pipe"],windowsHide:true}),
+      });
+      let exitObserved=false;
+      guest.child.once("exit",()=>{exitObserved=true;});
+      const closed=once(guest.child,"close");
+      try{
+        await guest.ready;
+        const first=guest.finish();
+        assert.equal(guest.finish(),first,"repeat cleanup calls share one terminal result");
+        await assert.rejects(first,{code:observedClose?"guest_finish_timeout":"guest_stop_unconfirmed"});
+        assert.equal(exitObserved,observedClose);
+        if(!observedClose)assert.equal(guest.child.stdout.destroyed,true);
+      }finally{
+        if(!exitObserved){
+          guest.child.ref();
+          guest.child.kill("SIGKILL");
+          await closed;
+        }
+      }
+    });
+}
+
+test("Guest finish deadline owns cleanup when a readiness deadline would occur later",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const child=new EventEmitter();
+  child.stdin=new PassThrough();
+  child.stdout=new PassThrough();
+  child.stderr=new PassThrough();
+  let kills=0,unrefs=0;
+  child.kill=()=>{kills++;return true;};
+  child.unref=()=>{unrefs++;};
+  const guest=session({ssh:"test@localhost",script:"unused"},"authority",
+    {head:"a".repeat(40),hostName:"host"},15,
+    {finishTimeoutMs:10,stopTimeoutMs:20,spawnGuest:()=>child});
+  const both=Promise.allSettled([guest.ready,guest.finish()]);
+  t.mock.timers.tick(10);
+  t.mock.timers.tick(5);
+  assert.equal(kills,1,"later readiness deadline cannot replace finish cleanup");
+  t.mock.timers.tick(15);
+  const [ready,finished]=await both;
+  for(const wait of [ready,finished])assert.equal(wait.reason.code,"guest_stop_unconfirmed");
+  assert.equal(unrefs,1);
+  assert.equal(child.stdout.destroyed,true);
+});
