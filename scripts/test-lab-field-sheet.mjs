@@ -216,15 +216,43 @@ function visibleEvidenceLines(lines) {
   return plainLines;
 }
 
+// The Test Lab can copy its default report before recording any checkpoint.
+// Match only the complete empty output of TeamForgeEditComparisonBatch.Summary,
+// not individual NOT RUN lines in a real partial report or an operator's note.
+const emptyEditComparison = [
+  "Selected edit comparison — observations only",
+  "Visual scope: renderer/mesh presence, renderer enabled and recognized built-in mesh references, not geometry.",
+  "Before edit: NOT RUN",
+  "After edit: NOT RUN",
+  "After local save/reopen: NOT RUN",
+  "After local reconnect: NOT RUN",
+  "This is not signed or full release verification.",
+];
+
+const foldedEmptyEditComparison = emptyEditComparison.join(" ");
+
+function withoutEmptyEditComparisons(lines) {
+  const evidence = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (emptyEditComparison.every((expected, offset) => lines[i + offset]?.trim() === expected)) {
+      i += emptyEditComparison.length - 1;
+    } else {
+      evidence.push(lines[i]);
+    }
+  }
+  return evidence;
+}
+
 function hasObservation(lines, guidePrompts) {
   // The outcome is already recorded in Status. A bare restatement is not
   // an observation, but an outcome on a line with concrete details may be.
-  const observations = visibleEvidenceLines(lines).filter(line => !bareOutcome.test(line.trim()));
+  const observations = withoutEmptyEditComparisons(visibleEvidenceLines(lines))
+    .filter(line => !bareOutcome.test(line.trim()));
   return observations.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
       const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
-      if (!copied) return !bareOutcome.test(remaining);
+      if (!copied) return remaining !== foldedEmptyEditComparison && !bareOutcome.test(remaining);
       remaining = remaining.slice(copied.length).trimStart();
     }
     return false;
