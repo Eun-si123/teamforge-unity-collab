@@ -2179,6 +2179,144 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(true, "mover", "settings")]
+        [TestCase(true, "source", "active")]
+        [TestCase(true, "destination", "name")]
+        [TestCase(false, "mover", "active")]
+        [TestCase(false, "source", "name")]
+        [TestCase(false, "destination", "settings")]
+        [TestCase(true, "mover", "correction")]
+        [TestCase(false, "destination", "localPose")]
+        [TestCase(true, "source", "leased")]
+        [TestCase(false, "destination", "leased")]
+        [TestCase(true, "source", "otherOwner")]
+        [TestCase(false, "destination", "bothLocked")]
+        public void OccupiedReparentRetainsOnlyIndependentInspectorEdits(bool intoParent, string member, string edit)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var connection = typeof(TeamForgeConnectionService);
+                var fields = new[]
+                {
+                    Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyReparentRecoveryAvailable>k__BackingField"),
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                    Field(service, "_appliedHierarchyRevision"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    for (var i = 0; i < fields.Length - 1; i++) fields[i].SetValue(null, i < 2);
+                    fields[fields.Length - 1].SetValue(null, 0L);
+                    var sceneId = scenario.SecondSceneId;
+                    var parent = scenario.SecondRoot.transform;
+                    var mover = new GameObject("Mover");
+                    var source = new GameObject("Source");
+                    var destination = new GameObject("Destination");
+                    var members = new[] { mover, source, destination };
+                    foreach (var item in members)
+                    {
+                        if (item.scene != parent.gameObject.scene) SceneManager.MoveGameObjectToScene(item, parent.gameObject.scene);
+                        if ((item == destination) == intoParent) item.transform.SetParent(parent, false);
+                    }
+                    scenario.SaveSecondGroup(members);
+                    var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    TeamForgeHierarchyState Read(GameObject item)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var objectId), Is.True);
+                        Assert.That(scenario.Registry.TryGet(sceneId, objectId, out var row), Is.True);
+                        row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(item);
+                        row.CaptureObjectSettings(item);
+                        scenario.Registry.Upsert(row);
+                        row.HierarchyRevision = next;
+                        return row;
+                    }
+
+                    var move = Read(mover);
+                    var oldSibling = Read(source);
+                    var newSibling = Read(destination);
+                    move.ParentObjectId = newSibling.ParentObjectId;
+                    move.SiblingIndex = newSibling.SiblingIndex;
+                    move.Transform.LocalPosition = new Vector3(4, 7, 9);
+                    oldSibling.SiblingIndex--;
+                    newSibling.SiblingIndex++;
+                    var target = member == "mover" ? mover : member == "source" ? source : destination;
+                    var authority = member == "mover" ? move : member == "source" ? oldSibling : newSibling;
+                    if (edit == "active") target.SetActive(false);
+                    else if (edit == "name") target.name = "Local name";
+                    else target.layer = 2;
+                    var leased = edit == "leased" || edit == "otherOwner" || edit == "bothLocked";
+                    if (leased)
+                    {
+                        void Lock(string id, string owner)
+                        {
+                            Assert.That(TeamForgeTransformSyncService.Locks.Upsert(new TeamForgeLockRecord
+                            {
+                                sceneId = sceneId, objectId = id, ownerUserId = owner,
+                                ownerConnectionId = "peer-connection", ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                                expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                            }, out var error), Is.True, error);
+                        }
+                        Lock(move.ObjectId, edit == "otherOwner" ? "another" : "peer");
+                        if (edit == "bothLocked") Lock(authority.ObjectId, "peer");
+                        mover.layer = 3;
+                    }
+                    if (edit == "correction") oldSibling.Layer = 4;
+                    if (edit == "localPose") mover.transform.localPosition = Vector3.left;
+                    var rows = intoParent ? new[] { oldSibling, move, newSibling } : new[] { move, newSibling, oldSibling };
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", kind = "reparent_object", userId = "peer",
+                        sceneId = sceneId, objectId = move.ObjectId, operationId = Guid.NewGuid().ToString("N"),
+                        baseRevision = next - 1, serverRevision = next, deletedObjectIds = Array.Empty<string>(),
+                        changedObjects = Array.ConvertAll(rows, row => row.ToRecord()),
+                    };
+                    service.GetMethod("HandleHierarchyApplied", BindingFlags.NonPublic | BindingFlags.Static)
+                        .Invoke(null, new object[] { receipt });
+                    Assert.That(mover.transform.parent, Is.EqualTo(intoParent ? parent : null));
+                    Assert.That(source.transform.parent, Is.EqualTo(intoParent ? null : parent));
+                    Assert.That(destination.transform.parent, Is.EqualTo(mover.transform.parent));
+                    Assert.That(mover.transform.localPosition, Is.EqualTo(move.Transform.LocalPosition));
+                    Assert.That(mover.transform.GetSiblingIndex(), Is.EqualTo(move.SiblingIndex));
+                    Assert.That(source.transform.GetSiblingIndex(), Is.EqualTo(oldSibling.SiblingIndex));
+                    Assert.That(destination.transform.GetSiblingIndex(), Is.EqualTo(newSibling.SiblingIndex));
+                    Assert.That(scenario.Registry.TryGet(sceneId, authority.ObjectId, out var shared), Is.True);
+                    Assert.That(shared.Name, Is.EqualTo(authority.Name));
+                    Assert.That(shared.ActiveState, Is.EqualTo(authority.ActiveState));
+                    Assert.That(shared.Layer, Is.EqualTo(authority.Layer));
+                    Assert.That(shared.HierarchyRevision, Is.EqualTo(next));
+                    Assert.That(target.name, Is.EqualTo(edit == "name" ? "Local name" : authority.Name));
+                    Assert.That(target.activeSelf, Is.EqualTo(edit != "active"));
+                    Assert.That(target.layer, Is.EqualTo(edit == "settings" || edit == "leased" ? 2 : authority.Layer));
+                    if (leased) Assert.That(mover.layer, Is.EqualTo(move.Layer), "Never retain edits on a peer-locked mover.");
+                    if (edit == "correction") Assert.That(source.layer, Is.EqualTo(oldSibling.Layer));
+                    scenario.Update();
+                    if (edit == "correction" || edit == "localPose" || edit == "otherOwner" || edit == "bothLocked")
+                    {
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.objectId, Is.EqualTo(authority.ObjectId));
+                    Assert.That(sent.baseRevision, Is.EqualTo(next));
+                    Assert.That(sent.kind, Is.EqualTo(edit == "name" ? "rename_object" :
+                        edit == "active" ? "set_active_state" : "set_object_settings"));
+                    if (edit == "name") Assert.That(sent.name, Is.EqualTo(target.name));
+                    else if (edit == "active") Assert.That(sent.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                    else Assert.That(sent.layer, Is.EqualTo(2));
+                }
+                finally
+                {
+                    for (var i = 0; i < fields.Length; i++) fields[i].SetValue(null, saved[i]);
+                }
+            }
+        }
+
         [TestCase(false, "settings")]
         [TestCase(true, "active")]
         [TestCase(true, "name")]
