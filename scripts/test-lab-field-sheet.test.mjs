@@ -182,6 +182,24 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     const incomplete = review();
     assert.equal(incomplete.status, 2);
     assert.match(incomplete.stdout, /Unfilled setup fields: 3/u);
+    const setupFields = ["Test date/time + timezone", "Windows / Unity versions (Host and Guest)", "Launcher/runtime and network setup"];
+    assert.deepEqual(inspect(commentedSetup).missingSetupFields, setupFields);
+    for (const field of setupFields) {
+      const otherValues = filled.replaceAll("synthetic setup", "setup input not printed");
+      const missingField = otherValues.replace(field + ": setup input not printed",
+        field + ": PASS <!-- hidden setup marker -->");
+      const outcome = inspect(missingField);
+      assert.deepEqual(outcome.missingSetupFields, [field]);
+      assert.equal(outcome.missingSetup, 1);
+      assert.equal(outcome.filled, false);
+      await writeFile(worksheet, missingField);
+      const diagnosis = review();
+      assert.equal(diagnosis.status, 2, diagnosis.stderr);
+      const lines = diagnosis.stdout.split(/\r?\n/u);
+      assert.ok(lines.includes("Unfilled setup fields: 1"));
+      assert.deepEqual(lines.filter(line => line.startsWith("  - ")), ["  - " + field]);
+      assert.doesNotMatch(diagnosis.stdout, /hidden setup marker|setup input not printed/u);
+    }
     for (const placeholder of ["NOT RUN", "**PASS** <!-- template placeholder -->", "> - [x] BLOCKED", "1)"]) {
       const missingDetails = filled.replaceAll("synthetic setup", placeholder);
       const result = inspect(missingDetails);
@@ -202,6 +220,7 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     const reviewed = review();
     assert.equal(reviewed.status, 0, reviewed.stderr);
     assert.match(reviewed.stdout, /reported outcomes were not verified/u);
+    assert.doesNotMatch(reviewed.stdout, /Unfilled setup fields/u);
     assert.ok(!reviewed.stdout.includes("non-public marker"));
     assert.ok(!reviewed.stdout.includes(dir));
     const unicodeWindowsText = filled.replaceAll("Synthetic observation", "정상 동작 관찰 ✓").replaceAll("\n", "\r\n");
