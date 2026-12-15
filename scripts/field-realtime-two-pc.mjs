@@ -92,12 +92,14 @@ export function validateGuestMachine(machine,frame,mode){
     fail("guest_machine_identity_mismatch");
   return machine;
 }
-export function session(config,mode,frame,startupTimeoutMs=30000){
-  const child=spawn("ssh",["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+export function session(config,mode,frame,startupTimeoutMs=30000,
+  {finishTimeoutMs=12000,stopTimeoutMs=3000,spawnGuest=spawn}={}){
+  const child=spawnGuest("ssh",["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
     "-o","ConnectTimeout=15",config.ssh,"node",config.script],{
     shell:false,windowsHide:true,stdio:["pipe","pipe","pipe"],
   });
   let pending="",outputBytes=0,done=false,ready=false,machine=null;
+  let finishStarted=false,finishExpired=false,finishTimer,stopTimer;
   let final; // undefined until a FINAL frame is received, including one containing JSON null.
   const events=new Set();
   let readyResolve,readyReject,exitResolve,exitReject;
@@ -109,15 +111,21 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     child.kill();
     failAll(failObject("guest_ready_timeout"));
   },startupTimeoutMs);
-  const failAll=e=>{
+  const clearWaits=()=>{
     clearTimeout(startup);
+    clearTimeout(finishTimer);
+    clearTimeout(stopTimer);
+  };
+  const failAll=e=>{
+    clearWaits();
     if(!done){done=true;readyReject(e);exitReject(e);}
   };
-  child.on("error",e=>failAll(failObject(e?.code??"ssh_spawn_failed")));
+  child.on("error",e=>{if(!finishExpired)failAll(failObject(e?.code??"ssh_spawn_failed"));});
   child.stdin.on("error",()=>{});
   child.stderr.resume(); // never write remote stderr to public evidence
   child.stdout.setEncoding("utf8");
   child.stdout.on("data",chunk=>{
+    if(done||finishExpired)return;
     outputBytes+=Buffer.byteLength(chunk,"utf8");
     if(outputBytes>131072){child.kill();failAll(failObject("guest_output_limit"));return;}
     pending+=chunk;
@@ -149,8 +157,9 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     }
   });
   child.on("close",code=>{
-    clearTimeout(startup);
+    clearWaits();
     if(done)return;
+    if(finishExpired){failAll(failObject("guest_finish_timeout"));return;}
     done=true;
     if(!ready)readyReject(failObject("guest_exited_before_ready"));
     if(code!==0||final?.complete!==true)return exitReject(failObject(final?.code??"guest_peer_failed"));
@@ -164,11 +173,24 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     exitResolve({name:machine.name,events:[...events].sort()});
   });
   child.stdin.write(JSON.stringify(frame)+"\n");
-  return {ready:readyPromise,finish:async()=>{
+  return {ready:readyPromise,finish:()=>{
+    if(finishStarted||done)return exitPromise;
+    finishStarted=true;
     if(!child.stdin.destroyed)child.stdin.end();
-    const timer=setTimeout(()=>child.kill(),12000);
-    try{return await exitPromise;}finally{clearTimeout(timer);}
-  },kill:()=>{child.kill();},child};
+    finishTimer=setTimeout(()=>{
+      finishExpired=true;
+      // If finish was called during startup, it now owns the outcome.
+      clearTimeout(startup);
+      stopTimer=setTimeout(()=>{
+        failAll(failObject("guest_stop_unconfirmed"));
+        // Stop waiting only on the owned SSH process and its local pipes.
+        child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+        child.unref();
+      },stopTimeoutMs);
+      try{child.kill();}catch{/* Close can still arrive; otherwise report unconfirmed. */}
+    },finishTimeoutMs);
+    return exitPromise;
+  },kill:()=>{if(!finishExpired)child.kill();},child};
 }
 function failObject(code){return Object.assign(new Error(code),{code});}
 // Sending a termination signal does not confirm the Editor has exited.
