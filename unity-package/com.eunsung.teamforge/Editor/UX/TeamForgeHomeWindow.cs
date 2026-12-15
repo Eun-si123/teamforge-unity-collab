@@ -1227,6 +1227,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (!CanEditConnectionConfiguration()) return;
             var folder = EditorUtility.OpenFolderPanel(
                 T("Choose the host Unity Project", "호스트 Unity 프로젝트 선택"),
                 string.Empty,
@@ -1236,30 +1237,52 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (!TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(
-                    folder,
-                    payload.projectUuid,
-                    out _,
-                    out var error))
+            if (!TrySwitchToMatchingProject(folder, payload.projectUuid,
+                    EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo, () =>
+                    {
+                        // Do not dispatch log callbacks between final validation and OpenProject.
+                        StorePendingInvite(code, payload.projectUuid);
+                        EditorApplication.OpenProject(folder);
+                    }, out var error) && !string.IsNullOrEmpty(error))
+                EditorUtility.DisplayDialog(T("Project not opened", "프로젝트를 열지 않았습니다"), error, "OK");
+        }
+
+        internal static bool TrySwitchToMatchingProject(string folder, string projectUuid,
+            Func<bool> confirmSceneSave, Action switchProject, out string error)
+        {
+            // A folder picker or save callback can outlive the original idle state.
+            if (!CanSwitch(out error)) return false;
+            var promptedScenes = TeamForgeBaselineFingerprint.CaptureDirtyLoadedScenes();
+            if (!confirmSceneSave()) return false;
+
+            // Re-read the selected folder before replacing any pending invite.
+            if (!CanSwitch(out error)) return false;
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedScenes(promptedScenes))
             {
-                EditorUtility.DisplayDialog(
-                    T("That Project Does Not Match", "프로젝트가 일치하지 않습니다"),
-                    T(
-                        $"TeamForge did not open that folder.\n\n{error}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
-                        $"TeamForge가 해당 폴더를 열지 않았습니다.\n\n{error}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다."),
-                    "OK");
-                return;
+                error = T("Another Scene has new unsaved changes. Review them before switching Projects.",
+                    "다른 씬에 저장하지 않은 변경 사항이 생겼습니다. 프로젝트를 전환하기 전에 확인하세요.");
+                return false;
             }
 
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            {
-                return;
-            }
+            switchProject();
+            return true;
 
-            StorePendingInvite(code, payload.projectUuid);
-            TeamForgeDiagnostics.Info(
-                "A matching host Project was selected. The secret-free session invite will be restored after Unity opens that Project.");
-            EditorApplication.OpenProject(folder);
+            bool CanSwitch(out string message)
+            {
+                if (!CanEditConnectionConfiguration() || EditorApplication.isPlayingOrWillChangePlaymode ||
+                    EditorApplication.isPlaying)
+                {
+                    message = T("Finish the current operation or leave Play Mode before switching Projects.",
+                        "진행 중인 작업을 마치거나 플레이 모드를 종료한 뒤 프로젝트를 전환하세요.");
+                    return false;
+                }
+                if (TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(folder, projectUuid, out _, out message))
+                    return true;
+                message = T(
+                    $"{message}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
+                    $"{message}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다.");
+                return false;
+            }
         }
 
         private void ShowProjectTransferGuide(TeamForgeJoinCodePayload payload)
