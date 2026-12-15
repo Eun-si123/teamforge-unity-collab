@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using NUnit.Framework;
+using UnityEditor.SceneManagement;
 using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
@@ -159,6 +161,87 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 setHostState.Invoke(null, new object[] { originalState });
+            }
+        }
+
+        [TestCase("missing-folder", 0, false)]
+        [TestCase("wrong-project", 0, false)]
+        [TestCase("cancel", 1, false)]
+        [TestCase("identity-changed", 1, false)]
+        [TestCase("manifest-removed", 1, false)]
+        [TestCase("reconnect", 1, false)]
+        [TestCase("host-started", 1, false)]
+        [TestCase("new-dirty-scene", 1, false)]
+        [TestCase("same-project-new-revision", 1, true)]
+        [TestCase("unchanged", 1, true)]
+        public void MatchingProjectSwitchRechecksAfterSave(string change, int prompts, bool expected)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                !TeamForgeHomeWindow.CanEditConnectionConfiguration())
+                Assert.Ignore("Preserve an existing collaboration.");
+            if (change == "new-dirty-scene" && !UnityEngine.Application.isBatchMode)
+                Assert.Ignore("Only create a temporary additive Scene in a disposable test Editor.");
+
+            var root = Path.Combine(Path.GetTempPath(), "teamforge-switch-" + Guid.NewGuid().ToString("N"));
+            var manifest = Path.Combine(root, "Packages", "manifest.json");
+            var setHost = typeof(TeamForgeHostFlow).GetProperty(nameof(TeamForgeHostFlow.State)).GetSetMethod(true);
+            var originalState = TeamForgeHostFlow.State;
+            var desired = typeof(TeamForgeConnectionService).GetField("_connectionDesired",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var extra = default(UnityEngine.SceneManagement.Scene);
+            const string other = "4f494d5a-8eb8-4d2d-9aa2-9f5f955a7b20";
+            var saves = 0;
+            var opens = 0;
+            var pending = "previous";
+            void WriteDescriptor(string uuid, long revision) => File.WriteAllText(
+                Path.Combine(root, TeamForgeProjectContract.DescriptorRelativePath),
+                UnityEngine.JsonUtility.ToJson(new TeamForgeProjectDescriptor
+                {
+                    projectUuid = uuid, unityVersion = "6000.3.21f1", baselineRevision = revision,
+                    manifestHash = TestProjectData.ManifestHash, descriptorHash = TestProjectData.DescriptorHash,
+                }));
+            bool ConfirmSave()
+            {
+                saves++;
+                if (change == "identity-changed") WriteDescriptor(other, 1);
+                if (change == "manifest-removed") File.Delete(manifest);
+                if (change == "same-project-new-revision") WriteDescriptor(TestProjectData.ProjectUuid, 2);
+                if (change == "reconnect") desired.SetValue(null, true);
+                if (change == "host-started") setHost.Invoke(null, new object[] { TeamForgeHostFlowState.Preflighting });
+                if (change == "new-dirty-scene")
+                {
+                    extra = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                    EditorSceneManager.MarkSceneDirty(extra);
+                }
+                return change != "cancel";
+            }
+
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(root, "Assets"));
+                Directory.CreateDirectory(Path.Combine(root, "Packages"));
+                Directory.CreateDirectory(Path.Combine(root, "ProjectSettings"));
+                File.WriteAllText(manifest, "{}");
+                File.WriteAllText(Path.Combine(root, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.3.21f1");
+                WriteDescriptor(change == "wrong-project" ? other : TestProjectData.ProjectUuid, 1);
+
+                // Both effects share one commit boundary. Never change real EditorPrefs or launch another Editor.
+                var accepted = TeamForgeHomeWindow.TrySwitchToMatchingProject(
+                    change == "missing-folder" ? null : root, TestProjectData.ProjectUuid, ConfirmSave,
+                    () => { pending = "new"; opens++; }, out var error);
+                Assert.That(saves, Is.EqualTo(prompts));
+                Assert.That(accepted, Is.EqualTo(expected), error);
+                Assert.That(opens, Is.EqualTo(expected ? 1 : 0));
+                Assert.That(pending, Is.EqualTo(expected ? "new" : "previous"));
+                Assert.That(string.IsNullOrEmpty(error), Is.EqualTo(expected || change == "cancel"));
+                if (change == "new-dirty-scene") Assert.That(extra.isLoaded && extra.isDirty, Is.True);
+            }
+            finally
+            {
+                if (change == "reconnect") desired.SetValue(null, false);
+                if (change == "host-started") setHost.Invoke(null, new object[] { originalState });
+                if (extra.IsValid() && extra.isLoaded) EditorSceneManager.CloseScene(extra, true);
+                if (Directory.Exists(root)) Directory.Delete(root, true);
             }
         }
 
