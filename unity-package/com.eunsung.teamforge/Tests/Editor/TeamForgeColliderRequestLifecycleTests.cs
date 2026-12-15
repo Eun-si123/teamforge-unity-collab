@@ -1107,13 +1107,14 @@ namespace EunSung.TeamForge.Tests
                 var remaining = limit - utf8.GetByteCount(scenario.CheckpointJson);
                 var exact = label + new string('a', remaining);
                 scenario.Set("_scenePath", exact);
-                scenario.SaveCheckpoint();
+                Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.True);
                 var before = scenario.CheckpointBytes;
                 Assert.That(before.Length, Is.EqualTo(limit));
                 Assert.That(utf8.GetString(before) == scenario.CheckpointJson, Is.True);
 
                 scenario.Set("_scenePath", exact + "x");
-                scenario.SaveCheckpoint();
+                Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.False,
+                    "An Editor-session checkpoint is not proof of successful disk persistence.");
                 Assert.That(utf8.GetByteCount(scenario.CheckpointJson), Is.EqualTo(limit + 1));
                 Assert.That(System.Linq.Enumerable.SequenceEqual(scenario.CheckpointBytes, before), Is.True);
                 StringAssert.Contains("retained for this Editor session", TeamForgeColliderSyncService.EditorApplyStatus);
@@ -1121,7 +1122,7 @@ namespace EunSung.TeamForge.Tests
                 scenario.Set("_scenePath", scenario.ScenePath);
                 var fresh = scenario.Before.WithValue(Vector3.right * 33);
                 scenario.Recovery.Add(fresh.Key, fresh);
-                scenario.SaveCheckpoint();
+                Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.True);
                 Assert.That(utf8.GetString(scenario.CheckpointBytes), Is.EqualTo(scenario.CheckpointJson));
                 Assert.That(ReadRecoveryCheckpoint(scenario)[fresh.Key].Vector, Is.EqualTo(fresh.Vector));
                 Assert.That(scenario.Transport.Messages, Is.Empty);
@@ -1271,6 +1272,13 @@ namespace EunSung.TeamForge.Tests
             }
             internal void ObserveUndo() => Invoke("OnUndoRedo", default(UndoRedoInfo));
             internal void SaveCheckpoint() => Invoke("Save");
+            internal bool SaveColliderCheckpointPersisted()
+            {
+                var result = new object[] { false };
+                Assert.That((bool)Invoke("SaveColliderCheckpoint", result), Is.True,
+                    "An existing recovery slot still accepts an in-memory checkpoint if the disk write fails.");
+                return (bool)result[0];
+            }
             internal byte[] CheckpointBytes => File.Exists(recoveryPath) ? File.ReadAllBytes(recoveryPath) : null;
             internal void RestoreCheckpoint(string json, bool fromDisk = false)
             {
