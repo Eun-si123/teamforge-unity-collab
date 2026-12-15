@@ -1240,9 +1240,8 @@ namespace EunSung.TeamForge
             if (!TrySwitchToMatchingProject(folder, payload.projectUuid,
                     EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo, () =>
                     {
+                        // Do not dispatch log callbacks between final validation and OpenProject.
                         StorePendingInvite(code, payload.projectUuid);
-                        TeamForgeDiagnostics.Info(
-                            "A matching host Project was selected. The secret-free session invite will be restored after Unity opens that Project.");
                         EditorApplication.OpenProject(folder);
                     }, out var error) && !string.IsNullOrEmpty(error))
                 EditorUtility.DisplayDialog(T("Project not opened", "프로젝트를 열지 않았습니다"), error, "OK");
