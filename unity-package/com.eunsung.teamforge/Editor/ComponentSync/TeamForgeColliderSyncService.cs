@@ -1408,8 +1408,13 @@ namespace EunSung.TeamForge
 
         // False means a rejected checkpoint still owns this exact slot. Undo,
         // disconnect, quit, reload or a join request alone cannot replace it.
-        private static bool Save()
+        private static bool Save() => SaveColliderCheckpoint(out _);
+
+        // Saving the Editor session and replacing the disk checkpoint
+        // have different outcomes. Only the latter survives a cold restart.
+        private static bool SaveColliderCheckpoint(out bool persisted)
         {
+            persisted = false;
             var path = LocalStatePath();
             if (_rejectedCheckpointPath == path && !_ready && !Pending &&
                 Recovery.Count == 0 && StructureRecovery.Count == 0) return false;
@@ -1450,6 +1455,7 @@ namespace EunSung.TeamForge
                 using (var writer = new StreamWriter(stream, utf8)) writer.Write(savedJson);
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
+                persisted = true;
             }
             catch (Exception)
             {
