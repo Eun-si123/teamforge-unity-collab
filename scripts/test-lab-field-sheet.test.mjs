@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fieldWorksheetRows, renderFieldWorksheet, reviewFieldWorksheet } from "./test-lab-field-sheet.mjs";
 
+const expiredPeers = "NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer.";
 const guide = await readFile(new URL("../docs/TEST_LAB.md", import.meta.url), "utf8");
 const current = JSON.parse(await readFile(new URL("../builds/published-candidate.json", import.meta.url), "utf8"));
 
@@ -115,6 +116,8 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     }
     for (const form of [
       () => unrun.join("\n"),
+      () => expiredPeers,
+      () => "> - [x] **" + expiredPeers + "**",
       row => row.steps,
       () => "PASS",
       () => "<!-- record observations here -->",
@@ -178,6 +181,11 @@ test("CLI emits a fillable Markdown worksheet from another working directory", a
     assert.equal(inspect(paste(row => "- " + row.steps + "\n- Guest reopened the same Scene; observed X=3.5.")).filled, true);
     assert.equal(inspect(paste(row => "1. " + row.evidence + "\n2. 관찰: 장면을 다시 열어도 값이 그대로였다.")).filled, true);
     assert.equal(inspect(paste(row => "- " + row.steps + "\n-3.50 → -4.25 (Host/Guest).")).filled, true);
+
+    const observed = paste(() => "> **" + expiredPeers + "**\n관찰: 게스트가 다시 참가한 뒤 새 Ping 응답을 받음.");
+    assert.equal(inspect(observed).filled, true);
+    await writeFile(worksheet, observed);
+    assert.equal(review().status, 0);
 
     assert.throws(() => inspect(noObservations.replace("Required evidence:", "Copied instructions:")), /evidence fields/u);
     assert.throws(() => inspect(noObservations.replace(footer, "An unrelated note.")), /footer/u);
@@ -336,6 +344,7 @@ test("copied unrun Unity Test Lab labels are not direct field observations", asy
       "NOT RUN — select the same Scene object on each PC to compare Inspector components.",
       "NOT RUN — connect to a verified Host session first.",
       "NOT RUN — the connection changed after the last check. Run checks on the current session.",
+      expiredPeers,
       "NOT RUN — capture or compare the current selection again.",
       "NOT RUN — choose the same shared Scene object in both Editors.",
       "NOT COMPARABLE — paste a fresh code from the other Editor.",

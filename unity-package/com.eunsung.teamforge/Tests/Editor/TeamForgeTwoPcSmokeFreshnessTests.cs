@@ -121,6 +121,7 @@ namespace EunSung.TeamForge.Tests
                 else fixture.SetConnection("_transport", replacementTransport);
                 fixture.NotifyConnectionChanged();
                 Assert.That(fixture.Status, Does.StartWith("NOT RUN"));
+                Assert.That(fixture.WatchingPeers, Is.False);
                 Assert.That(fixture.Active, Is.False);
                 Assert.That(fixture.Probe, Is.Null);
                 Assert.That(fixture.Transport.Sent.Count, Is.EqualTo(1));
@@ -139,6 +140,89 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(fixture.Status, Does.StartWith("PASS (connection smoke only)"));
             }
         }
+
+        [TestCase("left")]
+        [TestCase("replaced")]
+        [TestCase("snapshot")]
+        public void DisplayedPassExpiresWhenTheObservedRemoteConnectionIsGone(string change)
+        {
+            using (var fixture = new SmokeFixture())
+            {
+                var registry = TeamForgePresenceService.Registry;
+                fixture.Run();
+                fixture.DeliverPong(fixture.Probe.RequestId);
+                fixture.Refresh();
+                Assert.That(fixture.Status, Does.StartWith("PASS (connection smoke only)"));
+
+                var samePeer = Member("freshness-remote", "remote-connection");
+                samePeer.displayName = "Updated display name";
+                Assert.That(registry.Upsert(samePeer, out _), Is.True);
+                Assert.That(registry.Upsert(Member("freshness-local", "fixture-connection"), out _), Is.True);
+                Assert.That(fixture.Status, Does.StartWith("PASS"), "Presence updates are not departures.");
+
+                var rejoined = Member("freshness-remote", "new-remote-connection");
+                if (change == "left") Assert.That(registry.Remove("freshness-remote"), Is.True);
+                else if (change == "replaced") Assert.That(registry.Upsert(rejoined, out _), Is.True);
+                else Assert.That(registry.ReplaceAll(new[] { Member("another-user", "remote-connection") }, out _), Is.True);
+                Assert.That(fixture.Status, Does.StartWith("NOT RUN"));
+                Assert.That(fixture.WatchingPeers, Is.False);
+                Assert.That(registry.Upsert(rejoined, out _), Is.True);
+                Assert.That(fixture.Status, Does.StartWith("NOT RUN"));
+                Assert.That(fixture.Transport.Sent.Count, Is.EqualTo(1), "Do not silently recheck.");
+
+                fixture.Run();
+                Assert.That(fixture.Status, Does.StartWith("RUNNING"));
+                fixture.DeliverPong(fixture.Probe.RequestId);
+                fixture.Refresh();
+                Assert.That(fixture.Status, Does.StartWith("PASS"));
+                Assert.That(fixture.WatchingPeers, Is.True);
+                fixture.InvokeWindow("OnDisable");
+                Assert.That(fixture.WatchingPeers, Is.False);
+            }
+        }
+
+        [Test]
+        public void AnOriginalPeerSustainsThePassButANewArrivalCannotInheritIt()
+        {
+            using (var fixture = new SmokeFixture())
+            {
+                var registry = TeamForgePresenceService.Registry;
+                Assert.That(registry.Upsert(Member("original-B", "connection-B"), out _), Is.True);
+                fixture.Run();
+                fixture.DeliverPong(fixture.Probe.RequestId);
+                fixture.Refresh();
+                Assert.That(registry.Upsert(Member("new-C", "connection-C"), out _), Is.True);
+                Assert.That(registry.Remove("freshness-remote"), Is.True);
+                Assert.That(fixture.Status, Does.StartWith("PASS"));
+                Assert.That(registry.Remove("original-B"), Is.True);
+                Assert.That(fixture.Status, Does.StartWith("NOT RUN"));
+            }
+        }
+
+        [Test]
+        public void LosingAllPeersDoesNotReplaceANewerActionMessage()
+        {
+            using (var fixture = new SmokeFixture())
+            {
+                fixture.Run();
+                fixture.DeliverPong(fixture.Probe.RequestId);
+                fixture.Refresh();
+                Assert.That(fixture.Status, Does.StartWith("PASS"));
+                var feedback = new Label("TF1 code copied.");
+                fixture.SetWindow("_twoPcStatus", feedback);
+                TeamForgePresenceService.Registry.Clear();
+                Assert.That(feedback.text, Is.EqualTo("TF1 code copied."));
+                Assert.That(fixture.WatchingPeers, Is.False);
+            }
+        }
+
+        private static PresenceRecord Member(string userId, string connectionId) => new PresenceRecord
+        {
+            userId = userId, connectionId = connectionId, displayName = "Remote fixture",
+            color = "#64B5F6", cameraPosition = new TeamForgeVector3Dto(),
+            cameraRotation = new TeamForgeQuaternionDto { w = 1 }, cameraPivot = new TeamForgeVector3Dto(),
+            cameraSize = 10, lastHeartbeatUnixMs = 1,
+        };
 
         [Test]
         public void GuestStyleConnectingAttemptIssuesOneNewProbeOnlyAfterConnected()
@@ -264,6 +348,8 @@ namespace EunSung.TeamForge.Tests
             internal readonly RecordingTransport Transport = new RecordingTransport();
             internal int Epoch => (int)Field(typeof(TeamForgeConnectionService), "_connectionEpoch").GetValue(null);
             internal bool Active => (bool)Field(typeof(TeamForgeTestLabWindow), "_twoPcCheckActive").GetValue(_window);
+            internal bool WatchingPeers => Field(typeof(TeamForgePresenceRegistry), "Changed")
+                .GetValue(TeamForgePresenceService.Registry) != null;
             internal string Status => _status.text;
             internal TeamForgeConnectionService.PingProbe Probe =>
                 (TeamForgeConnectionService.PingProbe)Field(typeof(TeamForgeTestLabWindow), "_twoPcPingProbe").GetValue(_window);
@@ -297,13 +383,9 @@ namespace EunSung.TeamForge.Tests
                     PreserveAndClear((IDictionary)Field(typeof(TeamForgeConnectionService), "PendingPings").GetValue(null));
                     var members = (IDictionary)Field(typeof(TeamForgePresenceRegistry), "_members").GetValue(registry);
                     PreserveAndClear(members);
-                    members.Add("freshness-remote", new PresenceRecord
-                    {
-                        userId = "freshness-remote", connectionId = "remote-connection", displayName = "Remote fixture",
-                        color = "#64B5F6", cameraPosition = new TeamForgeVector3Dto(),
-                        cameraRotation = new TeamForgeQuaternionDto { w = 1 }, cameraPivot = new TeamForgeVector3Dto(),
-                        cameraSize = 10, lastHeartbeatUnixMs = 1,
-                    });
+                    SaveAndSet(typeof(TeamForgePresenceRegistry), registry, "Changed", null);
+                    SaveAndSet(typeof(TeamForgePresenceRegistry), registry, "<Version>k__BackingField", registry.Version);
+                    members.Add("freshness-remote", Member("freshness-remote", "remote-connection"));
                     _window = ScriptableObject.CreateInstance<TeamForgeTestLabWindow>();
                     _status = new Label("fixture");
                     SetWindow("_twoPcStatus", _status);
