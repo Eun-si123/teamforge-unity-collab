@@ -53,9 +53,13 @@ namespace EunSung.TeamForge
             foreach (var part in candidate.Split('/')) if (part.Length == 0 || part == "." || part == "..") return false;
             return true;
         }
-        internal static bool ValidPose(TeamForgeTransformState state) => state != null &&
-            TeamForgeTransformState.TryFromMessage(new TransformAppliedMessage { localPosition = state.PositionDto(),
-                localRotation = state.RotationDto(), localScale = state.ScaleDto() }, out _, out _);
+        internal static bool ValidPose(TeamForgeTransformState state) => state != null && state.IsValidPose();
+
+        // A position-only receipt conveys nothing about a reviewed resize, even
+        // if the two Editors happen to report the same localPosition.
+        internal static bool MatchesReview(TeamForgeTransformState desired, TeamForgeTransformState receipt) =>
+            desired != null && receipt != null && (!desired.HasRectLayout ||
+                (receipt.HasRectLayout && desired.SameAuthoredLayout(receipt))) && desired.ApproximatelyEquals(receipt);
     }
 
     // Local intent is written before sending. This file cannot authorize a
@@ -102,7 +106,10 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             var key = TargetKey(scopeKey, sceneId, objectId);
-            return !rows.TryGetValue(key, out var row) || !row.desired.ApproximatelyEquals(pose) || Remove(key, out error);
+            if (!rows.TryGetValue(key, out var row)) return true;
+            var matches = row.needsReview ? TeamForgeTransformRecoveryRow.MatchesReview(row.desired, pose)
+                : row.desired.ApproximatelyEquals(pose);
+            return !matches || Remove(key, out error);
         }
         internal bool Load(out string error)
         {

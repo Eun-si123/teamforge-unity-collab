@@ -376,6 +376,109 @@ namespace EunSung.TeamForge.Tests
                 localPosition = request.localPosition, localRotation = request.localRotation, localScale = request.localScale,
             };
 
+        [TestCase("accept")]
+        [TestCase("newer")]
+        [TestCase("tiny-width")]
+        [TestCase("tiny-intent")]
+        [TestCase("before-restore")]
+        [TestCase("before-submit")]
+        [TestCase("missing")]
+        [TestCase("unsupported")]
+        [TestCase("first-layout")]
+        [TestCase("different-live")]
+        public void ReviewedResizeRequiresLayoutAndDoesNotOverwriteANewerWidth(string action)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
+            // Choose a representable Unity-authored delta below TeamForge's ordinary
+            // 0.0001 position tolerance. Large values with only one or two float
+            // steps of separation are not a reliable RectTransform fixture.
+            const float tinyEdit = 0.00007f;
+            var tiny = action == "tiny-intent" || action == "tiny-width" ||
+                action == "before-restore" || action == "before-submit";
+            var sharedWidth = tiny ? 8f : 240f;
+            using (var scenario = new ReadinessScenario(ui: true, uiWidth: sharedWidth))
+            {
+                var first = action == "first-layout" || action == "different-live";
+                scenario.PrepareScopedRecovery(positionOnly: first);
+                scenario.ConnectionField("<RectTransformLayoutAvailable>k__BackingField", action != "unsupported");
+                var rect = (RectTransform)scenario.Box.transform;
+                var desiredWidth = action == "tiny-intent" ? sharedWidth + tinyEdit : tiny ? 9f : 260f;
+                if (tiny)
+                {
+                    var baseline = TeamForgeTransformState.Capture(rect);
+                    var withinTolerance = baseline.Clone();
+                    withinTolerance.SizeDelta.x += tinyEdit;
+                    Assert.That(baseline.ApproximatelyEquals(withinTolerance), Is.True,
+                        "Keep the test below ordinary Transform coalescing.");
+                    Assert.That(baseline.SameAuthoredLayout(withinTolerance), Is.False,
+                        "The test must exercise distinct authored values.");
+                }
+                rect.sizeDelta = new Vector2(desiredWidth, 80);
+                Assert.That(rect.sizeDelta.x.Equals(desiredWidth), Is.True,
+                    "The real RectTransform must have applied the reviewed width.");
+                scenario.PreserveReviewedPose(action == "tiny-intent");
+                var rows = TeamForgeTransformSyncService.RecoveryRows();
+                Assert.That(rows, Has.Count.EqualTo(1));
+                var key = rows[0].Key;
+                Assert.That(rows[0].desired.SizeDelta.x.Equals(desiredWidth), Is.True,
+                    "The recovery checkpoint must preserve the authored width.");
+                if (action == "before-restore")
+                {
+                    var newerWidth = desiredWidth + tinyEdit;
+                    rect.sizeDelta = new Vector2(newerWidth, 80);
+                    Assert.That(rect.sizeDelta.x.Equals(newerWidth), Is.True, "The newer local edit must be present before restore.");
+                    Assert.That(TeamForgeTransformSyncService.RestoreSharedRecoveryTarget(key, out _), Is.False);
+                    Assert.That(rect.sizeDelta.x.Equals(newerWidth), Is.True);
+                    Assert.That(scenario.ReadPoseCheckpoint()[0].desired.SizeDelta.x.Equals(newerWidth), Is.True);
+                    return;
+                }
+                Assert.That(TeamForgeTransformSyncService.RestoreSharedRecoveryTarget(key, out var error), Is.True, error);
+                Assert.That(rect.sizeDelta.x.Equals(first ? desiredWidth : sharedWidth), Is.True);
+                Assert.That(scenario.SendLock(), Is.True);
+                scenario.GrantSelectedLock(TeamForgeProtocol.Deserialize<LockRequestMessage>(scenario.Transport.Messages[0]).requestId);
+                scenario.Transport.Messages.Clear();
+                if (action == "different-live") rect.sizeDelta = new Vector2(280, 80);
+                if (action == "before-submit")
+                {
+                    rect.sizeDelta = new Vector2(sharedWidth + tinyEdit, 80);
+                    Assert.That(rect.sizeDelta.x.Equals(sharedWidth + tinyEdit), Is.True, "The newer local edit must be present before resubmit.");
+                }
+                if (action == "unsupported" || action == "different-live" || action == "before-submit")
+                {
+                    Assert.That(TeamForgeTransformSyncService.ResubmitRecovery(key, 0, out error), Is.False);
+                    if (action == "before-submit") Assert.That(rect.sizeDelta.x.Equals(sharedWidth + tinyEdit), Is.True);
+                    Assert.That(scenario.Transport.Messages, Is.Empty);
+                    Assert.That(scenario.ReadPoseCheckpoint()[0].desired.SizeDelta.x.Equals(desiredWidth), Is.True);
+                    return;
+                }
+                Assert.That(TeamForgeTransformSyncService.ResubmitRecovery(key, 0, out error), Is.True, error);
+                Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1),
+                    "A distinct reviewed layout must be sent, not retired as already shared.");
+                var request = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(scenario.Transport.Messages[0]);
+                Assert.That(request.hasRectLayout, Is.True);
+                Assert.That(request.rectLayout.sizeDelta.x.Equals(desiredWidth), Is.True);
+                var receipt = AcceptedTransform(request);
+                receipt.hasRectLayout = action != "missing";
+                receipt.rectLayout = receipt.hasRectLayout ? request.rectLayout : null;
+                var expected = action == "tiny-width" ? desiredWidth + tinyEdit : action == "newer" ? 280f : desiredWidth;
+                if (action == "newer" || action == "tiny-width")
+                {
+                    rect.sizeDelta = new Vector2(expected, 80);
+                    Assert.That(rect.sizeDelta.x.Equals(expected), Is.True, "The newer native width must exist before receipt.");
+                }
+                scenario.ReceiveLock(receipt);
+                Assert.That(rect.sizeDelta.x.Equals(action == "missing" ? sharedWidth : expected), Is.True);
+                var saved = scenario.ReadPoseCheckpoint();
+                if (action == "accept" || action == "first-layout" || action == "tiny-intent") Assert.That(saved, Is.Empty);
+                else
+                {
+                    Assert.That(saved, Has.Count.EqualTo(1));
+                    Assert.That(saved[0].desired.SizeDelta.x.Equals(expected), Is.True);
+                }
+            }
+        }
+
         [TestCase("unchanged")]
         [TestCase("matching")]
         [TestCase("move")]
@@ -1953,7 +2056,7 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private bool disposed;
 
-            internal ReadinessScenario(bool includeOther = false, bool includeThird = false, bool logicalFamily = false)
+            internal ReadinessScenario(bool includeOther = false, bool includeThird = false, bool logicalFamily = false, bool ui = false, float uiWidth = 240f)
             {
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                     if (SceneManager.GetSceneAt(index).isDirty)
@@ -1981,7 +2084,9 @@ namespace EunSung.TeamForge.Tests
                         TeamForgeSharedEditorStateScope.SetSingleSelection(null);
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeColliderSceneReadinessTests");
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    Box = new GameObject("Collider readiness target").AddComponent<BoxCollider>();
+                    Box = (ui ? new GameObject("UI target", typeof(RectTransform)) :
+                        new GameObject("Collider readiness target")).AddComponent<BoxCollider>();
+                    if (ui) ((RectTransform)Box.transform).sizeDelta = new Vector2(uiWidth, 80);
                     if (includeOther) Other = new GameObject("Selection companion");
                     if (includeThird || logicalFamily) Third = new GameObject("Changed selection");
                     if (logicalFamily) Box.transform.SetParent(Third.transform, false);
@@ -2043,7 +2148,18 @@ namespace EunSung.TeamForge.Tests
 
             // Disposable saved Scene, scoped recovery file and a recording
             // transport. No user's Project descriptor or settings file is written.
-            internal void PrepareScopedRecovery()
+            internal void PreserveReviewedPose(bool fromPendingReview)
+            {
+                if (fromPendingReview)
+                {
+                    // As when a previous receipt checkpointed a newer tiny edit.
+                    Invoke(typeof(TeamForgeTransformSyncService), "ArchiveTransformIntent",
+                        TeamForgeTransformState.Capture(Box.transform), null, true, null, null);
+                }
+                else Invoke(typeof(TeamForgeTransformSyncService), "PreserveCurrentRecoveryIntent", true);
+            }
+
+            internal void PrepareScopedRecovery(bool positionOnly = false)
             {
                 var service = typeof(TeamForgeProjectService);
                 Snapshot(service, false);
@@ -2073,7 +2189,9 @@ namespace EunSung.TeamForge.Tests
                 collections.Add(shared); shared.Clear();
                 var objectId = TeamForgeTransformSyncService.SelectedObjectId;
                 Invoke(typeof(TeamForgeTransformSyncService), "ObserveRecoveryHierarchy",
-                    new TeamForgeHierarchyState { SceneId = SceneId, ObjectId = objectId });
+                    new TeamForgeHierarchyState { SceneId = SceneId, ObjectId = objectId,
+                        Transform = !positionOnly && Box.transform is RectTransform
+                            ? TeamForgeTransformState.Capture(Box.transform) : new TeamForgeTransformState() });
                 TransformField("_lastRecoveryScope", null);
                 TransformField("_lastRecoveryEpoch", null);
             }
