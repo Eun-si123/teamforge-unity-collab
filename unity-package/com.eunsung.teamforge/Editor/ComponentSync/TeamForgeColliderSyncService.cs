@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using UnityEditor;
@@ -25,6 +26,19 @@ namespace EunSung.TeamForge
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
         private static readonly Dictionary<string, TeamForgeColliderProperty> Recovery =
             new Dictionary<string, TeamForgeColliderProperty>(StringComparer.Ordinal);
+        // This receipt is transient. Never infer ownership from a matching
+        // number in a reload, compensation, or manually reviewed draft.
+        private sealed class UnlockedEdit
+        {
+            internal static readonly ConditionalWeakTable<TeamForgeColliderProperty, UnlockedEdit> Drafts =
+                new ConditionalWeakTable<TeamForgeColliderProperty, UnlockedEdit>();
+            internal TeamForgeColliderProperty Before;
+            private readonly string connection = _joinedConnection, epoch = _epoch;
+            private readonly long topology = _structureRevision;
+            internal bool Current(TeamForgeColliderProperty before) => Before == before &&
+                connection == _joinedConnection && epoch == _epoch && topology == _structureRevision;
+        }
+
         // Local observation only, never permission to send or apply. A
         // transport change alone doesn't make reopened disk values a new
         // edit. Keep only held keys for the lifetime of these exact rows.
@@ -658,6 +672,7 @@ namespace EunSung.TeamForge
         {
             if (local == null || !local.IsValid || Recovery.Count >= MaximumRecovery && !Recovery.ContainsKey(local.Key)) return;
             _reopenedInbox?.Rows.Remove(local.Key);
+            UnlockedEdit.Drafts.Remove(local);
             Recovery[local.Key] = local;
         }
 
@@ -918,14 +933,22 @@ namespace EunSung.TeamForge
             return TeamForgeAuthorityView.Current.Locks.TryGet(row.SceneId, row.ObjectId, out var lease) &&
                 lease.ownerConnectionId == TeamForgeConnectionService.ConnectionId;
         }
+        private static void RecoverWithoutLock(TeamForgeColliderProperty before, TeamForgeColliderProperty desired,
+            int historyDirection, bool reviewedResubmission)
+        {
+            var ordinary = historyDirection == 0 && !reviewedResubmission && !Recovery.ContainsKey(desired.Key);
+            Keep(desired);
+            if (TeamForgeColliderProperty.TryApply(desired, before, out _) && ordinary &&
+                Recovery.TryGetValue(desired.Key, out var held) && held == desired)
+                UnlockedEdit.Drafts.Add(desired, new UnlockedEdit { Before = before });
+        }
         private static bool Send(TeamForgeColliderProperty before, TeamForgeColliderProperty desired,
             string compensates, int historyDirection, bool reviewedResubmission = false)
         {
             if (!_ready || Pending || !CurrentContext()) return false;
             if (!OwnsLock(before))
             {
-                Keep(desired);
-                TeamForgeColliderProperty.TryApply(desired, before, out _);
+                RecoverWithoutLock(before, desired, historyDirection, reviewedResubmission);
                 Save(); SetStatus("Collider edit refused locally — select its GameObject and acquire its shared lock. Work preserved.");
                 return false;
             }
@@ -1308,6 +1331,13 @@ namespace EunSung.TeamForge
             var displaced = ownPending == null && !message.replayed && string.IsNullOrEmpty(message.requestId) &&
                 row.SameTarget(_pending?.Desired) ? _pending : null;
             var applied = local.SameValue(row) || TeamForgeColliderProperty.TryApply(local, row, out _);
+            // A peer's first fresh write can already satisfy the ordinary
+            // edit we rolled back without sending. Do not block the next edit.
+            if (applied && !Pending && !message.replayed && string.IsNullOrEmpty(message.requestId) &&
+                local.SameValue(before) && !local.SameValue(row) &&
+                Recovery.TryGetValue(row.Key, out var unsent) && unsent.SameValue(row) &&
+                UnlockedEdit.Drafts.TryGetValue(unsent, out var origin) && origin.Current(before))
+                Recovery.Remove(row.Key);
             if (applied && displaced != null && displaced == _pending)
             {
                 // A competing broadcast can arrive before the refusal of our
