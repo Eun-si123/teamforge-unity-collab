@@ -2406,7 +2406,7 @@ namespace EunSung.TeamForge
             // Keep its own reply path and never merge pending placement or topology.
             var pending = _pendingOperation;
             if (pending == null) return true;
-            if (!IndependentPendingObjectEdit(pending, message) ||
+            if (pending.SceneId != message.sceneId || !IndependentPendingObjectEdit(pending, message) ||
                 changed.Exists(row => row.ObjectId == pending.ObjectId)) return false;
 
             // IsLiveInsertion still has to prove the new slot and template. Only
@@ -2562,14 +2562,23 @@ namespace EunSung.TeamForge
                     ? _renamePending != null && !_renamePending.Reviewed && _renamePending.OperationId == pending.OperationId
                     : _renamePending == null);
             return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename) &&
-                !pending.AuthorityBeforeLocalMutation && pending.SceneId == message.sceneId &&
+                !pending.AuthorityBeforeLocalMutation &&
                 pending.ObjectId != message.objectId && pending.OperationId != message.operationId;
         }
 
         private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
         {
-            if (_pendingOperation == null) return true;
-            return IndependentPendingObjectEdit(_pendingOperation, message) &&
+            var pending = _pendingOperation;
+            if (pending == null) return true;
+            // Revisions are session-wide. A pending edit in another loaded Scene
+            // can lose to this receipt, but it cannot change this object's flags.
+            // Keep all placement changes and unready Scenes on the original path.
+            if (pending.SceneId != message.sceneId &&
+                (message.kind == "reparent_object" || !AuthoritativeSceneIds.Contains(pending.SceneId) ||
+                 ReopenedSceneIds.Contains(pending.SceneId) || !TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId) ||
+                 !LocalObjectByKey.TryGetValue(Key(pending.SceneId, pending.ObjectId), out var prior) || prior == null ||
+                 !TryGetSceneId(prior.scene, out var sceneId) || sceneId != pending.SceneId)) return false;
+            return IndependentPendingObjectEdit(pending, message) &&
                 // Moves still require an exact tail or complete shifted groups before keeping edits.
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
                     message.kind == "rename_object" || message.kind == "reparent_object") &&

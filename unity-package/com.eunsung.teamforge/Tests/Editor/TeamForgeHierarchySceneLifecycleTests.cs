@@ -1850,7 +1850,20 @@ namespace EunSung.TeamForge.Tests
         [TestCase("rename_object", "set_object_settings", "rename_object")]
         [TestCase("rename_object", "set_object_settings", "set_object_settings")]
         public void UnrelatedPendingInspectorEditDoesNotConsumeTheNextLocalEdit(
-            string pendingKind, string remoteKind, string localKind)
+            string pendingKind, string remoteKind, string localKind) =>
+            CheckPendingInspectorEdit(pendingKind, remoteKind, localKind, false);
+
+        [TestCase("set_active_state", "rename_object", "set_object_settings")]
+        [TestCase("set_object_settings", "rename_object", "set_active_state")]
+        [TestCase("set_object_settings", "set_active_state", "rename_object")]
+        [TestCase("rename_object", "set_active_state", "set_object_settings")]
+        [TestCase("set_active_state", "set_object_settings", "set_object_settings")]
+        public void PendingEditInAnotherLoadedSceneKeepsOnlyIndependentInspectorEdits(
+            string pendingKind, string remoteKind, string localKind) =>
+            CheckPendingInspectorEdit(pendingKind, remoteKind, localKind, true);
+
+        private static void CheckPendingInspectorEdit(
+            string pendingKind, string remoteKind, string localKind, bool additive)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1870,25 +1883,28 @@ namespace EunSung.TeamForge.Tests
                     for (var i = 0; i < fields.Length - 1; i++) fields[i].SetValue(null, i < 2);
                     fields[fields.Length - 1].SetValue(null, 0L);
                     var target = scenario.FirstRoot;
-                    var child = target.transform.GetChild(0).gameObject;
-                    TeamForgeHierarchyState Track(string id, GameObject item)
+                    var other = additive ? scenario.SecondRoot : target.transform.GetChild(0).gameObject;
+                    var otherId = additive ? scenario.SecondRootId : scenario.FirstChildId;
+                    var otherScene = additive ? scenario.SecondSceneId : scenario.FirstSceneId;
+                    TeamForgeHierarchyState Track(string scene, string id, GameObject item)
                     {
-                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
+                        Assert.That(scenario.Registry.TryGet(scene, id, out var row), Is.True);
                         row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(item);
                         row.CaptureObjectSettings(item);
                         scenario.Registry.Upsert(row);
                         return row;
                     }
-                    var remote = Track(scenario.FirstRootId, target);
-                    var originalChild = Track(scenario.FirstChildId, child);
-                    if (pendingKind == "set_active_state") child.SetActive(false);
-                    else if (pendingKind == "rename_object") child.name = "Pending child";
-                    else child.layer = 2;
+                    var remote = Track(scenario.FirstSceneId, scenario.FirstRootId, target);
+                    var originalOther = Track(otherScene, otherId, other);
+                    if (pendingKind == "set_active_state") other.SetActive(false);
+                    else if (pendingKind == "rename_object") other.name = "Pending object";
+                    else other.layer = 2;
                     Invoke(hierarchy, "OnHierarchyChanged");
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                     var pending = scenario.SentOperations[0];
-                    Assert.That(pending.objectId, Is.EqualTo(scenario.FirstChildId));
+                    Assert.That(pending.objectId, Is.EqualTo(otherId));
+                    Assert.That(pending.sceneId, Is.EqualTo(otherScene));
                     Assert.That(pending.kind, Is.EqualTo(pendingKind));
 
                     if (localKind == "set_active_state") target.SetActive(false);
@@ -1901,27 +1917,27 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "No concurrent submission.");
                     Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(pending.sceneId, pending.objectId), Is.True);
-                    Assert.That(child.activeSelf, Is.EqualTo(pendingKind != "set_active_state"));
-                    Assert.That(child.layer, Is.EqualTo(pendingKind == "set_object_settings" ? 2 : 0));
-                    Assert.That(child.name, Is.EqualTo(pendingKind == "rename_object" ? "Pending child" : originalChild.Name));
+                    Assert.That(other.activeSelf, Is.EqualTo(pendingKind != "set_active_state"));
+                    Assert.That(other.layer, Is.EqualTo(pendingKind == "set_object_settings" ? 2 : 0));
+                    Assert.That(other.name, Is.EqualTo(pendingKind == "rename_object" ? "Pending object" : originalOther.Name));
                     Assert.That(scenario.Registry.TryGet(remote.SceneId, remote.ObjectId, out var shared), Is.True);
                     Assert.That(shared.Name, Is.EqualTo(remote.Name));
                     Assert.That(shared.ActiveState, Is.EqualTo(remote.ActiveState));
                     Assert.That(shared.Layer, Is.EqualTo(remote.Layer));
 
-                    // The peer won this revision. Restore only the refused child.
+                    // The peer won this revision. Restore only the refused object.
                     var refusal = new HierarchyConflictMessage
                     {
                         type = "hierarchy_conflict", requestId = pending.requestId, operationId = pending.operationId,
                         sceneId = pending.sceneId, objectId = pending.objectId, serverRevision = remote.HierarchyRevision,
-                        reason = "stale_revision", authoritativeObject = originalChild.ToRecord()
+                        reason = "stale_revision", authoritativeObject = originalOther.ToRecord()
                     };
                     hierarchy.GetMethod("HandleHierarchyConflict", BindingFlags.Static | BindingFlags.NonPublic)
                         .Invoke(null, new object[] { refusal });
                     scenario.Update();
-                    Assert.That(child.activeSelf, Is.True);
-                    Assert.That(child.layer, Is.Zero);
-                    Assert.That(child.name, Is.EqualTo(originalChild.Name));
+                    Assert.That(other.activeSelf, Is.True);
+                    Assert.That(other.layer, Is.Zero);
+                    Assert.That(other.name, Is.EqualTo(originalOther.Name));
                     Assert.That(target.activeSelf, Is.EqualTo(remoteKind != "set_active_state" && localKind != "set_active_state"));
                     Assert.That(target.name, Is.EqualTo(localKind == "rename_object" ? "새 이름" : remote.Name));
                     Assert.That(target.layer, Is.EqualTo(remoteKind == "set_object_settings" ? 4 :
@@ -1934,6 +1950,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
                     var sent = scenario.SentOperations[1];
                     Assert.That(sent.objectId, Is.EqualTo(remote.ObjectId));
+                    Assert.That(sent.sceneId, Is.EqualTo(remote.SceneId));
                     Assert.That(sent.kind, Is.EqualTo(localKind));
                     Assert.That(sent.baseRevision, Is.EqualTo(remote.HierarchyRevision));
                     Assert.That(sent.operationId, Is.Not.EqualTo(pending.operationId));
