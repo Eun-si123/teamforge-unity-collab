@@ -28,6 +28,8 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("bridge exited child rejects subsequent requests", BridgeClientTests.ExitedAsync),
     ("bridge terminal failure releases queued writers", BridgeClientTests.QueuedWriterAsync),
     ("bridge caller cancellation preserves healthy reuse", BridgeClientTests.CallerCancellationAsync),
+    ("bridge read-only cancel drains started frame and preserves retry", BridgeClientTests.CancelReadOnlyInspectionDuringFrameAsync),
+    ("bridge stalled read-only frame still retires uncertain transport", BridgeClientTests.StalledInspectionFrameStillRetiresTransportAsync),
     ("bridge shutdown retires pending and queued requests", BridgeClientTests.ShutdownPendingAsync),
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
