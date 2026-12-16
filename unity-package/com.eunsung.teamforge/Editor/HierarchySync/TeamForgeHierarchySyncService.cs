@@ -2714,7 +2714,7 @@ namespace EunSung.TeamForge
             HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if (message.kind != "reparent_object" || message.componentTopologyChanged || message.replayed ||
-                message.deletedObjectIds.Length != 0 || _pendingOperation != null ||
+                message.deletedObjectIds.Length != 0 ||
                 TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchyReparentRecoveryAvailable) return changed;
@@ -2723,6 +2723,18 @@ namespace EunSung.TeamForge
             if (primary <= 0 || !Authoritative.TryGet(message.sceneId, message.objectId, out var before) ||
                 !TryRenameTarget(before, out var moving)) return changed;
             var move = changed[primary];
+            // An unrelated Inspector request in a second Scene cannot change
+            // this placement. Require a fresh move and exact shifted rows
+            // before relying on the mover to displace its siblings implicitly.
+            var pending = _pendingOperation;
+            if (pending != null && (pending.SceneId == message.sceneId ||
+                IsolatedObjectEditBaseline(message, move) == null ||
+                !LocalObjectByKey.TryGetValue(Key(move.SceneId, move.ObjectId), out var tracked) || tracked != moving ||
+                TeamForgeTransformState.Capture(moving.transform)?.ApproximatelyEquals(before.Transform) != true ||
+                ParentLockedByOther(move.SceneId, move.ObjectId) ||
+                ParentLockedByOther(move.SceneId, before.ParentObjectId) ||
+                ParentLockedByOther(move.SceneId, move.ParentObjectId) ||
+                changed.Exists(row => row.ObjectId == pending.ObjectId))) return changed;
             if (move.SceneId != before.SceneId || move.CreatedRevision != before.CreatedRevision ||
                 move.ParentObjectId == before.ParentObjectId ||
                 !TryFindPlacementParent(before.SceneId, before.ParentObjectId, out _, out var sourceParent) ||
@@ -2754,6 +2766,8 @@ namespace EunSung.TeamForge
                     row.CreatedRevision != previous.CreatedRevision || row.ParentObjectId != previous.ParentObjectId ||
                     row.SiblingIndex != priorIndex + (fromSource ? -1 : 1) ||
                     !TryRenameTarget(previous, out var target) || HasPrefabDefinedPlacement(target) ||
+                    (pending != null && (row.HierarchyRevision != message.serverRevision ||
+                        !OnlyShiftedSibling(row, target, fromSource ? -1 : 1))) ||
                     target.transform.parent != (fromSource ? sourceParent : destinationParent) ||
                     target.transform.GetSiblingIndex() != priorIndex ||
                     target.name != row.Name ||
