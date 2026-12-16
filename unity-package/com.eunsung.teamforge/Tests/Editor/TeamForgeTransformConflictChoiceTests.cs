@@ -78,6 +78,80 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("deselect")]
+        [TestCase("lock_denied")]
+        [TestCase("client_release")]
+        [TestCase("lease_expired")]
+        public void PeerLockCannotSettleAnUnsavedSnapshotChoice(string action)
+        {
+            using (var scene = new ConflictScene())
+            using (TeamForgeTransformSyncService.SuppressSelectionLock())
+            {
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                var connection = typeof(TeamForgeConnectionService);
+                connection.GetField("<State>k__BackingField", StaticNonPublic).SetValue(null, TeamForgeConnectionState.Connected);
+                connection.GetField("<TransformSyncAvailable>k__BackingField", StaticNonPublic).SetValue(null, true);
+                connection.GetField("<HierarchySyncAvailable>k__BackingField", StaticNonPublic).SetValue(null, false);
+                connection.GetField("<ConnectionId>k__BackingField", StaticNonPublic).SetValue(null, "choice-local");
+                typeof(TeamForgeAuthorityView).GetMethod("ObserveConnection", StaticNonPublic).Invoke(null, null);
+                RequiredMethod("BeginTrackingSelection").Invoke(null, new object[] { false });
+                Assert.That(RequiredField("_selectedObject").GetValue(null), Is.SameAs(scene.Target));
+                var identity = TeamForgeTransformSyncService.ResolveTransformSelectionIdentity(scene.Target);
+                var owner = new TeamForgeLockRecord
+                {
+                    sceneId = identity.SceneId, objectId = identity.ObjectId,
+                    ownerUserId = "conflict-choice-peer", ownerConnectionId = "peer-connection",
+                    ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                    expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                };
+                // Edit after initial selection but before learning about the foreign lock.
+                scene.Target.transform.localPosition = new Vector3(43, 47, 53);
+                var local = Capture(scene.Target);
+                scene.ReceiveSnapshot(Pose(new Vector3(7, 11, 13)), 4, owner);
+                var newer = Pose(new Vector3(17, 19, 23));
+                scene.ReceiveApplied(newer, 5);
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                Assert.That(TeamForgeTransformSyncService.KeepLocalTransformForActiveSelection(out _), Is.False);
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(local), Is.True);
+
+                if (action == "deselect")
+                {
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                    RequiredMethod("OnSelectionChanged").Invoke(null, null);
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                }
+                else if (action == "lock_denied")
+                {
+                    var denial = new LockDeniedMessage
+                    {
+                        type = action, protocolVersion = TeamForgeProtocol.Version,
+                        requestId = "initial-request", reason = "locked_by_other_user", lockState = owner,
+                    };
+                    RequiredMethod("OnTransformMessageReceived").Invoke(null,
+                        new object[] { action, TeamForgeProtocol.Serialize(denial) });
+                }
+                else
+                {
+                    var release = new LockReleasedMessage
+                    {
+                        type = "lock_released", protocolVersion = TeamForgeProtocol.Version,
+                        sceneId = owner.sceneId, objectId = owner.objectId, reason = action,
+                        previousOwnerUserId = owner.ownerUserId, previousOwnerConnectionId = owner.ownerConnectionId,
+                    };
+                    RequiredMethod("OnTransformMessageReceived").Invoke(null,
+                        new object[] { release.type, TeamForgeProtocol.Serialize(release) });
+                    Assert.That(TeamForgeTransformSyncService.Locks.TryGet(owner.sceneId, owner.objectId, out _), Is.False);
+                }
+
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(local), Is.True);
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var result), Is.True, result);
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(newer), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+            }
+        }
+
         [Test]
         public void ConflictingParentCannotConsumeTheUnsavedPoseChoice()
         {
@@ -291,13 +365,13 @@ namespace EunSung.TeamForge.Tests
             internal void ReceiveApplied(TeamForgeTransformState state, long revision) =>
                 Invoke("HandleTransformApplied", Applied(state, revision));
 
-            internal void ReceiveSnapshot(TeamForgeTransformState state, long revision) =>
+            internal void ReceiveSnapshot(TeamForgeTransformState state, long revision, params TeamForgeLockRecord[] locks) =>
                 Invoke("HandleTransformSnapshot", JsonUtility.ToJson(new TransformSnapshotMessage
                 {
                     type = "transform_snapshot",
                     serverRevision = revision,
                     transforms = new[] { Applied(state, revision) },
-                    locks = Array.Empty<TeamForgeLockRecord>(),
+                    locks = locks,
                 }));
 
             private static void Invoke(string name, object argument) =>

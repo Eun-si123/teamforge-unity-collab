@@ -1043,7 +1043,8 @@ namespace EunSung.TeamForge
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) ||
-                knownLock.ownerConnectionId == Authority.ConnectionId)
+                knownLock.ownerConnectionId == Authority.ConnectionId ||
+                SelectedHasUnsavedTransformChoice())
             {
                 return;
             }

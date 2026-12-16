@@ -236,6 +236,13 @@ namespace EunSung.TeamForge
             RefreshSelectedLockFromRegistry(message.serverTimestampUnixMs);
         }
 
+        // A snapshot protected this pose before the lock response arrived.
+        // It is not an unauthorized drag: only the user's conflict choice
+        // can discard it or the newest shared pose held for comparison.
+        private static bool SelectedHasUnsavedTransformChoice() =>
+            SelectedHasProtectedConflict() &&
+            RecoverableTransformConflicts.IsUnsavedLocal(_selectedSceneId, _selectedObjectId);
+
         private static void HandleLockDenied(LockDeniedMessage message)
         {
             if (message == null)
@@ -260,7 +267,7 @@ namespace EunSung.TeamForge
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
-            if (_selectedObject != null &&
+            if (_selectedObject != null && !SelectedHasUnsavedTransformChoice() &&
                 _lastConfirmedState != null &&
                 !_lastConfirmedState.ApproximatelyEquals(
                     TeamForgeTransformState.Capture(_selectedObject.transform)))
@@ -379,6 +386,11 @@ namespace EunSung.TeamForge
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             _pendingLockRequestId = string.Empty;
+            if (SelectedHasUnsavedTransformChoice())
+            {
+                SetStatus(unlockedStatus + " " + UnsavedLocalConflictChoice);
+                return;
+            }
             var current = _selectedObject == null
                 ? null
                 : TeamForgeTransformState.Capture(_selectedObject.transform);
