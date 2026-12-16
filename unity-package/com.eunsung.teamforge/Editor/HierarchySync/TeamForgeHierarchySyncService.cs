@@ -2838,7 +2838,7 @@ namespace EunSung.TeamForge
         // and our first lock. Keep that exact saved object's personal edit
         // separate; do not accept or send its pose through Hierarchy.
         private static bool CanIsolatePersonalMove(TeamForgeHierarchyState before,
-            TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local) =>
+            TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local, bool uiSettings = false) =>
             before != null && _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
             Authority.SessionRevision == shared.HierarchyRevision - 1 && AuthoritativeSceneIds.Contains(shared.SceneId) &&
             !ReopenedSceneIds.Contains(shared.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(shared.SceneId) &&
@@ -2846,7 +2846,7 @@ namespace EunSung.TeamForge
             !ParentLockedByOther(shared.SceneId, shared.ParentObjectId) && !IsUnsafePrefabContext(target) &&
             LocalObjectByKey.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var known) && known == target &&
             TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == shared.ObjectId &&
-            !local.HasRectLayout && local.IsValidPose() &&
+            (!local.HasRectLayout || uiSettings) && local.IsValidPose() &&
             before.Transform.LocalPosition.Equals(shared.Transform.LocalPosition) &&
             before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
             before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
@@ -2972,8 +2972,13 @@ namespace EunSung.TeamForge
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             // For an Inspector receipt, IsolatedObjectEditBaseline already proved
             // that any pending request edits another object. Leave its send slot alone.
-            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null) &&
-                capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
+            // Hierarchy rows carry localPosition but not the authored UI layout.
+            // A different Game view or a local Rect edit must not erase a separate
+            // Inspector choice. This receipt applies neither a pose nor a rename.
+            var uiSettings = !nameChanged && liveObjectEdit == "set_object_settings" &&
+                capturedTransform?.HasRectLayout == true && TeamForgeConnectionService.RectTransformLayoutAvailable;
+            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null || uiSettings) &&
+                capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform, uiSettings);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
                 (!nameChanged || target.name == isolatedBefore.Name ||
