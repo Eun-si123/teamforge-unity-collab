@@ -1719,6 +1719,172 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OwnNativeInsertKeepsShiftedChildInspectorEditForSeparateSend(bool checkbox)
+        {
+            using var scenario = new SceneLifecycleScenario();
+            using var project = new InspectorRenameReviewScope(false);
+            var service = typeof(TeamForgeHierarchySyncService);
+            var scene = scenario.FirstRoot.scene;
+            var sceneId = scenario.FirstSceneId;
+            var child = scenario.FirstRoot.transform.GetChild(0).gameObject;
+            Assert.That(scenario.Registry.TryGet(sceneId, scenario.FirstChildId, out var prior), Is.True);
+            prior.ActiveState = TeamForgeHierarchyState.ActiveStateOf(child);
+            prior.CaptureObjectSettings(child);
+            scenario.Registry.Upsert(prior);
+            project.PrepareNativeInsert(scene, sceneId);
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var collider = cube.GetComponent<BoxCollider>();
+            cube.transform.SetParent(scenario.FirstRoot.transform, false);
+            cube.transform.SetSiblingIndex(0);
+            var undo = -1;
+            var id = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(cube);
+            var locks = TeamForgeTransformSyncService.Locks;
+            try
+            {
+                Invoke(service, "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("create_object"));
+                Assert.That(sent.objectId, Is.EqualTo(id));
+                Assert.That(sent.parentObjectId, Is.EqualTo(scenario.FirstRootId));
+                Assert.That(sent.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                var created = new TeamForgeHierarchyState
+                {
+                    SceneId = sceneId, ObjectId = id, PrimitiveTemplate = sent.primitiveTemplate,
+                    ParentObjectId = sent.parentObjectId, Name = sent.name, SiblingIndex = sent.siblingIndex,
+                    ActiveState = sent.activeState, Tag = sent.tag, Layer = sent.layer, StaticFlags = sent.staticFlags,
+                    Transform = TeamForgeTransformState.Capture(cube.transform),
+                    CreatedRevision = sent.baseRevision + 1, HierarchyRevision = sent.baseRevision + 1,
+                };
+                var shifted = prior.Clone();
+                shifted.SiblingIndex++;
+                shifted.HierarchyRevision = created.HierarchyRevision;
+                var ack = new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied", requestId = sent.requestId, userId = sent.userId.Trim(),
+                    operationId = sent.operationId, kind = sent.kind, sceneId = sceneId, objectId = id,
+                    componentTopologyChanged = true, baseRevision = sent.baseRevision, serverRevision = created.HierarchyRevision,
+                    changedObjects = new[] { created.ToRecord(), shifted.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                };
+                Undo.IncrementCurrentGroup();
+                undo = Undo.GetCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(child, "Edit shifted sibling");
+                if (checkbox) child.SetActive(false);
+                else
+                {
+                    child.tag = "Player";
+                    child.layer = 2;
+                    GameObjectUtility.SetStaticEditorFlags(child, StaticEditorFlags.BatchingStatic);
+                }
+
+                // An Editor tick before the create reply must not send another operation.
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var check = service.GetMethod("ValidateNativeCreationSiblingReceipt", BindingFlags.Static | BindingFlags.NonPublic);
+                bool Accept() => (bool)check.Invoke(null, new object[]
+                    { ack, new List<TeamForgeHierarchyState> { created, shifted }, null, null });
+                ack.replayed = true;
+                Assert.That(Accept(), Is.False);
+                ack.replayed = false;
+                shifted.Layer = 4;
+                Assert.That(Accept(), Is.False, "A correction is not an index-only shift.");
+                shifted.Layer = prior.Layer;
+                Assert.That(locks.Upsert(new TeamForgeLockRecord
+                {
+                    sceneId = sceneId, objectId = prior.ObjectId, ownerUserId = "peer", ownerConnectionId = "other",
+                    ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                    expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                }, out var error), Is.True, error);
+                Assert.That(Accept(), Is.False);
+                Assert.That(locks.Remove(sceneId, prior.ObjectId), Is.True);
+
+                var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                receive.Invoke(null, new object[] { ack });
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.Registry.TryGet(sceneId, prior.ObjectId, out var after), Is.True);
+                Assert.That(after.SiblingIndex, Is.EqualTo(1));
+                Assert.That(after.ActiveState, Is.EqualTo(prior.ActiveState));
+                Assert.That(after.Tag, Is.EqualTo(prior.Tag));
+                Assert.That(after.Layer, Is.EqualTo(prior.Layer));
+                Assert.That(after.StaticFlags, Is.EqualTo(prior.StaticFlags));
+
+                // The sibling may take its own send slot between the Hierarchy and
+                // topology frames, or on the next ordinary tick after adoption.
+                if (checkbox)
+                {
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                }
+                var row = new TeamForgeColliderComponentCatalogRow
+                {
+                    sceneId = sceneId, objectId = id, typeName = TeamForgeColliderContract.Box,
+                    componentId = "tf:c:" + Guid.NewGuid().ToString("N"), serverRevision = ack.serverRevision,
+                };
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, cube, out var adopted), Is.True);
+                Assert.That(adopted, Is.SameAs(collider));
+                TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(row, adopted);
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                var next = scenario.SentOperations[1];
+                Assert.That(next.kind, Is.EqualTo(checkbox ? "set_active_state" : "set_object_settings"));
+                Assert.That(next.objectId, Is.EqualTo(prior.ObjectId));
+                Assert.That(next.baseRevision, Is.EqualTo(ack.serverRevision));
+                Assert.That(child.transform.GetSiblingIndex(), Is.EqualTo(1));
+                if (checkbox)
+                {
+                    Assert.That(child.activeSelf, Is.False);
+                    Assert.That(next.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                }
+                else
+                {
+                    Assert.That(next.tag, Is.EqualTo("Player"));
+                    Assert.That(next.layer, Is.EqualTo(2));
+                    Assert.That(next.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                }
+                var confirmed = shifted.Clone();
+                if (checkbox) confirmed.ActiveState = next.activeState;
+                else
+                {
+                    confirmed.Tag = next.tag;
+                    confirmed.Layer = next.layer;
+                    confirmed.StaticFlags = next.staticFlags;
+                }
+                confirmed.HierarchyRevision = next.baseRevision + 1;
+                receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied", requestId = next.requestId, userId = next.userId,
+                    operationId = next.operationId, kind = next.kind, sceneId = sceneId, objectId = next.objectId,
+                    baseRevision = next.baseRevision, serverRevision = confirmed.HierarchyRevision,
+                    changedObjects = new[] { confirmed.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                } });
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), "No duplicate Inspector submit.");
+                Assert.That(scenario.Registry.TryGet(sceneId, prior.ObjectId, out var committed), Is.True);
+                Assert.That(committed.HierarchyRevision, Is.EqualTo(confirmed.HierarchyRevision));
+                Assert.That(committed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.ActiveStateOf(child)));
+                Assert.That(committed.ObjectSettingsDiffer(child), Is.False);
+                using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undo);
+                undo = -1;
+                Assert.That(child.activeSelf, Is.True);
+                Assert.That(child.tag, Is.EqualTo(prior.Tag));
+                Assert.That(child.layer, Is.EqualTo(prior.Layer));
+                Assert.That(TeamForgeHierarchyState.StaticFlagsOf(child), Is.EqualTo(prior.StaticFlags));
+                Assert.That(cube.transform.GetSiblingIndex(), Is.Zero);
+            }
+            finally
+            {
+                locks.Remove(sceneId, prior.ObjectId);
+                if (undo >= 0)
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undo);
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+            }
+        }
+
         [Test]
         public void NativeCreationReceiptCannotOverwriteShiftedSiblingObjectFlags()
         {
@@ -2296,6 +2462,41 @@ namespace EunSung.TeamForge.Tests
                     Dispose();
                     throw;
                 }
+            }
+
+            // Scope the same live project pin and negotiated Editor state to this test only.
+            internal void PrepareNativeInsert(Scene scene, string sceneId)
+            {
+                var settings = TeamForgeConnectionService.Settings;
+                var priorUser = settings.UserId;
+                _restore.Push(() => settings.UserId = priorUser);
+                settings.UserId = "scene-native-owner";
+                var connection = typeof(TeamForgeConnectionService);
+                foreach (var flag in new[] { "PrimitiveTemplateSyncAvailable", "HierarchyActiveStateAvailable",
+                    "HierarchyObjectSettingsAvailable", "ComponentStructureSyncAvailable", "ComponentPropertySyncAvailable" })
+                    Change(connection, "<" + flag + ">k__BackingField", true);
+                Change(connection, "<RequiredComponentSceneId>k__BackingField", sceneId);
+                Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
+                var collider = typeof(TeamForgeColliderSyncService);
+                Change(collider, "_pin", pin);
+                Change(collider, "_scenePath", scene.path);
+                Change(collider, "_sceneId", sceneId);
+                Change(collider, "_stateProjectId", pin.ProjectId);
+                Change(collider, "_stateSessionId", pin.SessionId);
+                Change(collider, "_joinedConnection", pin.ConnectionId);
+                Change(collider, "_structureVersion", 1);
+                Change(collider, "_epoch", Guid.NewGuid().ToString("D"));
+                Change(collider, "_ready", true);
+                Assert.That(TeamForgeColliderSyncService.CurrentStructureEpoch, Is.Not.Empty);
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                Change(hierarchy, "_nativePrimitiveOrigin", null);
+                Change(hierarchy, "_primitiveOperationJson", null);
+                Change(hierarchy, "_primitiveSentAt", 0d);
+                Change(hierarchy, "_primitiveSendAttempts", 0);
+                Change(hierarchy, "_appliedPrimitiveScene", null);
+                Change(hierarchy, "_appliedPrimitiveRevision", 0L);
+                Change(hierarchy, "_appliedPrimitiveReplay", false);
+                Change(hierarchy, "_appliedHierarchyRevision", 0L);
             }
 
             private void Change(Type type, string name, object value, object target = null)
