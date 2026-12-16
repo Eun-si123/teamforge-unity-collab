@@ -292,18 +292,25 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var capabilities =
-                $"Presence {Flag(TeamForgeConnectionService.PresenceAvailable)}, " +
-                $"Transform {Flag(TeamForgeConnectionService.TransformSyncAvailable)}, " +
-                $"Hierarchy {Flag(TeamForgeConnectionService.HierarchySyncAvailable)}, " +
-                $"Project Transfer {Flag(TeamForgeConnectionService.ProjectTransferAvailable)}";
-            var pass = TeamForgeConnectionService.PresenceAvailable &&
-                       TeamForgeConnectionService.TransformSyncAvailable &&
-                       TeamForgeConnectionService.HierarchySyncAvailable;
-            results.Add(new TeamForgeDoctorResult(
+            results.Add(CaptureConnectedRealtime(
+                TeamForgeConnectionService.PresenceAvailable, TeamForgeConnectionService.TransformSyncAvailable,
+                TeamForgeConnectionService.HierarchySyncAvailable, TeamForgeConnectionService.ProjectTransferAvailable,
+                TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.IsSeedReplyDelayed));
+        }
+
+        internal static TeamForgeDoctorResult CaptureConnectedRealtime(bool presence, bool transform,
+            bool hierarchy, bool transfer, bool snapshotReady, bool seedReplyDelayed)
+        {
+            // A negotiated capability does not mean this Editor can send Hierarchy edits.
+            var hierarchyStatus = !hierarchy ? Flag(false) :
+                !snapshotReady ? "not ready; check Hierarchy Sync in Window > TeamForge > Advanced" :
+                seedReplyDelayed ? "baseline reply delayed; keep your local changes" : Flag(true);
+            var pass = presence && transform && hierarchy && snapshotReady && !seedReplyDelayed;
+            return new TeamForgeDoctorResult(
                 "Realtime",
                 pass ? TeamForgeDoctorLevel.Pass : TeamForgeDoctorLevel.Warning,
-                capabilities));
+                $"Presence {Flag(presence)}, Transform {Flag(transform)}, " +
+                $"Hierarchy {hierarchyStatus}, Project Transfer {Flag(transfer)}");
         }
 
         private static bool IsStandalone(TeamForgeConnectionState state, bool transferExpected)

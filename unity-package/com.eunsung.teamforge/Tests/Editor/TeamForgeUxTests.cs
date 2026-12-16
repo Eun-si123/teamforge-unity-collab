@@ -795,6 +795,33 @@ namespace EunSung.TeamForge.Tests
                 Does.Contain("Project transfer metadata"));
         }
 
+        [TestCase(true, true, true, false, false, "Hierarchy not ready")]
+        [TestCase(true, true, true, false, true, "Hierarchy not ready")]
+        [TestCase(true, true, true, true, true, "baseline reply delayed")]
+        [TestCase(true, true, false, false, true, "Hierarchy –")]
+        [TestCase(true, false, true, true, false, "Transform –")]
+        [TestCase(false, true, true, true, false, "Presence –")]
+        public void DoctorWarnsWhenConnectedCollaborationIsLimited(bool presence, bool transform,
+            bool hierarchy, bool snapshotReady, bool delayed, string reason)
+        {
+            var result = TeamForgeDoctor.CaptureConnectedRealtime(
+                presence, transform, hierarchy, true, snapshotReady, delayed);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Warning));
+            Assert.That(result.Message, Does.Contain(reason));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Does.Contain("1 warning"));
+            Assert.That(TeamForgeDoctor.BuildReport(new[] { result }), Does.Contain("[Warning] Realtime:"));
+        }
+
+        [TestCase(false, "Project Transfer –")]
+        [TestCase(true, "Project Transfer ✓")]
+        public void DoctorPassesReadyRealtimeWithoutRequiringProjectTransfer(bool transfer, string capability)
+        {
+            var result = TeamForgeDoctor.CaptureConnectedRealtime(true, true, true, transfer, true, false);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Pass));
+            Assert.That(result.Message, Does.Contain("Hierarchy ✓"));
+            Assert.That(result.Message, Does.Contain(capability));
+        }
+
         [Test]
         public void DoctorSummarySeparatesProblemsFromWarnings()
         {
