@@ -234,8 +234,63 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(restoredBox.ComponentId, Is.EqualTo(boxId.ComponentId));
                 Assert.That(restoredSphere.ObjectId, Is.EqualTo(sphereId.ObjectId));
                 Assert.That(restoredSphere.ComponentId, Is.EqualTo(sphereId.ComponentId));
+                // Edit before the lock arrives, then deliberately type the
+                // rolled-back value again once selected. Neither a grant alone
+                // nor a passive value match may resubmit recovery.
+                void TypeRadius(float radius)
+                {
+                    Undo.IncrementCurrentGroup();
+                    using (var inspector = new SerializedObject(sphere))
+                    {
+                        inspector.Update();
+                        inspector.FindProperty("m_Radius").floatValue = radius;
+                        Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                    }
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                }
+                Assert.That(TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, sphereId.ObjectId, out _), Is.False);
+                TypeRadius(1.5f);
+                yield return Wait(() => TeamForgeColliderSyncService.RecoveryCount == 1 && sphere.radius == 0.5f,
+                    10, "No lock: roll back and preserve the ordinary Inspector edit");
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
+                void ObserveNow()
+                {
+                    const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                    var service = typeof(TeamForgeColliderSyncService);
+                    service.GetField("_nextObservation", flags).SetValue(null, 0d);
+                    service.GetMethod("Update", flags).Invoke(null, null);
+                }
+                ObserveNow();
+                Assert.That(sphere.radius, Is.EqualTo(0.5f));
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                sphere.radius = 1.5f;
+                ObserveNow();
+                Assert.That(messages, Is.Empty);
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                sphere.radius = 0.5f;
+                TypeRadius(1.5f);
+                yield return Wait(() => messages.Count > 0 && !TeamForgeColliderSyncService.Pending, 15,
+                    "The same Inspector edit repeated with the acquired lock");
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var retry = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[0]);
+                Assert.That(retry.requestId, Is.Not.Null.And.Not.Empty);
+                Assert.That(retry.userId, Is.EqualTo(settings.UserId));
+                Assert.That(retry.replayed, Is.False);
+                Assert.That(retry.compensatesOperationId, Is.Empty);
+                Assert.That(TeamForgeColliderProperty.TryParseRow(messages[0], out var retyped, out error), Is.True, error);
+                Assert.That(retyped.ComponentId, Is.EqualTo(sphereId.ComponentId));
+                Assert.That(retyped.Path, Is.EqualTo("m_Radius"));
+                Assert.That(retyped.Number, Is.EqualTo(1.5f));
+                Assert.That(sphere.radius, Is.EqualTo(1.5f));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                TypeRadius(0.5f);
+                yield return Wait(() => messages.Count == 2 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Ordinary Inspector edits continue after retyping");
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Debug.Log("TeamForge fresh leased Sphere radius retype confirmed after rollback; passive match held.");
 
                 // Advance a leased Inspector field again without yielding
                 // to Unity's socket pump. Both values must reach authority
@@ -250,13 +305,7 @@ namespace EunSung.TeamForge.Tests
                         inspector.FindProperty("m_Center").vector3Value = centers[i];
                         Assert.That(inspector.ApplyModifiedProperties(), Is.True);
                     }
-                    if (i == 0)
-                    {
-                        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-                        var service = typeof(TeamForgeColliderSyncService);
-                        service.GetField("_nextObservation", flags).SetValue(null, 0d);
-                        service.GetMethod("Update", flags).Invoke(null, null);
-                    }
+                    if (i == 0) ObserveNow();
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
                     Assert.That(messages.Count, Is.EqualTo(count));
                 }

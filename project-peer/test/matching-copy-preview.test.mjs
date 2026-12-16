@@ -11,6 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { generateIdentity } from "../src/identity.mjs";
 import { ChunkStore } from "../src/content-store.mjs";
+import { DEFAULT_CHUNK_SIZE } from "../src/constants.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { createInvite, saveInvite } from "../src/invite.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -339,7 +340,10 @@ async function assertMatchingCopyCli(t, large) {
   const run = (args) => promisify(execFile)(process.execPath, [cli, ...args], { timeout: 15_000 });
   const source = path.join(root, "host-source");
   const donor = path.join(root, "chosen copy");
-  const original = Buffer.concat([Buffer.alloc(CHUNK, 4), Buffer.alloc(CHUNK, 5)]);
+  // Exercise the 64 MiB donor limit with the production chunk size.
+  // Keep the small fixture at the minimum; the cap is about file bytes.
+  const chunkSize = large ? DEFAULT_CHUNK_SIZE : CHUNK;
+  const original = Buffer.concat([Buffer.alloc(chunkSize, 4), Buffer.alloc(chunkSize, 5)]);
   const oversizedPath = "Assets/A-Large.bin";
   const oversized = large ? Buffer.alloc(65 * 1024 * 1024, 7) : undefined;
   await createUnityProject(source, { assetFiles: { [ASSET]: original, ...(large ? { [oversizedPath]: oversized } : {}) } });
@@ -352,7 +356,7 @@ async function assertMatchingCopyCli(t, large) {
   const sessionId = "matching-copy-guest";
   const host = new ProjectPeerEngine({ managedRoot: path.join(root, "host-state") });
   const publication = await host.preparePublication({
-    projectRoot: source, projectId, chunkSize: CHUNK, baselineRevision: 1,
+    projectRoot: source, projectId, chunkSize, baselineRevision: 1,
   });
   const seed = await host.startSeed({ publication, port: 0, sessionId, publish: true,
     coordinatorOptions: { serverAddress, realtimePath: listening.wsPath, projectId, sessionId,
@@ -362,7 +366,7 @@ async function assertMatchingCopyCli(t, large) {
   await writeFile(path.join(donor, UNITY_DESCRIPTOR_RELATIVE_PATH),
     JSON.stringify(unityProjectDescriptorFromBaseline(publication.descriptor)));
   const changed = Buffer.from(original);
-  changed[CHUNK] = 23;
+  changed[chunkSize] = 23;
   await writeFile(path.join(donor, ASSET), changed);
   const donorBefore = await snapshot(donor);
   const invitePath = path.join(root, "invite.json");
@@ -379,7 +383,7 @@ async function assertMatchingCopyCli(t, large) {
   await assert.rejects(run([...prefix, "--managed-root", path.join(root, "awaiting-trust")]), error => {
     const result = asJson(error.stdout);
     return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
-      result.transferredBytes === CHUNK * (large ? 2 : 1) && result.matchingCopy.missingChunkCount === 1 &&
+      result.transferredBytes === chunkSize * (large ? 2 : 1) && result.matchingCopy.missingChunkCount === 1 &&
       result.matchingCopy.state === (large ? "matching_copy_partial_preview" : "matching_copy_preview") &&
       (large ? result.matchingCopy.unscannedFileCount === 1 && result.matchingCopy.unverifiedChunkCount === 1
         : result.matchingCopy.unscannedFileCount === undefined) &&
