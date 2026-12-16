@@ -475,6 +475,15 @@ codes are not comparable. Kept summaries without the **Visual scope** line preda
 this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
 but a changed visual observation after reopening or reconnecting is flagged.
 
+For a RectTransform, the Transform group compares anchored position (including Z),
+both anchors, pivot and size delta alongside rotation and scale. Different Game
+view sizes alone can change local position, so that derived position is not used
+for UI objects. Both connections must support UI layout. Older position-only
+codes cannot be compared for those selections. If the last shared pose has only
+a local position and that position differs after a viewport resize, the existing
+readiness check still reports **NOT READY**. A match is not a comparison of
+rendered pixels or proof that UI layout was sent.
+
 For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
 order. This requires a ready shared Collider catalog in the active Scene and an
 exact match for every Collider on that object. Extra, missing or unresolved
