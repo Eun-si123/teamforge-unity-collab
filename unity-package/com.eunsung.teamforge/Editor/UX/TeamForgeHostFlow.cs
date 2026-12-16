@@ -414,19 +414,13 @@ namespace EunSung.TeamForge
                 }
                 if (!LooksLikeCollaborationInvite(ready.bootstrapInvite))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(
-                        TeamForgeHostFlowState.NeedsAction,
-                        "Host start was stopped because the signed Collaboration Invite was missing. " +
-                        "No transfer-only invite was exposed as Host Ready; start collaboration again.");
+                    await StopAfterInvalidHostReadyAsync(
+                        "The signed Collaboration Invite was missing. No transfer-only invite was exposed as Host Ready.");
                     return;
                 }
                 if (ready.seed.port < 1 || ready.seed.port > 65535)
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(
-                        TeamForgeHostFlowState.NeedsAction,
-                        "Host start was stopped because the Direct Seed did not report a valid bound TCP port.");
+                    await StopAfterInvalidHostReadyAsync("The Direct Seed did not report a valid bound TCP port.");
                     return;
                 }
 
@@ -462,8 +456,7 @@ namespace EunSung.TeamForge
                         ready.seed.port,
                         out var firewallError))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction, firewallError);
+                    await StopAfterInvalidHostReadyAsync(firewallError);
                     return;
                 }
 
@@ -478,17 +471,14 @@ namespace EunSung.TeamForge
                         exportedSettings.coordinatorListenHost,
                         out var localControlError))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host was stopped before Unity joined: " + localControlError);
+                    await StopAfterInvalidHostReadyAsync("Unity did not join the Host: " + localControlError);
                     return;
                 }
 
                 if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host access or Project/Session configuration changed during startup. Verify Stop before starting again.");
+                    await StopAfterInvalidHostReadyAsync(
+                        "Host access or Project/Session configuration changed during startup.");
                     return;
                 }
 
@@ -1020,17 +1010,31 @@ namespace EunSung.TeamForge
             public string sessionJoinCode;
         }
 
-        private static async Task StopAfterInvalidHostReadyAsync()
+        private static async Task StopAfterInvalidHostReadyAsync(string reason)
         {
+            TeamForgeConnectionService.ClearOwnedHostControlAddress();
+            var confirmed = false;
+            var cleanupDetail = "The original Host runtime did not report an idle Stop.";
             try
             {
-                await SendAsync("stop", new Arguments(), 15000);
+                var stopped = await SendAsync("stop", new Arguments(), 15000);
+                confirmed = stopped?.operation == "stop" && IsIdle(stopped) && !_bridgeMayOwnChildren;
             }
-            catch
+            catch (Exception exception)
             {
-                // The missing-envelope failure remains primary; normal Editor teardown
-                // will make a second bounded cooperative-stop attempt.
+                // Do not replace the startup failure or expose raw transport details.
+                cleanupDetail = $"The Host Stop request failed ({exception.GetType().Name}).";
             }
+
+            _processOwnershipState = confirmed ? "idle" : "owned_runtime_cleanup_unconfirmed";
+            _healthIdentity = confirmed ? "not_started" : "host_runtime_unavailable";
+            var guidance = confirmed
+                ? "The Host runtime confirmed Stop. Correct the startup problem before trying again."
+                : "Host Stop was not confirmed. The Coordinator or Seed may still be running. " +
+                  "Use Stop Collaboration if available. Otherwise copy diagnostics before closing this Editor; " +
+                  "verify the previous Host stopped before starting again.";
+            SetState(TeamForgeHostFlowState.NeedsAction, $"{reason}\n\n{guidance}",
+                diagnosticDetail: confirmed ? reason : $"{reason}\n{HostStopUnconfirmed}: {cleanupDetail}");
         }
 
         private static async Task<bool> EnsureDependenciesAsync(Response inspection)
