@@ -2827,8 +2827,7 @@ namespace EunSung.TeamForge
         // separate; do not accept or send its pose through Hierarchy.
         private static bool CanIsolatePersonalMove(TeamForgeHierarchyState before,
             TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local) =>
-            before != null && _pendingOperation == null &&
-            _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
+            before != null && _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
             Authority.SessionRevision == shared.HierarchyRevision - 1 && AuthoritativeSceneIds.Contains(shared.SceneId) &&
             !ReopenedSceneIds.Contains(shared.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(shared.SceneId) &&
             !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(shared.SceneId, shared.ObjectId) &&
@@ -2958,13 +2957,14 @@ namespace EunSung.TeamForge
             var canProjectSettings = freshInspectorEdit && _wasConnected && SnapshotReady &&
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
-            // A local rename and a move can precede the same Inspector receipt.
-            var independentNamedMove = nameChanged && canProjectSettings && !sameInspectorPose &&
+            // For an Inspector receipt, IsolatedObjectEditBaseline already proved
+            // that any pending request edits another object. Leave its send slot alone.
+            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null) &&
                 capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
                 (!nameChanged || target.name == isolatedBefore.Name ||
-                 ((sameInspectorPose || independentNamedMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
+                 ((sameInspectorPose || independentMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
                   (allowUnsentRename || (canProjectSettings && TryRenameTarget(isolatedBefore, out var exact) && exact == target)))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
@@ -2975,7 +2975,7 @@ namespace EunSung.TeamForge
                 // Transform path. A settings-only receipt neither approves nor
                 // publishes that pose. A rename still requires the stricter guard above.
                 if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged &&
-                    (sameInspectorPose || independentNamedMove || (!nameChanged && _pendingOperation == null &&
+                    (sameInspectorPose || independentMove || (!nameChanged && _pendingOperation == null &&
                      capturedTransform != null && !capturedTransform.HasRectLayout && capturedTransform.IsValidPose() &&
                      !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId) &&
                      TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == state.ObjectId)))
@@ -3029,7 +3029,7 @@ namespace EunSung.TeamForge
                 (liveObjectEdit == "rename_object"
                     ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
                         (capturedTransform.ApproximatelyEquals(transformState) ||
-                         (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
+                         (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && _pendingOperation == null &&
                           CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) &&
                           target.name == isolatedBefore.Name))
                     : !nameChanged && (activeChanged || settingsChanged));
