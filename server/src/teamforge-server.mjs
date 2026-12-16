@@ -1156,6 +1156,8 @@ export function createTeamForgeServer(options = {}) {
     state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchySiblingRecovery;
     state.supportsHierarchyActiveState = wants.supportsHierarchySync && wants.supportsHierarchyActiveState;
     state.supportsHierarchyObjectSettings = wants.supportsHierarchySync && wants.supportsHierarchyObjectSettings;
+    // UI layout rides on Transform updates, so it needs Transform Sync.
+    state.supportsRectTransformLayout = wants.supportsTransformSync && wants.supportsRectTransformLayout;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1240,6 +1242,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
       ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
       ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
+      ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1355,6 +1358,7 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchySiblingRecovery: false,
       supportsHierarchyActiveState: false,
       supportsHierarchyObjectSettings: false,
+      supportsRectTransformLayout: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,
