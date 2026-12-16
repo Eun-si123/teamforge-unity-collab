@@ -261,6 +261,78 @@ async function assertSafeTree(root, maximumEntries = 1_000_000) {
   }
 }
 
+export async function materializeProjectFiles(projectPath, manifest, chunkStore, signal, onActivationProgress) {
+  const totalFiles = manifest.files.length;
+  let completedFiles = 0;
+  let lastReport = performance.now();
+  onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+  throwIfDownloadCancelled(signal);
+  await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
+  await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
+  const folderCandidates = assetFolderCandidates(manifest);
+  const assetFolders = [];
+  let folderLayout = 0;
+  for (const file of manifest.files) {
+    throwIfDownloadCancelled(signal);
+    const destination = safeProjectDirectory(projectPath, file.path);
+    await mkdir(path.dirname(destination), { recursive: true }).catch(rethrowStagedPathError);
+    const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644).catch(rethrowStagedPathError);
+    const fileHasher = createHash("sha256");
+    const folder = folderCandidates.get(file.path);
+    const metaParts = folder === undefined ? null : [];
+    let position = 0;
+    try {
+      for (const chunk of file.chunks) {
+        throwIfDownloadCancelled(signal);
+        const bytes = await chunkStore.read(chunk.hash, chunk.size);
+        throwIfDownloadCancelled(signal);
+        fileHasher.update(bytes);
+        metaParts?.push(bytes);
+        let written = 0;
+        while (written < bytes.length) {
+          const result = await handle.write(bytes, written, bytes.length - written, position + written);
+          written += result.bytesWritten;
+        }
+        position += bytes.length;
+      }
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    throwIfDownloadCancelled(signal);
+    if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
+      fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
+    }
+    if (metaParts) {
+      const layout = unityFolderMetadataLayout(Buffer.concat(metaParts, position));
+      if (layout) {
+        assetFolders.push(folder);
+        folderLayout = Math.max(folderLayout, layout);
+      }
+    }
+    if (file.executable) {
+      await chmod(destination, 0o755).catch(() => {});
+    }
+    completedFiles += 1;
+    if (onActivationProgress) {
+      const now = performance.now();
+      if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
+        lastReport = now;
+        onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+      }
+    }
+  }
+  for (const folder of assetFolders) {
+    throwIfDownloadCancelled(signal);
+    const destination = safeProjectDirectory(projectPath, folder);
+    await assertNoRedirectedDirectorySegments(path.dirname(destination));
+    await mkdir(destination).catch(rethrowStagedPathError);
+  }
+  // Keep the old boolean record for a canonical-only layout. A layout
+  // with legacy folders must be recognized explicitly by the retry path.
+  return folderLayout === UNITY_FOLDER_LAYOUT_WITH_LEGACY ? folderLayout : folderLayout > 0;
+}
+
 export class ManagedProjectStore {
   constructor({ managedRoot, projectUuid, chunkStore }) {
     if (!UUID_PATTERN.test(projectUuid ?? "") || !chunkStore || typeof chunkStore.read !== "function") {
@@ -426,77 +498,6 @@ export class ManagedProjectStore {
     });
   }
 
-  async #materialize(projectPath, manifest, signal, onActivationProgress) {
-    const totalFiles = manifest.files.length;
-    let completedFiles = 0;
-    let lastReport = performance.now();
-    onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
-    throwIfDownloadCancelled(signal);
-    await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
-    await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
-    const folderCandidates = assetFolderCandidates(manifest);
-    const assetFolders = [];
-    let folderLayout = 0;
-    for (const file of manifest.files) {
-      throwIfDownloadCancelled(signal);
-      const destination = safeProjectDirectory(projectPath, file.path);
-      await mkdir(path.dirname(destination), { recursive: true }).catch(rethrowStagedPathError);
-      const handle = await open(destination, "wx", file.executable ? 0o755 : 0o644).catch(rethrowStagedPathError);
-      const fileHasher = createHash("sha256");
-      const folder = folderCandidates.get(file.path);
-      const metaParts = folder === undefined ? null : [];
-      let position = 0;
-      try {
-        for (const chunk of file.chunks) {
-          throwIfDownloadCancelled(signal);
-          const bytes = await this.chunkStore.read(chunk.hash, chunk.size);
-          throwIfDownloadCancelled(signal);
-          fileHasher.update(bytes);
-          metaParts?.push(bytes);
-          let written = 0;
-          while (written < bytes.length) {
-            const result = await handle.write(bytes, written, bytes.length - written, position + written);
-            written += result.bytesWritten;
-          }
-          position += bytes.length;
-        }
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      throwIfDownloadCancelled(signal);
-      if (position !== file.size || fileHasher.digest("hex") !== file.fileHash) {
-        fail("file_verification_failed", `Reassembled file failed verification: ${file.path}.`);
-      }
-      if (metaParts) {
-        const layout = unityFolderMetadataLayout(Buffer.concat(metaParts, position));
-        if (layout) {
-          assetFolders.push(folder);
-          folderLayout = Math.max(folderLayout, layout);
-        }
-      }
-      if (file.executable) {
-        await chmod(destination, 0o755).catch(() => {});
-      }
-      completedFiles += 1;
-      if (onActivationProgress) {
-        const now = performance.now();
-        if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
-          lastReport = now;
-          onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
-        }
-      }
-    }
-    for (const folder of assetFolders) {
-      throwIfDownloadCancelled(signal);
-      const destination = safeProjectDirectory(projectPath, folder);
-      await assertNoRedirectedDirectorySegments(path.dirname(destination));
-      await mkdir(destination).catch(rethrowStagedPathError);
-    }
-    // Keep the old boolean record for a canonical-only layout. A layout
-    // with legacy folders must be recognized explicitly by the retry path.
-    return folderLayout === UNITY_FOLDER_LAYOUT_WITH_LEGACY ? folderLayout : folderLayout > 0;
-  }
 
   async #verifyUnityProject(projectPath, descriptor, manifest,
     readMetadata = (relativePath) => readFile(path.join(projectPath, relativePath), "utf8")) {
@@ -594,7 +595,7 @@ export class ManagedProjectStore {
     });
     let committedActivation;
     try {
-      const restoredAssetFolders = !orphan && await this.#materialize(stagedProjectPath, manifest, signal, onActivationProgress);
+      const restoredAssetFolders = !orphan && await materializeProjectFiles(stagedProjectPath, manifest, this.chunkStore, signal, onActivationProgress);
       throwIfDownloadCancelled(signal);
       onActivationProgress?.({ state: DOWNLOAD_STATES.Verifying });
       throwIfDownloadCancelled(signal);
