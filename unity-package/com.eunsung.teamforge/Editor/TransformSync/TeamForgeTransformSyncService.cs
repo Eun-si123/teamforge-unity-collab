@@ -410,6 +410,16 @@ namespace EunSung.TeamForge
             OnRecoveryConnectionChanged(connected, wasConnected);
             _wasConnected = connected;
 
+            // A large drag may spend several seconds of the old connection's
+            // budget. Never delay a new connection's first edit with that debt,
+            // or carry an in-flight tick across the transition.
+            if (connected != wasConnected)
+            {
+                _nextSharedTransformTickAt = 0;
+                _sharedTransformTickOpen = false;
+                _sentOnSharedTransformTick = false;
+            }
+
             if (connected && !wasConnected)
             {
                 ClearHierarchyRecovery();
