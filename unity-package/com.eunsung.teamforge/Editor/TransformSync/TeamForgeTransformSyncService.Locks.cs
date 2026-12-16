@@ -113,6 +113,51 @@ namespace EunSung.TeamForge
         private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
             new ConditionalWeakTable<TeamForgeLockRecord, string>();
 
+        // A lock can still be in the registry after a long Editor stall. Only
+        // change checkpoint order for this exact receipt, within its observed
+        // lifetime. This local deadline never grants or releases authority.
+        private sealed class PeerLockObservation
+        {
+            internal string Connection, Epoch;
+            internal double Deadline;
+        }
+        private static readonly ConditionalWeakTable<TeamForgeLockRecord, PeerLockObservation> PeerLockObservations =
+            new ConditionalWeakTable<TeamForgeLockRecord, PeerLockObservation>();
+
+        private static void ObservePeerLock(TeamForgeLockRecord lease, long serverTime)
+        {
+            PeerLockObservations.Remove(lease);
+            if (!TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) || string.IsNullOrEmpty(TeamForgeConnectionService.AuthorityEpoch) ||
+                lease.ownerConnectionId == Authority.ConnectionId ||
+                serverTime <= 0 || lease.expiresAtUnixMs <= serverTime) return;
+            PeerLockObservations.Add(lease, new PeerLockObservation
+            {
+                Connection = Authority.ConnectionId,
+                Epoch = TeamForgeConnectionService.AuthorityEpoch,
+                Deadline = EditorApplication.timeSinceStartup + (lease.expiresAtUnixMs - serverTime) / 1000.0,
+            });
+        }
+
+        private static bool IsPeerLockedPreview()
+        {
+            if (!_wasConnected || _selectedObject == null || Selection.Contains(_selectedObject) ||
+                _selectedLockGranted || _syncBlocked || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                _awaitingColliderScene || PlayModeActive || !TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) ||
+                !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lease) ||
+                lease.ownerConnectionId == Authority.ConnectionId ||
+                !PeerLockObservations.TryGetValue(lease, out var seen) || seen.Connection != Authority.ConnectionId ||
+                seen.Epoch != TeamForgeConnectionService.AuthorityEpoch || seen.Deadline <= EditorApplication.timeSinceStartup ||
+                !ExactlySameReviewedPose(_lastConfirmedState, _lastObservedState) ||
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                IsHierarchyReconciliationInProgress()) return false;
+
+            var id = ResolveTransformSelectionIdentity(_selectedObject);
+            return id.CanTrack && id.SceneId == _selectedSceneId && id.ObjectId == _selectedObjectId &&
+                id.ParentObjectId == _selectedParentObjectId;
+        }
+
         private static bool IsLeavingSelectionLease(TeamForgeLockRecord lease) =>
             lease.ownerConnectionId == Authority.ConnectionId &&
             lease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
@@ -243,6 +288,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning($"Rejected lock state: {error}");
                 return;
             }
+            ObservePeerLock(message.lockState, message.serverTimestampUnixMs);
             SceneView.RepaintAll();
 
             RefreshSelectedLockFromRegistry(message.serverTimestampUnixMs);
@@ -267,6 +313,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning($"Rejected lock denial: {error}");
                 return;
             }
+            ObservePeerLock(message.lockState, message.serverTimestampUnixMs);
             SceneView.RepaintAll();
 
             if (message.lockState.sceneId != _selectedSceneId ||

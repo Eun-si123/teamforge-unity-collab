@@ -537,6 +537,58 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void SwitchingAwayFromPeerLockedPreviewKeepsEarlierRecovery(bool priorDraft, bool updateFirst)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
+            using var scenario = new ReadinessScenario();
+            scenario.PrepareScopedRecovery();
+            var live = scenario.Box.transform;
+            var id = TeamForgeTransformSyncService.SelectedObjectId;
+            var desired = new Vector3(11, 12, 13);
+            if (priorDraft)
+            {
+                live.localPosition = desired;
+                scenario.PreserveReviewedPose(false);
+                var original = scenario.ReadPoseCheckpoint();
+                Assert.That(original, Has.Count.EqualTo(1));
+                Assert.That(TeamForgeTransformSyncService.RestoreSharedRecoveryTarget(original[0].Key, out var error),
+                    Is.True, error);
+            }
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            scenario.ReceiveLock(new LockStateMessage
+            {
+                type = "lock_state_changed", protocolVersion = TeamForgeProtocol.Version, serverTimestampUnixMs = now,
+                lockState = new TeamForgeLockRecord
+                {
+                    sceneId = scenario.SceneId, objectId = id, ownerUserId = "peer", ownerConnectionId = "other-editor",
+                    ownerDisplayName = "Peer", ownerColor = "#E57373", expiresAtUnixMs = now + 60000,
+                },
+            });
+            Assert.That(TeamForgeTransformSyncService.TryGetSelectedLock(out var lease), Is.True);
+            Assert.That(lease.ownerConnectionId, Is.EqualTo("other-editor"));
+            Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+            live.localPosition = new Vector3(31, 32, 33);
+            if (updateFirst) scenario.UpdateTransform();
+            TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+            Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+            TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
+            Assert.That(scenario.Transport.Messages, Is.Empty);
+            var rows = scenario.ReadPoseCheckpoint();
+            Assert.That(rows, Has.Count.EqualTo(priorDraft ? 1 : 0));
+            if (!priorDraft) return;
+            Assert.That(rows[0].desired.LocalPosition, Is.EqualTo(desired));
+            Assert.That(TeamForgeTransformSyncService.ResubmitRecovery(rows[0].Key, 0, out _), Is.False);
+            Assert.That(scenario.Transport.Messages, Is.Empty, "A preserved draft grants no authority.");
+            var reloaded = scenario.DropAndReadPoseCheckpoint();
+            Assert.That(reloaded, Has.Count.EqualTo(1));
+            Assert.That(reloaded[0].desired.LocalPosition, Is.EqualTo(desired));
+        }
+
         [TestCase("unchanged")]
         [TestCase("matching")]
         [TestCase("move")]

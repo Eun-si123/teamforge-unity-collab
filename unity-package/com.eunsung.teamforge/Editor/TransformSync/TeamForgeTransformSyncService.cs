@@ -960,8 +960,12 @@ namespace EunSung.TeamForge
         private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
             if (changingSelection) RestoreRefusedFirstDragBeforeReset();
+            // If selection beats Update, reject an ordinary view-only preview before
+            // checkpointing it over a real draft. A failed revert still gets preserved.
+            var restoreFirst = changingSelection && IsPeerLockedPreview();
+            if (restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             PreserveCurrentRecoveryIntent(false);
-            RestoreForeignLockedSelectionBeforeReset();
+            if (!restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             if (ReferenceEquals(_focus, PrimaryTarget))
             {
                 PreserveHierarchyRecovery();
