@@ -3121,8 +3121,22 @@ namespace EunSung.TeamForge.Tests
             => CheckLiveSiblingShift(children, edit, removal, "rename_object", primitive: true,
                 additive: additive, durableRename: durable);
 
+        [TestCase(false, "active", false)]
+        [TestCase(false, "settings", true)]
+        [TestCase(true, "settings", false)]
+        [TestCase(true, "active", true)]
+        [TestCase(false, "locked", false)]
+        [TestCase(false, "correction", true)]
+        public void PeerSiblingShiftPreservesOnlyIndependentSavedPrefabOverrides(bool children, string edit, bool removal)
+        {
+            var path = $"Assets/__TeamForgeShift_{Guid.NewGuid():N}.prefab";
+            try { CheckLiveSiblingShift(children, edit, removal, prefabPath: path); }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
         private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null,
-            bool subtree = false, bool primitive = false, bool additive = false, bool durableRename = false)
+            bool subtree = false, bool primitive = false, bool additive = false, bool durableRename = false,
+            string prefabPath = null)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -3165,7 +3179,18 @@ namespace EunSung.TeamForge.Tests
                         if (parent.gameObject.scene != scene) SceneManager.MoveGameObjectToScene(parent.gameObject, scene);
                     }
                     var removed = removal && !primitive ? new GameObject("Peer removes") : null;
-                    var pair = new[] { new GameObject("B"), new GameObject("C") };
+                    GameObject prefab = null;
+                    if (prefabPath != null)
+                    {
+                        if (removed != null && removed.scene != scene) SceneManager.MoveGameObjectToScene(removed, scene);
+                        var source = new GameObject("Saved source");
+                        try { prefab = PrefabUtility.SaveAsPrefabAsset(source, prefabPath); }
+                        finally { Object.DestroyImmediate(source); }
+                        Assert.That(prefab, Is.Not.Null);
+                    }
+                    var pair = prefab == null ? new[] { new GameObject("B"), new GameObject("C") } :
+                        new[] { (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene),
+                                (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene) };
                     var group = removed != null ? new[] { removed, pair[0], pair[1] } : pair;
                     foreach (var item in group)
                     {
@@ -3297,6 +3322,7 @@ namespace EunSung.TeamForge.Tests
                             item.layer = 2;
                             GameObjectUtility.SetStaticEditorFlags(item, StaticEditorFlags.BatchingStatic);
                         }
+                        if (prefab != null) PrefabUtility.RecordPrefabInstancePropertyModifications(item);
                     }
 
                     var locks = TeamForgeTransformSyncService.Locks;
@@ -3370,6 +3396,15 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(actual.Name, Is.EqualTo(row.name));
                         Assert.That(actual.Layer, Is.EqualTo(row.layer));
                         Assert.That(actual.ActiveState, Is.EqualTo(row.activeState));
+                        if (prefab != null)
+                        {
+                            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(item), Is.SameAs(prefab));
+                            Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(item).ToString(), Is.EqualTo(row.objectId));
+                            if (i >= skip)
+                                Assert.That(Array.Exists(PrefabUtility.GetPropertyModifications(item), change =>
+                                    change.target == prefab && change.propertyPath == (edit == "active" ? "m_IsActive" : "m_Layer") &&
+                                    change.value == (edit == "active" ? "0" : "2")), Is.True);
+                        }
                         if (i < skip) continue;
 
                         scenario.Update();
