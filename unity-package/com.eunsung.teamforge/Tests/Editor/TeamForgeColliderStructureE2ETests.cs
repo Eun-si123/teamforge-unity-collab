@@ -1350,9 +1350,12 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId, editInspector: true);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId, editInspector: true);
 
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
+                Debug.Log("TeamForge M2 inactive copy: start first duplicate.");
                 var inactiveIds = CatalogIds();
                 var inactive = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
                 inactive.name = nativeChild.name + " (inactive)";
@@ -1369,9 +1372,11 @@ namespace EunSung.TeamForge.Tests
                     .changedObjects.Single(record => record.objectId == inactiveRow.objectId);
                 Assert.That(inactiveRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(inactiveRecord.parentObjectId, Is.EqualTo(parentId));
+                Debug.Log("TeamForge M2 inactive copy: first duplicate confirmed.");
 
                 // Creating an inactive copy in the same frame and duplicating
                 // an already inactive source are separate Editor operations.
+                Debug.Log("TeamForge M2 inactive copy: start inherited duplicate.");
                 var inheritedInactiveIds = CatalogIds();
                 var inheritedInactive = UnityEngine.Object.Instantiate(inactive, parent.transform);
                 inheritedInactive.name = inactive.name + " (duplicate)";
@@ -1387,7 +1392,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(inheritedRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(inheritedRecord.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(inactive.activeSelf, Is.False);
+                Debug.Log("TeamForge M2 inactive copy: start deleting inherited duplicate.");
                 yield return DeleteSharedPrimitive(inheritedInactive, inheritedRow, 3, "Duplicate of inactive source");
+                Debug.Log("TeamForge M2 inactive copy: inherited deletion confirmed; start deleting first duplicate.");
                 yield return DeleteSharedPrimitive(inactive, inactiveRow, 2, "Inactive native copy");
                 Debug.Log("TeamForge verified inactive native copies and their existing Colliders.");
                 // Duplicate can retain a child's own layer rather than the
@@ -1423,6 +1430,7 @@ namespace EunSung.TeamForge.Tests
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Rotation);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined, rename: true);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1550,10 +1558,12 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit)
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false)
         {
             var prior = CatalogIds();
             var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var submittedName = copy.name;
+            const string newName = "출입구 기둥";
             var collider = copy.GetComponent<BoxCollider>();
             var original = TeamForgeTransformState.Capture(copy.transform);
             var parent = copy.transform.parent;
@@ -1580,6 +1590,11 @@ namespace EunSung.TeamForge.Tests
                 pendingId = id;
                 Assert.That(Selection.activeGameObject, Is.SameAs(copy));
                 Assert.That(Selection.gameObjects, Has.Length.EqualTo(1));
+                if (rename)
+                {
+                    Undo.RecordObject(copy, "Rename native copy");
+                    copy.name = newName;
+                }
                 Undo.RecordObject(copy.transform, "Edit native copy");
                 if (edit == PendingPoseEdit.Combined) copy.transform.localScale = Vector3.one * 3f;
                 if (edit == PendingPoseEdit.Position || edit == PendingPoseEdit.Combined)
@@ -1617,8 +1632,11 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() =>
                 {
                     if (pendingId != null)
+                    {
+                        if (rename) Assert.That(copy.name, Is.EqualTo(newName));
                         AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired,
                             $"The signed first pose must not overwrite the pending {edit} edit.");
+                    }
                     return CatalogReady(3) && moved.Count > 0;
                 }, 20, $"The selected native copy keeps its {edit} edit through creation and lease approval");
                 yield return null;
@@ -1633,6 +1651,18 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchyState.TryFromRecord(record, out var signed, out var createError),
                     Is.True, createError);
                 AssertPendingPose(signed.Transform, original, "The create must keep the submitted pose.");
+                if (rename)
+                {
+                    Assert.That(signed.Name, Is.EqualTo(submittedName));
+                    var renamed = accepted.Single(item => item.kind == "rename_object" && item.objectId == row.objectId);
+                    Assert.That(renamed.serverRevision, Is.GreaterThan(creation.serverRevision));
+                    Assert.That(sent.serverRevision, Is.GreaterThan(renamed.serverRevision));
+                    Assert.That(TeamForgeHierarchyState.TryFromRecord(renamed.changedObjects.Single(),
+                        out var named, out var error), Is.True, error);
+                    Assert.That(named.Name, Is.EqualTo(newName));
+                    AssertPendingPose(named.Transform, original, "The rename cannot publish the pending pose.");
+                    Assert.That(copy.name, Is.EqualTo(newName));
+                }
                 Assert.That(TeamForgeTransformState.TryFromMessage(sent, out var delta, out var transformError),
                     Is.True, transformError);
                 AssertPendingPose(delta, desired, "The leased Transform must carry the final pose.");
@@ -1645,7 +1675,8 @@ namespace EunSung.TeamForge.Tests
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
-                Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
+                if (rename) Debug.Log("TeamForge verified a selected native copy's pending rename before its separately leased pose.");
+                else Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
             }
             finally
             {
@@ -1655,7 +1686,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExerciseNativePair(GameObject parent, string parentId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, string suffixId, string pendingSceneId = null)
+            List<HierarchyAppliedMessage> accepted, string suffixId, string pendingSceneId = null, bool editInspector = false)
         {
             // Two native copies before Unity can deliver one hierarchyChanged scan.
             var priorOrder = parent.transform.Cast<Transform>().ToArray();
@@ -1678,7 +1709,7 @@ namespace EunSung.TeamForge.Tests
             second.name = label + " B";
             first.transform.localPosition = new Vector3(10, 1, -2);
             second.transform.localPosition = new Vector3(11, 1, -2);
-            second.SetActive(false);
+            second.SetActive(editInspector && !interior);
             var boxes = new[] { first.GetComponent<BoxCollider>(), second.GetComponent<BoxCollider>() };
             var prior = accepted.Count;
             EditorSceneManager.MarkSceneDirty(parent.scene);
@@ -1695,8 +1726,23 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeHierarchySyncService.IsOperationPendingFor(pendingSceneId, secondId)) return;
                 submitted = firstId;
                 reserved = secondId;
-                second.name = editedName;
-                second.transform.localPosition = editedPosition;
+                // Tail: checkbox alone. Interior: combine settings, checkbox,
+                // name and pose before this copy's first signed create.
+                if (!editInspector || interior)
+                {
+                    second.name = editedName;
+                    second.transform.localPosition = editedPosition;
+                }
+                if (editInspector)
+                {
+                    second.SetActive(interior);
+                    if (interior)
+                    {
+                        second.tag = "Player";
+                        second.layer = 2;
+                        GameObjectUtility.SetStaticEditorFlags(second, StaticEditorFlags.BatchingStatic);
+                    }
+                }
                 EditorSceneManager.MarkSceneDirty(parent.scene);
             }
             if (pendingSceneId != null) TeamForgeHierarchySyncService.Changed += EditSecondCopy;
@@ -1736,24 +1782,34 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(record.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
                 Assert.That(record.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(record.siblingIndex, Is.EqualTo(start + i));
-                var edited = pendingSceneId != null && i == 1;
+                var edited = pendingSceneId != null && i == 1 && (!editInspector || interior);
+                var configured = editInspector && interior && i == 1;
+                var active = i == 0 || configured;
                 var expectedPosition = edited ? editedPosition : new Vector3(10 + i, 1, -2);
                 Assert.That(record.name, Is.EqualTo(edited ? editedName : label + (i == 0 ? " A" : " B")));
                 Assert.That(native.name, Is.EqualTo(record.name));
-                Assert.That(record.activeState, Is.EqualTo(i == 0 ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
+                Assert.That(record.activeState, Is.EqualTo(active ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
+                Assert.That(record.tag, Is.EqualTo(configured ? "Player" : "Untagged"));
+                Assert.That(record.layer, Is.EqualTo(configured ? 2 : 4));
+                Assert.That(record.staticFlags, Is.EqualTo(configured ? (int)StaticEditorFlags.BatchingStatic : 0));
+                Assert.That(native.tag, Is.EqualTo(record.tag));
+                Assert.That(native.layer, Is.EqualTo(record.layer));
+                Assert.That((int)GameObjectUtility.GetStaticEditorFlags(native), Is.EqualTo(record.staticFlags));
                 Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z),
                     Is.EqualTo(expectedPosition));
                 rows[i] = TeamForgeColliderSyncService.CatalogRows().Single(row => row.objectId == record.objectId);
                 Assert.That(ResolvePrimitiveOwner(rows[i]), Is.SameAs(native));
                 Assert.That(native.transform.localPosition, Is.EqualTo(expectedPosition));
-                Assert.That(native.activeSelf, Is.EqualTo(i == 0));
+                Assert.That(native.activeSelf, Is.EqualTo(active));
                 Assert.That(Resolve<BoxCollider>(rows[i]), Is.SameAs(boxes[i]));
             }
             Assert.That(rows[0].componentId, Is.Not.EqualTo(rows[1].componentId));
             yield return DeleteSharedPrimitive(second, rows[1], 3, "Second simultaneous native copy");
             yield return DeleteSharedPrimitive(first, rows[0], 2, "First simultaneous native copy");
             Assert.That(parent.transform.Cast<Transform>().ToArray(), Is.EqualTo(priorOrder));
-            if (pendingSceneId != null)
+            if (editInspector)
+                Debug.Log("TeamForge verified unsent copy Inspector edits on its own signed create: " + label);
+            else if (pendingSceneId != null)
                 Debug.Log("TeamForge verified an unsent copy moved and renamed during first admission: " + label);
             else if (interior) Debug.Log("TeamForge verified two signed native copies inserted before the same shared sibling.");
         }

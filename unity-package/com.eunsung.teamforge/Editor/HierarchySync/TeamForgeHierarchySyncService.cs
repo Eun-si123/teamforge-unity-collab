@@ -2406,14 +2406,23 @@ namespace EunSung.TeamForge
             // Keep its own reply path and never merge pending placement or topology.
             var pending = _pendingOperation;
             if (pending == null) return true;
-            if (!IndependentPendingObjectEdit(pending, message) ||
+            if (!CanIsolatePendingScene(pending, message) || !IndependentPendingObjectEdit(pending, message) ||
                 changed.Exists(row => row.ObjectId == pending.ObjectId)) return false;
 
-            // IsLiveInsertion still has to prove the new slot and template. Only
-            // allow a pending Inspector edit outside both the suffix and its parent.
-            return !message.componentTopologyChanged || (message.kind == "create_object" &&
-                (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
-                pending.ObjectId != changed[0].ParentObjectId);
+            if (!message.componentTopologyChanged) return true;
+            // Only a primitive insertion or single leaf removal can shift these
+            // siblings. The unrelated request must not target their parent.
+            if (pending.ObjectId == changed[0].ParentObjectId ||
+                (message.kind != "create_object" && (message.kind != "delete_object" || message.deletedObjectIds.Length != 1)))
+                return false;
+
+            // An ordinary rename is also object-local. If tracked, require its
+            // original live recovery binding; reviewed submissions stay excluded.
+            if (pending.Kind != "rename_object" || !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable) return true;
+            return !string.IsNullOrEmpty(_renamePending?.Key) &&
+                TryRecoveryRenameTarget(_renamePending.Key, out var row, out _, out _, out _) &&
+                !row.needsReview && row.operationId == pending.OperationId && row.authorityEpoch == _renameAuthorityEpoch &&
+                row.sceneId == pending.SceneId && row.objectId == pending.ObjectId;
         }
 
         // With negotiated recovery, ApplySiblingReceipt already moves only the
@@ -2537,9 +2546,21 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool OnlyShiftedSibling(TeamForgeHierarchyState row, GameObject target, int siblingShift)
+        private static bool OnlyShiftedSibling(TeamForgeHierarchyState row, GameObject target, int siblingShift,
+            bool keepSavedPrefabFlags = false)
         {
-            if (ParentLockedByOther(row.SceneId, row.ObjectId) || IsUnsafePrefabContext(target)) return false;
+            if (ParentLockedByOther(row.SceneId, row.ObjectId)) return false;
+            // A peer insertion/deletion has already displaced this saved instance.
+            // We need not move it or rewrite its independent Inspector overrides.
+            // Never infer permission to create, reorder or reparent a Prefab here.
+            if (IsUnsafePrefabContext(target) &&
+                (!keepSavedPrefabFlags || IsPrefabModeObject(target) || !string.IsNullOrEmpty(row.PrimitiveTemplate) ||
+                 !PrefabUtility.IsOutermostPrefabInstanceRoot(target) ||
+                 PrefabUtility.GetPrefabInstanceStatus(target) != PrefabInstanceStatus.Connected ||
+                 PrefabUtility.GetPrefabAssetType(target) != PrefabAssetType.Regular ||
+                 !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) || saved != row.ObjectId ||
+                 !GlobalObjectId.TryParse(saved, out var id) || id.identifierType != 2 ||
+                 id.targetPrefabId == 0 || id.targetObjectId == 0 || id.assetGUID.ToString() != row.SceneId)) return false;
             var key = Key(row.SceneId, row.ObjectId);
             return LocalObjectByKey.TryGetValue(key, out var known) && known == target &&
                 Authoritative.TryPeekByKey(key, out var prior) && prior.CreatedRevision == row.CreatedRevision &&
@@ -2562,14 +2583,28 @@ namespace EunSung.TeamForge
                     ? _renamePending != null && !_renamePending.Reviewed && _renamePending.OperationId == pending.OperationId
                     : _renamePending == null);
             return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename) &&
-                !pending.AuthorityBeforeLocalMutation && pending.SceneId == message.sceneId &&
+                !pending.AuthorityBeforeLocalMutation &&
                 pending.ObjectId != message.objectId && pending.OperationId != message.operationId;
+        }
+
+        // Revisions are session-wide. The pending Inspector edit can be in a
+        // different loaded Scene, not the placement itself. OnlyMovedTail and
+        // IsolatedGroupMove still prove both parents in the mover's own Scene.
+        private static bool CanIsolatePendingScene(TeamForgePendingHierarchyOperation pending, HierarchyAppliedMessage message)
+        {
+            if (pending.SceneId == message.sceneId) return true;
+            return AuthoritativeSceneIds.Contains(pending.SceneId) &&
+                !ReopenedSceneIds.Contains(pending.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId) &&
+                LocalObjectByKey.TryGetValue(Key(pending.SceneId, pending.ObjectId), out var prior) && prior != null &&
+                TryGetSceneId(prior.scene, out var sceneId) && sceneId == pending.SceneId;
         }
 
         private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
         {
-            if (_pendingOperation == null) return true;
-            return IndependentPendingObjectEdit(_pendingOperation, message) &&
+            var pending = _pendingOperation;
+            if (pending == null) return true;
+            if (!CanIsolatePendingScene(pending, message)) return false;
+            return IndependentPendingObjectEdit(pending, message) &&
                 // Moves still require an exact tail or complete shifted groups before keeping edits.
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
                     message.kind == "rename_object" || message.kind == "reparent_object") &&
@@ -2700,7 +2735,7 @@ namespace EunSung.TeamForge
             HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if (message.kind != "reparent_object" || message.componentTopologyChanged || message.replayed ||
-                message.deletedObjectIds.Length != 0 || _pendingOperation != null ||
+                message.deletedObjectIds.Length != 0 ||
                 TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchyReparentRecoveryAvailable) return changed;
@@ -2709,6 +2744,18 @@ namespace EunSung.TeamForge
             if (primary <= 0 || !Authoritative.TryGet(message.sceneId, message.objectId, out var before) ||
                 !TryRenameTarget(before, out var moving)) return changed;
             var move = changed[primary];
+            // An unrelated Inspector request in a second Scene cannot change
+            // this placement. Require a fresh move and exact shifted rows
+            // before relying on the mover to displace its siblings implicitly.
+            var pending = _pendingOperation;
+            if (pending != null && (pending.SceneId == message.sceneId ||
+                IsolatedObjectEditBaseline(message, move) == null ||
+                !LocalObjectByKey.TryGetValue(Key(move.SceneId, move.ObjectId), out var tracked) || tracked != moving ||
+                TeamForgeTransformState.Capture(moving.transform)?.ApproximatelyEquals(before.Transform) != true ||
+                ParentLockedByOther(move.SceneId, move.ObjectId) ||
+                ParentLockedByOther(move.SceneId, before.ParentObjectId) ||
+                ParentLockedByOther(move.SceneId, move.ParentObjectId) ||
+                changed.Exists(row => row.ObjectId == pending.ObjectId))) return changed;
             if (move.SceneId != before.SceneId || move.CreatedRevision != before.CreatedRevision ||
                 move.ParentObjectId == before.ParentObjectId ||
                 !TryFindPlacementParent(before.SceneId, before.ParentObjectId, out _, out var sourceParent) ||
@@ -2740,6 +2787,8 @@ namespace EunSung.TeamForge
                     row.CreatedRevision != previous.CreatedRevision || row.ParentObjectId != previous.ParentObjectId ||
                     row.SiblingIndex != priorIndex + (fromSource ? -1 : 1) ||
                     !TryRenameTarget(previous, out var target) || HasPrefabDefinedPlacement(target) ||
+                    (pending != null && (row.HierarchyRevision != message.serverRevision ||
+                        !OnlyShiftedSibling(row, target, fromSource ? -1 : 1))) ||
                     target.transform.parent != (fromSource ? sourceParent : destinationParent) ||
                     target.transform.GetSiblingIndex() != priorIndex ||
                     target.name != row.Name ||
@@ -2784,6 +2833,25 @@ namespace EunSung.TeamForge
             out string error,
             bool applyTransform) =>
             EnsureAndApplyObjectCore(state, out target, out error, applyTransform, false);
+
+        // A teammate may rename or change flags between a native move
+        // and our first lock. Keep that exact saved object's personal edit
+        // separate; do not accept or send its pose through Hierarchy.
+        // The same isolation applies to negotiated UI layout edits. The
+        // Hierarchy row carries localPosition, not the authored UI layout.
+        private static bool CanIsolatePersonalMove(TeamForgeHierarchyState before,
+            TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local) =>
+            before != null && _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
+            Authority.SessionRevision == shared.HierarchyRevision - 1 && AuthoritativeSceneIds.Contains(shared.SceneId) &&
+            !ReopenedSceneIds.Contains(shared.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(shared.SceneId) &&
+            !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(shared.SceneId, shared.ObjectId) &&
+            !ParentLockedByOther(shared.SceneId, shared.ParentObjectId) && !IsUnsafePrefabContext(target) &&
+            LocalObjectByKey.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var known) && known == target &&
+            TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == shared.ObjectId &&
+            (!local.HasRectLayout || TeamForgeConnectionService.RectTransformLayoutAvailable) && local.IsValidPose() &&
+            before.Transform.LocalPosition.Equals(shared.Transform.LocalPosition) &&
+            before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
+            before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
 
         private static bool EnsureAndApplyObjectCore(
             TeamForgeHierarchyState state,
@@ -2886,7 +2954,8 @@ namespace EunSung.TeamForge
             if (exists && (nameChanged || activeChanged || settingsChanged) &&
                 ((groupMove && StillMatchesMovingGroup(state, target, capturedTransform)) ||
                  (siblingShift != 0 && !applyTransform && !parentChanged && !siblingChanged && capturedTransform != null &&
-                  capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift)) ||
+                  capturedTransform.ApproximatelyEquals(transformState) &&
+                  OnlyShiftedSibling(state, target, siblingShift, keepSavedPrefabFlags: !nameChanged && !capturedTransform.HasRectLayout)) ||
                  (applyTransform && parentChanged && isolatedBefore != null &&
                   OnlyMovedTail(isolatedBefore, state, target, capturedTransform))))
             {
@@ -2900,20 +2969,36 @@ namespace EunSung.TeamForge
             var allowUnsentRename = freshInspectorEdit && !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable;
             var sameInspectorPose = freshInspectorEdit && capturedTransform != null &&
                 capturedTransform.ApproximatelyEquals(transformState);
-            var canProjectSettings = sameInspectorPose && _wasConnected && SnapshotReady &&
+            var canProjectSettings = freshInspectorEdit && _wasConnected && SnapshotReady &&
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
+            // For an Inspector receipt, IsolatedObjectEditBaseline already proved
+            // that any pending request edits another object. Leave its send slot alone.
+            // Hierarchy rows carry localPosition but not the authored UI layout.
+            // A different Game view or a local Rect edit must not erase a separate
+            // Inspector choice. This receipt applies neither a pose nor a rename.
+            var uiSettings = !nameChanged && liveObjectEdit == "set_object_settings" &&
+                capturedTransform?.HasRectLayout == true && TeamForgeConnectionService.RectTransformLayoutAvailable;
+            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null || uiSettings) &&
+                capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
                 (!nameChanged || target.name == isolatedBefore.Name ||
-                 (sameInspectorPose && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
+                 ((sameInspectorPose || independentMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
                   (allowUnsentRename || (canProjectSettings && TryRenameTarget(isolatedBefore, out var exact) && exact == target)))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
             {
                 // A simultaneous local rename must not discard disjoint flags.
                 // Durable names still go through PreserveRenameBeforeApply below.
-                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged)
+                // A saved object can also have a local move awaiting its own
+                // Transform path. A settings-only receipt neither approves nor
+                // publishes that pose. A rename still requires the stricter guard above.
+                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged &&
+                    (sameInspectorPose || independentMove || (!nameChanged && _pendingOperation == null &&
+                     capturedTransform != null && !capturedTransform.HasRectLayout && capturedTransform.IsValidPose() &&
+                     !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId) &&
+                     TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == state.ObjectId)))
                     settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
                 if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
@@ -2944,7 +3029,13 @@ namespace EunSung.TeamForge
             }
 
             if (exists && nameChanged && !_reconcilingCleanReopenedScene &&
-                !PreserveRenameBeforeApply(state, target, out error)) return false;
+                !PreserveRenameBeforeApply(state, target, out error))
+            {
+                // Our baseline is now behind this receipt; do not send further
+                // local operations against it while the rename is unprotected.
+                PauseHierarchyRecovery(error);
+                return false;
+            }
             if (exists && parentChanged && !_reconcilingCleanReopenedScene &&
                 !PreserveReparentBeforeApply(state, target, out error))
             {
@@ -2953,11 +3044,16 @@ namespace EunSung.TeamForge
             }
             // A live name or flag edit replaces GameObject history, not the
             // user's own Transform move. A rename without durable recovery
-            // must be a single live edit with the same placement and pose.
+            // must be a single live edit with unchanged placement and shared pose.
+            // Its isolated baseline already excludes competing pending requests;
+            // waiting on a different object's edit does not invalidate a local move.
             var objectOnly = liveObjectEdit != null && exists && !applyTransform && !parentChanged && !siblingChanged &&
                 (liveObjectEdit == "rename_object"
                     ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
-                        capturedTransform.ApproximatelyEquals(transformState)
+                        (capturedTransform.ApproximatelyEquals(transformState) ||
+                         (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
+                          CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) &&
+                          target.name == isolatedBefore.Name))
                     : !nameChanged && (activeChanged || settingsChanged));
             if (keepLocalPose || objectOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);

@@ -25,6 +25,68 @@ namespace EunSung.TeamForge
         };
 
         [Test]
+        public void UiComparisonIgnoresViewportSizeButReportsARealResizeAndRejectsOldCodes()
+        {
+            var canvas = new GameObject("Parent", typeof(RectTransform));
+            var panel = new GameObject("Panel", typeof(RectTransform));
+            try
+            {
+                var parent = (RectTransform)canvas.transform;
+                var rect = (RectTransform)panel.transform;
+                rect.SetParent(parent, false);
+                parent.sizeDelta = new Vector2(1920, 1080);
+                rect.anchorMin = rect.anchorMax = Vector2.one;
+                rect.anchoredPosition3D = new Vector3(-120, -40, 2);
+                rect.sizeDelta = new Vector2(240, 80);
+
+                TeamForgeEditComparison.Receipt Read(string actor)
+                {
+                    var result = Receipt(actor);
+                    Assert.That(TeamForgeEditComparisonWindow.TryCapturePose(TeamForgeTransformState.Capture(rect), true,
+                        out var policy, out result.Pose, out _), Is.True);
+                    result.Context = TeamForgeEditComparison.Fingerprint(policy, "same panel");
+                    Assert.That(TeamForgeEditComparison.TryDecode(TeamForgeEditComparison.Encode(result), out var decoded), Is.True);
+                    return decoded;
+                }
+
+                var host = Read("host");
+                var before = rect.localPosition;
+                parent.sizeDelta = new Vector2(1280, 720);
+                Assert.That(rect.localPosition, Is.Not.EqualTo(before));
+                var guest = Read("guest");
+                Assert.That(TeamForgeEditComparison.Compare(host, guest, _ => true), Does.StartWith("MATCH"));
+
+                guest.Context = TeamForgeEditComparison.Fingerprint("built-in-mesh-v1", "same panel");
+                Assert.That(TeamForgeEditComparison.Compare(host, guest, _ => true), Does.StartWith("NOT COMPARABLE"));
+
+                before = rect.localPosition;
+                rect.sizeDelta += new Vector2(20, 0);
+                Assert.That(rect.localPosition, Is.EqualTo(before));
+                Assert.That(TeamForgeEditComparison.Compare(host, Read("guest"), _ => true),
+                    Does.StartWith("DIFFERENT").And.Contain("Transform"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(panel);
+                Object.DestroyImmediate(canvas);
+            }
+        }
+
+        [Test]
+        public void ComparisonKeepsPlainTransformCodesAndRejectsNonFiniteLayouts()
+        {
+            var state = new TeamForgeTransformState { LocalPosition = new Vector3(1, 2, 3) };
+            Assert.That(TeamForgeEditComparisonWindow.TryCapturePose(state, false, out var policy, out var pose, out _), Is.True);
+            Assert.That(policy, Is.EqualTo("built-in-mesh-v1"));
+            Assert.That(pose, Is.EqualTo(TeamForgeEditComparison.Fingerprint("1,2,3", "0", "0", "0", "1", "1,1,1")));
+            state.HasRectLayout = true;
+            Assert.That(TeamForgeEditComparisonWindow.TryCapturePose(state, false, out _, out _, out var error), Is.False);
+            Assert.That(error, Does.Contain("RectTransform"));
+            state.Pivot = new Vector2(float.NaN, 0);
+            Assert.That(TeamForgeEditComparisonWindow.TryCapturePose(state, true, out _, out _, out _), Is.False);
+        }
+
+        [Test]
         public void BuiltInMeshReferencesDistinguishCapsuleAndCylinderOnTheSameCollider()
         {
             var target = GameObject.CreatePrimitive(PrimitiveType.Capsule);

@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
             var statusCard = Card(scroll);
             _headline = new Label();
             _headline.style.fontSize = 16;
+            _headline.style.whiteSpace = WhiteSpace.Normal;
             _headline.style.unityFontStyleAndWeight = FontStyle.Bold;
             statusCard.Add(_headline);
             _detail = new Label();
@@ -766,6 +767,69 @@ namespace EunSung.TeamForge
                 "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
         }
 
+        // Host readiness covers the Coordinator and Seed. The local Editor
+        // can still be joining, have left, or be unable to share edits.
+        internal static string ReadyHostHeadline(TeamForgeConnectionState state,
+            bool hierarchyAndTransformAvailable, bool snapshotReady, bool korean)
+        {
+            if (state == TeamForgeConnectionState.Connected && hierarchyAndTransformAvailable && snapshotReady)
+                return korean ? "✓ 호스트 준비 완료" : "✓ Host Ready";
+
+            var editor = state switch
+            {
+                TeamForgeConnectionState.Connecting or TeamForgeConnectionState.Handshaking =>
+                    korean ? "에디터 연결 중" : "Editor connecting",
+                TeamForgeConnectionState.Reconnecting => korean ? "에디터 재연결 중" : "Editor reconnecting",
+                TeamForgeConnectionState.Disconnecting => korean ? "에디터 연결 해제 중" : "Editor disconnecting",
+                TeamForgeConnectionState.Faulted => korean ? "에디터 연결 실패" : "Editor connection failed",
+                TeamForgeConnectionState.Connected when hierarchyAndTransformAvailable =>
+                    korean ? "Hierarchy 준비 안 됨" : "Hierarchy not ready",
+                TeamForgeConnectionState.Connected => korean ? "에디터 동기화 제한" : "Editor sync limited",
+                _ => korean ? "에디터 오프라인" : "Editor offline",
+            };
+            return (korean ? "호스트 준비 완료 · " : "Host Ready · ") + editor;
+        }
+
+        internal static (string Headline, string Detail) ConnectedGuestStatus(
+            bool hierarchyAvailable, bool transformAvailable, bool snapshotReady, string hierarchyStatus, bool korean)
+        {
+            string headline;
+            if (!hierarchyAvailable || !transformAvailable)
+                headline = korean ? "⚠ 연결됨 · 에디터 동기화 제한" : "⚠ Connected · Editor sync limited";
+            else if (!snapshotReady)
+                headline = korean ? "⚠ 협업 일부 준비됨" : "⚠ Collaboration partially ready";
+            else
+                headline = korean ? "● 협업 활성화됨" : "● Collaboration active";
+
+            var unavailable = korean ? "사용 불가" : "unavailable";
+            var hierarchy = hierarchyAvailable ? hierarchyStatus : unavailable;
+            var transform = transformAvailable ? (korean ? "준비됨" : "ready") : unavailable;
+            var prefix = hierarchyAvailable && !snapshotReady
+                ? (korean ? "실시간: 연결됨 · " : "Realtime: connected · ") : string.Empty;
+            return (headline, $"{prefix}Hierarchy: {hierarchy} · Transform: {transform}");
+        }
+
+        internal static (string Headline, string Detail) GuestConnectionProgress(
+            TeamForgeConnectionState state, string lastError, bool korean)
+        {
+            // Leaving is intentional. A previous error must not look like a new connection attempt.
+            if (state == TeamForgeConnectionState.Disconnecting)
+                return korean
+                    ? ("◐ 연결 해제 중…", "TeamForge가 협업 세션에서 나가고 있습니다.")
+                    : ("◐ Disconnecting…", "TeamForge is leaving the collaboration session.");
+
+            var reconnecting = state == TeamForgeConnectionState.Reconnecting;
+            var headline = reconnecting
+                ? (korean ? "◐ 재연결 대기 중…" : "◐ Waiting to reconnect…")
+                : (korean ? "◐ 연결 중…" : "◐ Connecting…");
+            if (!string.IsNullOrWhiteSpace(lastError))
+                return (headline, TeamForgeQuickStartUtility.FriendlyConnectionError(lastError));
+
+            return (headline, reconnecting
+                ? (korean ? "TeamForge가 협업 세션에 다시 연결할 때까지 기다리고 있습니다." : "TeamForge is waiting to retry the connection to the collaboration session.")
+                : (korean ? "TeamForge가 협업 세션에 연결하고 있습니다." : "TeamForge is establishing the collaboration session."));
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
@@ -789,7 +853,9 @@ namespace EunSung.TeamForge
 
             if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
-                _headline.text = T("✓ Host Ready", "✓ 호스트 준비 완료");
+                _headline.text = ReadyHostHeadline(state,
+                    TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,
+                    connected && TeamForgeHierarchySyncService.SnapshotReady, UseKorean());
                 _detail.text = TeamForgeHostFlow.Detail;
             }
             else if (TeamForgeHostFlow.IsBusy)
@@ -804,33 +870,17 @@ namespace EunSung.TeamForge
             }
             else if (connected)
             {
-                var hierarchyWaiting = TeamForgeConnectionService.HierarchySyncAvailable &&
-                                       !TeamForgeHierarchySyncService.SnapshotReady;
-                if (hierarchyWaiting)
-                {
-                    _headline.text = T("⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨");
-                    _detail.text = T(
-                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
-                }
-                else
-                {
-                    _headline.text = T("● Collaboration active", "● 협업 활성화됨");
-                    _detail.text = T(
-                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
-                }
+                var status = ConnectedGuestStatus(
+                    TeamForgeConnectionService.HierarchySyncAvailable, TeamForgeConnectionService.TransformSyncAvailable,
+                    TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.StatusSummary, UseKorean());
+                _headline.text = status.Headline;
+                _detail.text = status.Detail;
             }
             else if (busy)
             {
-                _headline.text = T("◐ Connecting…", "◐ 연결 중…");
-                _detail.text = string.IsNullOrWhiteSpace(TeamForgeConnectionService.LastError)
-                    ? T("TeamForge is establishing the collaboration session.", "TeamForge가 협업 세션에 연결하고 있습니다.")
-                    : TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeConnectionService.LastError);
+                var progress = GuestConnectionProgress(state, TeamForgeConnectionService.LastError, UseKorean());
+                _headline.text = progress.Headline;
+                _detail.text = progress.Detail;
             }
             else if (!string.IsNullOrWhiteSpace(TeamForgeConnectionService.LastError))
             {
@@ -1504,7 +1554,10 @@ namespace EunSung.TeamForge
         private void LeaveSession()
         {
             TeamForgeConnectionService.Disconnect();
-            ShowNotification(new GUIContent(T("Left TeamForge session", "TeamForge 세션에서 나감")));
+            var message = TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected
+                ? T("Left TeamForge session", "TeamForge 세션에서 나감")
+                : T("Leaving TeamForge session…", "TeamForge 세션에서 나가는 중…");
+            ShowNotification(new GUIContent(message));
         }
 
         private void FixSafeIssues()

@@ -1,5 +1,7 @@
 # TeamForge の現在の状況
 
+**リリース前に残っている実機検証：** 公開済み r11 の ZIP は自動検証に合格しましたが、実機で確認できるのは r11 に含まれる M1–M4 に限られます。その後のソース修正や新しい [Test Lab の編集比較](TEST_LAB.md#compare-selected-edits-between-editors) は含まれません。編集比較も含めて一度に検証するには、該当機能を含み、ZIP の検証を終えた新しい Windows 候補が利用可能になるまで待ち、2 台の実機で同じ候補を使います。両方で ZIP の SHA-256 を照合し、[実機検証チェックリスト](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate) に沿って、通常の編集、保存後の再オープン、再接続、Coordinator の再起動、以前の Active コピーの保持を確認します。異なる候補の結果は混在させません。公開判定は **FIELD BLOCKED** のままです。
+
 **2026-12-12 UTC:** ソースの更新（r11 には未収録）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) は Capsule と Cylinder の標準作成と対応 Collider を追加しました。Unity 3 バージョンの自動テストで、作成、元の CapsuleCollider の再利用、TeamForge の共有削除を確認しました。各形状を編集して保存・再表示する全手順、標準削除の全ケース、実際の URP/HDRP プロジェクト、物理 PC 2 台は未検証です。M5 は部分実装です。[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) の Host プレビューはアセットの移動候補を表示し、[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) は比較できた場合に保存済みのローカル変更件数を Guest に表示します。適用前に変更を検知すると旧プロジェクトを保ち、再確認を求めます。自動マージ、稼働中の永続 M4 セッションの基準切り替え、一般の Prefab の新規配置の同期には未対応です。最新配布 ZIP は r11 で、公開判定は **FIELD BLOCKED** のままです。 対応しない古いプラグインには互換性のない状態を送りません。
 
 [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): main のソースのみ（r11 には未収録）：Unity 3 バージョンで、4 種類の標準形状の複製に無効状態、対応する組み込み Tag・Layer、Static 設定、Collider が保持されることを確認しました。プロジェクト独自の設定と物理 PC 2 台での検証は対象外です。 サーバーとの一連のテストに使ったのは設定を変更した Cube の複製で、4 種類すべてでは共有を許可する条件を確認しました。
@@ -84,6 +86,8 @@ Presence、Selection、Transform 同期、基本 lock/ownership、対応する S
 一般的な Component/Inspector 同期、Prefab/一般 Asset collaboration、自動 Internet NAT traversal/relay は未対応です。M4 の選択式 Session 永続復旧はソースに実装済みですが、新配布物と実際の二台の Editor では未検証です。
 
 ## 残る実地検証
+
+r11 で検証する場合は、r11 固有の確認に限る。
 
 1. **正確な r11** を二台の Windows PC に新規展開し、Firewall onboarding/UAC、Private + `LocalSubnet` の狭い rule と lifecycle を確認する。
 2. 優先 Seed port を使用不可/競合状態にし、fallback 後に実際に通知された endpoint が到達可能であること、Host Stop/Start と新規 Guest transfer を確認する。

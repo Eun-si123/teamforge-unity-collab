@@ -532,21 +532,14 @@ namespace EunSung.TeamForge
                     pin.BaselineRevision.ToString(CultureInfo.InvariantCulture), pin.ManifestHash, pin.DescriptorHash);
             }
             var tr = selected.transform;
-            var q = tr.localRotation;
-            if (!Finite(tr.localPosition) || !Finite(tr.localScale) || !Finite(new Vector3(q.x, q.y, q.z)) || !Finite(q.w))
-            {
-                error = "NOT READY — the selected Transform contains a non-finite value.";
-                return false;
-            }
-            if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
-                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            if (!TryCapturePose(TeamForgeTransformState.Capture(tr), TeamForgeConnectionService.RectTransformLayoutAvailable,
+                out var policy, out var pose, out error)) return false;
             caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
                 settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                 baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
-                // Older Test Lab codes recorded presence alone. Never compare across those policies.
-                Context = TeamForgeEditComparison.Fingerprint("built-in-mesh-v1", label.Trim(), Application.unityVersion, package.version,
+                Context = TeamForgeEditComparison.Fingerprint(policy, label.Trim(), Application.unityVersion, package.version,
                     settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                     TeamForgeConnectionService.AuthorityEpoch, baseline, sceneId, objectId),
                 Connection = TeamForgeEditComparison.Fingerprint("connection", authority.ConnectionId),
@@ -555,11 +548,45 @@ namespace EunSung.TeamForge
                     tr.GetSiblingIndex().ToString(CultureInfo.InvariantCulture), Flag(selected.activeSelf), selected.tag,
                     selected.layer.ToString(CultureInfo.InvariantCulture),
                     ((int)GameObjectUtility.GetStaticEditorFlags(selected)).ToString(CultureInfo.InvariantCulture)),
-                Pose = TeamForgeEditComparison.Fingerprint(Vec(tr.localPosition),
-                    Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
+                Pose = pose,
                 Collider = ColliderFingerprint(selected, sceneId, objectId),
             };
             CaptureVisual(selected, receipt);
+            error = string.Empty;
+            return true;
+        }
+
+        internal static bool TryCapturePose(TeamForgeTransformState state, bool layoutAvailable,
+            out string policy, out string pose, out string error)
+        {
+            // Use the session capability, not whether the last edit already carried a layout.
+            // A first layout edit must still compare to the before-edit observation.
+            policy = state.HasRectLayout ? "built-in-mesh-v1+rect-layout-v1" : "built-in-mesh-v1";
+            pose = null;
+            if (state.HasRectLayout && !layoutAvailable)
+            {
+                error = "NOT READY — this connection does not support RectTransform layout comparison.";
+                return false;
+            }
+            error = "NOT READY — the selected Transform contains a non-finite value.";
+            var q = state.LocalRotation;
+            if (!Finite(state.LocalPosition) || !Finite(state.LocalScale) || !Finite(new Vector3(q.x, q.y, q.z)) || !Finite(q.w))
+                return false;
+            if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
+                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+
+            string position;
+            if (state.HasRectLayout)
+            {
+                // Screen-space localPosition changes when only the Game view resizes.
+                if (!Finite(state.AnchoredPosition) || !Finite(state.AnchorMin) || !Finite(state.AnchorMax) ||
+                    !Finite(state.Pivot) || !Finite(state.SizeDelta)) return false;
+                position = TeamForgeEditComparison.Fingerprint(Vec(state.AnchoredPosition), Vec(state.AnchorMin),
+                    Vec(state.AnchorMax), Vec(state.Pivot), Vec(state.SizeDelta));
+            }
+            else position = Vec(state.LocalPosition);
+            pose = TeamForgeEditComparison.Fingerprint(position, Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w),
+                Vec(state.LocalScale));
             error = string.Empty;
             return true;
         }

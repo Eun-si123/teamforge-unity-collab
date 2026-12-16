@@ -113,10 +113,67 @@ namespace EunSung.TeamForge
         private static readonly ConditionalWeakTable<TeamForgeLockRecord, string> SelectionReleases =
             new ConditionalWeakTable<TeamForgeLockRecord, string>();
 
+        // A lock can still be in the registry after a long Editor stall. Only
+        // change checkpoint order for this exact receipt, within its observed
+        // lifetime. This local deadline never grants or releases authority.
+        private sealed class PeerLockObservation
+        {
+            internal string Connection, Epoch;
+            internal double Deadline;
+        }
+        private static readonly ConditionalWeakTable<TeamForgeLockRecord, PeerLockObservation> PeerLockObservations =
+            new ConditionalWeakTable<TeamForgeLockRecord, PeerLockObservation>();
+
+        private static void ObservePeerLock(TeamForgeLockRecord lease, long serverTime)
+        {
+            PeerLockObservations.Remove(lease);
+            if (!TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) || string.IsNullOrEmpty(TeamForgeConnectionService.AuthorityEpoch) ||
+                lease.ownerConnectionId == Authority.ConnectionId ||
+                serverTime <= 0 || lease.expiresAtUnixMs <= serverTime) return;
+            PeerLockObservations.Add(lease, new PeerLockObservation
+            {
+                Connection = Authority.ConnectionId,
+                Epoch = TeamForgeConnectionService.AuthorityEpoch,
+                Deadline = EditorApplication.timeSinceStartup + (lease.expiresAtUnixMs - serverTime) / 1000.0,
+            });
+        }
+
+        private static bool IsPeerLockedPreview()
+        {
+            if (!_wasConnected || _selectedObject == null || Selection.Contains(_selectedObject) ||
+                _selectedLockGranted || _syncBlocked || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                _awaitingColliderScene || PlayModeActive || !TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) ||
+                !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lease) ||
+                lease.ownerConnectionId == Authority.ConnectionId ||
+                !PeerLockObservations.TryGetValue(lease, out var seen) || seen.Connection != Authority.ConnectionId ||
+                seen.Epoch != TeamForgeConnectionService.AuthorityEpoch || seen.Deadline <= EditorApplication.timeSinceStartup ||
+                !ExactlySameReviewedPose(_lastConfirmedState, _lastObservedState) ||
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                IsHierarchyReconciliationInProgress()) return false;
+
+            var id = ResolveTransformSelectionIdentity(_selectedObject);
+            return id.CanTrack && id.SceneId == _selectedSceneId && id.ObjectId == _selectedObjectId &&
+                id.ParentObjectId == _selectedParentObjectId;
+        }
+
         private static bool IsLeavingSelectionLease(TeamForgeLockRecord lease) =>
             lease.ownerConnectionId == Authority.ConnectionId &&
             lease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
             SelectionReleases.TryGetValue(lease, out _);
+
+        // A registry entry alone can outlive a deselection, release or
+        // local deadline. Carry an Inspector gesture only on the same grant.
+        internal static TeamForgeLockRecord LiveColliderLease(string sceneId, string objectId, GameObject owner)
+        {
+            var target = TargetFor(sceneId, objectId);
+            return target != null && target.Object == owner && target.LockGranted &&
+                !target.SyncBlocked && !target.AwaitingColliderScene && target.LockExpiresAt > EditorApplication.timeSinceStartup &&
+                Authority.Locks.TryGet(sceneId, objectId, out var lease) &&
+                lease.ownerConnectionId == Authority.ConnectionId && !SelectionReleases.TryGetValue(lease, out _)
+                ? lease : null;
+        }
 
         private static bool SendLockReleaseFor(string sceneId, string objectId,
             bool colliderAdmissionRelease = false, bool leavingSelection = false)
@@ -231,10 +288,18 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning($"Rejected lock state: {error}");
                 return;
             }
+            ObservePeerLock(message.lockState, message.serverTimestampUnixMs);
             SceneView.RepaintAll();
 
             RefreshSelectedLockFromRegistry(message.serverTimestampUnixMs);
         }
+
+        // A snapshot protected this pose before the lock response arrived.
+        // It is not an unauthorized drag: only the user's conflict choice
+        // can discard it or the newest shared pose held for comparison.
+        private static bool SelectedHasUnsavedTransformChoice() =>
+            SelectedHasProtectedConflict() &&
+            RecoverableTransformConflicts.IsUnsavedLocal(_selectedSceneId, _selectedObjectId);
 
         private static void HandleLockDenied(LockDeniedMessage message)
         {
@@ -248,6 +313,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning($"Rejected lock denial: {error}");
                 return;
             }
+            ObservePeerLock(message.lockState, message.serverTimestampUnixMs);
             SceneView.RepaintAll();
 
             if (message.lockState.sceneId != _selectedSceneId ||
@@ -260,7 +326,7 @@ namespace EunSung.TeamForge
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
-            if (_selectedObject != null &&
+            if (_selectedObject != null && !SelectedHasUnsavedTransformChoice() &&
                 _lastConfirmedState != null &&
                 !_lastConfirmedState.ApproximatelyEquals(
                     TeamForgeTransformState.Capture(_selectedObject.transform)))
@@ -379,6 +445,11 @@ namespace EunSung.TeamForge
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             _pendingLockRequestId = string.Empty;
+            if (SelectedHasUnsavedTransformChoice())
+            {
+                SetStatus(unlockedStatus + " " + UnsavedLocalConflictChoice);
+                return;
+            }
             var current = _selectedObject == null
                 ? null
                 : TeamForgeTransformState.Capture(_selectedObject.transform);

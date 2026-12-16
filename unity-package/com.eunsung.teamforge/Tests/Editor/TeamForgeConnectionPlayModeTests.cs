@@ -191,7 +191,7 @@ namespace EunSung.TeamForge.Tests
             var inbox = new ConcurrentQueue<string>();
             peer.TextReceived += inbox.Enqueue;
             string response = null;
-            IEnumerator Await(Task write, string type, ConcurrentQueue<string> source = null)
+            IEnumerator Await(Task write, string type, ConcurrentQueue<string> source = null, string requestId = null)
             {
                 var end = EditorApplication.timeSinceStartup + 10;
                 while (EditorApplication.timeSinceStartup < end)
@@ -205,7 +205,7 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(TeamForgeProtocol.TryReadEnvelope(json, out var header, out var error), Is.True, error);
                             Assert.That(header.type, Is.Not.EqualTo("error"));
                             Assert.That(header.type, Is.Not.EqualTo("hierarchy_conflict"));
-                            if (header.type != type) continue;
+                            if (header.type != type || (requestId != null && header.requestId != requestId)) continue;
                             response = json;
                             yield break;
                         }
@@ -213,6 +213,29 @@ namespace EunSung.TeamForge.Tests
                     yield return null;
                 }
                 Assert.Fail("Timed out waiting for the test peer: " + type);
+            }
+            IEnumerator CheckSelection(GameObject selected, bool playing)
+            {
+                PresenceUpdateMessage sample;
+                using (TeamForgeTransformSyncService.SuppressSelectionLock())
+                {
+                    try
+                    {
+                        Selection.activeGameObject = selected;
+                        Assert.That(Selection.activeGameObject, Is.SameAs(selected));
+                        sample = TeamForgePresenceSafetyTests.CaptureCurrentPresence(Connection.Settings.UserId);
+                    }
+                    finally { Selection.activeObject = null; }
+                }
+
+                // An earlier automatic heartbeat with no selection must not pass this check.
+                Assert.That(Connection.SendPresence(sample), Is.True);
+                yield return Await(Task.CompletedTask, "presence_updated", requestId: sample.requestId);
+                var seen = TeamForgeProtocol.Deserialize<PresenceChangedMessage>(response).presence;
+                Assert.That(seen.connectionId, Is.EqualTo(connectionId));
+                Assert.That(seen.activity, Is.EqualTo(playing ? "Play Mode" : "Selecting"));
+                Assert.That(seen.selectedObjectId, Is.EqualTo(playing ? string.Empty : id));
+                Assert.That(seen.selectedObjectName, Is.EqualTo(playing ? string.Empty : selected.name));
             }
             const string user = "play-name-peer";
             yield return Await(peer.ConnectAsync(limit.Token), null);
@@ -237,6 +260,7 @@ namespace EunSung.TeamForge.Tests
             var runtime = Array.Find(SceneManager.GetSceneByPath(path).GetRootGameObjects(), x => x.name == "Saved A");
             Assert.That(runtime, Is.Not.Null);
             runtime.name = "Private runtime A";
+            if (!inspector) yield return CheckSelection(runtime, playing: true);
             var runtimeB = Array.Find(SceneManager.GetSceneByPath(path).GetRootGameObjects(), x => x.name == "Saved B");
             if (inspector)
             {
@@ -310,6 +334,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var restored), Is.True);
             var expectedName = renamed ? "Peer A" : inspector ? "Saved A" : "Peer two";
             Assert.That(restored.name, Is.EqualTo(expectedName));
+            if (!inspector) yield return CheckSelection(restored, playing: false);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var companion), Is.True);
             if (renamed) Assert.That(companion.name, Is.EqualTo("Peer B"));
             if (inspector)

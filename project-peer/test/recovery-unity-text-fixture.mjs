@@ -1,0 +1,57 @@
+export const unityText = (position = "0", y = "0", name = "Cube", enabled = "1") => [
+  "%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:",
+  "--- !u!1 &9223372036854775807", "GameObject:",
+  "  m_ObjectHideFlags: 0",
+  "  m_Component:", "  - component: {fileID: 9223372036854775806}",
+  "  m_Name: " + name, "  m_IsActive: " + enabled,
+  "--- !u!4 &9223372036854775806", "Transform:",
+  "  m_GameObject: {fileID: 9223372036854775807}",
+  "  serializedVersion: 2",
+  "  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}",
+  "  m_LocalPosition: {x: " + position + ", y: " + y + ", z: 0}",
+  "  m_LocalScale: {x: 1, y: 1, z: 1}",
+  "  m_Children: []", "  m_Father: {fileID: 0}", "",
+].join("\n");
+
+// Ordinary object graph with explicit SceneRoots. IDs are strings so
+// fixtures also exercise exact identity rather than JS numeric coercion.
+export function objectText(id, transform, name, { parent = "0", children = [], components = [], position = "0" } = {}) {
+  return [
+    "--- !u!1 &" + id, "GameObject:", "  m_Component:", ...[transform,...components].map(ref => "  - component: {fileID: " + ref + "}"),
+    "  m_Name: " + name, "  m_IsActive: 1",
+    "--- !u!4 &" + transform, "Transform:", "  m_GameObject: {fileID: " + id + "}", "  serializedVersion: 2",
+    "  m_LocalPosition: {x: " + position + ", y: 0, z: 0}", "  m_LocalScale: {x: 1, y: 1, z: 1}",
+    ...(children.length ? ["  m_Children:", ...children.map(ref => "  - {fileID: " + ref + "}")] : ["  m_Children: []"]),
+    "  m_Father: {fileID: " + parent + "}", "",
+  ].join("\n");
+}
+export const sceneGraphText = (objects, roots) =>
+  "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + objects.join("") +
+  "--- !u!1660057539 &9223372036854775807\nSceneRoots:\n" +
+  (roots.length ? "  m_Roots:\n" + roots.map(ref => "  - {fileID: " + ref + "}\n").join("") : "  m_Roots: []\n");
+
+export const prefabGuid = "8".repeat(32);
+export const prefabSource = () => "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"+
+  objectText("10","11","Root",{children:["21"],components:["12"]})+
+  "--- !u!114 &12\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  minAngle: 0\n  maxAngle: 10\n"+
+  objectText("20","21","Child",{parent:"11"});
+export const overrideRow = (target,property,value,ref="{fileID: 0}",guid=prefabGuid) => [
+  "    - target: {fileID: "+target+", guid: "+guid+", type: 3}",
+  "      propertyPath: "+property,
+  "      value:"+(value===""?"":" "+value),
+  "      objectReference: "+ref,
+].join("\n");
+export function instanceScene(rows,{id="100",guid=prefabGuid,tail=null,parent="0",stripped=true}={}) {
+  return ["%YAML 1.1","%TAG !u! tag:unity3d.com,2011:",
+    "--- !u!1001 &"+id,"PrefabInstance:","  m_ObjectHideFlags: 0","  serializedVersion: 2",
+    "  m_Modification:","    serializedVersion: 3","    m_TransformParent: {fileID: "+parent+"}",
+    ...(rows.length?["    m_Modifications:",...rows]:["    m_Modifications: []"]),
+    ...(tail??["    m_RemovedComponents: []","    m_RemovedGameObjects: []","    m_AddedGameObjects: []","    m_AddedComponents: []"]),
+    "  m_SourcePrefab: {fileID: 100100000, guid: "+guid+", type: 3}",
+    ...(stripped?["--- !u!4 &101 stripped","Transform:",
+      "  m_CorrespondingSourceObject: {fileID: 11, guid: "+guid+", type: 3}",
+      "  m_PrefabInstance: {fileID: "+id+"}","  m_PrefabAsset: {fileID: 0}"]:[]),
+    "--- !u!1660057539 &9223372036854775807","SceneRoots:","  m_Roots:",
+    "  - {fileID: "+(stripped?"101":id)+"}","",
+  ].join("\n");
+}

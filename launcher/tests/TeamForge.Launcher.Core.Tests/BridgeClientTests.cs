@@ -49,7 +49,7 @@ internal static class BridgeClientTests
             var root = document.RootElement;
             var type = root.GetProperty("type").GetString();
             if (type == "shutdown") return 0;
-            if (type == "hold") continue;
+            if (type == "hold" || type == "inspect" && mode == "hold-inspect") continue;
             if (type == "reject")
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -300,7 +300,8 @@ internal static class BridgeClientTests
 
     public static async Task CallerCancellationAsync()
     {
-        await using var fixture = new Fixture("healthy");
+        await using var fixture = new Fixture("hold-inspect");
+        foreach (var finishStartedFrame in new[] { false, true })
         foreach (var queued in new[] { false, true })
         {
             var writeLock = WriteLock(fixture.Bridge);
@@ -308,7 +309,8 @@ internal static class BridgeClientTests
             try
             {
                 using var cancellation = new CancellationTokenSource();
-                var request = fixture.Bridge.SendRequestAsync(queued ? "health" : "hold", cancellationToken: cancellation.Token);
+                var request = fixture.Bridge.SendRequestAsync("inspect", cancellationToken: cancellation.Token,
+                    finishStartedFrameOnCancellation: finishStartedFrame);
                 Require(PendingCount(fixture.Bridge) == 1, "Cancellation fixture did not register its request.");
                 // Pending registration alone does not mean the frame was sent.
                 // Acquire the gate after the writer to prove WriteLine/Flush finished.
@@ -457,6 +459,81 @@ internal static class BridgeClientTests
             // Bridge must not attempt a graceful frame on the retired transport.
             readEnd.Dispose();
         }
+    }
+
+    public static async Task CancelReadOnlyInspectionDuringFrameAsync()
+    {
+        var name = "teamforge-test-" + Guid.NewGuid().ToString("N");
+        using var readEnd = new NamedPipeServerStream(name, PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 4096, 4096);
+        using var writeEnd = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.Asynchronous);
+        using var deadline = new CancellationTokenSource(Deadline + Deadline);
+        var connected = readEnd.WaitForConnectionAsync(deadline.Token);
+        await writeEnd.ConnectAsync(deadline.Token);
+        await connected;
+        await using var fixture = new Fixture("healthy", controlledOutput: true, controlledInput: writeEnd);
+        using var reader = new StreamReader(readEnd);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var payload = new string('x', 512 * 1024);
+        var inspecting = fixture.Bridge.SendRequestAsync("inspect",
+            new Dictionary<string, object?> { ["fixture"] = payload }, cancellation.Token, finishStartedFrameOnCancellation: true);
+        var first = new char[1];
+        Require(await reader.ReadAsync(first, deadline.Token) == 1 && first[0] == '{',
+            "No inspection frame reached the pipe.");
+        Require(WriteLock(fixture.Bridge).CurrentCount == 0, "Inspection frame was not backpressured.");
+        cancellation.Cancel();
+        Require(PendingCount(fixture.Bridge) == 0, "Cancel must retire the inspection reply before flushing the frame.");
+        var replacement = fixture.Bridge.SendRequestAsync("health", cancellationToken: deadline.Token);
+        var rest = await reader.ReadLineAsync(deadline.Token);
+        Require(rest is not null && rest.Length > payload.Length,
+            "A cancelled read-only inspection truncated the transport frame.");
+        using var discarded = JsonDocument.Parse(first[0] + rest);
+        Require(discarded.RootElement.GetProperty("fixture").GetString() == payload,
+            "A cancelled read-only inspection changed the remaining frame bytes.");
+        try
+        {
+            await inspecting.WaitAsync(Deadline);
+            throw new InvalidOperationException("Retired inspection unexpectedly completed.");
+        }
+        catch (OperationCanceledException exception)
+        {
+            Require(exception.CancellationToken == cancellation.Token, "Read-only cancellation lost its token.");
+        }
+
+        using var next = JsonDocument.Parse((await reader.ReadLineAsync(deadline.Token))!);
+        Require(next.RootElement.GetProperty("type").GetString() == "health", "Replacement request was lost.");
+        var oldId = discarded.RootElement.GetProperty("id").GetString();
+        var nextId = next.RootElement.GetProperty("id").GetString();
+        var late = JsonSerializer.Serialize(new { id = oldId, @event = "complete", result = new { ready = false } });
+        var live = JsonSerializer.Serialize(new { id = nextId, @event = "complete", result = new { ready = true } });
+        await fixture.WriteOutputAsync(late + "\n" + live + "\n", deadline.Token);
+        Require((await replacement.WaitAsync(Deadline)).GetProperty("ready").GetBoolean() &&
+            PendingCount(fixture.Bridge) == 0, "A stale completion contaminated the replacement request.");
+        readEnd.Dispose();
+    }
+
+    public static async Task StalledInspectionFrameStillRetiresTransportAsync()
+    {
+        using var input = new InterruptedInput(blockFlush: false);
+        await using var fixture = new Fixture("healthy", controlledInput: input);
+        using var cancel = new CancellationTokenSource();
+        var stalled = fixture.Bridge.SendRequestAsync("inspect",
+            new Dictionary<string, object?> { ["fixture"] = new string('x', 65536) }, cancel.Token,
+            finishStartedFrameOnCancellation: true);
+        await input.Entered.Task.WaitAsync(Deadline);
+        cancel.Cancel();
+        var replacement = fixture.Bridge.SendRequestAsync("health");
+        try
+        {
+            await stalled.WaitAsync(TimeSpan.FromSeconds(15));
+            throw new InvalidOperationException("Retired stalled inspection unexpectedly succeeded.");
+        }
+        catch (OperationCanceledException exception)
+        {
+            Require(exception.CancellationToken == cancel.Token, "Stalled inspection lost caller cancellation.");
+        }
+        Require((await ExpectBridgeFailureAsync(replacement)).Code == "runtime_protocol_error" &&
+            PendingCount(fixture.Bridge) == 0, "A genuinely timed-out frame did not retire the uncertain transport.");
     }
 
     public static async Task ShutdownPendingAsync()

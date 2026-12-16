@@ -410,6 +410,16 @@ namespace EunSung.TeamForge
             OnRecoveryConnectionChanged(connected, wasConnected);
             _wasConnected = connected;
 
+            // A large drag may spend several seconds of the old connection's
+            // budget. Never delay a new connection's first edit with that debt,
+            // or carry an in-flight tick across the transition.
+            if (connected != wasConnected)
+            {
+                _nextSharedTransformTickAt = 0;
+                _sharedTransformTickOpen = false;
+                _sentOnSharedTransformTick = false;
+            }
+
             if (connected && !wasConnected)
             {
                 ClearHierarchyRecovery();
@@ -950,8 +960,12 @@ namespace EunSung.TeamForge
         private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
             if (changingSelection) RestoreRefusedFirstDragBeforeReset();
+            // If selection beats Update, reject an ordinary view-only preview before
+            // checkpointing it over a real draft. A failed revert still gets preserved.
+            var restoreFirst = changingSelection && IsPeerLockedPreview();
+            if (restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             PreserveCurrentRecoveryIntent(false);
-            RestoreForeignLockedSelectionBeforeReset();
+            if (!restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             if (ReferenceEquals(_focus, PrimaryTarget))
             {
                 PreserveHierarchyRecovery();
@@ -1043,7 +1057,8 @@ namespace EunSung.TeamForge
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) ||
-                knownLock.ownerConnectionId == Authority.ConnectionId)
+                knownLock.ownerConnectionId == Authority.ConnectionId ||
+                SelectedHasUnsavedTransformChoice())
             {
                 return;
             }
@@ -1304,7 +1319,14 @@ namespace EunSung.TeamForge
                 localPosition = current.PositionDto(),
                 localRotation = current.RotationDto(),
                 localScale = current.ScaleDto(),
+                // Only a server that agreed to UI layouts gets one; any other
+                // keeps today's localPosition-only behavior (#1143).
+                hasRectLayout = current.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (update.hasRectLayout)
+            {
+                update.rectLayout = current.RectLayoutDto();
+            }
             PendingLocalOperations.Add(operationId);
             PendingOperationByRequestId[requestId] = new PendingTransformOperation(
                 operationId,

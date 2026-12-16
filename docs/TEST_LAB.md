@@ -288,7 +288,7 @@ Only baseline Authority CI is configured to export one fresh Test Lab clone and 
 
 The host boundary regressions run before any Editor in that cell. On Linux with Bash and Python 3, run them separately with `python3 -m unittest discover -s scripts -p test_unity_clone_probe.py`; they use synthetic XML and temporary files, not Unity. CI retains logs, XML and bounded receipts under nonce-specific evidence paths, uploads them, then removes only that run's owned clone using a path-checked privileged cleanup command because container output can be root-owned. It does not upload the complete clone or remove earlier labs. Static path checks do not guarantee protection against another process changing filesystem links during execution.
 
-Both Unity flows prepare disk space before pulling the Editor image. `scripts/prepare-unity-runner.sh` runs only on disposable GitHub-hosted Linux runners, removes a fixed allowlist of unused host SDKs (.NET, Android, Haskell, Swift, PowerShell, CodeQL and Azure CLI), and checks for at least 30 GiB free on Docker storage. Node, system Python, the workspace, Docker data and the rest of the toolcache are preserved. It refuses local or self-hosted execution. Docker capacity is printed before and after cleanup, including when insufficient capacity blocks the job before Editor execution; this threshold is a prerequisite check, not a guarantee of successful image extraction. Host tests mock every cleanup command and never remove installed SDKs.
+Both Unity flows prepare disk space before pulling the Editor image. `scripts/prepare-unity-runner.sh` runs only on disposable GitHub-hosted Linux runners. It preserves all SDKs if Docker already has at least 80 GiB free; otherwise, it removes only the fixed allowlist of unused host SDKs (.NET, Android, Haskell, Swift, PowerShell, CodeQL and Azure CLI). On either path it still requires at least 30 GiB free on Docker storage before starting the Editor. Node, system Python, the workspace, Docker data and the rest of the toolcache are preserved. It refuses local or self-hosted execution. Docker capacity is printed before and after cleanup, including when insufficient capacity blocks the job before Editor execution; this threshold is a prerequisite check, not a guarantee of successful image extraction. Host tests mock every cleanup command and never remove installed SDKs.
 
 ## Result and evidence behavior
 
@@ -474,6 +474,15 @@ or materials. Use the same Test Lab version on both Editors: older presence-only
 codes are not comparable. Kept summaries without the **Visual scope** line predate
 this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
 but a changed visual observation after reopening or reconnecting is flagged.
+
+For a RectTransform, the Transform group compares anchored position (including Z),
+both anchors, pivot and size delta alongside rotation and scale. Different Game
+view sizes alone can change local position, so that derived position is not used
+for UI objects. Both connections must support UI layout. Older position-only
+codes cannot be compared for those selections. If the last shared pose has only
+a local position and that position differs after a viewport resize, the existing
+readiness check still reports **NOT READY**. A match is not a comparison of
+rendered pixels or proof that UI layout was sent.
 
 For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
 order. This requires a ready shared Collider catalog in the active Scene and an

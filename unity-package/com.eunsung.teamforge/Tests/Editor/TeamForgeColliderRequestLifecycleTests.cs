@@ -387,6 +387,57 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("ordinary", 0)]
+        [TestCase("newer", 42)]
+        [TestCase("other-value", 55)]
+        [TestCase("advanced", 55)]
+        [TestCase("replacement", 55)]
+        [TestCase("reviewed", 55)]
+        [TestCase("undo", 55)]
+        [TestCase("redo", 55)]
+        [TestCase("replay", 55)]
+        [TestCase("request", 55)]
+        [TestCase("reconnect", 55)]
+        public void FirstPeerMatchUnblocksOnlyItsUnsentInspectorEdit(string action, int retained)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.right * 55);
+                var trigger = new List<TeamForgeColliderProperty>(scenario.Authoritative.Values)
+                    .Find(item => item.Path == "m_IsTrigger").WithValue(true);
+                scenario.Recovery[trigger.Key] = trigger;
+                scenario.Set("_epoch", "11111111-1111-4111-8111-111111111111");
+                scenario.Set("_joinedConnection", "original-editor");
+                scenario.Box.center = desired.Vector;
+                scenario.RecoverWithoutLock(desired, action == "undo" ? -1 : action == "redo" ? 1 : 0,
+                    action == "reviewed");
+                Assert.That(scenario.Box.center, Is.EqualTo(scenario.Before.Vector));
+                Assert.That(scenario.Recovery[desired.Key], Is.SameAs(desired));
+                if (action == "replacement") scenario.Recovery[desired.Key] = desired.WithValue(desired.Vector);
+                if (action == "newer") scenario.Box.center = Vector3.right * 42;
+                if (action == "reconnect") scenario.Set("_joinedConnection", "new-editor");
+                if (action == "advanced")
+                    scenario.Accept(desired.WithValue(Vector3.right * 81).WithRevision(1), "peer-first", broadcast: true);
+                var remote = action == "other-value" ? desired.WithValue(Vector3.right * 81) : desired;
+                scenario.Accept(remote.WithRevision(action == "advanced" ? 2 : 1), "peer-next",
+                    replay: action == "replay", broadcast: action != "request");
+
+                Assert.That(scenario.Box.center, Is.EqualTo(remote.Vector));
+                Assert.That(scenario.Authoritative[desired.Key].Vector, Is.EqualTo(remote.Vector));
+                Assert.That(scenario.Get<IList>("Undoable"), Is.Empty);
+                Assert.That(scenario.Get<IList>("Redoable"), Is.Empty);
+                var checkpoint = ReadRecoveryCheckpoint(scenario);
+                Assert.That(scenario.Recovery[trigger.Key], Is.SameAs(trigger));
+                Assert.That(checkpoint[trigger.Key].Boolean, Is.True);
+                Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(retained != 0));
+                Assert.That(checkpoint.ContainsKey(desired.Key), Is.EqualTo(retained != 0));
+                if (retained != 0) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(Vector3.right * retained));
+                scenario.Box.center = Vector3.right * 73;
+                Assert.That(scenario.FindColliderEdit(), Is.EqualTo(retained == 0));
+                Assert.That(scenario.Transport.Messages.Exists(json => json.Contains("component_property_set")), Is.False);
+            }
+        }
+
         [TestCase("match", 0)]
         [TestCase("other-held", 33)]
         [TestCase("changes-again", 55)]
@@ -713,6 +764,50 @@ namespace EunSung.TeamForge.Tests
             EditorSettings.enterPlayModeOptionsEnabled = _previousPlayOptionsEnabled;
             _actualPlayScenario.Dispose();
             _actualPlayScenario = null;
+        }
+
+        [TestCase("peer-match", 0)]
+        [TestCase("independent", 35)]
+        [TestCase("newer", 42)]
+        [TestCase("other-value", 55)]
+        [TestCase("ui-undo", 35)]
+        public void PeerBeatingReviewedColliderResubmissionRetiresOnlyTheRevertedGesture(string action, int retained)
+        {
+            using (var scenario = new RequestScenario())
+            {
+                var desired = scenario.Before.WithValue(Vector3.right * 55);
+                var pending = scenario.Pending(desired);
+                if (action == "ui-undo") RequestScenario.SetPendingField(pending, "HistoryDirection", -1);
+                else RequestScenario.SetPendingField(pending, "ReviewedResubmission", true);
+                scenario.Set("_ready", true);
+                scenario.Box.center = Vector3.right * 35;
+                scenario.ObserveUndo();
+                var transient = scenario.Recovery[desired.Key];
+                scenario.Box.center = scenario.Before.Vector;
+                scenario.ObserveUndo();
+                if (action == "independent") scenario.Recovery[desired.Key] = desired.WithValue(transient.Vector);
+                if (action == "newer") scenario.Box.center = Vector3.right * 42;
+                var remote = action == "other-value" ? desired.WithValue(Vector3.right * 81) : desired;
+                scenario.Accept(remote.WithRevision(1), "peer-first", broadcast: true);
+                Assert.That(scenario.Box.center, Is.EqualTo(remote.Vector));
+                Assert.That(scenario.Get<object>("_pending"), Is.SameAs(pending));
+                Assert.That(ReadRecoveryCheckpoint(scenario)[desired.Key].Vector,
+                    Is.EqualTo(action == "newer" ? Vector3.right * 42 : desired.Vector));
+                scenario.Reject(new TeamForgeComponentMessage
+                {
+                    requestId = "property-current", operationId = "operation-current",
+                    sceneId = desired.SceneId, epoch = scenario.Get<string>("_epoch"),
+                    error = "component_property_stale_revision",
+                });
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(scenario.Get<IList>("Undoable"), Is.Empty);
+                var checkpoint = ReadRecoveryCheckpoint(scenario);
+                Assert.That(scenario.Recovery.ContainsKey(desired.Key), Is.EqualTo(retained != 0));
+                Assert.That(checkpoint.ContainsKey(desired.Key), Is.EqualTo(retained != 0));
+                if (retained != 0) Assert.That(checkpoint[desired.Key].Vector, Is.EqualTo(Vector3.right * retained));
+                scenario.Box.center = Vector3.right * 73;
+                Assert.That(scenario.FindColliderEdit(), Is.EqualTo(retained == 0));
+            }
         }
 
         [TestCase("round-trip", 0)]
@@ -1313,6 +1408,9 @@ namespace EunSung.TeamForge.Tests
                 Invoke("OnConnectionChanged");
             }
             internal void ObserveUndo() => Invoke("OnUndoRedo", default(UndoRedoInfo));
+            internal void RecoverWithoutLock(TeamForgeColliderProperty desired, int direction, bool reviewed) =>
+                Invoke("RecoverWithoutLock", Before, desired, direction, reviewed);
+            internal bool FindColliderEdit() => (bool)Invoke("TryFindColliderEdit", null, null);
             internal void SaveCheckpoint() => Invoke("Save");
             internal bool SaveColliderCheckpointPersisted()
             {

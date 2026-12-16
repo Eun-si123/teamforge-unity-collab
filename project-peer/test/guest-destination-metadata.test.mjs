@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { PRODUCT_VERSION } from "../src/constants.mjs";
@@ -90,4 +90,36 @@ test("a sibling missing only its Project ID cannot block a pinned target or auth
     await writeFile(damaged.filename, JSON.stringify({ ...record, ...overrides }));
     await assert.rejects(inspect(good.project), { code: "destination_contains_unmanaged_content" });
   }
+});
+
+test("only a verified existing Guest Project can reopen beside oversized sibling metadata (#678)", async (t) => {
+  const { destinationRoot, good, damaged } = await fixture(t, { createdAtUnixMs: Date.now() });
+  const inspect = (expectedProject) => inspectGuestDestination({ destinationRoot, expectedProject });
+  const atLimit = damaged.bytes.padEnd(65_536, " ");
+  await writeFile(damaged.filename, atLimit);
+  assert.equal((await inspect(good.project)).projects.length, 2);
+
+  const oversized = atLimit + " ";
+  await writeFile(damaged.filename, oversized);
+  assert.deepEqual((await inspect(good.project)).projects, [good.project]);
+  assert.deepEqual((await prepareGuestDestination({ destinationRoot, expectedProject: good.project })).projects, [good.project]);
+  await assert.rejects(inspect(damaged.project), { code: "invalid_project_metadata", message: /Restore it from a verified backup/u });
+  await assert.rejects(inspect(), { code: "destination_contains_unmanaged_content" });
+  await assert.rejects(inspect({ projectId: "new", projectUuid: randomUUID() }), { code: "destination_contains_unmanaged_content" });
+  await assert.rejects(inspect({ ...good.project, projectId: "other" }), { code: "invite_conflict" });
+  assert.equal(await readFile(damaged.filename, "utf8"), oversized);
+  assert.equal(await readFile(good.filename, "utf8"), good.bytes);
+
+  const duplicate = { ...JSON.parse(damaged.bytes), projectId: good.project.projectId };
+  await writeFile(damaged.filename, JSON.stringify(duplicate).padEnd(65_536, " "));
+  await assert.rejects(inspect(good.project), { code: "invite_conflict" });
+});
+
+test("a pinned Guest Project still refuses a missing or non-file sibling record (#678)", async (t) => {
+  const { destinationRoot, good, damaged } = await fixture(t, { createdAtUnixMs: Date.now() });
+  const inspect = () => inspectGuestDestination({ destinationRoot, expectedProject: good.project });
+  await rename(damaged.filename, damaged.filename + ".bak");
+  await assert.rejects(inspect(), { code: "destination_contains_unmanaged_content" });
+  await mkdir(damaged.filename);
+  await assert.rejects(inspect(), { code: "destination_contains_unmanaged_content" });
 });

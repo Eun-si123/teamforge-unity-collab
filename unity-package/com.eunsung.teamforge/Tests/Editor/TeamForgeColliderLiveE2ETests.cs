@@ -234,10 +234,105 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(restoredBox.ComponentId, Is.EqualTo(boxId.ComponentId));
                 Assert.That(restoredSphere.ObjectId, Is.EqualTo(sphereId.ObjectId));
                 Assert.That(restoredSphere.ComponentId, Is.EqualTo(sphereId.ComponentId));
+                // Edit before the lock arrives, then deliberately type the
+                // rolled-back value again once selected. Neither a grant alone
+                // nor a passive value match may resubmit recovery.
+                void TypeRadius(float radius)
+                {
+                    Undo.IncrementCurrentGroup();
+                    using (var inspector = new SerializedObject(sphere))
+                    {
+                        inspector.Update();
+                        inspector.FindProperty("m_Radius").floatValue = radius;
+                        Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                    }
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                }
+                Assert.That(TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, sphereId.ObjectId, out _), Is.False);
+                TypeRadius(1.5f);
+                yield return Wait(() => TeamForgeColliderSyncService.RecoveryCount == 1 && sphere.radius == 0.5f,
+                    10, "No lock: roll back and preserve the ordinary Inspector edit");
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
+                void ObserveNow()
+                {
+                    const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                    var service = typeof(TeamForgeColliderSyncService);
+                    service.GetField("_nextObservation", flags).SetValue(null, 0d);
+                    service.GetMethod("Update", flags).Invoke(null, null);
+                }
+                ObserveNow();
+                Assert.That(sphere.radius, Is.EqualTo(0.5f));
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                sphere.radius = 1.5f;
+                ObserveNow();
+                Assert.That(messages, Is.Empty);
+                Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+                sphere.radius = 0.5f;
+                TypeRadius(1.5f);
+                yield return Wait(() => messages.Count > 0 && !TeamForgeColliderSyncService.Pending, 15,
+                    "The same Inspector edit repeated with the acquired lock");
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var retry = JsonUtility.FromJson<TeamForgeComponentMessage>(messages[0]);
+                Assert.That(retry.requestId, Is.Not.Null.And.Not.Empty);
+                Assert.That(retry.userId, Is.EqualTo(settings.UserId));
+                Assert.That(retry.replayed, Is.False);
+                Assert.That(retry.compensatesOperationId, Is.Empty);
+                Assert.That(TeamForgeColliderProperty.TryParseRow(messages[0], out var retyped, out error), Is.True, error);
+                Assert.That(retyped.ComponentId, Is.EqualTo(sphereId.ComponentId));
+                Assert.That(retyped.Path, Is.EqualTo("m_Radius"));
+                Assert.That(retyped.Number, Is.EqualTo(1.5f));
+                Assert.That(sphere.radius, Is.EqualTo(1.5f));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                TypeRadius(0.5f);
+                yield return Wait(() => messages.Count == 2 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Ordinary Inspector edits continue after retyping");
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Debug.Log("TeamForge fresh leased Sphere radius retype confirmed after rollback; passive match held.");
 
+                // Advance a leased Inspector field again without yielding
+                // to Unity's socket pump. Both values must reach authority
+                // in order without a manual trip through Recovery.
                 var count = messages.Count;
+                var centers = new[] { Vector3.right * 55f, Vector3.right * 73f };
+                for (var i = 0; i < centers.Length; i++)
+                {
+                    using (var inspector = new SerializedObject(box))
+                    {
+                        inspector.Update();
+                        inspector.FindProperty("m_Center").vector3Value = centers[i];
+                        Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                    }
+                    if (i == 0) ObserveNow();
+                    Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                    Assert.That(messages.Count, Is.EqualTo(count));
+                }
+                yield return Wait(() => messages.Count >= count + 2 && !TeamForgeColliderSyncService.Pending,
+                    15, "Second leased Inspector value after the first Collider reply");
+                Assert.That(messages.Count, Is.EqualTo(count + 2));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(box.center, Is.EqualTo(centers[1]));
+                var firstRevision = snapshots[1].serverRevision;
+                for (var i = 0; i < centers.Length; i++)
+                {
+                    var json = messages[count + i];
+                    var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(json);
+                    Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(ack.userId, Is.EqualTo(settings.UserId));
+                    Assert.That(ack.replayed, Is.False);
+                    Assert.That(ack.compensatesOperationId, Is.Empty);
+                    Assert.That(ack.serverRevision, Is.GreaterThan(firstRevision));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(json, out var row, out error), Is.True, error);
+                    Assert.That(row.ComponentId, Is.EqualTo(boxId.ComponentId));
+                    Assert.That(row.Path, Is.EqualTo("m_Center"));
+                    Assert.That(row.Vector, Is.EqualTo(centers[i]));
+                    firstRevision = ack.serverRevision;
+                }
+                Debug.Log("TeamForge leased Collider center 55 -> 73 confirmed without manual recovery.");
+
+                count = messages.Count;
                 box.center = new Vector3(0.1f, 0.2f, 0.3f);
                 // This test drives the same observed native property through
                 // code; emulate the Inspector's normal dirty-Scene marking.
@@ -466,7 +561,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeColliderSyncService.Pending, Is.False);
                     Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 }
-                yield return VerifyAdditiveSceneReturn(box, boxId, messages);
+                yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: true, trigger: true);
+                yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: false, trigger: false);
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                 { passed = true, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
@@ -561,7 +657,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator VerifyAdditiveSceneReturn(BoxCollider box, TeamForgeWp6ComponentIdentity.Record target,
-            List<string> messages)
+            List<string> messages, bool saveOther, bool trigger)
         {
             var shared = box.gameObject.scene;
             var connection = TeamForgeConnectionService.ConnectionId;
@@ -581,9 +677,13 @@ namespace EunSung.TeamForge.Tests
             TeamForgeConnectionService.ComponentMessageReceived += Capture;
             try
             {
-                _cleanup.AdditiveScenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
                 var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.That(EditorSceneManager.SaveScene(other, _cleanup.AdditiveScenePath), Is.True);
+                if (saveOther)
+                {
+                    _cleanup.AdditiveScenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
+                    Assert.That(EditorSceneManager.SaveScene(other, _cleanup.AdditiveScenePath), Is.True);
+                }
+                else Assert.That(other.path, Is.Empty);
                 if (SceneManager.GetActiveScene() != other) Assert.That(SceneManager.SetActiveScene(other), Is.True);
                 yield return Wait(() => !TeamForgeColliderSyncService.Ready, 10, "Suspend the inactive shared Scene");
                 Assert.That(shared.isLoaded, Is.True);
@@ -595,13 +695,13 @@ namespace EunSung.TeamForge.Tests
                     20, "Return to the loaded Scene without manual admission");
                 Assert.That(snapshots[0].sceneId, Is.EqualTo(target.SceneId));
                 Assert.That(messages, Has.Count.EqualTo(count));
-                Assert.That(box.isTrigger, Is.False);
+                Assert.That(box.isTrigger, Is.EqualTo(!trigger));
                 Selection.activeGameObject = box.gameObject;
                 yield return Wait(OwnsSelectedLock, 15, "Reacquire the shared object after focus returns");
                 using (var inspector = new SerializedObject(box))
                 {
                     inspector.Update();
-                    inspector.FindProperty("m_IsTrigger").boolValue = true;
+                    inspector.FindProperty("m_IsTrigger").boolValue = trigger;
                     Assert.That(inspector.ApplyModifiedProperties(), Is.True);
                 }
                 yield return Wait(() => messages.Count > count && !TeamForgeColliderSyncService.Pending, 15,
@@ -621,13 +721,20 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(row.Revision, Is.EqualTo(ack.serverRevision));
                 Assert.That(row.TypeName, Is.EqualTo(target.TypeName));
                 Assert.That(row.Path, Is.EqualTo("m_IsTrigger"));
-                Assert.That(row.Boolean && box.isTrigger, Is.True);
+                Assert.That(row.Boolean, Is.EqualTo(trigger));
+                Assert.That(box.isTrigger, Is.EqualTo(trigger));
                 Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
                 Assert.That(snapshots, Has.Count.EqualTo(1));
                 Assert.That(other.isLoaded && shared == SceneManager.GetActiveScene(), Is.True);
-                _diagnostics += " | additive focus return: one snapshot; Box trigger accepted on same connection";
+                if (!saveOther) Assert.That(other.path, Is.Empty);
+                Assert.That(EditorSceneManager.CloseScene(other, true), Is.True);
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(shared));
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
+                _diagnostics += saveOther
+                    ? " | saved additive focus return: one snapshot; Box trigger enabled on same connection"
+                    : " | untitled additive focus return: one snapshot; Box trigger disabled on same connection";
             }
             finally { TeamForgeConnectionService.ComponentMessageReceived -= Capture; }
         }

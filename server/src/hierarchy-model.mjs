@@ -1,3 +1,4 @@
+import { rectLayoutFieldOf } from "./rect-transform-layout.mjs";
 import {
   validateQuaternion,
   validateText,
@@ -469,7 +470,7 @@ export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
 
 // Measuring the whole Hierarchy snapshot serializes every object, which made
 // each Transform update in a large Scene cost milliseconds (#1143). Hierarchy
-// edits and seeds replace session.hierarchyObjects and hierarchyTombstones,
+// edits and seeds replace the objects Map and any changed tombstone Map,
 // and Scene IDs are only ever added. The one edit made in place, a moved
 // object's Transform, goes through setHierarchyRecordTransform, which adjusts
 // the remembered length by the exact change in that record's JSON. Anything
@@ -959,7 +960,12 @@ export function prepareHierarchyOperation(
   // setHierarchyRecordTransform on the published Hierarchy; tombstones are
   // only ever replaced.
   const nextObjects = new Map(session.hierarchyObjects);
-  const nextTombstones = new Map(session.hierarchyTombstones);
+  // Only a delete or a lowered retention limit can change the tombstone
+  // Map. Copy it before either write; ordinary edits share it read-only.
+  const tombstoneLimit = config.maxHierarchyTombstones;
+  const nextTombstones = message.kind === "delete_object" || session.hierarchyTombstones.size > tombstoneLimit
+    ? new Map(session.hierarchyTombstones)
+    : session.hierarchyTombstones;
   const copiedKeys = new Set();
   const writable = (recordKey) => {
     if (!copiedKeys.has(recordKey)) {
@@ -969,7 +975,7 @@ export function prepareHierarchyOperation(
     return nextObjects.get(recordKey);
   };
   const changedKeys = new Set();
-  const deletedObjectIds = [];
+  let deletedObjectIds = [];
   const affectedParentIds = new Set();
   let transformState = null;
   let reparentedFromDepth = 0;
@@ -1045,10 +1051,13 @@ export function prepareHierarchyOperation(
     case "delete_object": {
       const oldParent = existing.parentObjectId;
       affectedParentIds.add(oldParent);
-      for (const deletedObjectId of descendantsIncluding(nextObjects, sceneId, objectId)) {
+      deletedObjectIds = descendantsIncluding(nextObjects, sceneId, objectId);
+      // Eviction takes the oldest Map entry. Within this revision, use the
+      // same ID order as a restored checkpoint, without changing the subtree
+      // order sent to Editors or used for releasing locks.
+      for (const deletedObjectId of deletedObjectIds.toSorted((left, right) => left.localeCompare(right))) {
         const deletedKey = objectKey(sceneId, deletedObjectId);
         nextObjects.delete(deletedKey);
-        deletedObjectIds.push(deletedObjectId);
         nextTombstones.delete(deletedKey);
         nextTombstones.set(deletedKey, {
           sceneId,
@@ -1168,7 +1177,7 @@ export function prepareHierarchyOperation(
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
   const evictedTombstoneKeys = [];
-  while (nextTombstones.size > config.maxHierarchyTombstones) {
+  while (nextTombstones.size > tombstoneLimit) {
     const evictedKey = nextTombstones.keys().next().value;
     nextTombstones.delete(evictedKey);
     evictedTombstoneKeys.push(evictedKey);
@@ -1233,6 +1242,7 @@ export function hierarchyRecordForTransform(record, operationId, userId, baseRev
     localPosition: copyVector3(record.localPosition),
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
     serverTimestampUnixMs: timestamp,
   };
 }
