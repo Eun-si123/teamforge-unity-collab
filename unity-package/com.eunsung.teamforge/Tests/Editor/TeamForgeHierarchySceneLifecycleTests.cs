@@ -3575,6 +3575,15 @@ namespace EunSung.TeamForge.Tests
         [TestCase("set_object_settings")]
         [TestCase("rename_object")]
         public void RemoteGameObjectEditsKeepPersonalTransformUndoAndRedo(string kind)
+            => CheckPersonalMoveUndo(kind, false, false);
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void PeerRenameBeforeMoveConfirmationKeepsOnlyPersonalTransformUndo(bool child, bool correction)
+            => CheckPersonalMoveUndo("rename_object", true, child, correction);
+
+        private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -3586,31 +3595,55 @@ namespace EunSung.TeamForge.Tests
                 var previous = field.GetValue(null);
                 var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
                 var previousRevision = applied.GetValue(null);
+                var connection = typeof(TeamForgeConnectionService);
+                var capabilities = new[]
+                {
+                    Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                };
+                var saved = Array.ConvertAll(capabilities, capability => capability.GetValue(null));
                 Undo.IncrementCurrentGroup();
                 var group = Undo.GetCurrentGroup();
                 try
                 {
                     field.SetValue(null, !rename); // Ordinary live rename, without the durable recovery path.
-                    var target = scenario.FirstRoot;
+                    var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
+                    var id = child ? scenario.FirstChildId : scenario.FirstRootId;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var state), Is.True);
+                    if (unconfirmed)
+                    {
+                        applied.SetValue(null, 0L);
+                        capabilities[0].SetValue(null, true);
+                        capabilities[1].SetValue(null, true);
+                        capabilities[2].SetValue(null, false);
+                        state.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                        state.CaptureObjectSettings(target);
+                    }
                     var before = target.transform.localPosition;
                     var moved = before + new Vector3(11, 13, 17);
                     Undo.RecordObject(scenario.SecondRoot.transform, "Earlier unrelated move");
                     scenario.SecondRoot.transform.localPosition = Vector3.right;
                     Undo.FlushUndoRecordObjects();
-                    Undo.IncrementCurrentGroup();
+                    // On a correction, keep the other move in this group as
+                    // a witness that Undo ran but our stale history did not.
+                    if (!correction) Undo.IncrementCurrentGroup();
                     Undo.RecordObject(target.transform, "My move");
                     target.transform.localPosition = moved;
                     Undo.FlushUndoRecordObjects();
 
-                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
-                    state.Transform = TeamForgeTransformState.Capture(target.transform);
+                    if (!unconfirmed) state.Transform = TeamForgeTransformState.Capture(target.transform);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Active;
                     else if (!rename) state.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(state);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Inactive;
                     else if (rename) state.Name = "Teammate rename";
                     else state.Layer = 2;
-                    scenario.ReceiveTeammateChange(kind, scenario.FirstRootId, state);
+                    if (correction) state.Transform.LocalPosition = before + Vector3.up;
+                    scenario.ReceiveTeammateChange(kind, id, state);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var received), Is.True);
+                    Assert.That(received.Transform.LocalPosition, Is.EqualTo(state.Transform.LocalPosition));
+                    Assert.That(scenario.SentOperations, Is.Empty);
 
                     void Check(Vector3 expected)
                     {
@@ -3622,12 +3655,22 @@ namespace EunSung.TeamForge.Tests
                     }
                     Check(moved);
                     Undo.PerformUndo();
+                    if (correction)
+                    {
+                        Assert.That(target.transform.localPosition, Is.EqualTo(moved));
+                        Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
+                        Assert.That(target.name, Is.EqualTo(state.Name));
+                        Undo.PerformRedo();
+                        Check(moved);
+                        return;
+                    }
                     Check(before);
                     Undo.PerformRedo();
                     Check(moved);
                 }
                 finally
                 {
+                    for (var i = 0; i < capabilities.Length; i++) capabilities[i].SetValue(null, saved[i]);
                     field.SetValue(null, previous);
                     applied.SetValue(null, previousRevision);
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
