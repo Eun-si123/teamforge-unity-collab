@@ -1,6 +1,7 @@
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEngine;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -29,6 +30,57 @@ namespace EunSung.TeamForge.Tests
             Assert.That(homeMenu.menuItem, Is.EqualTo("Window/TeamForge/Collaboration"));
             Assert.That(advancedMenu, Is.Not.Null);
             Assert.That(advancedMenu.menuItem, Is.EqualTo("Window/TeamForge/Advanced"));
+        }
+
+        [Test]
+        public void RecoveryResubmitRequiresTheLastPaintedTargetAndBothReviewedValues()
+        {
+            var rows = new TeamForgeSessionRecoveryWindow.RenderedReviews();
+            bool Matches(int index = 0, string key = "a", string path = "Assets/S.unity", bool review = true,
+                string desired = "Tree", string shared = "Oak", long revision = 42) =>
+                rows.Matches(index, key, path, review, desired, shared, revision);
+
+            rows.Begin(EventType.Layout, 0);
+            Assert.That(Matches(), Is.False, "A layout pass did not show this proposal.");
+            rows.Begin(EventType.Repaint, 0);
+            Matches();
+            rows.Begin(EventType.MouseUp, 8);
+            Assert.That(Matches(), Is.True);
+            Assert.That(Matches(index: 1), Is.False);
+            Assert.That(Matches(key: "b"), Is.False);
+            Assert.That(Matches(path: "Assets/Other.unity"), Is.False);
+            Assert.That(Matches(review: false), Is.False);
+            Assert.That(Matches(desired: "tree"), Is.False);
+            Assert.That(Matches(shared: "oak"), Is.False);
+            Assert.That(Matches(revision: 43), Is.False);
+
+            rows.Begin(EventType.Repaint, 8);
+            Matches(desired: "Pine", revision: 43);
+            rows.Begin(EventType.MouseUp, 8);
+            Assert.That(Matches(desired: "Pine", revision: 43), Is.False, "A repaint under the held button is not consent.");
+            rows.Begin(EventType.Repaint, 0);
+            Matches(desired: "Pine", revision: 43);
+            rows.Begin(EventType.MouseUp, 8);
+            Assert.That(Matches(desired: "Pine", revision: 43), Is.True);
+            rows.Begin(EventType.Repaint, 0); // no shared target
+            rows.Begin(EventType.MouseUp, 8);
+            Assert.That(Matches(desired: "Pine", revision: 43), Is.False);
+        }
+
+        [Test]
+        public void RecoveryPoseComparisonDistinguishesTinyEditsButNotTheViewport()
+        {
+            var value = new TeamForgeTransformState { LocalPosition = Vector3.one };
+            var prior = TeamForgeSessionRecoveryWindow.Pose(value);
+            value.LocalPosition.x = 1.0000001f;
+            Assert.That(TeamForgeSessionRecoveryWindow.Pose(value), Is.Not.EqualTo(prior));
+            value.HasRectLayout = true;
+            value.SizeDelta = new Vector2(260, 80);
+            prior = TeamForgeSessionRecoveryWindow.Pose(value);
+            value.LocalPosition.x = -900;
+            Assert.That(TeamForgeSessionRecoveryWindow.Pose(value), Is.EqualTo(prior));
+            value.SizeDelta.x = 260.00003f;
+            Assert.That(TeamForgeSessionRecoveryWindow.Pose(value), Is.Not.EqualTo(prior));
         }
 
         [Test]
