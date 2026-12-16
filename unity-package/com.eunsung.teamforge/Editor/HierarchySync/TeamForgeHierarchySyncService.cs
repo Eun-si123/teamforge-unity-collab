@@ -2409,13 +2409,20 @@ namespace EunSung.TeamForge
             if (!CanIsolatePendingScene(pending, message) || !IndependentPendingObjectEdit(pending, message) ||
                 changed.Exists(row => row.ObjectId == pending.ObjectId)) return false;
 
-            // The live shift check below must still prove a primitive insertion
-            // or a single primitive leaf removal. Only isolate Inspector edits
-            // outside the affected suffix, its parent and the primitive itself.
-            return !message.componentTopologyChanged || (
-                (message.kind == "create_object" || (message.kind == "delete_object" && message.deletedObjectIds.Length == 1)) &&
-                (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
-                pending.ObjectId != changed[0].ParentObjectId);
+            if (!message.componentTopologyChanged) return true;
+            // Only a primitive insertion or single leaf removal can shift these
+            // siblings. The unrelated request must not target their parent.
+            if (pending.ObjectId == changed[0].ParentObjectId ||
+                (message.kind != "create_object" && (message.kind != "delete_object" || message.deletedObjectIds.Length != 1)))
+                return false;
+
+            // An ordinary rename is also object-local. If tracked, require its
+            // original live recovery binding; reviewed submissions stay excluded.
+            if (pending.Kind != "rename_object" || !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable) return true;
+            return !string.IsNullOrEmpty(_renamePending?.Key) &&
+                TryRecoveryRenameTarget(_renamePending.Key, out var row, out _, out _, out _) &&
+                !row.needsReview && row.operationId == pending.OperationId && row.authorityEpoch == _renameAuthorityEpoch &&
+                row.sceneId == pending.SceneId && row.objectId == pending.ObjectId;
         }
 
         // With negotiated recovery, ApplySiblingReceipt already moves only the
