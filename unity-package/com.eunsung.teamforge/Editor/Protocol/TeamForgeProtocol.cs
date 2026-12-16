@@ -76,6 +76,8 @@ namespace EunSung.TeamForge
         public bool supportsHierarchySiblingRecovery = true;
         public bool supportsHierarchyActiveState = true;
         public bool supportsHierarchyObjectSettings = true;
+        // Share a UI object's anchors, pivot, size and anchored position (#1143).
+        public bool supportsRectTransformLayout = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -129,6 +131,7 @@ namespace EunSung.TeamForge
         public bool hierarchySiblingRecoveryEnabled;
         public bool hierarchyActiveStateEnabled;
         public bool hierarchyObjectSettingsEnabled;
+        public bool rectTransformLayoutEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -278,6 +281,26 @@ namespace EunSung.TeamForge
     }
 
     [Serializable]
+    public sealed class TeamForgeVector2Dto
+    {
+        public float x;
+        public float y;
+    }
+
+    // The resolution-independent layout a RectTransform keeps in its Scene
+    // file. JsonUtility always writes it, so hasRectLayout says whether it
+    // means anything (#1143).
+    [Serializable]
+    public sealed class TeamForgeRectLayoutDto
+    {
+        public TeamForgeVector3Dto anchoredPosition = new TeamForgeVector3Dto();
+        public TeamForgeVector2Dto anchorMin = new TeamForgeVector2Dto();
+        public TeamForgeVector2Dto anchorMax = new TeamForgeVector2Dto();
+        public TeamForgeVector2Dto pivot = new TeamForgeVector2Dto();
+        public TeamForgeVector2Dto sizeDelta = new TeamForgeVector2Dto();
+    }
+
+    [Serializable]
     public sealed class TeamForgeQuaternionDto
     {
         public float x;
@@ -410,6 +433,8 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout = new TeamForgeRectLayoutDto();
     }
 
     [Serializable]
@@ -424,6 +449,8 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
         public long serverTimestampUnixMs;
     }
 

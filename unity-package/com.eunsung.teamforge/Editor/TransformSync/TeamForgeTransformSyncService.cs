@@ -749,7 +749,11 @@ namespace EunSung.TeamForge
                 else SetStatus(prior.Status);
                 return;
             }
-            _lastObservedState = TeamForgeTransformState.Capture(selected.transform);
+            _lastObservedState = requestImmediately && pending != null &&
+                pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
+                navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
+                navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
+                ? navigation.LastConfirmed : TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -1039,7 +1043,8 @@ namespace EunSung.TeamForge
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) ||
-                knownLock.ownerConnectionId == Authority.ConnectionId)
+                knownLock.ownerConnectionId == Authority.ConnectionId ||
+                SelectedHasUnsavedTransformChoice())
             {
                 return;
             }
@@ -1070,6 +1075,7 @@ namespace EunSung.TeamForge
             _pendingLockRequestId = string.Empty;
             _pendingLockConnectionId = null;
             _focus.InitialAdmissionConnection = null;
+            _focus.Navigation = default;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
@@ -1299,7 +1305,14 @@ namespace EunSung.TeamForge
                 localPosition = current.PositionDto(),
                 localRotation = current.RotationDto(),
                 localScale = current.ScaleDto(),
+                // Only a server that agreed to UI layouts gets one; any other
+                // keeps today's localPosition-only behavior (#1143).
+                hasRectLayout = current.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (update.hasRectLayout)
+            {
+                update.rectLayout = current.RectLayoutDto();
+            }
             PendingLocalOperations.Add(operationId);
             PendingOperationByRequestId[requestId] = new PendingTransformOperation(
                 operationId,

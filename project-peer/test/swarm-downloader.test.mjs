@@ -7,6 +7,7 @@ import { writeFile } from "node:fs/promises";
 import { setImmediate as yieldToIO } from "node:timers/promises";
 import { ChunkStore } from "../src/content-store.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
+import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
@@ -1497,9 +1498,70 @@ test("150+ unique small Chunks complete from one rate-limited HTTP Seed at high 
   }
 });
 
+test("a queued worker honors a new HTTP 429 cooldown from another chunk on the same Seed", {
+  timeout: 10_000,
+}, async () => {
+  const root = await temporaryRoot();
+  const originalNow = Date.now;
+  let server;
+  try {
+    const fixture = await publicationFixture(root);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    assert.ok(chunks.length >= 3);
+    const store = new ChunkStore(path.join(root, "destination"));
+    for (const { hash, size } of chunks.slice(3)) await store.put(await fixture.store.read(hash, size), hash);
+    const transferToken = createTransferToken();
+    const sessionId = "editors";
+    const { projectUuid, manifest, descriptor } = fixture;
+    // Inventory and one chunk fit; the other concurrent request hits the limit.
+    server = new DirectTransferServer({
+      projectUuid, sessionId, manifest, descriptor, store: fixture.store, transferToken, rateLimitPerSecond: 2,
+    });
+    const { endpoint } = await server.start();
+    const firstLimit = Promise.withResolvers();
+    const issued = [];
+    const start = Date.UTC(2030, 0, 2);
+    let now = start;
+    Date.now = () => now;
+    const client = new DirectTransferClient({
+      endpoint, sessionId, projectUuid, transferToken, manifestHash: manifest.manifestHash,
+      fetchImplementation: (...args) => {
+        issued.push(now - start);
+        return fetch(...args);
+      },
+    });
+    let waits = 0;
+    const result = await new SwarmDownloader({
+      store, maxConcurrency: 3, retryRounds: 1, retryJitterRatio: 0, minimumPeerIntervalMilliseconds: 10,
+      sleep: async milliseconds => {
+        // Hold the third chunk in the pacing queue until the real 429 is processed.
+        if (++waits === 3) {
+          const guard = setTimeout(() => firstLimit.reject(new Error("Expected HTTP 429 from the Seed.")), 5_000);
+          try { await firstLimit.promise; } finally { clearTimeout(guard); }
+        }
+        await yieldToIO(); // Dispatch prior reservations before advancing the shared test clock.
+        now += milliseconds;
+      },
+      onDiagnostic: event => {
+        if (event.httpStatus === 429) firstLimit.resolve();
+      },
+    }).download({ manifest, seeds: [{ id: "seed", client }], sessionId });
+    assert.deepEqual(issued, [0, 10, 20, 1_000, 1_010]);
+    assert.equal(result.transferredChunks, 3);
+    assert.equal(result.peers[0].failures, 1);
+  } finally {
+    Date.now = originalNow;
+    await server?.stop();
+    await cleanup(root);
+  }
+});
+
 test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async () => {
   const root = await temporaryRoot();
   let server;
+  const originalNow = Date.now;
+  let now = Date.UTC(2030, 0, 2);
+  Date.now = () => now;
   try {
     const fixture = await publicationFixture(root, {
       assetFiles: Object.fromEntries(Array.from({ length: 5 }, (_, index) => [
@@ -1518,6 +1580,7 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
     });
     const bound = await server.start();
     const diagnostics = [];
+    const requestedSleeps = [];
     const result = await new SwarmDownloader({
       store: new ChunkStore(path.join(root, "destination")),
       maxConcurrency: 1,
@@ -1526,6 +1589,12 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
       retryMaximumMilliseconds: 2_000,
       retryJitterRatio: 0,
       minimumPeerIntervalMilliseconds: 0,
+      // Server, retry policy and client pacing see the same test clock.
+      // The separate 150+ Chunk test retains real wall-clock throttling.
+      sleep: async (milliseconds) => {
+        requestedSleeps.push(milliseconds);
+        now += milliseconds;
+      },
       onDiagnostic: (value) => diagnostics.push(value),
     }).download({
       manifest: fixture.manifest,
@@ -1533,8 +1602,15 @@ test("actual HTTP 429 Retry-After cooldown completes with a single Seed", async 
       sessionId: "editors",
     });
     assert.equal(result.completedChunks, uniqueManifestChunks(fixture.manifest).length);
-    assert(diagnostics.some((value) => value.httpStatus === 429 && value.retryInMilliseconds > 0));
+    const cooldowns = diagnostics.filter(({ httpStatus }) => httpStatus === 429)
+      .map(({ retryInMilliseconds }) => retryInMilliseconds);
+    assert(cooldowns.length > 0, "The real HTTP Seed must have rejected at least one request.");
+    for (const cooldown of cooldowns) {
+      assert(cooldown >= 1_000, "A real Retry-After header must set the whole-second minimum.");
+      assert(requestedSleeps.includes(cooldown), "The client must honor the HTTP cooldown before retrying.");
+    }
   } finally {
+    Date.now = originalNow;
     await server?.stop();
     await cleanup(root);
   }

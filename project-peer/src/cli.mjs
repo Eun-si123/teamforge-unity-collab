@@ -153,7 +153,7 @@ function coordinatorOptions(
 
 
 function rejectUnsafeLaunchOverrides(options) {
-  for (const name of ["project-root", "project-id", "session", "managed-root", "manifest-hash"]) {
+  for (const name of ["project-root", "project-id", "project-uuid", "session", "managed-root", "manifest-hash"]) {
     if (options[name] !== undefined) {
       fail(
         "unsafe_launch_override",
@@ -601,6 +601,7 @@ async function main() {
       LEGACY_CONNECTION_DEFAULTS.realtimePath;
     const publication = await engine.loadPublication({
       projectId,
+      projectUuid: launch?.settings.projectUuid ?? (lifecycleEnabled ? options["project-uuid"] : undefined),
       manifestHash: options["manifest-hash"],
       requireApproved: true,
     });

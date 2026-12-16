@@ -72,6 +72,36 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ReviewedLayoutSurvivesAPositionOnlyReceiptAndReload()
+        {
+            var row = NewRow();
+            row.needsReview = true;
+            var positionOnly = row.desired.Clone();
+            row.desired.HasRectLayout = true;
+            row.desired.SizeDelta = new Vector2(260, 80);
+            var store = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(store.Put(row, out var error), Is.True, error);
+            Assert.That(store.ConfirmShared(row.scope.Key, row.sceneId, row.objectId, positionOnly, out error), Is.True, error);
+            var resumed = new TeamForgeTransformRecoveryStore(recoveryPath);
+            Assert.That(resumed.Load(out error), Is.True, error);
+            Assert.That(resumed.TryGet(row.Key, out var saved), Is.True);
+            Assert.That(saved.desired.SizeDelta, Is.EqualTo(row.desired.SizeDelta));
+            var invalid = row.desired.Clone();
+            invalid.SizeDelta.x = float.NaN;
+            Assert.That(TeamForgeTransformRecoveryRow.ValidPose(invalid), Is.False);
+            var tiny = row.desired.Clone();
+            tiny.SizeDelta.x = 260.00003f;
+            Assert.That(tiny.SizeDelta.x, Is.Not.EqualTo(row.desired.SizeDelta.x));
+            Assert.That(tiny.ApproximatelyEquals(row.desired), Is.True);
+            Assert.That(resumed.ConfirmShared(row.scope.Key, row.sceneId, row.objectId, tiny, out error), Is.True, error);
+            Assert.That(resumed.Rows(), Has.Count.EqualTo(1));
+            var resizedViewport = row.desired.Clone();
+            resizedViewport.LocalPosition = Vector3.up;
+            Assert.That(resumed.ConfirmShared(row.scope.Key, row.sceneId, row.objectId, resizedViewport, out error), Is.True, error);
+            Assert.That(resumed.Rows(), Is.Empty);
+        }
+
+        [Test]
         public void CorruptArchiveRemainsAvailableForRepair()
         {
             const string existing = "{\"payload\":\"unverified\",\"checksum\":\"invalid\"}";

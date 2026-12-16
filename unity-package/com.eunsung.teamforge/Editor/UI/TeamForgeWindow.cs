@@ -537,7 +537,7 @@ namespace EunSung.TeamForge
             var followStatus = new Label(
                 "Live Camera Follow (opt-in, local Scene View only)\n" +
                 TeamForgeCameraFollowService.Status +
-                "\nEsc, Scene View navigation, or Stop ends follow; no Scene/Project edits.");
+                "\nTo stop, press Esc, choose Stop, or click, drag or scroll in the Scene View. Following never edits your Scene or Project.");
             followStatus.style.whiteSpace = WhiteSpace.Normal;
             followStatus.style.marginBottom = 8;
             _presenceContainer.Add(followStatus);

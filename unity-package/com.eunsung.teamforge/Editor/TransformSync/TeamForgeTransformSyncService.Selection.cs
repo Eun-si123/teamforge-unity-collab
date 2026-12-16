@@ -71,6 +71,72 @@ namespace EunSung.TeamForge
             }
         }
 
+        // Framing a teammate's selection does not request a lock. If a native
+        // move and Ctrl-selection happen before Update, the normal selection
+        // requests are still needed, but the moved pose is not a new baseline.
+        internal static void SelectForRemoteFrame(GameObject selected)
+        {
+            if (selected == null) return;
+            using var navigation = SuppressSelectionLock();
+            if (!IsExactSingleSelection(selected)) Selection.objects = new UnityEngine.Object[] { selected };
+            if (!ReferenceEquals(_focus, PrimaryTarget) || !IsExactSingleSelection(selected)) return;
+
+            // Active-object callbacks alone can run before Unity's selection
+            // array agrees. Complete an unsettled bind under the same no-lock
+            // scope, then arm only the settled, actually tracked target.
+            if (_selectedObject != selected || SecondaryTargets.Count != 0) OnSelectionChanged();
+            if (!ReferenceEquals(_focus, PrimaryTarget) || _selectedObject != selected ||
+                SecondaryTargets.Count != 0 || !IsExactSingleSelection(selected) ||
+                _stateAtLockRequest == null || _selectedLockGranted || _awaitingColliderScene ||
+                !_wasConnected || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
+                string.IsNullOrEmpty(Authority.ConnectionId) ||
+                !string.IsNullOrEmpty(_pendingLockRequestId) || _syncBlocked || _lockLimitRefused ||
+                TeamForgeRemoteApplyScope.IsActive || IsHierarchyReconciliationInProgress() ||
+                TeamForgeHierarchyIdentityRegistry.IsLogicalId(_selectedObjectId) ||
+                Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _) ||
+                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
+                _lastConfirmedState == null || !_lastConfirmedState.ApproximatelyEquals(_lastObservedState) ||
+                !_lastConfirmedState.ApproximatelyEquals(TeamForgeTransformState.Capture(selected.transform))) return;
+            string key = null;
+            if (TeamForgeConnectionService.DurableSessionRecoveryAvailable)
+            {
+                if (!TryRecoveryScope(out var scope)) return;
+                key = scope.Key;
+                if (_transformRecovery.NeedsReview(key, _selectedSceneId, _selectedObjectId)) return;
+            }
+            _focus.Navigation = (_stateAtLockRequest, Authority.ConnectionId, TeamForgeConnectionService.AuthorityEpoch, key);
+        }
+
+        private static bool IsExactSingleSelection(GameObject selected) =>
+            Selection.activeGameObject == selected &&
+            Selection.gameObjects is { Length: 1 } single && single[0] == selected;
+
+        private static bool CanCarryNavigationDrag(TrackedTransformTarget prior)
+        {
+            // The request reference is only a lifetime marker. A peer can have
+            // supplied a newer confirmed baseline since we framed this object.
+            var start = prior.Navigation;
+            if (start.BeforeRequest == null || !ReferenceEquals(start.BeforeRequest, prior.StateAtLockRequest) ||
+                !Authority.IsConnected || !Authority.TransformSyncAvailable || PlayModeActive || TeamForgeRemoteApplyScope.IsActive ||
+                Selection.gameObjects is not { Length: > 1 } selection || Array.IndexOf(selection, prior.Object) < 0 ||
+                !TeamForgeObjectIdentity.TryResolveGameObject(prior.ObjectId, out var exact) || exact != prior.Object ||
+                prior.LastConfirmed == null || !prior.LastConfirmed.ApproximatelyEquals(prior.LastObserved) ||
+                start.Connection != Authority.ConnectionId || start.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
+                Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out _) ||
+                HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
+                !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId) ||
+                TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object))
+                return false;
+            var current = TeamForgeTransformState.Capture(prior.Object.transform);
+            if (!TeamForgeTransformRecoveryRow.ValidPose(current) || prior.LastConfirmed.ApproximatelyEquals(current)) return false;
+            if (start.Scope == null) return !TeamForgeConnectionService.DurableSessionRecoveryAvailable;
+            if (!TryRecoveryScope(out var scope) || scope.Key != start.Scope ||
+                _transformRecovery.NeedsReview(start.Scope, prior.SceneId, prior.ObjectId)) return false;
+            _lastRecoveryScope = scope;
+            _lastRecoveryEpoch = start.Epoch;
+            return true;
+        }
+
         // Preserve the first request, or an owned lease whose unsent drag
         // cannot be flushed because a same-object rename is still pending.
         // Never promote that drag to a new confirmed baseline on re-selection.
@@ -90,6 +156,7 @@ namespace EunSung.TeamForge
                 var prior = SelectionSlot(i);
                 if (prior.Object == null || prior.SyncBlocked || prior.LockLimitRefused ||
                     !string.IsNullOrEmpty(prior.AdmissionReleaseRequestId)) continue;
+                var navigationDrag = false;
                 TeamForgeLockRecord held = null;
                 if (prior.LockGranted)
                 {
@@ -112,8 +179,12 @@ namespace EunSung.TeamForge
                     if (prior.InitialAdmissionConnection != Authority.ConnectionId ||
                         !string.IsNullOrEmpty(prior.PendingLockRequestId)) continue;
                 }
-                else if (string.IsNullOrEmpty(prior.PendingLockRequestId) ||
-                    prior.PendingConnectionId != Authority.ConnectionId) continue;
+                else if (string.IsNullOrEmpty(prior.PendingLockRequestId))
+                {
+                    if (!CanCarryNavigationDrag(prior)) continue;
+                    navigationDrag = true;
+                }
+                else if (prior.PendingConnectionId != Authority.ConnectionId) continue;
 
                 if (Array.IndexOf(selection, prior.Object) < 0 ||
                     (held == null && Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out var leaving) &&
@@ -145,6 +216,11 @@ namespace EunSung.TeamForge
 
                 var retained = prior.CloneTrackingState();
                 heldRename |= held != null;
+                if (navigationDrag)
+                {
+                    retained.Navigation = prior.Navigation;
+                    retained.Navigation.BeforeRequest = retained.StateAtLockRequest;
+                }
                 retained.LockGranted = held != null;
                 retained.RenameLease = held;
                 if (held != null && TeamForgeConnectionService.DurableSessionRecoveryAvailable)
@@ -345,6 +421,32 @@ namespace EunSung.TeamForge
             }
             return untracked;
         }
+
+        internal static bool CanTrackFreshNativePose(GameObject owner, string sceneId, string objectId) =>
+            owner != null && _wasConnected && Authority.IsConnected && Authority.TransformSyncAvailable &&
+            !_awaitingInitialTransformSnapshot && !PlayModeActive && !TeamForgeRemoteApplyScope.IsActive &&
+            IsExactSingleSelection(owner) && TargetFor(owner) == null && TargetFor(sceneId, objectId) == null &&
+            !Baseline.Contains(sceneId, objectId) && !HasPendingTransformForObject(sceneId, objectId) &&
+            !ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) && !HasRecoveryReview(sceneId, objectId);
+
+        internal static TeamForgeTransformState CaptureNativePoseBaseline(GameObject owner, string sceneId,
+            string objectId, TeamForgeTransformState signed)
+        {
+            if (owner == null || !IsExactSingleSelection(owner) || TargetFor(sceneId, objectId) is not { } target ||
+                target.Object != owner || target.SyncBlocked || target.LockGranted ||
+                !string.IsNullOrEmpty(target.PendingLockRequestId) ||
+                !signed.ApproximatelyEquals(target.LastConfirmed) ||
+                !signed.ApproximatelyEquals(target.LastObserved) ||
+                !signed.ApproximatelyEquals(target.StateAtLockRequest))
+                return null;
+            return target.LastConfirmed;
+        }
+
+        // A deselection or rebind cannot borrow confirmation from the prior
+        // tracker or replace its signed cursor with the live displaced pose.
+        internal static bool HasNativePoseBaseline(GameObject owner, string sceneId, string objectId,
+            TeamForgeTransformState baseline) =>
+            baseline != null && ReferenceEquals(baseline, CaptureNativePoseBaseline(owner, sceneId, objectId, baseline));
 
         // Tracks the selected objects that Hierarchy authority has just
         // accepted, without restarting objects that are already tracked, so
@@ -699,6 +801,7 @@ namespace EunSung.TeamForge
             public string PendingLockRequestId = string.Empty;
             public string PendingConnectionId;
             public string InitialAdmissionConnection;
+            public (TeamForgeTransformState BeforeRequest, string Connection, string Epoch, string Scope) Navigation;
             public string AdmissionReleaseRequestId = string.Empty;
             public string AdmissionReleaseSceneId = string.Empty;
             public string AdmissionReleaseObjectId = string.Empty;

@@ -235,7 +235,7 @@ public partial class MainWindow
             return editor;
         }
         catch (Exception exception) when (exception is TimeoutException or InvalidDataException or Win32Exception or
-            UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+            UnauthorizedAccessException or IOException or InvalidOperationException)
         {
             if (!IsCurrentUnityOperation(operation)) return null;
             // No launch preparation has begun; preserve the verified project

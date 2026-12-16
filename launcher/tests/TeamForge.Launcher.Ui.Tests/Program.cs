@@ -90,6 +90,8 @@ internal static class Program
             ("confirmed cancellation clears unconfirmed acknowledgement diagnostics", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump, false)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
+            ("cancelled receive validator cannot retire replacement", () => PreviewTests.CancelledReceiveValidationCannotRetireReplacement(Pump, rememberCode: false)),
+            ("cancelled receive validator cannot retire replacement with in-memory retry code", () => PreviewTests.CancelledReceiveValidationCannotRetireReplacement(Pump, rememberCode: true)),
             ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),
             ("mutating recovery actions cannot interrupt an in-flight receive", () => ShutdownTests.RecoveryActionsCannotInterruptReceive(Pump)),
             ("commit-phase cancellation refusal never reports success", () => ShutdownTests.CommittingProjectRefusesCancellationWithoutFalseSuccess(Pump)),

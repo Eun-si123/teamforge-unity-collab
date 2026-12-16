@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,6 +19,7 @@ namespace EunSung.TeamForge.Tests
             public CapabilityCase[] capabilityMatrix;
             public DescriptorFixture descriptor;
             public LaunchProjectUuidCase[] launchProjectUuidCases;
+            public PublishedBaselineRevisionCase[] publishedBaselineRevisionCases;
             public string canonicalPayload;
             public InviteFixture invite;
         }
@@ -54,6 +56,28 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeProjectValidation.TryValidateCanonicalProjectUuid(
                 "123e4567-e89b-92d3-a456-426614174000", out _), Is.True,
                 "Local inspection does not claim that Project Peer can launch the Project.");
+        }
+
+        [Serializable]
+        private sealed class PublishedBaselineRevisionCase
+        {
+            public string id;
+            public string revision;
+            public bool accepted;
+        }
+
+        [Test]
+        public void PublishedBaselineUsesSharedRevisionBounds()
+        {
+            var rows = LoadFixture().publishedBaselineRevisionCases;
+            Assert.That(rows, Has.Length.EqualTo(6));
+            foreach (var item in rows)
+            {
+                var revision = long.Parse(item.revision, CultureInfo.InvariantCulture);
+                var baseline = TestProjectData.ValidBaseline(revision);
+                Assert.That(TeamForgeProjectValidation.TryValidateBaseline(baseline, out var error),
+                    Is.EqualTo(item.accepted), item.id + ": " + error);
+            }
         }
 
         [Serializable]

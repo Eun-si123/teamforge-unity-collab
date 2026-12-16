@@ -51,6 +51,9 @@ internal static class UnityLaunchTests
         gate.SetResult(f.Project);
         f.Wait(receive);
         Require(f.Starts == (cancel ? 0 : 1), "Late cancellation must suppress automatic Unity start; healthy completion still starts once.");
+        var progress = (ProgressBar)f.Window.FindName("ReceiveProgress");
+        Require(progress.Value == 100 && !progress.IsIndeterminate,
+            "A committed and verified receive stays complete even when automatic opening is cancelled.");
         if (!cancel)
         {
             Require(stageCard.Visibility == Visibility.Collapsed
@@ -75,6 +78,11 @@ internal static class UnityLaunchTests
             Require(f.Status.Text.Contains("Automatic Unity opening was cancelled", StringComparison.Ordinal), "Cancellation outcome must explain manual opening.");
             Require(f.Refreshed is null && File.Exists(f.Project.HandoffPath) && Directory.Exists(f.Project.ActivePath),
                 "Cancellation must not refresh a handoff or remove committed Active data.");
+            Set(f.Window, "_runtimeReady", true);
+            ((TextBox)f.Window.FindName("InviteTextBox")).Text = "public replacement invite";
+            Require(progress.Value == 0 && !progress.IsIndeterminate && stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.StartsWith("Invite not yet verified.", StringComparison.Ordinal),
+                "A new invite must retire the verified receive card, progress and status together.");
         }
     }
 
@@ -155,6 +163,8 @@ internal static class UnityLaunchTests
             (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
             (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
             (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
+            (new IOException("public automatic Editor probe could not confirm exit"), new FileNotFoundException("public manual Editor disappeared"), "unity_executable_unavailable"),
+            (new InvalidOperationException("public automatic Editor probe did not start"), new InvalidOperationException("public manual Editor probe did not start"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);

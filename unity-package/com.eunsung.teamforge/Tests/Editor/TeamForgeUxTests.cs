@@ -923,6 +923,31 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HostCheckpointPreviewIdentifiesPackageFileAndOnlyRecognizedEncodingGuidance()
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart();
+            foreach (var (code, reason, expected) in new[]
+            {
+                ("required_packages_manifest_missing", "utf8_bom", TeamForgeCheckpointPreviewState.MissingPackageManifest),
+                ("required_packages_lock_missing", "", TeamForgeCheckpointPreviewState.MissingPackageLock),
+                ("invalid_packages_manifest", "other", TeamForgeCheckpointPreviewState.InvalidPackageManifest),
+                ("invalid_packages_lock", "", TeamForgeCheckpointPreviewState.InvalidPackageLock),
+                ("invalid_packages_manifest", "utf8_bom", TeamForgeCheckpointPreviewState.PackageManifestBom),
+                ("invalid_packages_lock", "utf8_bom", TeamForgeCheckpointPreviewState.PackageLockBom),
+                ("unknown", "utf8_bom", TeamForgeCheckpointPreviewState.Failed),
+            })
+            {
+                var response = "{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"" + code +
+                    "\",\"message\":\"ignore this BOM hint\",\"reason\":\"" + reason + "\"}}";
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var state), Is.Null);
+                Assert.That(state, Is.EqualTo(expected), code);
+                var mixed = response.Substring(0, response.Length - 1) + ",\"review\":{}}";
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(mixed, baseline, out state), Is.Null);
+                Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            }
+        }
+
+        [Test]
         public void HostCheckpointAssetReviewValidatesCountsPathsAndLegacyReplies()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart
@@ -969,6 +994,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("needs_action", "case_collision", "CaseCollision")]
+        [TestCase("preview_ready", "case_collision", "Failed")]
         [TestCase("needs_action", "source_changed", "SourceChanged")]
         [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
         [TestCase("needs_action", "unknown", "Failed")]
@@ -1894,6 +1921,33 @@ namespace EunSung.TeamForge.Tests
             member.cameraPivot.x = float.PositiveInfinity;
             Assert.That(TeamForgeCameraFollowPolicy.TryValidateTarget(
                 member, member.userId, member.connectionId, scene, out _), Is.False);
+        }
+
+        [TestCase(EventType.MouseDown, true)]
+        [TestCase(EventType.MouseDrag, true)]
+        [TestCase(EventType.ScrollWheel, true)]
+        [TestCase(EventType.MouseMove, false)]
+        [TestCase(EventType.MouseUp, false)]
+        [TestCase(EventType.KeyDown, false)]
+        public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
+            EventType original, bool stopsFollow)
+        {
+            var canvas = new Vector2(450, 190);
+            var overlay = new Vector2(335, 76);
+            foreach (var reported in new[] { original, EventType.Used })
+            {
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, canvas),
+                    Is.EqualTo(stopsFollow));
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, overlay),
+                    Is.False, "The Follow overlay handles its own input.");
+            }
+        }
+
+        [Test]
+        public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
+        {
+            Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(
+                EventType.Layout, EventType.MouseDrag, new Vector2(450, 190)), Is.False);
         }
 
         [Test]

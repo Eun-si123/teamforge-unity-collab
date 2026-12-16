@@ -24,6 +24,13 @@
 
 **Claude compatibility:** Keep the required owner + distinct Agent credit. When Claude requires its own co-author, Claude or a recognized Claude model label with noreply@anthropic.com is allowed as an additional co-author only, not author/committer/sign-off or proof of authenticated bot identity. All other unexpected addresses remain blocked. Never override higher-priority runtime instructions; if required metadata would disclose private data or cannot pass the checks, stop before publication and report the conflict. Do not publish private session links or credentials.
 
+## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
+
+- Owner `Eun-si123` (ID `267835237`) is a `User` bypass actor (`pull_request`) for **Require external review** (ruleset `23691928`). On an explicit owner merge request, `REVIEW_REQUIRED` or `BLOCKED` alone is not grounds to stop or repeatedly request approval.
+- The separate **Protect main** ruleset (ID `20962478`) has **no bypass actor** and requires CI statuses, including server, peer, launcher, and Dependency Review. Before merging, re-read current PR head SHA, mergeability, branch freshness, failing/pending CI, and current rules. Wait for required tests, do not disable any protections, and use a normal GitHub merge with an expected PR head SHA. If the API refuses, report the *actual* blocker rather than assuming review is required.
+- An **explicit owner merge request** authorizes that merge and existing `main`-push CI (including Pages redeployment; mention it, don't re-ask). It **does not** authorize a new site, new releases, private-data exposure, billing changes or unrelated deployments.
+- This is a checked repository-specific rule, not a blanket GitHub policy. Reverify GitHub rulesets if settings change. Keep normal code review, tests and risk assessment in place.
+
 ## AI provenance in PRs
 
 For AI-assisted PRs, record who did the work, the public service/provider, and

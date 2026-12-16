@@ -730,7 +730,10 @@ if (command === "validate") {
     const { inspectFieldWorksheet } = await import("./test-lab-field-sheet.mjs");
     const review = await inspectFieldWorksheet(repoRoot, arguments_[0]);
     console.log("Worksheet review only. No tests ran and reported outcomes were not verified.");
-    if (review.missingSetup) console.log("Unfilled setup fields: " + review.missingSetup);
+    if (review.missingSetup) {
+      console.log("Unfilled setup fields: " + review.missingSetup);
+      for (const field of review.missingSetupFields) console.log("  - " + field);
+    }
     for (const row of review.results) {
       console.log(row.title + ": " + row.status + (row.missingObservation ? " (missing observation)" : ""));
     }

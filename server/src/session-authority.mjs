@@ -1,3 +1,4 @@
+import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -79,6 +80,7 @@ export function captureRealtimeCheckpoint(session) {
       localPosition: copyVector3(row.localPosition),
       localRotation: copyQuaternion(row.localRotation),
       localScale: copyVector3(row.localScale),
+      ...rectLayoutFieldOf(row),
     })),
   };
 }
@@ -143,6 +145,7 @@ function transformFingerprint(message, sceneId, objectId, operationId, userId) {
     localPosition: copyVector3(message.localPosition),
     localRotation: copyQuaternion(message.localRotation),
     localScale: copyVector3(message.localScale),
+    ...rectLayoutFieldOf(message),
   });
 }
 
@@ -223,7 +226,8 @@ function validateTransformUpdate(message) {
     validateText(message.operationId, "operationId", 128) ??
     validateVector3(message.localPosition, "localPosition") ??
     validateQuaternion(message.localRotation, "localRotation") ??
-    validateVector3(message.localScale, "localScale");
+    validateVector3(message.localScale, "localScale") ??
+    validateOptionalRectLayout(message);
   if (validationError) {
     return validationError;
   }
@@ -301,14 +305,15 @@ function lockReleasedMessage(lockState, reason, requestId, timestamp) {
   };
 }
 
-function transformSnapshotMessage(session, requestId, timestamp, transforms = Array.from(session.transforms.values())) {
+function transformSnapshotMessage(session, requestId, timestamp,
+  transforms = Array.from(session.transforms.values()), locks = Array.from(session.locks.values())) {
   return {
     type: "transform_snapshot",
     protocolVersion: PROTOCOL_VERSION,
     requestId,
     serverRevision: session.revision,
     transforms,
-    locks: Array.from(session.locks.values()),
+    locks,
     serverTimestampUnixMs: timestamp,
   };
 }
@@ -333,8 +338,12 @@ function retainedTransformRowByteLength(row) {
   return bytes;
 }
 
+// Only the authority's immutable grants are measured once. A renewal replaces
+// the whole row; a release or a refused grant leaves no total to invalidate.
+const grantedLockBytes = new WeakMap();
+
 // Equals snapshotAdmissionByteLength(transformSnapshotMessage(session, ...)):
-// the rows replace the empty array "[]" in the envelope, joined by commas.
+// each array replaces its own empty "[]" in the envelope, joined by commas.
 export function transformSnapshotAdmissionByteLength(session) {
   let rows = 0;
   let rowBytes = 0;
@@ -342,8 +351,18 @@ export function transformSnapshotAdmissionByteLength(session) {
     rows += 1;
     rowBytes += retainedTransformRowByteLength(row);
   }
-  const envelopeBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, []));
-  return envelopeBytes + rowBytes + Math.max(0, rows - 1);
+  const transformBytes = rowBytes + Math.max(0, rows - 1);
+  let lockBytes = 0;
+  for (const lock of session.locks.values()) {
+    const bytes = grantedLockBytes.get(lock);
+    // Unknown rows retain native array serialization, including the array
+    // index passed to a row's toJSON and any changes since the last check.
+    if (bytes === undefined)
+      return snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, [])) + transformBytes;
+    lockBytes += bytes;
+  }
+  const envelopeBytes = snapshotAdmissionByteLength(transformSnapshotMessage(session, "", 0, [], []));
+  return envelopeBytes + transformBytes + lockBytes + Math.max(0, session.locks.size - 1);
 }
 
 function snapshotByteLength(session, timestamp) {
@@ -610,7 +629,9 @@ export class SessionAuthority {
 
   #expireSessionLocks(session, timestamp) {
     const effects = [];
-    for (const [objectKey, lockState] of Array.from(session.locks.entries())) {
+    // This runs on every drag update. #releaseLock only deletes the current
+    // key and builds effects; delivery waits until after dispatch returns.
+    for (const [objectKey, lockState] of session.locks) {
       if (lockState.expiresAtUnixMs <= timestamp) {
         effects.push(...this.#releaseLock(session, objectKey, "lease_expired", "", timestamp));
       }
@@ -655,6 +676,7 @@ export class SessionAuthority {
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
+      supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -1264,7 +1286,7 @@ export class SessionAuthority {
       )));
       return { effects };
     }
-    const lockState = {
+    const lockState = Object.freeze({
       sceneId,
       objectId,
       ownerUserId: connection.userId,
@@ -1272,7 +1294,8 @@ export class SessionAuthority {
       ownerDisplayName: connection.userName,
       ownerColor: connection.userColor,
       expiresAtUnixMs: timestamp + this.config.lockLeaseMilliseconds,
-    };
+    });
+    grantedLockBytes.set(lockState, Buffer.byteLength(JSON.stringify(lockState)));
     session.locks.set(objectKey, lockState);
     // Locks are part of the Transform snapshot every late joiner receives.
     const lockSnapshotBytes = transformSnapshotAdmissionByteLength(session);
@@ -1367,6 +1390,13 @@ export class SessionAuthority {
       return { effects: [send(connection.connectionId, errorMessage(
         "invalid_transform",
         validationError,
+        message.requestId ?? "",
+      ))] };
+    }
+    if (carriesRectLayout(message) && connection.supportsRectTransformLayout !== true) {
+      return { effects: [send(connection.connectionId, errorMessage(
+        "rect_transform_layout_not_negotiated",
+        "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
         message.requestId ?? "",
       ))] };
     }
@@ -1482,6 +1512,9 @@ export class SessionAuthority {
       localPosition: copyVector3(message.localPosition),
       localRotation: normalizedQuaternion(message.localRotation),
       localScale: copyVector3(message.localScale),
+      // An Editor without the capability ignores this field and keeps
+      // applying localPosition, as before this field existed.
+      ...rectLayoutFieldOf(message),
       serverTimestampUnixMs: timestamp,
     };
     const hierarchyRecord = session.hierarchyObjects.get(objectKey) ?? null;

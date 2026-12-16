@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./site-navigation.js', import.meta.url), 'utf8');
 
-function fixture(initialDesktop, navHeight = 0, stickyToc = false) {
+function fixture(initialDesktop, navHeight = 0, stickyToc = false, hasToc = true) {
   const keys = {};
   const changes = {};
   const desktop = {
@@ -33,7 +33,7 @@ function fixture(initialDesktop, navHeight = 0, stickyToc = false) {
       if (selector === 'details[open]') return panels.filter(panel => panel.open);
       return [];
     },
-    querySelector(selector) { return selector === '.doc-toc' ? toc : selector === '.site-nav' ? header : null; },
+    querySelector(selector) { return selector === '.doc-toc' ? (hasToc ? toc : null) : selector === '.site-nav' ? header : null; },
   };
   function disclosure(name) {
     const events = {};
@@ -219,4 +219,15 @@ test('native mobile link lands below navigation and collapsed sticky contents', 
   page.clickToc();
   assert.equal(page.toc.open, false);
   assert.equal(page.css.get('--teamforge-doc-header-height'), '153px');
+});
+
+test('homepage anchors and focused controls clear sticky navigation without a TOC', () => {
+  const page = fixture(false, 106.2, false, false);
+  assert.deepEqual(page.observedBoxes, ['border-box']);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '107px');
+  page.resizeHeader(126.5);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '127px');
+  page.resize(true);
+  page.resizeHeader(72);
+  assert.equal(page.css.get('--teamforge-doc-header-height'), '72px');
 });

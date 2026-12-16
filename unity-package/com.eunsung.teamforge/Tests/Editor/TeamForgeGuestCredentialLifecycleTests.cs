@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -236,6 +238,65 @@ namespace EunSung.TeamForge.Tests
             {
                 TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
                 previous.Restore(settings);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReloadWarnsOnlyForAnInterruptedLauncherHandoff(bool pendingHandoff)
+        {
+            RequireStoppedConnection("This fixture does not disturb an active collaboration.");
+            const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+            var handoff = typeof(TeamForgeGuestHandoff);
+            var pending = handoff.GetField("_pending", privateStatic);
+            var pendingCode = handoff.GetField("_pendingAuthenticationToken", privateStatic);
+            var reload = handoff.GetMethod("RetireBeforeAssemblyReload", privateStatic);
+            var level = typeof(TeamForgeDiagnostics).GetField("_minimumLevel", privateStatic);
+            var previousLevel = (TeamForgeLogLevel)level.GetValue(null);
+            var previousEnvironment = Environment.GetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable);
+            var settings = TeamForgeConnectionSettings.instance;
+            var previousSettings = new SettingsSnapshot(settings);
+            var warnings = new List<string>();
+            void Capture(string text, string trace, LogType type)
+            {
+                if (type == LogType.Warning && text.StartsWith("[TeamForge] Guest bootstrap was rejected", StringComparison.Ordinal))
+                    warnings.Add(text);
+            }
+
+            Assert.That(pending.GetValue(null), Is.Null, "Fixture must not replace a real Launcher handoff.");
+            Application.logMessageReceived += Capture;
+            try
+            {
+                TeamForgeDiagnostics.Configure(TeamForgeLogLevel.Warning);
+                PinFixtureTarget(settings);
+                settings.AuthenticationToken = FixturePersistedCode;
+                Assert.That(TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(FixtureOneShotCode, out var error), Is.True, error);
+                if (pendingHandoff) pending.SetValue(null, new TeamForgeGuestHandoffData { sessionJoinCode = "fixture-private-invite" });
+                pendingCode.SetValue(null, FixtureOneShotCode);
+                Environment.SetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable, FixtureOneShotCode);
+
+                reload.Invoke(null, null);
+                reload.Invoke(null, null); // The same stopped attempt must not warn again.
+
+                Assert.That(pending.GetValue(null), Is.Null);
+                Assert.That(pendingCode.GetValue(null), Is.EqualTo(string.Empty));
+                Assert.That(TeamForgeConnectionSettings.HasGuestTransientAuthenticationToken, Is.False);
+                Assert.That(Environment.GetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable), Is.Null);
+                Assert.That(settings.AuthenticationToken, Is.EqualTo(FixturePersistedCode));
+                Assert.That(TeamForgeConnectionService.ConnectionDesired, Is.False);
+                Assert.That(warnings.Count, Is.EqualTo(pendingHandoff ? 1 : 0));
+                if (pendingHandoff)
+                    Assert.That(warnings[0], Is.EqualTo("[TeamForge] Guest bootstrap was rejected [guest_handoff_mismatch]. Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again."));
+            }
+            finally
+            {
+                Application.logMessageReceived -= Capture;
+                TeamForgeDiagnostics.Configure(previousLevel);
+                pending.SetValue(null, null);
+                pendingCode.SetValue(null, string.Empty);
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                previousSettings.Restore(settings);
+                Environment.SetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable, previousEnvironment);
             }
         }
 

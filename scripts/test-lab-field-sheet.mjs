@@ -3,6 +3,9 @@ import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 
 const worksheetFooter = "Replace NOT RUN with PASS, FAIL or BLOCKED only from direct observation; preserve failed attempts and leave dependent steps NOT RUN.";
+const setupFields = ["Test date/time + timezone", "Windows / Unity versions (Host and Guest)",
+  "Launcher/runtime and network setup"];
+const setupPrefix = label => "- " + label + ":";
 const observationLabel = "Actual observation / sanitized evidence:";
 const sectionStart = "<!-- testlab:field-worksheet:start -->";
 const sectionEnd = "<!-- testlab:field-worksheet:end -->";
@@ -63,9 +66,7 @@ export async function renderFieldWorksheet({ archive, candidate, guide }) {
     `- Source commit: \`${candidate.sourceCommit}\``,
     `- Expected asset: \`${candidate.filename}\``,
     `- Local bytes match checked-in SHA-256: \`${actual}\``,
-    "- Test date/time + timezone:",
-    "- Windows / Unity versions (Host and Guest):",
-    "- Launcher/runtime and network setup:",
+    ...setupFields.map(setupPrefix),
     "",
     "**No field tests ran.** This checks archive identity against this checkout only; it does not validate extraction, release readiness or the latest remote candidate.",
     "Use the Test Lab field guide before touching either PC. Do not put access codes, addresses or private paths in shared evidence.",
@@ -98,10 +99,25 @@ export async function createFieldWorksheet(repoRoot, archive) {
 const normalizePrompt = text => text.trim().replace(/\s+/gu, " ");
 const bareOutcome = /^(?:\*{1,3}|_{1,3}|`)?(?:NOT RUN|PASS|FAIL|BLOCKED)[.!]?(?:\*{1,3}|_{1,3}|`)?[.!]?$/iu;
 
-// Strip complete same-line comments in ordinary Markdown, not comments
-// shown literally in a same-line code span. Match the exact backtick run.
-function stripInlineComments(line) {
-  if (!line.includes("<!--") || !line.includes("-->")) return line;
+// Strip ordinary Markdown comments across lines in one observation, but not
+// literals inside a code span. Match the exact backtick run.
+function stripEvidenceComments(line, state, laterTicks, lineIndex) {
+  let literal = "";
+  if (state.codeTicks) {
+    const closer = Array.from(line.matchAll(/`+/gu)).find(match => match[0] === state.codeTicks);
+    if (!closer) return line;
+    const end = closer.index + closer[0].length;
+    literal = line.slice(0, end);
+    line = line.slice(end);
+    state.codeTicks = null;
+  }
+  if (state.commentOpen) {
+    const end = line.indexOf("-->");
+    if (end < 0) return "";
+    line = line.slice(end + 3);
+    state.commentOpen = false;
+  }
+  if (!line.includes("<!--") && !line.includes("`")) return literal + line;
   const markers = [...line.matchAll(/`+|<!--/gu)];
   const nextBackticks = new Map();
   const next = markers.map(() => null);
@@ -112,7 +128,7 @@ function stripInlineComments(line) {
     nextBackticks.set(mark, i);
   }
 
-  const parts = [];
+  const parts = [literal];
   let cursor = 0;
   for (let i = 0; i < markers.length; i++) {
     const { 0: mark, index } = markers[i];
@@ -122,11 +138,18 @@ function stripInlineComments(line) {
     if ((index - start) % 2) continue;
     if (mark !== "<!--") {
       if (next[i] !== null) i = next[i];
+      else if (laterTicks?.get(mark) > lineIndex) {
+        state.codeTicks = mark;
+        break;
+      }
       continue;
     }
     const end = line.indexOf("-->", index + mark.length);
-    if (end < 0) break;
     parts.push(line.slice(cursor, index));
+    if (end < 0) {
+      state.commentOpen = true;
+      return parts.join("");
+    }
     cursor = end + 3;
   }
   parts.push(line.slice(cursor));
@@ -139,50 +162,122 @@ function visibleEvidenceLines(lines) {
   // Compare the remaining text, not its formatting; free-form observations
   // are still self-reported, not semantically verified here.
   let fence;
-  const normalizedLines = lines.map(line => line.replace(/^\s*(?:>\s*)+/u, "")
-    .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, ""));
-  const lastCommentEnd = normalizedLines.findLastIndex(line => line.includes("-->"));
+  const thematicBreak = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
+  const normalizedLines = lines.map(line => {
+    const unquoted = line.replace(/^\s*(?:>\s*)+/u, "");
+    // A spaced thematic break is not a list item. Preserve it until we
+    // know whether it is formatting or literal output inside a code block.
+    return thematicBreak.test(unquoted) ? unquoted :
+      unquoted.replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)/u, "");
+  });
+  const state = { commentOpen: false, codeTicks: null };
   const plainLines = [];
-  for (let index = 0; index < normalizedLines.length; index++) {
-    let line = normalizedLines[index];
-    // Strip leading HTML comment blocks only outside literal fences. Preserve
-    // what follows a closing marker, including real notes on the same line.
-    while (!fence && index <= lastCommentEnd && line.trimStart().startsWith("<!--")) {
-      let endLine = index;
-      let end = line.indexOf("-->", line.indexOf("<!--") + 4);
-      while (end < 0 && ++endLine < normalizedLines.length) {
-        end = normalizedLines[endLine].indexOf("-->");
-      }
-      if (end < 0) break;
-      line = (endLine === index ? line : normalizedLines[endLine]).slice(end + 3);
-      index = endLine;
+  const fenceDelimiter = line => /^(`{3,}|~~~+)(.*)$/u.exec(line.trim());
+  const validOpening = delimiter => delimiter && (delimiter[1][0] !== "`" || !delimiter[2].includes("`"));
+  // A line break does not end a code span, but a paragraph boundary
+  // does. Keep the last occurrence per tick width for each paragraph.
+  let lastTicks = new Map();
+  const paragraphTicks = normalizedLines.map(() => undefined);
+  for (let index = normalizedLines.length - 1; index >= 0; index--) {
+    const line = normalizedLines[index];
+    if (!line.trim() || validOpening(fenceDelimiter(line))) {
+      lastTicks = new Map();
+      continue;
     }
-    const delimiter = /^(```+|~~~+)(.*)$/u.exec(line.trim());
+    paragraphTicks[index] = lastTicks;
+    for (const [mark] of line.matchAll(/`+/gu)) {
+      if (!lastTicks.has(mark)) lastTicks.set(mark, index);
+    }
+  }
+  let canStartIndentedLiteral = true;
+  for (let index = 0; index < normalizedLines.length; index++) {
+    const value = normalizedLines[index];
+    // Indented code starts at a block boundary, not inside a hidden note.
+    if (!fence && !state.commentOpen && canStartIndentedLiteral && /^(?: {4}| {0,3}\t)/u.test(value)) {
+      plainLines.push(value);
+      continue;
+    }
+    let line = value;
+    let delimiter = fenceDelimiter(line);
+    if (!fence && (state.commentOpen || !validOpening(delimiter))) {
+      line = stripEvidenceComments(value, state, paragraphTicks[index], index);
+      delimiter = fenceDelimiter(line);
+    }
     if (delimiter) {
       const [, marker, info] = delimiter;
       if (fence && marker[0] === fence[0] && marker.length >= fence.length && !info.trim()) {
         fence = undefined;
+        canStartIndentedLiteral = true;
         continue;
       }
-      if (!fence && (marker[0] !== "`" || !info.includes("`"))) {
+      if (!fence && !state.commentOpen && validOpening(delimiter)) {
         fence = marker;
+        canStartIndentedLiteral = false;
         continue;
       }
     }
-    plainLines.push(fence ? line : stripInlineComments(line));
+    if (!fence && !state.codeTicks && thematicBreak.test(line)) line = "";
+    plainLines.push(line);
+    canStartIndentedLiteral = !line.trim();
   }
   return plainLines;
+}
+
+// The Test Lab can copy its default report before recording any checkpoint.
+// Match only the complete empty output of TeamForgeEditComparisonBatch.Summary,
+// not individual NOT RUN lines in a real partial report or an operator's note.
+const emptyEditComparison = [
+  "Selected edit comparison — observations only",
+  "Visual scope: renderer/mesh presence, renderer enabled and recognized built-in mesh references, not geometry.",
+  "Before edit: NOT RUN",
+  "After edit: NOT RUN",
+  "After local save/reopen: NOT RUN",
+  "After local reconnect: NOT RUN",
+  "This is not signed or full release verification.",
+];
+
+const foldedEmptyEditComparison = emptyEditComparison.join(" ");
+
+// Unity's Test Lab and Compare Edits display these before any observation
+// exists. Exclude only known prompts, not actual comparison failures or notes.
+const unrunUnityLabels = [
+  "NOT RUN — Start Host on PC A, then join from PC B.",
+  "NOT RUN — select the same Scene object on each PC to compare Inspector components.",
+  "NOT RUN — select a loaded Scene GameObject (not a Project asset).",
+  "NOT RUN — connect to a verified Host session first.",
+  "NOT RUN — the connection changed after the last check. Run checks on the current session.",
+  "NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer.",
+  "NOT RUN — capture or compare the current selection again.",
+  "NOT RUN — choose the same shared Scene object in both Editors.",
+  "NOT COMPARABLE — paste a fresh code from the other Editor.",
+  "NOT COMPARABLE — paste the other Editor’s observation code.",
+].flatMap(label => [label, ...["`", "``", "*", "**", "***", "_", "__", "___"]
+  .map(mark => mark + label + mark)]);
+
+
+function withoutEmptyEditComparisons(lines) {
+  const evidence = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (emptyEditComparison.every((expected, offset) => lines[i + offset]?.trim() === expected)) {
+      i += emptyEditComparison.length - 1;
+    } else {
+      evidence.push(lines[i]);
+    }
+  }
+  return evidence;
 }
 
 function hasObservation(lines, guidePrompts) {
   // The outcome is already recorded in Status. A bare restatement is not
   // an observation, but an outcome on a line with concrete details may be.
-  const observations = visibleEvidenceLines(lines).filter(line => !bareOutcome.test(line.trim()));
+  const boilerplate = [...unrunUnityLabels, ...guidePrompts];
+  const observations = withoutEmptyEditComparisons(visibleEvidenceLines(lines))
+    .filter(line => !bareOutcome.test(line.trim()));
   return observations.join("\n").split(/\n[ \t]*\n/u).some(block => {
     let remaining = normalizePrompt(block);
     while (remaining) {
-      const copied = guidePrompts.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
-      if (!copied) return !bareOutcome.test(remaining);
+      const copied = boilerplate.find(prompt => remaining === prompt || remaining.startsWith(prompt + " "));
+      if (!copied) return remaining !== foldedEmptyEditComparison && !bareOutcome.test(remaining);
       remaining = remaining.slice(copied.length).trimStart();
     }
     return false;
@@ -202,11 +297,12 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
   if (!identity.every((line, index) => lines[index] === line)) {
     throw new Error("Worksheet identity does not match this checkout’s published candidate.");
   }
-  const metadataPrefixes = ["- Test date/time + timezone:", "- Windows / Unity versions (Host and Guest):", "- Launcher/runtime and network setup:"];
-  const missingSetup = metadataPrefixes.filter((prefix, index) => {
+  const missingSetupFields = setupFields.filter((label, index) => {
+    const prefix = setupPrefix(label);
     const field = lines[identity.length + index];
-    return !field?.startsWith(prefix) || !visibleEvidenceLines([field.slice(prefix.length)]).some(line => line.trim());
-  }).length;
+    return !field?.startsWith(prefix) || !hasObservation([field.slice(prefix.length)], []);
+  });
+  const missingSetup = missingSetupFields.length;
   const rows = fieldWorksheetRows(guide);
   const guidePrompts = rows.flatMap(({ steps, evidence }) => [steps, evidence, `Required evidence: ${evidence}`])
     .map(normalizePrompt).filter(Boolean).sort((left, right) => right.length - left.length);
@@ -233,7 +329,7 @@ export function reviewFieldWorksheet({ sheet, candidate, guide }) {
     }
     return { title, status, missingObservation: status !== "NOT RUN" && !hasObservation(observationLines, guidePrompts) };
   });
-  return { missingSetup, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
+  return { missingSetup, missingSetupFields, results, filled: missingSetup === 0 && results.every(row => row.status === "PASS" && !row.missingObservation) };
 }
 
 // Windows PowerShell redirection emits UTF-16LE with a BOM. Accept explicit

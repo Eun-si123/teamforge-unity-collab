@@ -927,11 +927,28 @@ internal static class ShutdownTests
             ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
             var receive = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
             fixture.WaitForShutdown(); // Inspect is held before any receive exists in the child.
+            Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal)
+                && ((ProgressBar)fixture.Window.FindName("ReceiveProgress")).IsIndeterminate,
+                "The pending inspection needs its own feedback before the first transfer event.");
+            Require(!((Button)fixture.Window.FindName("PauseButton")).IsEnabled
+                && ((Button)fixture.Window.FindName("CancelButton")).IsEnabled,
+                "Only cancellation is available while inspecting an invite.");
+            var prematurePause = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            Require(prematurePause.IsCompletedSuccessfully && GetField(fixture.Window, "_pauseCommandPending") is false,
+                "A premature Pause must not send a runtime request.");
+            Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal),
+                "A premature Pause must not overwrite inspection feedback.");
             var cancel = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
-            fixture.Release();
-            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Cancelled inspection did not settle.");
+            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump,
+                "Cancelling inspection must settle before the held child replies.", seconds: 3);
             receive.GetAwaiter().GetResult();
             cancel.GetAwaiter().GetResult();
+            Require(PendingCount(fixture.Bridge) == 0 &&
+                ((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
+                "Cancelled inspection must remove the pending request and permit a new receive.");
+            fixture.Release();
+            fixture.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); // Child has sent the late response.
+            pump();
             Require(GetField(fixture.Window, "_receiving") is false, "Cancelled inspection kept receiving active.");
             Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("before transfer started", StringComparison.Ordinal),
                 "Cancel during inspection must stop the local continuation before start.");
@@ -1100,6 +1117,15 @@ internal static class ShutdownTests
             var receive = (Task)Invoke(window, "ReceiveAsync")!;
             var status = (TextBlock)window.FindName("StatusText");
             WaitUntil(() => status.Text == "Receiving the approved project…", pump, "Receive did not start.");
+            Require(((Button)window.FindName("PauseButton")).IsEnabled,
+                "Pause becomes available when the transfer start request has been made.");
+            var progress = (ProgressBar)window.FindName("ReceiveProgress");
+            using var full = JsonDocument.Parse("""{"state":"Downloading","completedBytes":100,"totalBytes":100}""");
+            using var verifying = JsonDocument.Parse("""{"state":"Verifying"}""");
+            Invoke(window, "UpdateProgress", full.RootElement);
+            Require(progress.Value == 100 && !progress.IsIndeterminate, "The download stage must first reach 100%.");
+            Invoke(window, "UpdateProgress", verifying.RootElement);
+            Require(progress.IsIndeterminate, "Verification must still be pending.");
             var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
             WaitUntil(() => cancel.IsCompleted, pump, "Cancel acknowledgement did not arrive.");
             cancel.GetAwaiter().GetResult();
@@ -1119,6 +1145,8 @@ internal static class ShutdownTests
             fixture.Release();
             WaitUntil(() => receive.IsCompleted, pump, "Terminal cancellation did not settle.");
             receive.GetAwaiter().GetResult();
+            Require(progress.Value == 0 && !progress.IsIndeterminate,
+                "Cancelled verification must not leave a full download bar as a completed receive.");
             Require(status.Text == "Receive cancelled. Verified progress is preserved for next time.",
                 "Confirmed cancellation was misreported as a generic receive failure.");
             Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Collapsed,
@@ -1137,10 +1165,16 @@ internal static class ShutdownTests
     {
         using var fixture = new Fixture(pump);
         Invoke(fixture.Window, "SetReceiving", true);
+        var progress = (ProgressBar)fixture.Window.FindName("ReceiveProgress");
+        using var written = JsonDocument.Parse("""{"state":"Materializing","completedFiles":8,"totalFiles":8}""");
+        Invoke(fixture.Window, "UpdateProgress", written.RootElement);
+        Require(progress.Value == 100, "The final file count must be visible during receive.");
         using var message = JsonDocument.Parse("""{"state":"Downloading","percent":80}""");
         Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge,
             new BridgeEventArgs("public-fixture", "progress", message.RootElement.Clone()));
         Invoke(fixture.Window, "SetReceiving", false);
+        Require(progress.Value == 0 && !progress.IsIndeterminate,
+            "Stopping without a verified Active must clear the 100% file stage.");
         Invoke(fixture.Window, "SetReceiving", true);
         var status = (TextBlock)fixture.Window.FindName("StatusText");
         const string replacement = "New receive owns the status.";

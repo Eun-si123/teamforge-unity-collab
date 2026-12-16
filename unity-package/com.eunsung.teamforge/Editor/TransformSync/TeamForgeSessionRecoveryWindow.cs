@@ -324,7 +324,10 @@ namespace EunSung.TeamForge
             "Parent " + (string.IsNullOrEmpty(parentId) ? "Scene root" : parentId) + " · Sibling index " + index + " · " + Pose(pose);
 
         private static string Pose(TeamForgeTransformState pose) => pose == null ? "unavailable" :
-            "Position " + pose.LocalPosition.ToString("G7") + " · Rotation " + pose.LocalRotation.ToString("G7") +
+            (pose.HasRectLayout ? "Anchored position " + pose.AnchoredPosition.ToString("G9") +
+                " · Anchors " + pose.AnchorMin.ToString("G9") + " to " + pose.AnchorMax.ToString("G9") +
+                " · Pivot " + pose.Pivot.ToString("G9") + " · Size delta " + pose.SizeDelta.ToString("G9")
+                : "Position " + pose.LocalPosition.ToString("G7")) + " · Rotation " + pose.LocalRotation.ToString("G7") +
             " · Scale " + pose.LocalScale.ToString("G7");
     }
 }

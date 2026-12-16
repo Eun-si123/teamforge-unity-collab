@@ -127,7 +127,7 @@ For a source checkout that references TeamForge outside the Project through a lo
 1. Open the **same saved Host Project/Scene** (or a verified host copy/sync) with the same TeamForge package on both Unity Editors; back up important work first. The Guest must preserve Project UUID and Scene baseline rather than editing IDs to bypass them.
 2. PC A: click **Host: Start**, follow existing authenticated LAN, Windows Firewall, and explicit Publish Review prompts, and wait for Host Ready. Click **Copy TF1**, share that with PC B, then **Copy access code** and share it separately in a trusted channel. The session invite intentionally **does not include a password**.
 3. PC B: if the Guest is already connected to the intended Host, click **Run checks** without entering either code again. Otherwise, paste the TF1 session code and separate Host access code into the Test Lab Guest fields and click **Guest: Join & check**. If a different manual access code is already saved, the current source offers **Use for this join** or **Cancel**. The supplied code is scoped to that Host, Project and session; the saved code is not overwritten. To switch sessions, disconnect first and use the new Host's codes. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
-4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting.
+4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting. A displayed PASS expires when the local connection changes or none of the remote connections observed at PASS remain in Presence. A new or reconnected Editor does not inherit that result. Click **Run checks** again to check the current group.
 
 This smoke flow uses the packaged TeamForge Coordinator/Seed and existing Join Code/Host Flow mechanisms. A **smoke PASS** reports only the named observations. It does not prove the peers are physically distinct (two local Editors can also match Presence), mutate or compare Transform/Lock state, perform Launcher install/Project Transfer, inject faults, or close the exact release two-PC field gate. The separate CLI `field-two-pc-automated` suite remains a **developer diagnostic**, not a required install for this Editor smoke flow.
 
@@ -445,6 +445,12 @@ Developer checks include `TeamForgeHostLanDiagnosticsTests`, the Home view/repor
 
 ### Compare selected edits between Editors
 
+**Check the candidate first.** The published r11 ZIP does not include this
+comparison tool. To include comparisons in a packaged field round, wait for a
+newer exact-validated candidate that contains it and use that same candidate on
+both PCs. Use the [candidate-specific field checklist](#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate);
+a connection smoke pass or an automated source run cannot fill these observations.
+
 In **Window → TeamForge → Test Lab**, choose **Compare edits between Editors**.
 Use the same candidate label on both Editors and keep both connected. Perform the
 ordinary edit, select the same shared object on both, and wait for synchronization.
@@ -468,6 +474,15 @@ or materials. Use the same Test Lab version on both Editors: older presence-only
 codes are not comparable. Kept summaries without the **Visual scope** line predate
 this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
 but a changed visual observation after reopening or reconnecting is flagged.
+
+For a RectTransform, the Transform group compares anchored position (including Z),
+both anchors, pivot and size delta alongside rotation and scale. Different Game
+view sizes alone can change local position, so that derived position is not used
+for UI objects. Both connections must support UI layout. Older position-only
+codes cannot be compared for those selections. If the last shared pose has only
+a local position and that position differs after a viewport resize, the existing
+readiness check still reports **NOT READY**. A match is not a comparison of
+rendered pixels or proof that UI layout was sent.
 
 For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
 order. This requires a ready shared Collider catalog in the active Scene and an

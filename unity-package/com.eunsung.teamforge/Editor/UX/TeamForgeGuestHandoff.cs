@@ -59,7 +59,7 @@ namespace EunSung.TeamForge
         {
             EditorApplication.delayCall += ReadLauncherHandoff;
             EditorApplication.quitting += ClearSensitiveState;
-            AssemblyReloadEvents.beforeAssemblyReload += ClearSensitiveState;
+            AssemblyReloadEvents.beforeAssemblyReload += RetireBeforeAssemblyReload;
             TeamForgeConnectionService.Changed += ClearCredentialWhenConnectionStops;
         }
 
@@ -535,6 +535,19 @@ namespace EunSung.TeamForge
             {
                 TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
             }
+        }
+
+        private static void RetireBeforeAssemblyReload()
+        {
+            if (_pending == null)
+            {
+                ClearSensitiveState();
+                return;
+            }
+
+            // The one-shot handoff was already consumed. The access code must
+            // not survive reload, but losing the pending join must not be silent.
+            Fail("Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again.");
         }
 
         private static void ClearSensitiveState()

@@ -33,6 +33,25 @@ test("WP1 shared golden fixture validates Descriptor canonical bytes and signed 
   assert.equal(goldenCompatibility.invite.ownerKeyId, descriptor.ownerKeyId);
 });
 
+test("Project Peer uses the shared published Baseline revision bounds for new descriptors", () => {
+  const rows = goldenCompatibility.publishedBaselineRevisionCases;
+  assert.equal(rows.length, 6);
+  const owner = generateIdentity("Revision fixture");
+  const input = {
+    projectId: "golden-project",
+    projectUuid: goldenCompatibility.descriptor.projectUuid,
+    manifestHash: goldenCompatibility.descriptor.manifestHash,
+    unityVersion: goldenCompatibility.descriptor.unityVersion,
+    ownerIdentity: owner,
+  };
+  for (const { id, revision, accepted } of rows) {
+    const baselineRevision = Number(revision);
+    const create = () => createDescriptor({ ...input, baselineRevision });
+    if (accepted) assert.equal(create().baselineRevision, baselineRevision, id);
+    else assert.throws(create, { code: "invalid_descriptor" }, id);
+  }
+});
+
 test("Project Peer launch uses the shared Project UUID contract", () => {
   const cases = goldenCompatibility.launchProjectUuidCases;
   assert.equal(cases.length, 12);

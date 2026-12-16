@@ -16,6 +16,17 @@ namespace EunSung.TeamForge
             Assert.That(mismatch.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
         }
 
+        [Test]
+        public void CaseCollisionExplainsHowToMakeProjectPathsDistinct()
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("case_collision");
+            Assert.That(result.Code, Is.EqualTo("case_collision"));
+            Assert.That(result.Title, Does.Contain("Windows"));
+            Assert.That(result.Message, Does.Contain("differ only by case"));
+            Assert.That(result.Message, Does.Contain("Rename"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void OversizedSharingMetadataExplainsTheLimitWithoutAssumingTheFileList(bool previouslyVerified)

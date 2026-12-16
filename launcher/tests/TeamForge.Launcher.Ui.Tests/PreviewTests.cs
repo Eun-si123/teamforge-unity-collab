@@ -19,6 +19,7 @@ internal static class PreviewTests
         using var releaseA = EventWaitHandle.OpenExisting(args[1] + ".a");
         using var releaseB = EventWaitHandle.OpenExisting(args[1] + ".b");
         var replies = new List<Task>();
+        string? previousInspection = null;
         ready.Set();
         while (Console.ReadLine() is { } line)
         {
@@ -36,6 +37,16 @@ internal static class PreviewTests
             var id = frame.GetProperty("id").GetString();
             var managedRoot = frame.GetProperty("managedRoot").GetString()!;
             var isB = frame.GetProperty("invite").GetString() == "public-invite-B";
+            if (args[2] == "receive-replacement")
+            {
+                if (!isB) previousInspection = id;
+                else Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = previousInspection, @event = "error",
+                    error = new { code = "invite_invalid", userMessage = "Public stale inspection error.",
+                        diagnostics = new { managedRoot = "stale-root" } },
+                }));
+            }
             replies.Add(Task.Run(() =>
             {
                 if (!(isB ? releaseB : releaseA).WaitOne(TimeSpan.FromSeconds(15))) return;
@@ -52,10 +63,10 @@ internal static class PreviewTests
                 {
                     id, @event = "complete", result = new
                     {
-                        includesRealtimeSession = true, managedRoot,
+                        includesRealtimeSession = !isB || args[2] != "receive-replacement", managedRoot,
                         projectId = isB ? "public-project-B" : "public-project-A", projectUuid = ProjectUuid,
                         serverHost = isB ? "public-host-B" : "public-host-A", baselineRevision = 1,
-                        previousVerifiedActiveAvailable = !isB && args[2] == "existing",
+                        previousVerifiedActiveAvailable = !isB && (args[2] is "existing" or "receive-replacement"),
                         activePath = Path.Combine(managedRoot, ProjectUuid, "active", "1-aaaaaaaaaaaa"),
                         activeUnityVersion = "6000.0.65f1", activeRevision = 1, activeManifestHash = new string('a', 64),
                     },
@@ -77,6 +88,11 @@ internal static class PreviewTests
         Require(fixture.Visible && fixture.Summary.Contains("public-project-A", StringComparison.Ordinal), "Healthy preview was not published.");
         Require(fixture.PreviewButton.IsEnabled, "Completed preview did not restore its input.");
         Require(fixture.PendingCount == 0, "Healthy preview retained a request.");
+        Require(fixture.Status.Text.StartsWith("Invite verified.", StringComparison.Ordinal),
+            "The current preview must report successful verification.");
+        fixture.UseInviteB();
+        Require(!fixture.Visible && fixture.Status.Text.StartsWith("Invite not yet verified.", StringComparison.Ordinal),
+            "The replacement invite must not inherit the previous invite's verification message.");
     }
 
     public static void CurrentValidation(Action pump)
@@ -178,6 +194,65 @@ internal static class PreviewTests
         fixture.Wait(preview);
         Require(!fixture.Visible && Get(fixture.Window, "_existingVerifiedProject") is null,
             "Late inspection validation republished state after Close.");
+    }
+
+    public static void CancelledReceiveValidationCannotRetireReplacement(Action pump, bool rememberCode)
+    {
+        using var fixture = new Fixture(pump, "receive-replacement");
+        var staleError = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Bridge.EventReceived += (sender, frame) =>
+        {
+            Invoke(fixture.Window, "Bridge_EventReceived", sender!, frame);
+            if (frame.EventName == "error") staleError.TrySetResult();
+        };
+        var remember = (CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox");
+        remember.IsChecked = rememberCode;
+        var access = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+        const string oldCode = "public-old-inspection-code";
+        const string newCode = "public-new-inspection-code";
+        access.Password = oldCode;
+        var old = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+        fixture.ReleaseA();
+        fixture.WaitForValidation();
+        Require(!old.IsCompleted && Equals(Get(fixture.Window, "_pendingAccessCode"), oldCode),
+            "The old validator must still own an in-flight receive and its working copy of the code.");
+        fixture.Wait((Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!);
+        Require(!old.IsCompleted && ((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
+            "Cancel must permit another receive without waiting for the retired local validator.");
+        Require(Get(fixture.Window, "_pendingAccessCode") is null,
+            "Cancel must retire the in-flight copy of the access code in both retry modes.");
+        Require(access.Password == (rememberCode ? oldCode : string.Empty),
+            "Cancel must follow the same-invite, in-memory retry preference for the masked input.");
+
+        fixture.UseInviteB();
+        Require(access.Password.Length == 0,
+            "Changing the invite must forget even a remembered access code.");
+        var replacementRoot = Path.Combine(fixture.Root, "new-projects");
+        fixture.Destination.Text = replacementRoot;
+        access.Password = newCode;
+        var replacement = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+        var owner = Get(fixture.Window, "_receiveInspection");
+        Require(owner is not null && !replacement.IsCompleted && fixture.PendingCount == 1,
+            "Replacement inspection must start before the retired local validator responds.");
+        fixture.Validation.SetResult(fixture.Existing);
+        fixture.Wait(old);
+        fixture.Wait(staleError.Task);
+        Require(ReferenceEquals(owner, Get(fixture.Window, "_receiveInspection")) &&
+            Equals(Get(fixture.Window, "_pendingAccessCode"), newCode) &&
+            Get(fixture.Window, "_existingVerifiedProject") is null &&
+            fixture.Destination.Text == replacementRoot && fixture.PendingCount == 1 &&
+            !fixture.Visible && !fixture.FailureVisible &&
+            fixture.Status.Text.StartsWith("Checking the invite", StringComparison.Ordinal),
+            "A late retired validator must not alter replacement ownership, credentials, destination, or UI.");
+        Require(!File.Exists(Path.Combine(fixture.Root, "state", "state.json")),
+            "A retired validator must not persist the old destination or start a transfer.");
+
+        fixture.ReleaseB();
+        fixture.Wait(replacement);
+        Require(fixture.FailureVisible && Get(fixture.Window, "_pendingAccessCode") is null &&
+            fixture.PendingCount == 0, "The replacement transfer-only invite must end in its own safe failure.");
+        Require(access.Password == (rememberCode ? newCode : string.Empty),
+            "Ending the replacement receive must not resurrect the old invite's code.");
     }
 
     public static void CurrentFailure(Action pump)
