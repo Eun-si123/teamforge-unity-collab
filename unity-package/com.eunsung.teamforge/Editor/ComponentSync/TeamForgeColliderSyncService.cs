@@ -221,8 +221,11 @@ namespace EunSung.TeamForge
         {
             var active = SceneManager.GetActiveScene();
             if (!_ready || !string.IsNullOrEmpty(_snapshotRequest) || string.IsNullOrEmpty(_scenePath) ||
-                !active.IsValid() || !active.isLoaded || string.IsNullOrEmpty(active.path) ||
-                active.path == _scenePath || EditorSceneManager.IsPreviewScene(active)) return false;
+                !active.IsValid() || !active.isLoaded || active.path == _scenePath ||
+                EditorSceneManager.IsPreviewScene(active)) return false;
+            // An untitled additive Scene only took focus. It needs no saved
+            // identity: the return snapshot targets the verified Scene below.
+            if (string.IsNullOrEmpty(active.path) && PrefabStageUtility.GetCurrentPrefabStage() != null) return false;
             var shared = SceneManager.GetSceneByPath(_scenePath);
             if (!shared.IsValid() || !shared.isLoaded || shared.path != _scenePath || !CanRetainScene(shared) ||
                 !TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var current, out _) ||
