@@ -2329,9 +2329,22 @@ namespace EunSung.TeamForge.Tests
             CheckLiveSettings(local, peer, locked, submit, pose);
         }
 
+        [TestCase("ui-viewport", "tag", "layer", false, true)]
+        [TestCase("ui-drag", "layer", "tag", false, true)]
+        [TestCase("ui-drag", "static", "layer", false, true)]
+        [TestCase("ui-viewport", "tag+layer", "layer", false, false)]
+        [TestCase("ui-drag", "tag", "layer", true, false)]
+        [TestCase("ui-legacy", "tag", "layer", false, false)]
+        public void SavedUiInspectorSettingsRemainIndependentAcrossLayoutChanges(
+            string pose, string local, string peer, bool locked, bool submit)
+        {
+            CheckLiveSettings(local, peer, locked, submit, pose);
+        }
+
         private static void CheckLiveSettings(string local, string peer, bool locked, bool submit, string pose = null)
         {
-            using (var scenario = new SceneLifecycleScenario())
+            var ui = pose?.StartsWith("ui-", StringComparison.Ordinal) == true;
+            using (var scenario = new SceneLifecycleScenario(ui))
             {
                 var connection = typeof(TeamForgeConnectionService);
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
@@ -2341,6 +2354,8 @@ namespace EunSung.TeamForge.Tests
                     Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
                     Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
                     Field(hierarchy, "_appliedHierarchyRevision"),
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<TransformSyncAvailable>k__BackingField"),
                 };
                 var saved = Array.ConvertAll(fields, field => field.GetValue(null));
                 try
@@ -2349,8 +2364,14 @@ namespace EunSung.TeamForge.Tests
                     fields[1].SetValue(null, true);
                     fields[2].SetValue(null, false);
                     fields[3].SetValue(null, 0L);
-                    var target = scenario.FirstRoot;
-                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                    if (ui)
+                    {
+                        fields[4].SetValue(null, pose != "ui-legacy");
+                        fields[5].SetValue(null, true);
+                    }
+                    var target = ui ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
+                    var id = ui ? scenario.FirstChildId : scenario.FirstRootId;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
                     row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
                     row.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(row);
@@ -2365,11 +2386,36 @@ namespace EunSung.TeamForge.Tests
                         }, out var error), Is.True, error);
 
                     var sharedPose = row.Transform.Clone();
+                    if (ui)
+                    {
+                        var rect = (RectTransform)target.transform;
+                        if (pose == "ui-viewport")
+                        {
+                            var viewport = (RectTransform)scenario.FirstRoot.transform;
+                            viewport.sizeDelta = new Vector2(1000, 600);
+                            viewport.ForceUpdateRectTransforms();
+                            rect.ForceUpdateRectTransforms();
+                        }
+                        else
+                        {
+                            rect.anchoredPosition += new Vector2(17.5f, -2.25f);
+                            // Distinct in Unity but below ordinary position coalescing.
+                            const float width = 8f + 0.00007f;
+                            rect.sizeDelta = new Vector2(width, 119.625f);
+                            Assert.That(sharedPose.SizeDelta.x.Equals(8f), Is.True);
+                            Assert.That(rect.sizeDelta.x.Equals(width), Is.True);
+                        }
+                    }
                     if (pose == "position") target.transform.localPosition = new Vector3(17, 2, 3);
                     if (pose == "rotation") target.transform.localRotation = Quaternion.Euler(0, 90, 0);
                     if (pose == "scale") target.transform.localScale = new Vector3(2, 3, 4);
                     var localPose = TeamForgeTransformState.Capture(target.transform);
-                    if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
+                    if (ui)
+                    {
+                        Assert.That(localPose.LocalPosition.Equals(sharedPose.LocalPosition), Is.False);
+                        Assert.That(localPose.SameAuthoredLayout(sharedPose), Is.EqualTo(pose == "ui-viewport"));
+                    }
+                    else if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
 
                     if (local.Contains("tag")) target.tag = "EditorOnly";
                     if (local.Contains("layer")) target.layer = 2;
@@ -2390,6 +2436,7 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     Assert.That(shared.Transform.ApproximatelyEquals(sharedPose), Is.True);
                     Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                    if (ui) Assert.That(localPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                     if (!submit)
                     {
                         Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "No independent edit should remain.");
@@ -2435,6 +2482,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
                     Assert.That(confirmed.Transform.ApproximatelyEquals(sharedPose), Is.True);
                     Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                    if (ui) Assert.That(localPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 }
                 finally
                 {
@@ -3892,7 +3940,7 @@ namespace EunSung.TeamForge.Tests
             private Scene _firstScene;
             private bool _disposed;
 
-            internal SceneLifecycleScenario()
+            internal SceneLifecycleScenario(bool ui = false)
             {
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
@@ -3919,9 +3967,17 @@ namespace EunSung.TeamForge.Tests
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
                     _firstScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    FirstRoot = new GameObject("First Scene Root");
-                    var child = new GameObject("First Scene Child");
+                    FirstRoot = ui ? new GameObject("Viewport", typeof(RectTransform)) : new GameObject("First Scene Root");
+                    var child = ui ? new GameObject("Button", typeof(RectTransform)) : new GameObject("First Scene Child");
                     child.transform.SetParent(FirstRoot.transform, false);
+                    if (ui)
+                    {
+                        ((RectTransform)FirstRoot.transform).sizeDelta = new Vector2(800, 600);
+                        var rect = (RectTransform)child.transform;
+                        rect.anchorMin = rect.anchorMax = Vector2.one;
+                        rect.sizeDelta = new Vector2(8, 120);
+                        rect.anchoredPosition = new Vector2(-100, -100);
+                    }
                     Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
                     FirstSceneId = AssetDatabase.AssetPathToGUID(_firstPath);
 
