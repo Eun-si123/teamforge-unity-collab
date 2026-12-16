@@ -500,7 +500,50 @@ public partial class MainWindow : Window
 
     private async void Receive_Click(object sender, RoutedEventArgs e) => await ReceiveAsync();
 
-    private async Task ReceiveAsync()
+    private Task ReceiveAsync() => ReceiveWithMatchingCopyAsync(null);
+
+    private async void ReceiveUsingCopy_Click(object sender, RoutedEventArgs e)
+        => await ChooseMatchingCopyAndReceiveAsync(ChooseMatchingCopyFolder);
+
+    private string? ChooseMatchingCopyFolder()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Choose a separate, existing copy of this Project",
+            AddToRecent = false,
+            Multiselect = false,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+    }
+
+    private async Task ChooseMatchingCopyAndReceiveAsync(Func<string?> chooseFolder)
+    {
+        if (!CanMutateRecovery || !ReceiveUsingCopyButton.IsEnabled) return;
+        var context = _unityProjectContext;
+        var invite = InviteTextBox.Text;
+        var destination = DestinationTextBox.Text;
+        var epoch = _receiveEpoch;
+        bool Current() => CanMutateRecovery && ReceiveUsingCopyButton.IsEnabled &&
+            epoch == _receiveEpoch && ReferenceEquals(context, _unityProjectContext) &&
+            string.Equals(invite, InviteTextBox.Text, StringComparison.Ordinal) &&
+            string.Equals(destination, DestinationTextBox.Text, StringComparison.Ordinal);
+        string? selected;
+        try
+        {
+            selected = chooseFolder();
+        }
+        catch (Exception exception) when (exception is COMException or Win32Exception or InvalidOperationException)
+        {
+            if (Current())
+                ShowFailure("The folder picker could not open. Try again, or receive without using a copy.",
+                    "matching_copy_picker_unavailable", "The Windows folder picker did not return a selection.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(selected) || !Current()) return;
+        await ReceiveWithMatchingCopyAsync(selected);
+    }
+
+    private async Task ReceiveWithMatchingCopyAsync(string? selectedMatchingCopy)
     {
         if (_closing || _unityOperation is not null || _bridge is null || _receiving)
         {
@@ -535,7 +578,9 @@ public partial class MainWindow : Window
             PreviewSummaryText.Text = FormatInvitePreview(preview);
             PreviewBorder.Visibility = Visibility.Visible;
 
-            RememberProjectsRootForNextRun(managedRoot);
+            // The runtime must first check that our state directory is
+            // outside the selected copy; never write preferences for this opt-in.
+            if (selectedMatchingCopy is null) RememberProjectsRootForNextRun(managedRoot);
             var values = new Dictionary<string, object?>
             {
                 ["invite"] = invite,
@@ -548,10 +593,18 @@ public partial class MainWindow : Window
                 values["authenticationToken"] = _pendingAccessCode;
             }
 
+            if (selectedMatchingCopy is not null)
+            {
+                values["selectedMatchingCopy"] = selectedMatchingCopy;
+            }
+
             _receiveInspection = null;
             var receiveTask = _bridge.SendRequestAsync("start", values);
             values.Remove("authenticationToken");
-            StatusText.Text = "Receiving the approved project…";
+            values.Remove("selectedMatchingCopy");
+            StatusText.Text = selectedMatchingCopy is null
+                ? "Receiving the approved project…"
+                : "Checking the selected copy and receiving the approved project…";
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
             UpdateButtons();
             var result = await receiveTask;
@@ -1153,6 +1206,7 @@ public partial class MainWindow : Window
         var hasInput = !string.IsNullOrWhiteSpace(InviteTextBox.Text) && !string.IsNullOrWhiteSpace(DestinationTextBox.Text);
         PreviewButton.IsEnabled = interactive && _runtimeReady && !_receiving && _previewOperation is null && hasInput;
         ReceiveButton.IsEnabled = interactive && _runtimeReady && !_receiving && hasInput;
+        ReceiveUsingCopyButton.IsEnabled = ReceiveButton.IsEnabled;
         PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !PauseControlPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;
