@@ -38,6 +38,45 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHomeWindow.ReadyHostHeadline(state, available, snapshotReady, true), Is.EqualTo(korean));
         }
 
+        [TestCase(false, false, false, "⚠ Connected · Editor sync limited", "⚠ 연결됨 · 에디터 동기화 제한")]
+        [TestCase(false, true, false, "⚠ Connected · Editor sync limited", "⚠ 연결됨 · 에디터 동기화 제한")]
+        [TestCase(false, true, true, "⚠ Connected · Editor sync limited", "⚠ 연결됨 · 에디터 동기화 제한")]
+        [TestCase(true, false, true, "⚠ Connected · Editor sync limited", "⚠ 연결됨 · 에디터 동기화 제한")]
+        [TestCase(true, true, false, "⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨")]
+        [TestCase(true, true, true, "● Collaboration active", "● 협업 활성화됨")]
+        public void ConnectedGuestNeedsBothSyncCapabilitiesAndSnapshot(
+            bool hierarchy, bool transform, bool snapshotReady, string english, string korean)
+        {
+            foreach (var ko in new[] { false, true })
+            {
+                var status = TeamForgeHomeWindow.ConnectedGuestStatus(hierarchy, transform, snapshotReady, "summary", ko);
+                Assert.That(status.Headline, Is.EqualTo(ko ? korean : english));
+                var unavailable = ko ? "사용 불가" : "unavailable";
+                Assert.That(status.Detail, Does.Contain("Hierarchy: " + (hierarchy ? "summary" : unavailable)));
+                Assert.That(status.Detail, Does.Contain("Transform: " + (transform ? (ko ? "준비됨" : "ready") : unavailable)));
+            }
+        }
+
+        [TestCase(TeamForgeConnectionState.Connecting, "◐ Connecting…", "◐ 연결 중…", "establishing", "세션에 연결")]
+        [TestCase(TeamForgeConnectionState.Handshaking, "◐ Connecting…", "◐ 연결 중…", "establishing", "세션에 연결")]
+        [TestCase(TeamForgeConnectionState.Reconnecting, "◐ Waiting to reconnect…", "◐ 재연결 대기 중…", "waiting to retry", "다시 연결할 때까지")]
+        [TestCase(TeamForgeConnectionState.Disconnecting, "◐ Disconnecting…", "◐ 연결 해제 중…", "leaving", "나가고")]
+        public void GuestProgressDistinguishesLeavingFromConnecting(
+            TeamForgeConnectionState state, string english, string korean, string detail, string koreanDetail)
+        {
+            foreach (var ko in new[] { false, true })
+            {
+                var status = TeamForgeHomeWindow.GuestConnectionProgress(state, null, ko);
+                Assert.That(status.Headline, Is.EqualTo(ko ? korean : english));
+                Assert.That(status.Detail, Does.Contain(ko ? koreanDetail : detail));
+
+                var previous = TeamForgeHomeWindow.GuestConnectionProgress(state, "previous error", ko);
+                Assert.That(previous.Headline, Is.EqualTo(status.Headline));
+                Assert.That(previous.Detail, Is.EqualTo(state == TeamForgeConnectionState.Disconnecting
+                    ? status.Detail : "previous error"));
+            }
+        }
+
         [TestCase("invalid_join_code", "session code", "세션 코드")]
         [TestCase("scene_unsaved_changes", "unsaved changes", "저장하지 않은")]
         [TestCase("scene_open_cancelled", "Join cancelled", "참가 취소")]
