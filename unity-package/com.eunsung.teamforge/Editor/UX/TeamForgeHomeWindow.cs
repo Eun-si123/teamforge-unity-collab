@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
             var statusCard = Card(scroll);
             _headline = new Label();
             _headline.style.fontSize = 16;
+            _headline.style.whiteSpace = WhiteSpace.Normal;
             _headline.style.unityFontStyleAndWeight = FontStyle.Bold;
             statusCard.Add(_headline);
             _detail = new Label();
@@ -766,6 +767,29 @@ namespace EunSung.TeamForge
                 "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
         }
 
+        // Host readiness covers the Coordinator and Seed. The local Editor
+        // can still be joining, have left, or be unable to share edits.
+        internal static string ReadyHostHeadline(TeamForgeConnectionState state,
+            bool hierarchyAndTransformAvailable, bool snapshotReady, bool korean)
+        {
+            if (state == TeamForgeConnectionState.Connected && hierarchyAndTransformAvailable && snapshotReady)
+                return korean ? "✓ 호스트 준비 완료" : "✓ Host Ready";
+
+            var editor = state switch
+            {
+                TeamForgeConnectionState.Connecting or TeamForgeConnectionState.Handshaking =>
+                    korean ? "에디터 연결 중" : "Editor connecting",
+                TeamForgeConnectionState.Reconnecting => korean ? "에디터 재연결 중" : "Editor reconnecting",
+                TeamForgeConnectionState.Disconnecting => korean ? "에디터 연결 해제 중" : "Editor disconnecting",
+                TeamForgeConnectionState.Faulted => korean ? "에디터 연결 실패" : "Editor connection failed",
+                TeamForgeConnectionState.Connected when hierarchyAndTransformAvailable =>
+                    korean ? "Hierarchy 준비 안 됨" : "Hierarchy not ready",
+                TeamForgeConnectionState.Connected => korean ? "에디터 동기화 제한" : "Editor sync limited",
+                _ => korean ? "에디터 오프라인" : "Editor offline",
+            };
+            return (korean ? "호스트 준비 완료 · " : "Host Ready · ") + editor;
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
@@ -789,7 +813,9 @@ namespace EunSung.TeamForge
 
             if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
-                _headline.text = T("✓ Host Ready", "✓ 호스트 준비 완료");
+                _headline.text = ReadyHostHeadline(state,
+                    TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,
+                    connected && TeamForgeHierarchySyncService.SnapshotReady, UseKorean());
                 _detail.text = TeamForgeHostFlow.Detail;
             }
             else if (TeamForgeHostFlow.IsBusy)
