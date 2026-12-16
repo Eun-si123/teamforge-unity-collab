@@ -54,6 +54,31 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void AdvancedReflectsHomeNameChangesWithoutReplacingAnActiveEdit()
+        {
+            var name = new TextField("User Name") { isDelayed = true, value = "Before" };
+            var saved = "After";
+            var writes = 0;
+            name.RegisterValueChangedCallback(_ => writes++);
+
+            TeamForgeWindow.RefreshConfigurationField(name, () => saved, true, null);
+            Assert.That(name.value, Is.EqualTo("After"));
+
+            saved = "Changed in Collaboration";
+            TeamForgeWindow.RefreshConfigurationField(name, () => saved, true, name);
+            TeamForgeWindow.RefreshConfigurationField(name, () => saved, true, name.labelElement);
+            Assert.That(name.value, Is.EqualTo("After"));
+            TeamForgeWindow.RefreshConfigurationField(name, () => saved, true, new TextField());
+            Assert.That(name.value, Is.EqualTo(saved));
+
+            saved = "Locked";
+            TeamForgeWindow.RefreshConfigurationField(name, () => saved, false, name);
+            Assert.That(name.enabledSelf, Is.False);
+            Assert.That(name.value, Is.EqualTo(saved));
+            Assert.That(writes, Is.Zero);
+        }
+
         [TestCase(TeamForgeConnectionState.Connecting)]
         [TestCase(TeamForgeConnectionState.Handshaking)]
         [TestCase(TeamForgeConnectionState.Connected)]
