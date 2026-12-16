@@ -8,6 +8,31 @@ namespace EunSung.TeamForge
     {
         private string message;
         private Vector2 scroll;
+        private readonly RenderedReviews renderedPoses = new RenderedReviews();
+        private readonly RenderedReviews renderedNames = new RenderedReviews();
+
+        // IMGUI queries the latest recovery rows on every event. A click may only
+        // approve the values painted before the press, not a refresh under it.
+        internal sealed class RenderedReviews
+        {
+            private readonly Dictionary<int, (string key, string path, bool review, string desired, string shared, long revision)> rows =
+                new Dictionary<int, (string, string, bool, string, string, long)>();
+            private bool recording;
+
+            internal void Begin(EventType type, int hotControl)
+            {
+                recording = type == EventType.Repaint && hotControl == 0;
+                if (recording) rows.Clear();
+            }
+
+            internal bool Matches(int index, string key, string path, bool review, string desired, string shared, long revision)
+            {
+                var current = (key, path, review, desired, shared, revision);
+                if (recording) rows[index] = current;
+                return rows.TryGetValue(index, out var painted) && painted.Equals(current);
+            }
+        }
+
         private readonly Dictionary<string, RenderedReparent> renderedReparents = new Dictionary<string, RenderedReparent>();
         private readonly Dictionary<string, RenderedSibling> renderedSiblings = new Dictionary<string, RenderedSibling>();
         private readonly Dictionary<string, long> renderedPrimitiveDeletes = new Dictionary<string, long>();
@@ -56,6 +81,7 @@ namespace EunSung.TeamForge
 
         private void DrawTransformRecovery()
         {
+            renderedPoses.Begin(Event.current.type, GUIUtility.hotControl);
             EditorGUILayout.LabelField("Transform", EditorStyles.boldLabel);
             var archiveError = TeamForgeTransformSyncService.TransformRecoveryArchiveError;
             if (!string.IsNullOrEmpty(archiveError))
@@ -66,15 +92,20 @@ namespace EunSung.TeamForge
             EditorGUILayout.HelpBox("Unconfirmed local poses are preserved in this Project's Library folder. Review the current shared pose, restore it locally, acquire the target's fresh lock, then explicitly resubmit your desired pose. Saving a Scene is separate from Coordinator acceptance.", MessageType.Info);
             var rows = TeamForgeTransformSyncService.RecoveryRows();
             EditorGUILayout.LabelField(rows.Count + " preserved target(s)");
-            foreach (var row in rows)
+            for (var index = 0; index < rows.Count; index++)
             {
+                var row = rows[index];
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUILayout.LabelField(row.scenePath, EditorStyles.boldLabel);
                 EditorGUILayout.LabelField(row.objectId, EditorStyles.wordWrappedMiniLabel);
                 EditorGUILayout.LabelField(row.needsReview ? "Review required" : "Awaiting Coordinator acceptance");
-                EditorGUILayout.LabelField("Local desired: " + Pose(row.desired), EditorStyles.wordWrappedLabel);
-                var hasShared = TeamForgeTransformSyncService.TryRecoveryShared(row.Key, out var shared, out var revision);
-                EditorGUILayout.LabelField(hasShared ? "Shared r" + revision + ": " + Pose(shared) :
+                var key = row.Key;
+                var desiredPose = Pose(row.desired);
+                EditorGUILayout.LabelField("Local desired: " + desiredPose, EditorStyles.wordWrappedLabel);
+                var hasShared = TeamForgeTransformSyncService.TryRecoveryShared(key, out var shared, out var revision);
+                var sharedPose = Pose(shared);
+                var reviewed = hasShared && renderedPoses.Matches(index, key, row.scenePath, row.needsReview, desiredPose, sharedPose, revision);
+                EditorGUILayout.LabelField(hasShared ? "Shared r" + revision + ": " + sharedPose :
                     "Shared: unavailable until the same durable Session and exact source are joined.", EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!hasShared))
                 {
@@ -84,7 +115,11 @@ namespace EunSung.TeamForge
                     EditorGUILayout.EndHorizontal();
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Acquire selected lock")) TeamForgeTransformSyncService.RequestSelectedLock();
-                    if (GUILayout.Button("Resubmit reviewed local pose")) TeamForgeTransformSyncService.ResubmitRecovery(row.Key, revision, out message);
+                    if (GUILayout.Button("Resubmit reviewed local pose"))
+                    {
+                        if (reviewed) TeamForgeTransformSyncService.ResubmitRecovery(key, revision, out message);
+                        else message = "The pose changed. Review the updated values before resubmitting.";
+                    }
                     EditorGUILayout.EndHorizontal();
                 }
                 if (GUILayout.Button("Discard this preserved intent…") && EditorUtility.DisplayDialog("Discard preserved Transform?",
@@ -101,6 +136,7 @@ namespace EunSung.TeamForge
 
         private void DrawHierarchyRenameRecovery()
         {
+            renderedNames.Begin(Event.current.type, GUIUtility.hotControl);
             EditorGUILayout.LabelField("Hierarchy names", EditorStyles.boldLabel);
             if (!string.IsNullOrEmpty(TeamForgeHierarchySyncService.RenameRecoveryArchiveError))
                 EditorGUILayout.HelpBox(TeamForgeHierarchySyncService.RenameRecoveryArchiveError, MessageType.Warning);
@@ -111,14 +147,17 @@ namespace EunSung.TeamForge
                 return;
             }
             EditorGUILayout.HelpBox("Compare the preserved name with the current shared name. Restore the shared name, select that target, acquire its lock and resubmit the reviewed name. Save the Scene separately.", MessageType.Info);
-            foreach (var row in rows)
+            for (var index = 0; index < rows.Count; index++)
             {
+                var row = rows[index];
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUILayout.LabelField(row.scenePath, EditorStyles.boldLabel);
                 EditorGUILayout.LabelField(row.objectId, EditorStyles.wordWrappedMiniLabel);
                 EditorGUILayout.LabelField(row.needsReview ? "Review required" : "Awaiting Coordinator acceptance");
                 EditorGUILayout.LabelField("Preserved: " + row.desiredName, EditorStyles.wordWrappedLabel);
-                var hasShared = TeamForgeHierarchySyncService.TryRecoveryRenameShared(row.Key, out var name, out var revision);
+                var key = row.Key;
+                var hasShared = TeamForgeHierarchySyncService.TryRecoveryRenameShared(key, out var name, out var revision);
+                var reviewed = hasShared && renderedNames.Matches(index, key, row.scenePath, row.needsReview, row.desiredName, name, revision);
                 EditorGUILayout.LabelField(hasShared ? "Shared at revision " + revision + ": " + name :
                     "Shared name unavailable in the current Session.", EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!hasShared))
@@ -129,7 +168,11 @@ namespace EunSung.TeamForge
                     EditorGUILayout.EndHorizontal();
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Acquire target lock")) TeamForgeHierarchySyncService.RequestRecoveryRenameLock(row.Key, out message);
-                    if (GUILayout.Button("Resubmit reviewed name")) TeamForgeHierarchySyncService.ResubmitRecoveryRename(row.Key, revision, out message);
+                    if (GUILayout.Button("Resubmit reviewed name"))
+                    {
+                        if (reviewed) TeamForgeHierarchySyncService.ResubmitRecoveryRename(key, revision, out message);
+                        else message = "The name changed. Review the updated values before resubmitting.";
+                    }
                     EditorGUILayout.EndHorizontal();
                 }
                 if (GUILayout.Button("Discard preserved name…") && EditorUtility.DisplayDialog("Discard preserved name?",
@@ -323,11 +366,12 @@ namespace EunSung.TeamForge
         private static string Placement(string parentId, int index, TeamForgeTransformState pose) =>
             "Parent " + (string.IsNullOrEmpty(parentId) ? "Scene root" : parentId) + " · Sibling index " + index + " · " + Pose(pose);
 
-        private static string Pose(TeamForgeTransformState pose) => pose == null ? "unavailable" :
+        // G9 preserves adjacent single-precision values in the rendered comparison.
+        internal static string Pose(TeamForgeTransformState pose) => pose == null ? "unavailable" :
             (pose.HasRectLayout ? "Anchored position " + pose.AnchoredPosition.ToString("G9") +
                 " · Anchors " + pose.AnchorMin.ToString("G9") + " to " + pose.AnchorMax.ToString("G9") +
                 " · Pivot " + pose.Pivot.ToString("G9") + " · Size delta " + pose.SizeDelta.ToString("G9")
-                : "Position " + pose.LocalPosition.ToString("G7")) + " · Rotation " + pose.LocalRotation.ToString("G7") +
-            " · Scale " + pose.LocalScale.ToString("G7");
+                : "Position " + pose.LocalPosition.ToString("G9")) + " · Rotation " + pose.LocalRotation.ToString("G9") +
+            " · Scale " + pose.LocalScale.ToString("G9");
     }
 }
