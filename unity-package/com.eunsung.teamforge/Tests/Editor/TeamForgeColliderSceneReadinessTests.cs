@@ -574,9 +574,21 @@ namespace EunSung.TeamForge.Tests
             Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
             live.localPosition = new Vector3(31, 32, 33);
             if (updateFirst) scenario.UpdateTransform();
-            TeamForgeSharedEditorStateScope.SetSingleSelection(null);
-            Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
-            TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
+            // Unity can queue selectionChanged until a later Editor tick.
+            // Dispatch the actual listener once, with no Update in between.
+            var handler = typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic);
+            var dispatch = (Action)Delegate.CreateDelegate(typeof(Action), handler);
+            Selection.selectionChanged -= dispatch;
+            try
+            {
+                TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                Assert.That(Selection.Contains(scenario.Box.gameObject), Is.False);
+                dispatch();
+                Assert.That(live.localPosition, Is.EqualTo(Vector3.zero));
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
+                dispatch();
+            }
+            finally { Selection.selectionChanged += dispatch; }
             Assert.That(scenario.Transport.Messages, Is.Empty);
             var rows = scenario.ReadPoseCheckpoint();
             Assert.That(rows, Has.Count.EqualTo(priorDraft ? 1 : 0));
