@@ -229,8 +229,15 @@ async function validateManagedEntries(destination, entries, expectedProject) {
     const metadataPath = path.join(projectRoot, "metadata", "project.json");
     const information = await pathInformation(metadataPath);
     const isTarget = expectedProject?.projectUuid === entry.name;
-    if (!information || !information.isFile() || information.isSymbolicLink() || information.size > 65_536n) {
+    if (!information || !information.isFile() || information.isSymbolicLink()) {
       fail("destination_contains_unmanaged_content", "A managed Project identity is missing or unsafe.");
+    }
+    if (information.size > 65_536n) {
+      if (isTarget) fail("invalid_project_metadata",
+        "The requested TeamForge Project identity is too large. Restore it from a verified backup.");
+      // Match ProjectPeerEngine: never read oversized bytes or use them to authorize a new Project.
+      unreadableSibling = true;
+      continue;
     }
     let metadata;
     try {
