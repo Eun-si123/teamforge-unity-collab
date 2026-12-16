@@ -2227,7 +2227,19 @@ namespace EunSung.TeamForge.Tests
             CheckLiveSettings(local, peer, locked, submit);
         }
 
-        private static void CheckLiveSettings(string local, string peer, bool locked, bool submit)
+        [TestCase("position", "tag", "layer", false, true)]
+        [TestCase("rotation", "layer", "tag", false, true)]
+        [TestCase("scale", "static", "layer", false, true)]
+        [TestCase("position", "tag+layer", "same-layer", false, true)]
+        [TestCase("position", "tag+layer", "layer", false, false)]
+        [TestCase("position", "tag", "layer", true, false)]
+        public void IndependentInspectorSettingsSurviveAnUnconfirmedPose(
+            string pose, string local, string peer, bool locked, bool submit)
+        {
+            CheckLiveSettings(local, peer, locked, submit, pose);
+        }
+
+        private static void CheckLiveSettings(string local, string peer, bool locked, bool submit, string pose = null)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -2262,6 +2274,13 @@ namespace EunSung.TeamForge.Tests
                             expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
                         }, out var error), Is.True, error);
 
+                    var sharedPose = row.Transform.Clone();
+                    if (pose == "position") target.transform.localPosition = new Vector3(17, 2, 3);
+                    if (pose == "rotation") target.transform.localRotation = Quaternion.Euler(0, 90, 0);
+                    if (pose == "scale") target.transform.localScale = new Vector3(2, 3, 4);
+                    var localPose = TeamForgeTransformState.Capture(target.transform);
+                    if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
+
                     if (local.Contains("tag")) target.tag = "EditorOnly";
                     if (local.Contains("layer")) target.layer = 2;
                     if (local.Contains("static")) GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
@@ -2279,6 +2298,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
                     if (locked) Assert.That(locks.Remove(row.SceneId, row.ObjectId), Is.True);
                     scenario.Update();
+                    Assert.That(shared.Transform.ApproximatelyEquals(sharedPose), Is.True);
+                    Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
                     if (!submit)
                     {
                         Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "No independent edit should remain.");
@@ -2298,6 +2319,14 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.tag, Is.EqualTo(target.tag));
                     Assert.That(sent.layer, Is.EqualTo(target.layer));
                     Assert.That(sent.staticFlags, Is.EqualTo(TeamForgeHierarchyState.StaticFlagsOf(target)));
+                    // JsonUtility may materialize an empty DTO. None of the
+                    // non-zero edited axes belongs in a settings command.
+                    if (pose != null)
+                    {
+                        Assert.That(sent.localPosition?.x ?? 0f, Is.Zero);
+                        Assert.That(sent.localRotation?.y ?? 0f, Is.Zero);
+                        Assert.That(sent.localScale?.x ?? 0f, Is.Zero);
+                    }
                     row.Tag = sent.tag;
                     row.Layer = sent.layer;
                     row.StaticFlags = sent.staticFlags;
@@ -2314,6 +2343,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "No echo after approval.");
                     Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
                     Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
+                    Assert.That(confirmed.Transform.ApproximatelyEquals(sharedPose), Is.True);
+                    Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 }
                 finally
                 {
