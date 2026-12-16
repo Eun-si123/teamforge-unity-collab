@@ -109,10 +109,11 @@ namespace EunSung.TeamForge
                     continue;
                 }
 
-                // A Scene can reopen between receipt and return to Edit Mode.
-                // Like live receipts, wait for all sceneOpened callbacks and
-                // the Hierarchy preflight before touching the pose or its Undo.
-                if (TeamForgeHierarchySyncService.IsAwaitingReopenTransform(message.sceneId))
+                // A Scene can reopen before return to Edit Mode. Hand live-only
+                // receipts to its Hierarchy preflight, but preserve a snapshot's
+                // frozen dirty check: a later callback can save before Update.
+                if (!item.ProtectInitiallyDirtyScene &&
+                    TeamForgeHierarchySyncService.IsAwaitingReopenTransform(message.sceneId))
                 {
                     HoldAuthoritativeReopenTransform(message, item.State);
                     continue;
