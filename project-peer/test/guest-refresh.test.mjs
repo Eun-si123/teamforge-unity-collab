@@ -340,12 +340,19 @@ async function assertNoUpdateWrites(fixture) {
   });
 }
 
-test("Guest receives beside a damaged sibling and reopens after target repair (#678)", async (t) => {
+test("Guest receives beside a damaged sibling and reopens after target repair (#678)",
+  t => receiveBesideDamagedSibling(t, { oversized: false }));
+
+test("Guest receives beside oversized sibling metadata and reopens without repairing it (#678)",
+  t => receiveBesideDamagedSibling(t, { oversized: true }));
+
+async function receiveBesideDamagedSibling(t, { oversized }) {
   const { host, managedRoot, stateRoot, secondSession, metadataRoot, currentPath, chunkReads } = await updateFixture(t);
   const guest = new ProjectPeerEngine({ managedRoot });
   const sibling = await guest.ensureProject({ projectId: "unrelated-project" });
   const siblingRecord = path.join(guest.metadataRoot(sibling.projectUuid), "project.json");
-  await writeFile(siblingRecord, "{");
+  const siblingBytes = oversized ? JSON.stringify(sibling).padEnd(65_537, " ") : "{";
+  await writeFile(siblingRecord, siblingBytes);
   const invite = JSON.stringify(secondSession.bootstrapInvite);
   const options = { managedRoot, stateRoot, invite };
   const orchestrator = new TeamForgeGuestOrchestrator({ coordinatorFactory: secondSession.coordinatorFactory });
@@ -354,7 +361,7 @@ test("Guest receives beside a damaged sibling and reopens after target repair (#
   assert.equal((await orchestrator.inspect(options)).activeRevision, 1);
   const received = await orchestrator.start(options);
   assert.equal(received.baselineRevision, 2);
-  assert.equal(await readFile(siblingRecord, "utf8"), "{");
+  assert.equal(await readFile(siblingRecord, "utf8"), siblingBytes);
   await assert.rejects(orchestrator.inspect({ ...options, managedRoot: path.dirname(metadataRoot) }),
     { code: "destination_is_project_directory" });
 
@@ -375,7 +382,7 @@ test("Guest receives beside a damaged sibling and reopens after target repair (#
   assert.equal((await orchestrator.inspect(options)).activeRevision, 2);
   await writeFile(siblingRecord, JSON.stringify({ ...sibling, productVersion: "0.5.0", projectId: host.projectId }));
   await assert.rejects(orchestrator.inspect(options), { code: "invite_conflict" });
-  await writeFile(siblingRecord, JSON.stringify(sibling));
+  await writeFile(siblingRecord, oversized ? siblingBytes : JSON.stringify(sibling));
 
   const targetRecord = path.join(metadataRoot, "project.json");
   const targetBackup = await readFile(targetRecord);
@@ -405,7 +412,7 @@ test("Guest receives beside a damaged sibling and reopens after target repair (#
   assert.deepEqual(await readFile(currentPath), current);
   assert.deepEqual(await readFile(targetRecord), targetBackup);
   assert.deepEqual(await readFile(siblingRecord), siblingBefore);
-});
+}
 
 test("Launcher refuses a signed revision without TeamForge before replacing the verified Active (#651)", async (t) => {
   const fixture = await updateFixture(t);
