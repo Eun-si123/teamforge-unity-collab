@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
@@ -14,13 +13,13 @@ import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
 import { createUnityProject } from "../../project-peer/test/helpers.mjs";
+import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs";
 
 import { createOwnedRelayFault, runOwnedRelayFaultPhase } from "./ci-component-relay-fault.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-e2e");
 const projectId = "ci-m1-project", sessionId = "ci-m1-session", userId = "ci-m1-peer";
-const deadline = Date.now() + 15 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 const relaySockets = new Set();
@@ -49,18 +48,12 @@ async function output(name, value) {
   await writeFile(file + ".tmp", JSON.stringify(value));
   await rename(file + ".tmp", file);
 }
-async function waitJson(name, predicate = () => true) {
-  while (!stopping && Date.now() < deadline) {
-    try {
-      const value = JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024));
-      if (predicate(value)) return value;
-    } catch (error) {
-      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
-    }
-    await delay(100);
-  }
-  throw new Error("Unity Component E2E fixture timed out or stopped.");
-}
+const { waitForEditorRequest, waitForTraffic: waitJson } = createComponentFixtureWait({
+  readJson: async name => JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024)),
+  isStopping: () => stopping,
+  trafficMinutes: 15,
+});
+
 async function client(url) {
   const socket = new WebSocket(url), queue = [], waiters = [];
   socket.on("message", data => {
@@ -151,7 +144,7 @@ process.once("SIGINT", () => void stop());
 try {
   await mkdir(evidence, { recursive: true });
   await output("waiting.json", { ready: true });
-  const request = await waitJson("request.json");
+  const request = await waitForEditorRequest();
   assert(/^Assets\/__TeamForgeM1E2E\/[a-f0-9]{32}\.unity$/u.test(request.scenePath), "Invalid fixed fixture Scene path.");
   assert(/^(?!0{32})[a-f0-9]{32}$/u.test(request.sceneId));
   assert(Array.isArray(request.components) && request.components.length === 2);
