@@ -2546,9 +2546,21 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool OnlyShiftedSibling(TeamForgeHierarchyState row, GameObject target, int siblingShift)
+        private static bool OnlyShiftedSibling(TeamForgeHierarchyState row, GameObject target, int siblingShift,
+            bool keepSavedPrefabFlags = false)
         {
-            if (ParentLockedByOther(row.SceneId, row.ObjectId) || IsUnsafePrefabContext(target)) return false;
+            if (ParentLockedByOther(row.SceneId, row.ObjectId)) return false;
+            // A peer insertion/deletion has already displaced this saved instance.
+            // We need not move it or rewrite its independent Inspector overrides.
+            // Never infer permission to create, reorder or reparent a Prefab here.
+            if (IsUnsafePrefabContext(target) &&
+                (!keepSavedPrefabFlags || IsPrefabModeObject(target) || !string.IsNullOrEmpty(row.PrimitiveTemplate) ||
+                 !PrefabUtility.IsOutermostPrefabInstanceRoot(target) ||
+                 PrefabUtility.GetPrefabInstanceStatus(target) != PrefabInstanceStatus.Connected ||
+                 PrefabUtility.GetPrefabAssetType(target) != PrefabAssetType.Regular ||
+                 !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) || saved != row.ObjectId ||
+                 !GlobalObjectId.TryParse(saved, out var id) || id.identifierType != 2 ||
+                 id.targetPrefabId == 0 || id.targetObjectId == 0 || id.assetGUID.ToString() != row.SceneId)) return false;
             var key = Key(row.SceneId, row.ObjectId);
             return LocalObjectByKey.TryGetValue(key, out var known) && known == target &&
                 Authoritative.TryPeekByKey(key, out var prior) && prior.CreatedRevision == row.CreatedRevision &&
@@ -2940,7 +2952,8 @@ namespace EunSung.TeamForge
             if (exists && (nameChanged || activeChanged || settingsChanged) &&
                 ((groupMove && StillMatchesMovingGroup(state, target, capturedTransform)) ||
                  (siblingShift != 0 && !applyTransform && !parentChanged && !siblingChanged && capturedTransform != null &&
-                  capturedTransform.ApproximatelyEquals(transformState) && OnlyShiftedSibling(state, target, siblingShift)) ||
+                  capturedTransform.ApproximatelyEquals(transformState) &&
+                  OnlyShiftedSibling(state, target, siblingShift, keepSavedPrefabFlags: !nameChanged && !capturedTransform.HasRectLayout)) ||
                  (applyTransform && parentChanged && isolatedBefore != null &&
                   OnlyMovedTail(isolatedBefore, state, target, capturedTransform))))
             {
