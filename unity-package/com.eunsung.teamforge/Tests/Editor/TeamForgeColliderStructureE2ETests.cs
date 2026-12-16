@@ -1423,6 +1423,7 @@ namespace EunSung.TeamForge.Tests
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Rotation);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined, rename: true);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1550,10 +1551,12 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit)
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false)
         {
             var prior = CatalogIds();
             var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var submittedName = copy.name;
+            const string newName = "출입구 기둥";
             var collider = copy.GetComponent<BoxCollider>();
             var original = TeamForgeTransformState.Capture(copy.transform);
             var parent = copy.transform.parent;
@@ -1580,6 +1583,11 @@ namespace EunSung.TeamForge.Tests
                 pendingId = id;
                 Assert.That(Selection.activeGameObject, Is.SameAs(copy));
                 Assert.That(Selection.gameObjects, Has.Length.EqualTo(1));
+                if (rename)
+                {
+                    Undo.RecordObject(copy, "Rename native copy");
+                    copy.name = newName;
+                }
                 Undo.RecordObject(copy.transform, "Edit native copy");
                 if (edit == PendingPoseEdit.Combined) copy.transform.localScale = Vector3.one * 3f;
                 if (edit == PendingPoseEdit.Position || edit == PendingPoseEdit.Combined)
@@ -1617,8 +1625,11 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() =>
                 {
                     if (pendingId != null)
+                    {
+                        if (rename) Assert.That(copy.name, Is.EqualTo(newName));
                         AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired,
                             $"The signed first pose must not overwrite the pending {edit} edit.");
+                    }
                     return CatalogReady(3) && moved.Count > 0;
                 }, 20, $"The selected native copy keeps its {edit} edit through creation and lease approval");
                 yield return null;
@@ -1633,6 +1644,18 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchyState.TryFromRecord(record, out var signed, out var createError),
                     Is.True, createError);
                 AssertPendingPose(signed.Transform, original, "The create must keep the submitted pose.");
+                if (rename)
+                {
+                    Assert.That(signed.Name, Is.EqualTo(submittedName));
+                    var renamed = accepted.Single(item => item.kind == "rename_object" && item.objectId == row.objectId);
+                    Assert.That(renamed.serverRevision, Is.GreaterThan(creation.serverRevision));
+                    Assert.That(sent.serverRevision, Is.GreaterThan(renamed.serverRevision));
+                    Assert.That(TeamForgeHierarchyState.TryFromRecord(renamed.changedObjects.Single(),
+                        out var named, out var error), Is.True, error);
+                    Assert.That(named.Name, Is.EqualTo(newName));
+                    AssertPendingPose(named.Transform, original, "The rename cannot publish the pending pose.");
+                    Assert.That(copy.name, Is.EqualTo(newName));
+                }
                 Assert.That(TeamForgeTransformState.TryFromMessage(sent, out var delta, out var transformError),
                     Is.True, transformError);
                 AssertPendingPose(delta, desired, "The leased Transform must carry the final pose.");
@@ -1645,7 +1668,8 @@ namespace EunSung.TeamForge.Tests
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
-                Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
+                if (rename) Debug.Log("TeamForge verified a selected native copy's pending rename before its separately leased pose.");
+                else Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
             }
             finally
             {

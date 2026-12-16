@@ -344,7 +344,7 @@ class CloneProbeTests(unittest.TestCase):
 
 
 class HostedRunnerDiskTests(unittest.TestCase):
-    def run_preparation(self, overrides=None, available=32 * 1024 * 1024):
+    def run_preparation(self, overrides=None, available=32 * 1024 * 1024, before=20 * 1024 * 1024):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "commands.jsonl"
@@ -357,7 +357,12 @@ if name == "docker":
     print("/var/lib/docker")
 elif name == "df":
     print("Filesystem 1024-blocks Used Available Capacity Mounted")
-    print("testfs 999999999 1 " + os.environ["TF_DISK_TEST_AVAILABLE"] + " 1% /")
+    log = pathlib.Path(os.environ["TF_DISK_TEST_LOG"])
+    reads = sum(json.loads(line)[:2] == ["df", "-Pk"] for line in log.read_text().splitlines())
+    key = "TF_DISK_TEST_BEFORE" if len(sys.argv) > 1 and sys.argv[1] == "-Pk" and reads == 1 else "TF_DISK_TEST_AVAILABLE"
+    print("testfs 999999999 1 " + os.environ[key] + " 1% /")
+    if len(sys.argv) > 1 and sys.argv[1] == "-Pk" and os.environ.get("TF_DISK_TEST_FAIL_ON") == str(reads):
+        sys.exit(7)
 '''
             for name in ("docker", "df", "sudo", "rm"):
                 path = root / name
@@ -365,7 +370,8 @@ elif name == "df":
                 path.chmod(0o755)
             env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux",
                        PATH=str(root) + os.pathsep + os.environ.get("PATH", ""),
-                       TF_DISK_TEST_LOG=str(log), TF_DISK_TEST_AVAILABLE=str(available))
+                       TF_DISK_TEST_LOG=str(log), TF_DISK_TEST_AVAILABLE=str(available),
+                       TF_DISK_TEST_BEFORE=str(before))
             env.update(overrides or {})
             result = subprocess.run(["bash", str(HELPER.with_name("prepare-unity-runner.sh"))],
                                     env=env, text=True, capture_output=True, timeout=5)
@@ -387,6 +393,44 @@ elif name == "df":
                            "/usr/share/swift", "/opt/microsoft/powershell/7", "/opt/hostedtoolcache/CodeQL", "/opt/az"]])
         self.assertFalse(any(call[0] == "rm" for call in calls))
         self.assertIn(["df", "-Pk", "/var/lib/docker"], calls)
+
+    def test_roomy_runner_preserves_sdks_and_still_checks_capacity(self):
+        for initial in (80 * 1024 * 1024, 87 * 1024 * 1024):
+            with self.subTest(initial=initial):
+                result, calls = self.run_preparation(available=initial, before=initial)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("preserving unused hosted SDKs", result.stdout)
+                self.assertEqual(calls.count(["df", "-Pk", "/var/lib/docker"]), 2)
+                self.assertFalse(any(call[0] in ("sudo", "rm") for call in calls))
+
+    def test_just_below_skip_threshold_uses_existing_allowlist(self):
+        result, calls = self.run_preparation(available=30 * 1024 * 1024, before=80 * 1024 * 1024 - 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum(call[0] == "sudo" for call in calls), 1)
+        self.assertNotIn("preserving unused hosted SDKs", result.stdout)
+
+    def test_roomy_runner_can_still_fail_final_precondition(self):
+        result, calls = self.run_preparation(available=30 * 1024 * 1024 - 1, before=80 * 1024 * 1024)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("NOT RUN", result.stderr)
+        self.assertFalse(any(call[0] in ("sudo", "rm") for call in calls))
+
+    def test_unreadable_initial_capacity_never_removes_sdk(self):
+        for before in ("invalid", "", "000034", "9" * 24):
+            with self.subTest(before=before):
+                result, calls = self.run_preparation(before=before)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("NOT RUN", result.stderr)
+                self.assertFalse(any(call[0] in ("sudo", "rm") for call in calls))
+
+    def test_df_exit_status_is_checked_even_if_it_printed_a_numeric_sample(self):
+        for read in ("1", "2"):
+            with self.subTest(read=read):
+                result, calls = self.run_preparation({"TF_DISK_TEST_FAIL_ON": read},
+                                                     available=90 * 1024 * 1024, before=90 * 1024 * 1024)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("NOT RUN", result.stderr)
+                self.assertFalse(any(call[0] in ("sudo", "rm") for call in calls))
 
     def test_insufficient_or_unreadable_capacity_is_not_editor_execution(self):
         for available in (1024, "invalid"):
