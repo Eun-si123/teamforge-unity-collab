@@ -1439,20 +1439,25 @@ namespace EunSung.TeamForge
             });
             SessionState.SetString(StateKey + Path.GetFileName(path), savedJson);
             if (_rejectedCheckpointPath == path) _rejectedCheckpointPath = null;
+            var directory = Path.GetDirectoryName(path);
+            var library = Path.GetDirectoryName(directory);
+            string ownedTemporary = null;
             try
             {
                 // A UTF-8 file must fit the same byte budget the cold reader enforces.
                 var utf8 = new UTF8Encoding(false);
                 if (utf8.GetByteCount(savedJson) > MaximumCheckpointBytes)
                     throw new IOException("Local recovery state exceeds its bounded file budget.");
-                var library = Path.GetDirectoryName(Path.GetDirectoryName(path));
-                if (!SafeDirectory(library, true) || !SafeDirectory(Path.GetDirectoryName(path), true))
+                if (!SafeDirectory(library, true) || !SafeDirectory(directory, true))
                     throw new IOException("Local recovery directory is redirected.");
                 if (File.Exists(path) && (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Local recovery file is redirected.");
                 var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(stream, utf8)) writer.Write(savedJson);
+                {
+                    ownedTemporary = temporary;
+                    using (var writer = new StreamWriter(stream, utf8)) writer.Write(savedJson);
+                }
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
                 persisted = true;
@@ -1460,6 +1465,21 @@ namespace EunSung.TeamForge
             catch (Exception)
             {
                 EditorApplyStatus = "Local recovery is retained for this Editor session; writing the project Library recovery file failed.";
+            }
+            finally
+            {
+                // Delete only the file this attempt actually created. A failed
+                // cleanup must not mask the original checkpoint failure.
+                if (!persisted && ownedTemporary != null)
+                    try
+                    {
+                        if (SafeDirectory(library, false) && SafeDirectory(directory, false) &&
+                            File.Exists(ownedTemporary) && (File.GetAttributes(ownedTemporary) & FileAttributes.ReparsePoint) == 0)
+                            File.Delete(ownedTemporary);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    catch (System.Security.SecurityException) { }
             }
             return true;
         }
