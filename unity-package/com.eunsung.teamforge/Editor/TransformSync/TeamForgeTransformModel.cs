@@ -142,6 +142,17 @@ namespace EunSung.TeamForge
                    (SizeDelta - other.SizeDelta).sqrMagnitude <= PositionThresholdSquared;
         }
 
+        internal bool IsValidPose() =>
+            TryFromMessage(new TransformAppliedMessage { localPosition = PositionDto(),
+                localRotation = RotationDto(), localScale = ScaleDto(),
+                hasRectLayout = HasRectLayout, rectLayout = HasRectLayout ? RectLayoutDto() : null }, out _, out _);
+
+        // A pending review also preserves newer edits below the ordinary send
+        // threshold. The Game view's derived localPosition is not an authored field.
+        internal bool SameAuthoredLayout(TeamForgeTransformState other) =>
+            AnchoredPosition.Equals(other.AnchoredPosition) && AnchorMin.Equals(other.AnchorMin) &&
+            AnchorMax.Equals(other.AnchorMax) && Pivot.Equals(other.Pivot) && SizeDelta.Equals(other.SizeDelta);
+
         public TeamForgeTransformState Clone()
         {
             return (TeamForgeTransformState)MemberwiseClone();
@@ -171,7 +182,17 @@ namespace EunSung.TeamForge
         public static bool ApplyRemote(
             GameObject target,
             TeamForgeTransformState state,
-            bool keepLocalUndoWhenUnchanged = false)
+            bool keepLocalUndoWhenUnchanged = false) =>
+            ApplyRemoteCore(target, state, keepLocalUndoWhenUnchanged, exactReviewedLayout: false);
+
+        // A reviewed resize may be smaller than the send threshold. Skipping
+        // its restore would strand the submitted layout behind the live guard.
+        internal static bool ApplyReviewedRemote(GameObject target, TeamForgeTransformState state,
+            bool keepLocalUndoWhenUnchanged = false) =>
+            ApplyRemoteCore(target, state, keepLocalUndoWhenUnchanged, exactReviewedLayout: true);
+
+        private static bool ApplyRemoteCore(GameObject target, TeamForgeTransformState state,
+            bool keepLocalUndoWhenUnchanged, bool exactReviewedLayout)
         {
             if (target == null || state == null || !target.scene.IsValid() || !target.scene.isLoaded)
             {
@@ -179,7 +200,11 @@ namespace EunSung.TeamForge
             }
 
             var current = Capture(target.transform);
-            if (current != null && current.ApproximatelyEquals(state))
+            var reviewedLayout = exactReviewedLayout && state.HasRectLayout;
+            if (reviewedLayout && (current == null || !current.HasRectLayout ||
+                !current.IsValidPose() || !state.IsValidPose())) return false;
+            if (current != null && current.ApproximatelyEquals(state) &&
+                (!reviewedLayout || current.SameAuthoredLayout(state)))
             {
                 if (!keepLocalUndoWhenUnchanged)
                 {
