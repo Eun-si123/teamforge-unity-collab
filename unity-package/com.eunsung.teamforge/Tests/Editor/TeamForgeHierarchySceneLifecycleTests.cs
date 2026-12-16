@@ -1980,6 +1980,18 @@ namespace EunSung.TeamForge.Tests
         [TestCase("static", true, false)]
         [TestCase("layer", true, true)]
         public void UnsentNameDoesNotHideIndependentInspectorEdits(string peer, bool durable, bool unavailableArchive)
+            => CheckUnsentNameAndInspectorEdits(peer, durable, unavailableArchive, false);
+
+        [TestCase("layer", false, false)]
+        [TestCase("active", false, false)]
+        [TestCase("tag", false, false)]
+        [TestCase("layer", true, false)]
+        [TestCase("active", true, false)]
+        [TestCase("layer", true, true)]
+        public void IndependentInspectorEditsSurviveAnUnsentNameAndMove(string peer, bool durable, bool unavailableArchive)
+            => CheckUnsentNameAndInspectorEdits(peer, durable, unavailableArchive, true);
+
+        private static void CheckUnsentNameAndInspectorEdits(string peer, bool durable, bool unavailableArchive, bool moved)
         {
             using var scenario = new SceneLifecycleScenario();
             var connection = typeof(TeamForgeConnectionService);
@@ -2001,14 +2013,23 @@ namespace EunSung.TeamForge.Tests
                 fields[3].SetValue(null, false);
                 fields[4].SetValue(null, 0L);
                 using var recovery = durable ? new InspectorRenameReviewScope(unavailableArchive) : null;
-                var target = scenario.FirstRoot;
-                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                var child = moved && peer == "active";
+                var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
+                var id = child ? scenario.FirstChildId : scenario.FirstRootId;
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
                 row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
                 row.CaptureObjectSettings(target);
                 scenario.Registry.Upsert(row);
                 var before = row.Clone();
                 var beforeRevision = TeamForgeAuthorityView.Current.SessionRevision;
 
+                if (moved)
+                {
+                    target.transform.localPosition += new Vector3(17, 2, 3);
+                    target.transform.localRotation = Quaternion.Euler(0, 90, 0);
+                    target.transform.localScale = new Vector3(2, 3, 4);
+                }
+                var personalPose = TeamForgeTransformState.Capture(target.transform);
                 target.name = "새 이름";
                 target.tag = "EditorOnly";
                 if (peer != "active") target.SetActive(false);
@@ -2019,6 +2040,9 @@ namespace EunSung.TeamForge.Tests
                 scenario.ReceiveTeammateChange(peer == "active" ? "set_active_state" : "set_object_settings", row.ObjectId, row);
                 Assert.That(scenario.SentOperations, Is.Empty);
                 Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var shared), Is.True);
+                Assert.That(personalPose.ApproximatelyEquals(before.Transform), Is.EqualTo(!moved));
+                Assert.That(personalPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                Assert.That(shared.Transform.ApproximatelyEquals(before.Transform), Is.True);
                 if (unavailableArchive)
                 {
                     // The single receipt did not partially advance the native object or
@@ -2038,6 +2062,13 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(beforeRevision));
                     Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows(), Is.Empty);
                     Assert.That(Directory.GetFileSystemEntries(Path.GetDirectoryName(recovery.Path)), Is.EqualTo(new[] { recovery.Path }));
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty, "Do not send local edits against the unapplied receipt.");
+                    Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(beforeRevision));
+                    Assert.That(target.name, Is.EqualTo("새 이름"));
+                    Assert.That(target.tag, Is.EqualTo("EditorOnly"));
+                    Assert.That(target.activeSelf, Is.False);
                     return;
                 }
                 Assert.That(shared.Name, Is.EqualTo(row.Name));
@@ -2061,6 +2092,12 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.kind, Is.EqualTo(kind));
                     Assert.That(sent.objectId, Is.EqualTo(row.ObjectId));
                     Assert.That(sent.baseRevision, Is.EqualTo(row.HierarchyRevision));
+                    if (moved)
+                    {
+                        Assert.That(sent.localPosition?.x ?? 0f, Is.Zero);
+                        Assert.That(sent.localRotation?.y ?? 0f, Is.Zero);
+                        Assert.That(sent.localScale?.x ?? 0f, Is.Zero);
+                    }
                     if (kind == "rename_object") row.Name = sent.name;
                     else if (kind == "set_active_state") row.ActiveState = sent.activeState;
                     else { row.Tag = sent.tag; row.Layer = sent.layer; row.StaticFlags = sent.staticFlags; }
@@ -2080,6 +2117,8 @@ namespace EunSung.TeamForge.Tests
                 scenario.Update();
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "No echo after the last ACK.");
                 Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
+                Assert.That(personalPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                Assert.That(confirmed.Transform.ApproximatelyEquals(before.Transform), Is.True);
                 Assert.That(confirmed.Name, Is.EqualTo(durable ? before.Name : "새 이름"));
                 Assert.That(confirmed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(confirmed.Tag, Is.EqualTo(peer == "tag" ? "Player" : "EditorOnly"));
