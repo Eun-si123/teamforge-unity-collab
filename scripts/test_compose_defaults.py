@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-COMPOSE = Path(__file__).resolve().parents[1] / "server" / "compose.yaml"
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ROOT / "server" / "compose.yaml"
 
 
 class ComposeDefaults(unittest.TestCase):
@@ -60,6 +61,42 @@ class ComposeDefaults(unittest.TestCase):
             "!project-peer/", "!project-peer/src/", "!project-peer/src/**",
             "**/.env", "**/.env.*", "**/node_modules", "**/node_modules/**",
         ], "Deny by default; apply the nested local-file exclusions after allowing source")
+
+    def test_connection_policy_matches_server_defaults_and_keeps_explicit_capacity(self):
+        cases = (
+            ({}, {}),
+            ({"TEAMFORGE_MAX_RETAINED_TRANSFORMS": "",
+              "TEAMFORGE_MAX_LOCKS_PER_CONNECTION": ""}, {}),
+            ({"TEAMFORGE_MAX_RETAINED_TRANSFORMS": "600"},
+             {"maxRetainedTransforms": 600}),
+            ({"TEAMFORGE_MAX_LOCKS_PER_CONNECTION": "12"},
+             {"maxLocksPerConnection": 12}),
+            ({"TEAMFORGE_MAX_RETAINED_TRANSFORMS": "4096",
+              "TEAMFORGE_MAX_LOCKS_PER_CONNECTION": "24"},
+             {"maxRetainedTransforms": 4096, "maxLocksPerConnection": 24}),
+        )
+        reader = (
+            "import { readFileSync } from 'node:fs';"
+            "import { profileFromEnv } from './server/src/config.mjs';"
+            "const env = JSON.parse(readFileSync(0, 'utf8'));"
+            "process.stdout.write(JSON.stringify(["
+            "profileFromEnv({}).connectionPolicy, profileFromEnv(env).connectionPolicy]));"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for durable in (False, True):
+                overlay = ({"TEAMFORGE_DURABLE_STATE_DIR": temporary,
+                            "TEAMFORGE_MANAGED_PROJECT_DIR": temporary} if durable else {})
+                for settings, explicit in cases:
+                    with self.subTest(durable=durable, settings=settings):
+                        service = self.service(durable=durable, TEAMFORGE_AUTH_TOKEN="public-test-fixture",
+                                               **overlay, **settings)
+                        native, container = json.loads(subprocess.run(
+                            ["node", "--input-type=module", "-e", reader],
+                            input=json.dumps(service["environment"]), text=True, capture_output=True,
+                            cwd=ROOT, timeout=10, check=True).stdout)
+                        # The container listens internally on all interfaces while the
+                        # published host binding remains covered by the loopback test.
+                        self.assertEqual(container, {**native, "host": "0.0.0.0", **explicit})
 
     def test_explicit_lan_and_port(self):
         service = self.service(TEAMFORGE_AUTH_TOKEN="public-test-fixture",
