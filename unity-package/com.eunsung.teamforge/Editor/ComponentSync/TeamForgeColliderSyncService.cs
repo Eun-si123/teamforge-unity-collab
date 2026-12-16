@@ -1316,7 +1316,10 @@ namespace EunSung.TeamForge
                 var matches = intent.SameValue(row);
                 if (!matches) Keep(intent);
                 else if (Recovery.TryGetValue(row.Key, out var held) &&
-                    (held == displaced.AfterPeer.Held || held == displaced.HeldNativeUndo))
+                    (held == displaced.AfterPeer.Held || held == displaced.HeldNativeUndo ||
+                     // A peer can commit our reviewed value first. Only retire
+                     // the reverted gesture on the exact unchanged before-image.
+                     held == displaced.HeldResubmitUndo && before == displaced.Before && local.SameValue(before)))
                     Recovery.Remove(row.Key);
                 displaced.AfterPeer = (row, intent, matches ? null : intent);
             }
