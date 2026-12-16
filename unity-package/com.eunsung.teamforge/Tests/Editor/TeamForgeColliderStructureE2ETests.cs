@@ -1355,6 +1355,7 @@ namespace EunSung.TeamForge.Tests
 
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
+                Debug.Log("TeamForge M2 inactive copy: start first duplicate.");
                 var inactiveIds = CatalogIds();
                 var inactive = UnityEngine.Object.Instantiate(nativeChild, parent.transform);
                 inactive.name = nativeChild.name + " (inactive)";
@@ -1371,9 +1372,11 @@ namespace EunSung.TeamForge.Tests
                     .changedObjects.Single(record => record.objectId == inactiveRow.objectId);
                 Assert.That(inactiveRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(inactiveRecord.parentObjectId, Is.EqualTo(parentId));
+                Debug.Log("TeamForge M2 inactive copy: first duplicate confirmed.");
 
                 // Creating an inactive copy in the same frame and duplicating
                 // an already inactive source are separate Editor operations.
+                Debug.Log("TeamForge M2 inactive copy: start inherited duplicate.");
                 var inheritedInactiveIds = CatalogIds();
                 var inheritedInactive = UnityEngine.Object.Instantiate(inactive, parent.transform);
                 inheritedInactive.name = inactive.name + " (duplicate)";
@@ -1389,7 +1392,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(inheritedRecord.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(inheritedRecord.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(inactive.activeSelf, Is.False);
+                Debug.Log("TeamForge M2 inactive copy: start deleting inherited duplicate.");
                 yield return DeleteSharedPrimitive(inheritedInactive, inheritedRow, 3, "Duplicate of inactive source");
+                Debug.Log("TeamForge M2 inactive copy: inherited deletion confirmed; start deleting first duplicate.");
                 yield return DeleteSharedPrimitive(inactive, inactiveRow, 2, "Inactive native copy");
                 Debug.Log("TeamForge verified inactive native copies and their existing Colliders.");
                 // Duplicate can retain a child's own layer rather than the
