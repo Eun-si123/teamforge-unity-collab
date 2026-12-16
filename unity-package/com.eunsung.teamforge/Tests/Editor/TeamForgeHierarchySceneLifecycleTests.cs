@@ -2227,7 +2227,19 @@ namespace EunSung.TeamForge.Tests
             CheckLiveSettings(local, peer, locked, submit);
         }
 
-        private static void CheckLiveSettings(string local, string peer, bool locked, bool submit)
+        [TestCase("position", "tag", "layer", false, true)]
+        [TestCase("rotation", "layer", "tag", false, true)]
+        [TestCase("scale", "static", "layer", false, true)]
+        [TestCase("position", "tag+layer", "same-layer", false, true)]
+        [TestCase("position", "tag+layer", "layer", false, false)]
+        [TestCase("position", "tag", "layer", true, false)]
+        public void IndependentInspectorSettingsSurviveAnUnconfirmedPose(
+            string pose, string local, string peer, bool locked, bool submit)
+        {
+            CheckLiveSettings(local, peer, locked, submit, pose);
+        }
+
+        private static void CheckLiveSettings(string local, string peer, bool locked, bool submit, string pose = null)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -2262,6 +2274,13 @@ namespace EunSung.TeamForge.Tests
                             expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
                         }, out var error), Is.True, error);
 
+                    var sharedPose = row.Transform.Clone();
+                    if (pose == "position") target.transform.localPosition = new Vector3(17, 2, 3);
+                    if (pose == "rotation") target.transform.localRotation = Quaternion.Euler(0, 90, 0);
+                    if (pose == "scale") target.transform.localScale = new Vector3(2, 3, 4);
+                    var localPose = TeamForgeTransformState.Capture(target.transform);
+                    if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
+
                     if (local.Contains("tag")) target.tag = "EditorOnly";
                     if (local.Contains("layer")) target.layer = 2;
                     if (local.Contains("static")) GameObjectUtility.SetStaticEditorFlags(target, StaticEditorFlags.BatchingStatic);
@@ -2279,6 +2298,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.StaticFlags, Is.EqualTo(row.StaticFlags));
                     if (locked) Assert.That(locks.Remove(row.SceneId, row.ObjectId), Is.True);
                     scenario.Update();
+                    Assert.That(shared.Transform.ApproximatelyEquals(sharedPose), Is.True);
+                    Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
                     if (!submit)
                     {
                         Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "No independent edit should remain.");
@@ -2298,6 +2319,14 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.tag, Is.EqualTo(target.tag));
                     Assert.That(sent.layer, Is.EqualTo(target.layer));
                     Assert.That(sent.staticFlags, Is.EqualTo(TeamForgeHierarchyState.StaticFlagsOf(target)));
+                    // JsonUtility may materialize an empty DTO. None of the
+                    // non-zero edited axes belongs in a settings command.
+                    if (pose != null)
+                    {
+                        Assert.That(sent.localPosition?.x ?? 0f, Is.Zero);
+                        Assert.That(sent.localRotation?.y ?? 0f, Is.Zero);
+                        Assert.That(sent.localScale?.x ?? 0f, Is.Zero);
+                    }
                     row.Tag = sent.tag;
                     row.Layer = sent.layer;
                     row.StaticFlags = sent.staticFlags;
@@ -2314,6 +2343,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "No echo after approval.");
                     Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
                     Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
+                    Assert.That(confirmed.Transform.ApproximatelyEquals(sharedPose), Is.True);
+                    Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 }
                 finally
                 {
@@ -3544,6 +3575,15 @@ namespace EunSung.TeamForge.Tests
         [TestCase("set_object_settings")]
         [TestCase("rename_object")]
         public void RemoteGameObjectEditsKeepPersonalTransformUndoAndRedo(string kind)
+            => CheckPersonalMoveUndo(kind, false, false);
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void PeerRenameBeforeMoveConfirmationKeepsOnlyPersonalTransformUndo(bool child, bool correction)
+            => CheckPersonalMoveUndo("rename_object", true, child, correction);
+
+        private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -3555,31 +3595,55 @@ namespace EunSung.TeamForge.Tests
                 var previous = field.GetValue(null);
                 var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
                 var previousRevision = applied.GetValue(null);
+                var connection = typeof(TeamForgeConnectionService);
+                var capabilities = new[]
+                {
+                    Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
+                    Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
+                    Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                };
+                var saved = Array.ConvertAll(capabilities, capability => capability.GetValue(null));
                 Undo.IncrementCurrentGroup();
                 var group = Undo.GetCurrentGroup();
                 try
                 {
                     field.SetValue(null, !rename); // Ordinary live rename, without the durable recovery path.
-                    var target = scenario.FirstRoot;
+                    var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
+                    var id = child ? scenario.FirstChildId : scenario.FirstRootId;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var state), Is.True);
+                    if (unconfirmed)
+                    {
+                        applied.SetValue(null, 0L);
+                        capabilities[0].SetValue(null, true);
+                        capabilities[1].SetValue(null, true);
+                        capabilities[2].SetValue(null, false);
+                        state.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                        state.CaptureObjectSettings(target);
+                    }
                     var before = target.transform.localPosition;
                     var moved = before + new Vector3(11, 13, 17);
                     Undo.RecordObject(scenario.SecondRoot.transform, "Earlier unrelated move");
                     scenario.SecondRoot.transform.localPosition = Vector3.right;
                     Undo.FlushUndoRecordObjects();
-                    Undo.IncrementCurrentGroup();
+                    // On a correction, keep the other move in this group as
+                    // a witness that Undo ran but our stale history did not.
+                    if (!correction) Undo.IncrementCurrentGroup();
                     Undo.RecordObject(target.transform, "My move");
                     target.transform.localPosition = moved;
                     Undo.FlushUndoRecordObjects();
 
-                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
-                    state.Transform = TeamForgeTransformState.Capture(target.transform);
+                    if (!unconfirmed) state.Transform = TeamForgeTransformState.Capture(target.transform);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Active;
                     else if (!rename) state.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(state);
                     if (active) state.ActiveState = TeamForgeHierarchyState.Inactive;
                     else if (rename) state.Name = "Teammate rename";
                     else state.Layer = 2;
-                    scenario.ReceiveTeammateChange(kind, scenario.FirstRootId, state);
+                    if (correction) state.Transform.LocalPosition = before + Vector3.up;
+                    scenario.ReceiveTeammateChange(kind, id, state);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var received), Is.True);
+                    Assert.That(received.Transform.LocalPosition, Is.EqualTo(state.Transform.LocalPosition));
+                    Assert.That(scenario.SentOperations, Is.Empty);
 
                     void Check(Vector3 expected)
                     {
@@ -3591,12 +3655,22 @@ namespace EunSung.TeamForge.Tests
                     }
                     Check(moved);
                     Undo.PerformUndo();
+                    if (correction)
+                    {
+                        Assert.That(target.transform.localPosition, Is.EqualTo(moved));
+                        Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
+                        Assert.That(target.name, Is.EqualTo(state.Name));
+                        Undo.PerformRedo();
+                        Check(moved);
+                        return;
+                    }
                     Check(before);
                     Undo.PerformRedo();
                     Check(moved);
                 }
                 finally
                 {
+                    for (var i = 0; i < capabilities.Length; i++) capabilities[i].SetValue(null, saved[i]);
                     field.SetValue(null, previous);
                     applied.SetValue(null, previousRevision);
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);

@@ -2822,6 +2822,25 @@ namespace EunSung.TeamForge
             bool applyTransform) =>
             EnsureAndApplyObjectCore(state, out target, out error, applyTransform, false);
 
+        // A teammate may rename an object between a native move and our
+        // first lock. Only the name changed on the wire: allow Undo for
+        // that personal move, without accepting it as shared or sending it.
+        private static bool CanKeepPersonalMoveUndoOnRename(TeamForgeHierarchyState before,
+            TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local) =>
+            before != null && target.name == before.Name &&
+            !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && _pendingOperation == null &&
+            _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
+            Authority.SessionRevision == shared.HierarchyRevision - 1 && AuthoritativeSceneIds.Contains(shared.SceneId) &&
+            !ReopenedSceneIds.Contains(shared.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(shared.SceneId) &&
+            !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(shared.SceneId, shared.ObjectId) &&
+            !ParentLockedByOther(shared.SceneId, shared.ParentObjectId) && !IsUnsafePrefabContext(target) &&
+            LocalObjectByKey.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var known) && known == target &&
+            TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == shared.ObjectId &&
+            !local.HasRectLayout && local.IsValidPose() &&
+            before.Transform.LocalPosition.Equals(shared.Transform.LocalPosition) &&
+            before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
+            before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
+
         private static bool EnsureAndApplyObjectCore(
             TeamForgeHierarchyState state,
             out GameObject target,
@@ -2937,7 +2956,7 @@ namespace EunSung.TeamForge
             var allowUnsentRename = freshInspectorEdit && !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable;
             var sameInspectorPose = freshInspectorEdit && capturedTransform != null &&
                 capturedTransform.ApproximatelyEquals(transformState);
-            var canProjectSettings = sameInspectorPose && _wasConnected && SnapshotReady &&
+            var canProjectSettings = freshInspectorEdit && _wasConnected && SnapshotReady &&
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             var settingsToApply = state;
@@ -2950,7 +2969,14 @@ namespace EunSung.TeamForge
             {
                 // A simultaneous local rename must not discard disjoint flags.
                 // Durable names still go through PreserveRenameBeforeApply below.
-                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged)
+                // A saved object can also have a local move awaiting its own
+                // Transform path. A settings-only receipt neither approves nor
+                // publishes that pose. Keep the stricter pose check for names.
+                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged &&
+                    (sameInspectorPose || (!nameChanged && _pendingOperation == null &&
+                     capturedTransform != null && !capturedTransform.HasRectLayout && capturedTransform.IsValidPose() &&
+                     !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId) &&
+                     TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == state.ObjectId)))
                     settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
                 if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
@@ -2990,11 +3016,12 @@ namespace EunSung.TeamForge
             }
             // A live name or flag edit replaces GameObject history, not the
             // user's own Transform move. A rename without durable recovery
-            // must be a single live edit with the same placement and pose.
+            // must be a single live edit with unchanged placement and shared pose.
             var objectOnly = liveObjectEdit != null && exists && !applyTransform && !parentChanged && !siblingChanged &&
                 (liveObjectEdit == "rename_object"
                     ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
-                        capturedTransform.ApproximatelyEquals(transformState)
+                        (capturedTransform.ApproximatelyEquals(transformState) ||
+                         CanKeepPersonalMoveUndoOnRename(isolatedBefore, state, target, capturedTransform))
                     : !nameChanged && (activeChanged || settingsChanged));
             if (keepLocalPose || objectOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);
