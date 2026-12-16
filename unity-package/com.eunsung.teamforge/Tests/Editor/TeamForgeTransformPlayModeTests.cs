@@ -101,6 +101,49 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void PlaySnapshotKeepsReturnTimeConflictWhenReopenedSceneIsSavedBeforeUpdate()
+        {
+            using (var scene = new PlayModeScene())
+            {
+                const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                var pending = (System.Collections.Generic.HashSet<string>)hierarchy
+                    .GetField("ReopenedSceneIds", flags).GetValue(null);
+                var first = scene.Applied(Pose(new Vector3(7, 11, 13)), 4);
+                var newest = Pose(new Vector3(17, 19, 23));
+                var local = new Vector3(31, 37, 41);
+                scene.Playing = true;
+                scene.ReceiveSnapshot(4, new[] { first });
+                scene.ReceiveApplied(newest, 5);
+                scene.Playing = false;
+                scene.Target.transform.localPosition = local;
+                EditorSceneManager.MarkSceneDirty(scene.Target.scene);
+                // Model a reopen awaiting Hierarchy Update on return from Play.
+                hierarchy.GetField("_wasConnected", flags).SetValue(null, true);
+                hierarchy.GetField("_receivedSnapshot", flags).SetValue(null, true);
+                pending.Add(first.sceneId);
+                try
+                {
+                    TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+                    Assert.That(EditorSceneManager.SaveScene(scene.Target.scene), Is.True);
+                    Assert.That(scene.Target.scene.isDirty, Is.False);
+                    TeamForgeTransformSyncService.ApplyClosedSceneTransforms(scene.Target.scene);
+                    Assert.That(scene.Target.transform.localPosition, Is.EqualTo(local));
+                    Assert.That(TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(
+                        first.sceneId, first.objectId), Is.True);
+                }
+                finally
+                {
+                    pending.Remove(first.sceneId);
+                    hierarchy.GetField("_wasConnected", flags).SetValue(null, false);
+                }
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var result), Is.True, result);
+                Assert.That(TeamForgeTransformState.Capture(scene.Target.transform).ApproximatelyEquals(newest), Is.True);
+            }
+        }
+
+        [Test]
         public void EarlierRemoteWriteDoesNotMakeACleanSceneLookLocallyEdited()
         {
             using (var scene = new PlayModeScene())
