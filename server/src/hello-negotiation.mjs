@@ -19,6 +19,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsHierarchySiblingRecovery",
   "supportsHierarchyActiveState",
   "supportsHierarchyObjectSettings",
+  "supportsRectTransformLayout",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);

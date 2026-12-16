@@ -1,3 +1,4 @@
+import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -79,6 +80,7 @@ export function captureRealtimeCheckpoint(session) {
       localPosition: copyVector3(row.localPosition),
       localRotation: copyQuaternion(row.localRotation),
       localScale: copyVector3(row.localScale),
+      ...rectLayoutFieldOf(row),
     })),
   };
 }
@@ -143,6 +145,7 @@ function transformFingerprint(message, sceneId, objectId, operationId, userId) {
     localPosition: copyVector3(message.localPosition),
     localRotation: copyQuaternion(message.localRotation),
     localScale: copyVector3(message.localScale),
+    ...rectLayoutFieldOf(message),
   });
 }
 
@@ -223,7 +226,8 @@ function validateTransformUpdate(message) {
     validateText(message.operationId, "operationId", 128) ??
     validateVector3(message.localPosition, "localPosition") ??
     validateQuaternion(message.localRotation, "localRotation") ??
-    validateVector3(message.localScale, "localScale");
+    validateVector3(message.localScale, "localScale") ??
+    validateOptionalRectLayout(message);
   if (validationError) {
     return validationError;
   }
@@ -672,6 +676,7 @@ export class SessionAuthority {
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
+      supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -1388,6 +1393,13 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
+    if (carriesRectLayout(message) && connection.supportsRectTransformLayout !== true) {
+      return { effects: [send(connection.connectionId, errorMessage(
+        "rect_transform_layout_not_negotiated",
+        "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
+        message.requestId ?? "",
+      ))] };
+    }
     const reviewedRecovery = Object.hasOwn(message,"expectedTransformRevision");
     if (reviewedRecovery && !connection.supportsDurableSessionRecovery) {
       return {effects:[send(connection.connectionId,errorMessage("transform_recovery_not_negotiated",
@@ -1500,6 +1512,9 @@ export class SessionAuthority {
       localPosition: copyVector3(message.localPosition),
       localRotation: normalizedQuaternion(message.localRotation),
       localScale: copyVector3(message.localScale),
+      // An Editor without the capability ignores this field and keeps
+      // applying localPosition, as before this field existed.
+      ...rectLayoutFieldOf(message),
       serverTimestampUnixMs: timestamp,
     };
     const hierarchyRecord = session.hierarchyObjects.get(objectKey) ?? null;
