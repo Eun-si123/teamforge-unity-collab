@@ -154,8 +154,12 @@ if (live) {
 
   assert(Number.isSafeInteger(sidecar.id) && sidecar.id > 0,
     "Published-candidate drift: checksum sidecar asset ID is invalid.");
-  // This is a public asset. Do not attach the API authorization header to its download.
-  const response = await fetch(`${apiBase}/repos/${repository}/releases/assets/${sidecar.id}`, {
+  // Fetch from the public Release download route, never forwarding the API token.
+  // Build it from the pinned coordinates rather than following a metadata-provided URL.
+  const releaseBase = (process.env.GITHUB_SERVER_URL || "https://github.com").replace(/\/$/u, "");
+  const repoPath = repository.split("/").map(encodeURIComponent).join("/");
+  const downloadPath = `${repoPath}/releases/download/${encodeURIComponent(candidate.tag)}/${encodeURIComponent(sidecar.name)}`;
+  const response = await fetch(`${releaseBase}/${downloadPath}`, {
     headers: { Accept: "application/octet-stream", "User-Agent": headers["User-Agent"] },
     signal: AbortSignal.timeout(8_000),
   });

@@ -71,11 +71,13 @@ test('localized first field task cannot ask for a superseded candidate', async (
 const otherCommit = '0'.repeat(40);
 
 async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
-  sidecarBody = candidate.sha256 + '  ' + candidate.filename + '\n', checkSidecar = true }, check) {
+  sidecarBody = candidate.sha256 + '  ' + candidate.filename + '\n', sidecarStatus = 200,
+  checkSidecar = true }, check) {
   const requested = [];
   const prefix = '/repos/fixture/project';
   const tagPath = prefix + '/commits/' + encodeURIComponent('tags/' + candidate.tag);
-  const sidecarPath = prefix + '/releases/assets/47';
+  const sidecarPath = '/fixture/project/releases/download/' + encodeURIComponent(candidate.tag) +
+    '/' + encodeURIComponent(candidate.filename + '.sha256');
   const sidecarHeaders = [];
   const server = createServer((request, response) => {
     requested.push(request.url);
@@ -86,7 +88,7 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
         draft: false, prerelease: true, published_at: '2026-01-01T00:00:00Z',
         assets: [
           { name: candidate.filename, digest: 'sha256:' + candidate.sha256 },
-          { name: candidate.filename + '.sha256', id: 47 },
+          { name: candidate.filename + '.sha256', id: 47, browser_download_url: 'http://127.0.0.1:1/not-the-pinned-route' },
         ],
       }]));
     } else if (request.url === tagPath) {
@@ -94,10 +96,14 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
       response.end(JSON.stringify({ sha: taggedCommit }));
     } else if (request.url === sidecarPath) {
       sidecarHeaders.push({authorization: request.headers.authorization, accept: request.headers.accept});
+      response.statusCode = sidecarStatus;
       response.setHeader('content-type', 'application/octet-stream');
       // Keep the oversize test chunked so the application must bound streamed bytes.
       response.write(sidecarBody);
       response.end();
+    } else if (request.url === prefix + '/releases/assets/47') {
+      response.statusCode = 403;
+      response.end('{}');
     } else if (request.url === prefix + '/commits/main') {
       response.end(JSON.stringify({ sha: otherCommit }));
     } else {
@@ -108,7 +114,8 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
   server.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
-    const env = { GITHUB_API_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_REPOSITORY: 'fixture/project', GITHUB_TOKEN: 'fixture-ci-token' };
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const env = { GITHUB_API_URL: origin, GITHUB_SERVER_URL: origin, GITHUB_REPOSITORY: 'fixture/project', GITHUB_TOKEN: 'fixture-ci-token' };
     await check(runFixture(localized, env));
     assert.deepEqual(requested, [prefix + '/releases?per_page=100', tagPath,
       ...(checkSidecar ? [sidecarPath] : [])]);
@@ -119,7 +126,7 @@ async function withReleaseApi({ targetCommitish, taggedCommit, tagStatus = 200,
   }
 }
 
-test('live release validates the qualified tag rather than a subsequently advanced branch', async () => {
+test('live release uses the qualified tag and public sidecar, not the API binary route', async () => {
   await withReleaseApi({ targetCommitish: 'main', taggedCommit: candidate.sourceCommit }, async (result) => {
     assert.match((await result).stdout, /Live GitHub Release metadata agrees/);
   });
@@ -160,3 +167,13 @@ for (const [kind, sidecarBody, problem] of [
     });
   });
 }
+
+
+test('live release still fails when the public checksum route cannot be read', async () => {
+  await withReleaseApi({targetCommitish: 'main', taggedCommit: candidate.sourceCommit, sidecarStatus: 403}, async (result) => {
+    await assert.rejects(result, (error) => {
+      assert.match(error.stderr, /Could not download the published checksum sidecar: HTTP 403/);
+      return true;
+    });
+  });
+});
