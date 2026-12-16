@@ -30,7 +30,7 @@ import { createBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { CoordinatorClient, descriptorCoordinatorFields } from "../src/coordinator-client.mjs";
 import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
-import { TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
+import { guestErrorInfo, TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
 import { sha256 } from "../src/hash.mjs";
 import { readGuestTrustPin } from "../src/guest-trust.mjs";
 import { createInvite } from "../src/invite.mjs";
@@ -894,7 +894,10 @@ test("review does not proceed if the Coordinator advances past the exact signed 
   await assertNoUpdateWrites(fixture);
 });
 
-test("a real Coordinator publication change during Publisher approval blocks first Guest activation", { timeout: 15_000 }, async (t) => {
+for (const [disconnected, testName] of [
+  [false, "a real Coordinator publication change during Publisher approval blocks first Guest activation"],
+  [true, "Coordinator loss during Publisher approval blocks activation but lets the Guest retry the same revision"],
+]) test(testName, { timeout: 15_000 }, async (t) => {
   const root = await temporaryRoot();
   const server = createTeamForgeServer({
     host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} },
@@ -927,6 +930,7 @@ test("a real Coordinator publication change during Publisher approval blocks fir
     return publication;
   };
   const revision1 = await publishLive(1);
+  const reads = t.mock.method(revision1.store, "read");
   const { bootstrapInvite } = signedSessionInvite(revision1, sessionId, serverAddress, realtimePath);
   const managedRoot = path.join(root, "Projects");
   let coordinator;
@@ -950,20 +954,43 @@ test("a real Coordinator publication change during Publisher approval blocks fir
   assert.equal(trust.baselineRevision, 1);
   assert.equal(trust.publisherFingerprint, revision1.descriptor.publisherKeyId);
 
-  const [[message], revision2] = await Promise.all([
-    once(coordinator, "project_baseline_changed", { signal: AbortSignal.timeout(10_000) }), publishLive(2),
-  ]);
-  assert.equal(message.baseline.descriptorHash, revision2.descriptor.descriptorHash);
+  if (disconnected) {
+    const closed = once(coordinator, "close", { signal: AbortSignal.timeout(5_000) });
+    coordinator.socket.terminate();
+    await closed;
+    assert.equal(coordinator.snapshot, null);
+  } else {
+    const [[message], revision2] = await Promise.all([
+      once(coordinator, "project_baseline_changed", { signal: AbortSignal.timeout(10_000) }), publishLive(2),
+    ]);
+    assert.equal(message.baseline.descriptorHash, revision2.descriptor.descriptorHash);
+  }
   orchestrator.trust({ challengeId: trust.challengeId, approved: true });
 
-  await assert.rejects(completion, { code: "project_update_stale" });
+  await assert.rejects(completion, error => {
+    assert.equal(error.code, disconnected ? "coordinator_closed" : "project_update_stale");
+    if (disconnected) assert.equal(guestErrorInfo(error).userMessage, "Host cannot be reached.");
+    return true;
+  });
   const projectRoot = path.join(managedRoot, host.projectUuid);
   await assert.rejects(access(path.join(projectRoot, "metadata", "current.json")), { code: "ENOENT" });
   assert.deepEqual(await readdir(path.join(projectRoot, "active")), []);
+  if (disconnected) {
+    const initialReads = reads.mock.callCount();
+    assert.ok(initialReads > 0);
+    const retry = await receive({
+      session: { bootstrapInvite }, managedRoot, stateRoot: path.join(root, "State"), reviewProjectUpdate: true,
+    });
+    assert.equal(retry.result.baselineRevision, 1);
+    assert.equal(await readFile(path.join(retry.result.activePath, "Assets", "Guest.txt"), "utf8"), "revision 1\n");
+    assert.equal(reads.mock.callCount(), initialReads, "retry should reuse verified chunks");
+    assert.ok(retry.events.some(e => e.event === "progress" && e.totalChunks > 0 && e.resumedChunks === e.totalChunks));
+  }
 });
 
-test("real Coordinator publication changes invalidate update review before download and before activation", { timeout: 15_000 }, async (t) => {
-  for (const phase of ["review", "staging", "trust decision", "final saved-work scan"]) {
+test("real Coordinator changes and disconnects block a reviewed Guest update", { timeout: 15_000 }, async (t) => {
+  for (const phase of ["review", "staging", "trust decision", "final saved-work scan",
+    "disconnect after download", "disconnect at activation"]) {
     await t.test(phase, async (context) => {
       const root = await temporaryRoot();
       const server = createTeamForgeServer({
@@ -1042,11 +1069,20 @@ test("real Coordinator publication changes invalidate update review before downl
       const originalRead = filesystem.readdir;
       const v1Assets = await realpath(path.dirname(priorActiveAsset));
       let activating = false, advancedDuringScan = false;
+      const disconnect = phase === "disconnect at activation" || phase === "disconnect after download";
+      let disconnected = false;
       const onEvent = event => {
-        if (event.event === "progress" && event.state === "Activating") activating = true;
+        if (event.event !== "progress") return;
+        if (event.state === "Activating") activating = true;
+        if ((phase === "disconnect at activation" && activating) ||
+            (phase === "disconnect after download" && event.state === "Verifying" &&
+              event.totalChunks > 0 && event.completedChunks === event.totalChunks)) {
+          coordinator.close();
+          disconnected = true;
+        }
       };
+      orchestrator.on("guestEvent", onEvent);
       if (phase === "final saved-work scan") {
-        orchestrator.on("guestEvent", onEvent);
         filesystem.readdir = async function(file, ...args) {
           const result = await originalRead(file, ...args);
           if (activating && !advancedDuringScan && file === v1Assets) {
@@ -1059,13 +1095,17 @@ test("real Coordinator publication changes invalidate update review before downl
       }
       try {
         orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
-        await assert.rejects(completion, { code: "project_update_stale" });
+        await assert.rejects(completion, { code: disconnect ? "coordinator_closed" : "project_update_stale" });
+        if (disconnect) {
+          assert.equal(disconnected, true);
+          assert.equal(activating, phase === "disconnect at activation");
+        }
         if (phase === "final saved-work scan") assert.equal(advancedDuringScan, true);
       } finally {
+        orchestrator.removeListener("guestEvent", onEvent);
         if (phase === "final saved-work scan") {
           filesystem.readdir = originalRead;
           syncBuiltinESMExports();
-          orchestrator.removeListener("guestEvent", onEvent);
         }
       }
       assert.deepEqual(await readFile(currentPath), pointerBefore);
