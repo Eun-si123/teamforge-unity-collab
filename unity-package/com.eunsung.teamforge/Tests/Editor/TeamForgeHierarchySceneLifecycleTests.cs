@@ -535,7 +535,14 @@ namespace EunSung.TeamForge.Tests
         public void LiveReparentKeepsTheStationarySiblingsPersonalPositionUndo()
         {
             using (var scenario = new SceneLifecycleScenario())
-                scenario.CheckShiftedSiblingPositionUndo();
+                scenario.CheckShiftedSiblingPositionUndo(false);
+        }
+
+        [Test]
+        public void UnrelatedSceneRequestKeepsStationarySiblingPositionUndoDuringReparent()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+                scenario.CheckShiftedSiblingPositionUndo(true);
         }
 
         [TestCase(false)]
@@ -3809,7 +3816,7 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
-            internal void CheckShiftedSiblingPositionUndo()
+            internal void CheckShiftedSiblingPositionUndo(bool pendingInOtherScene)
             {
                 var moving = FirstRoot.transform.GetChild(0);
                 var sibling = new GameObject("Stationary sibling");
@@ -3833,6 +3840,12 @@ namespace EunSung.TeamForge.Tests
                 var oldDurable = durable.GetValue(null);
                 var applied = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
                 var oldRevision = applied.GetValue(null);
+                var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+                var oldActive = active.GetValue(null);
+                var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var oldSettings = settings.GetValue(null);
+                var component = Field(typeof(TeamForgeConnectionService), "<ComponentPropertySyncAvailable>k__BackingField");
+                var oldComponent = component.GetValue(null);
                 Undo.IncrementCurrentGroup();
                 var group = Undo.GetCurrentGroup();
                 try
@@ -3840,6 +3853,29 @@ namespace EunSung.TeamForge.Tests
                     capability.SetValue(null, false);
                     reparent.SetValue(null, false);
                     durable.SetValue(null, false);
+                    if (pendingInOtherScene)
+                    {
+                        applied.SetValue(null, 0L);
+                        active.SetValue(null, true);
+                        settings.SetValue(null, true);
+                        component.SetValue(null, false);
+                        void Track(TeamForgeHierarchyState state, GameObject target)
+                        {
+                            state.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                            state.CaptureObjectSettings(target);
+                            Registry.Upsert(state);
+                        }
+                        Track(movingState, moving.gameObject);
+                        Track(siblingState, sibling);
+                        Assert.That(Registry.TryGet(SecondSceneId, SecondRootId, out var second), Is.True);
+                        Track(second, SecondRoot);
+                        SecondRoot.layer = 2;
+                        Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                        Update();
+                        Assert.That(SentOperations, Has.Count.EqualTo(1));
+                        Assert.That(SentOperations[0].sceneId, Is.EqualTo(SecondSceneId));
+                        Assert.That(SentOperations[0].kind, Is.EqualTo("set_object_settings"));
+                    }
                     Undo.RecordObject(SecondRoot.transform, "Earlier unrelated position");
                     SecondRoot.transform.localPosition = Vector3.right;
                     Undo.FlushUndoRecordObjects();
@@ -3858,6 +3894,12 @@ namespace EunSung.TeamForge.Tests
                         kind = "reparent_object", sceneId = FirstSceneId, objectId = FirstChildId,
                         deletedObjectIds = Array.Empty<string>(),
                     };
+                    if (pendingInOtherScene)
+                    {
+                        packet.operationId = Guid.NewGuid().ToString("N");
+                        packet.baseRevision = TeamForgeAuthorityView.Current.SessionRevision;
+                        packet.serverRevision = shifted.HierarchyRevision = moved.HierarchyRevision = packet.baseRevision + 1;
+                    }
                     var wireOrder = new List<TeamForgeHierarchyState> { shifted, moved };
                     var plan = typeof(TeamForgeHierarchySyncService).GetMethod(
                         "GetRemotePlacementApplyOrder", BindingFlags.Static | BindingFlags.NonPublic);
@@ -3894,7 +3936,12 @@ namespace EunSung.TeamForge.Tests
 
                     Check(local);
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
-                    Assert.That(SentOperations, Is.Empty);
+                    Assert.That(SentOperations, Has.Count.EqualTo(pendingInOtherScene ? 1 : 0));
+                    if (pendingInOtherScene)
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(SecondSceneId, SecondRootId), Is.True);
+                        Assert.That(SecondRoot.layer, Is.EqualTo(2));
+                    }
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
                     Check(before);
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
@@ -3906,6 +3953,9 @@ namespace EunSung.TeamForge.Tests
                     reparent.SetValue(null, oldReparent);
                     durable.SetValue(null, oldDurable);
                     applied.SetValue(null, oldRevision);
+                    active.SetValue(null, oldActive);
+                    settings.SetValue(null, oldSettings);
+                    component.SetValue(null, oldComponent);
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(group);
                 }
             }
